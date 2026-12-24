@@ -7,9 +7,10 @@
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
 # under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
-# -Light <game folders, comma-separated>: bar G1 alone, for games that take the upscaler after their tone mapper, each with its own
-# built passes (build\<game>.include) and the lines of its Update() that say what the frame is. Each once more with a planted fault that
-# G1 must name: its linear_frame line gone; a game whose passes are compiled for light, with passes that are not (twwarhammer's).
+# -Light <game folders, comma-separated>: bars G1 and G2 alone, the place after the tone mapper, each game with its own built
+# passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
+# G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
+# passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
 # -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
 # -Step run: those programs.
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '',
@@ -77,32 +78,55 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   return @{ Lines = $lines; Code = $code }
 }
 
+# This tree's src folders in -OutDir with one fault: `Old`, there exactly once, is `New` (`File`: beside anti_aliasing.hpp, or it).
+# The mirror's path; empty: the text is not there exactly once.
+function New-FaultyMirror([hashtable]$Fault) {
+  $mirror = Join-Path $OutDir 'mutant_src'
+  foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+    & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $file = Join-Path $mirror "src\games\twattila\$(if ($Fault.File) { $Fault.File } else { 'anti_aliasing.hpp' })"
+  $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
+  if (([regex]::Matches($text, [regex]::Escape($Fault.Old))).Count -ne 1) { return '' }
+  [IO.File]::WriteAllText($file, $text.Replace($Fault.Old, $Fault.New))
+  return $mirror
+}
+
 if ($Light) {
   if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
   $failed = @()
-  foreach ($game in @($Light -split ',')) {
+  $games = @($Light -split ',')
+  foreach ($game in $games) {
     $source = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\addon.cpp"))
     $update = [regex]::Match($source, '(?s)auto aa_settings = twattila::feature_settings::AaSettings\(aa_sliders\);(.*?)twattila::anti_aliasing::Update\(swapchain, aa_settings\);')
     if (-not $update.Success) { throw "$game`: its Update() has no anti-aliasing settings" }
     $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
     $compiled = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\aa_dlaa_prepare.cs_5_0.hlsl")).Contains('#define TW_AA_FRAME_LINEAR 1')
-    foreach ($planted in $false, $true) {
-      $name = "$game$(if ($planted) { '_planted' })"
+    foreach ($planted in @('', 'planted') + @(if (-not $compiled) { 'hdr_alone' }) + @(if ($game -eq $games[0]) { 'twice' })) {
+      $name = "$game$(if ($planted) { "_$planted" })"
+      $kills = $(if ($planted -eq 'twice') { 'G2' } else { 'G1' })
       $folder = Join-Path $OutDir $name
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
-      $Include = Join-Path $repairRoot "build\$(if ($planted -and $compiled) { 'twwarhammer' } else { $game }).include"
+      $Include = Join-Path $repairRoot "build\$(if ($planted -eq 'planted' -and $compiled) { 'twwarhammer' } else { $game }).include"
       if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
-      $used = $(if ($planted) { @($lines | Where-Object { $_ -notmatch 'linear_frame' }) } else { $lines })
-      if ($planted -and -not $compiled -and $used.Count -eq $lines.Count) { $failed += "$name`: no linear_frame line to take out"; continue }
+      $used = $lines
+      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch 'linear_frame' }) }
+      if ($planted -eq 'hdr_alone') { $used = @($lines | ForEach-Object { $_ -replace 'linear_frame = .*', 'linear_frame = IsHDRMode();' }) }
+      if ($kills -eq 'G1' -and $planted -and -not $compiled -and -not (Compare-Object $lines $used)) { $failed += "$name`: its fault is the game's own text"; continue }
       [IO.File]::WriteAllLines((Join-Path $folder 'frame_light_lines.inc'), [string[]]$used)
       "$name`: $($used -join ' ')$(if ($compiled) { ' (passes compiled for light)' })"
       $lightExe = Join-Path $folder 'frame_light.exe'
-      if ((Build-Test $repairRoot $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      $root = $repairRoot
+      if ($planted -eq 'twice' -and $Step -ne 'run') {
+        $root = New-FaultyMirror @{ Old = '  } else if (first_draw || Temporal(runtime.settings.method)) {'; New = '  } else if (true || Temporal(runtime.settings.method)) {' }
+        if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
+      }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
       if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
-      $red = @($lightRun.Lines | Where-Object { $_ -match '^FAIL G1 line' }).Count
       if ($planted) {
-        if ($red -eq 0) { $failed += "$name`: NOT KILLED (by G1)" } else { "$name`: killed by G1" }
+        if (@($lightRun.Lines | Where-Object { $_ -match "^FAIL $kills line" }).Count -eq 0) { $failed += "$name`: NOT KILLED (by $kills)" } else { "$name`: killed by $kills" }
       } elseif ($lightRun.Code -ne 0 -or -not ($lightRun.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "$name`: exit $($lightRun.Code)" }
     }
   }
@@ -150,7 +174,7 @@ $mutantList = @(
   @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))'; New = '      if (!dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))' },
   @{ Name = 'M17'; Kills = 'B4b'; Old = '  if (prepared && dlaa_bridge::bridge.value == 0) {'; New = '  if (false) {' },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
-  @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
+  @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw && rgba16);'; New = '  const bool later = (runtime.applied_frame == runtime.frame && rgba16);' },
   # DLSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's
   # gamma taken off t00's light at Linear, the choice not read; the exposure by the asked preset, not the one that runs.
   @{ Name = 'M23'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (!later) {`n    // DLSS's result" },
@@ -225,17 +249,10 @@ if ($Mutants) {
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
-  $mirror = Join-Path $OutDir 'mutant_src'
   foreach ($mutant in $mutantList) {
     if ($Only -and $Only -notcontains $mutant.Name) { continue }
-    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
-      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-    }
-    $file = Join-Path $mirror "src\games\twattila\$(if ($mutant.File) { $mutant.File } else { 'anti_aliasing.hpp' })"
-    $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
-    if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-    [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
+    $mirror = New-FaultyMirror $mutant
+    if (-not $mirror) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
     if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     if ($Step -eq 'build') { continue }

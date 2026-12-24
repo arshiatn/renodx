@@ -239,9 +239,9 @@ struct Settings {
   // The frame's gamma (frame_gamma.hlsli TW_FRAME_GAMMA): 2.2, DLAA's and CMAA2's passes decode and encode at it (aa.hlsli
   // AaFrameGamma22: the frame's own curve with Gamma Correction on); 2, their 2.0.
   float frame_gamma = 2.f;
-  // The tone mapper writes linear (Attila's and Thrones' t00 in the HDR modes, rrbi_ G0): SMAA, CMAA2 and DLSS take it as
-  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma` with
-  // `tone_mapped_root`.
+  // The frame's first tone mapper draw writes linear (Attila's, Thrones' and the Warhammers' t00; rrbi_ G0): SMAA, CMAA2 and
+  // DLSS take it as it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma`
+  // with `tone_mapped_root`.
   bool linear_frame = false;
   // A host wants MainFocalPixels under every method (Small Soldiers as Sprites): the camera uploads are watched and the
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
@@ -3165,7 +3165,8 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   frame_history::tonemapped.store(true, std::memory_order_relaxed);
   if (runtime.settings.method == Method::OFF) return;
   // The tone mapper's own draw after the upscaler's place before it (EvaluateScene); a later pass of its output otherwise.
-  const bool own_draw = runtime.scene_end_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
+  const bool first_draw = runtime.tonemapped_frame != runtime.frame;
+  const bool own_draw = runtime.scene_end_frame == runtime.frame && first_draw;
   runtime.tonemapped_frame = runtime.frame;
   runtime.scene_end_frame = runtime.frame;
   // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
@@ -3194,7 +3195,10 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
       if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
       internal::KeepWarpHistory(native, dlaa_bridge::bridge.color.texture.Get());
     }
-  } else {
+  } else if (first_draw || Temporal(runtime.settings.method)) {
+    // SMAA and CMAA2 at the frame's first draw alone, the tone mapper's own output that Settings::linear_frame speaks of: the
+    // next hooked pass (hdr_to_screen) writes the display's encoding and would be smoothed a second time, taken for light. A
+    // temporal method keeps itself to one run a frame (Apply).
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
   }

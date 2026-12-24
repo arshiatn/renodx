@@ -1998,7 +1998,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  aa_settings.linear_frame = IsHDRMode();  // t00, t09 and t10 write light in the HDR modes, as Attila's; SDR as before
+  // t00, t09 and t10 write light in every mode, as Attila's; SDR as before for the temporal methods, not for SMAA and CMAA2.
+  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);

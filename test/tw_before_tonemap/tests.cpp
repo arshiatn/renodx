@@ -101,11 +101,14 @@
 //     same bytes as over a whole picture with the display's viewport. S7b at the place after the tone mapper the game's own bytes.
 // S8  FSR, XeSS and FSR in a refused DLSS's place: with readers installed at the first reader, without after the tone mapper.
 // `before_tonemap.exe S <the folder with src>` runs these alone, on the debug layer (run.ps1 always does).
-// G1 (R-196; built with TW_FRAME_LIGHT for a game without Attila's table, run.ps1 -Light): what the upscalers get after the tone
+// G1 (R-196; built with TW_FRAME_LIGHT, without Attila's table of readers, run.ps1 -Light): what the upscalers get after the tone
 //     mapper with the frame's settings as that game's Update() states them (its own lines, cut from its addon.cpp) and its own built
-//     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M, SMAA and CMAA2 told that it is light;
-//     Rendering Mode SDR as before (a game whose passes are compiled for light: light there too). Greys 0.001 to 4, ratio 1 within
-//     1e-3, and the picture back within 3e-3.
+//     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M; SMAA and CMAA2 told that it is light, in
+//     Rendering Mode SDR too. The upscalers in SDR as before (a game whose passes are compiled for light: light there too; its SMAA
+//     and CMAA2 read no gamma: tw_aa_frame_gamma has their bits). Greys 0.001 to 4, ratio 1 within 1e-3, the picture back within 3e-3.
+// G2 (the same build): SMAA and CMAA2 run once a frame, at the tone mapper's draw: the hdr_to_screen draw after it, the same
+//     picture encoded at the frame's gamma, dispatches nothing (counted) and keeps its bits; the first one changes at its edge, every
+//     frame. The bar was set before any run.
 // F1-F6: FSR's masks for what is see-through (R-2671; bars set 12-23 before their data), the same battle under FSR:
 // F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
@@ -718,7 +721,7 @@ int main(int count, char** arguments) {
           if (!aa::Upscales(one.method)) {
             const float told = runtime.objects.uploaded.frame_gamma;
             // A game's passes compiled for light read no gamma.
-            const bool right = TW_FRAME_LINEAR_PASSES || told == (hdr ? 1.f : encoding);
+            const bool right = TW_FRAME_LINEAR_PASSES || told == 1.f;
             if (!right) std::printf("  G1 %s, %s, Gamma Correction %g: told gamma %g\n", one.name, hdr ? "HDR" : "SDR", correction, told);
             CHECK("G1", right);
             continue;
@@ -745,6 +748,63 @@ int main(int count, char** arguments) {
           std::printf("  G1 %s, %s, Gamma Correction %g: the input %.6f off t00's light ^ %.2f, the picture back %.6f off%s\n", one.name, hdr ? "HDR" : "SDR",
                       correction, input_off, power, result_off, right ? "" : " RED");
           CHECK("G1", right);
+        }
+      }
+    }
+    // G2: a slanted edge between two greys, t00's light and then the same picture as hdr_to_screen writes it.
+    const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const D3D11_QUERY_DESC count_desc = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+    ComPtr<ID3D11Query> counter;
+    device->CreateQuery(&count_desc, counter.GetAddressOf());
+    CHECK("G2", screen.rtv && counter);
+    if (!screen.rtv || !counter) return finish();
+    const auto edge_picture = [&](float power) {
+      std::vector<uint8_t> bytes(size_t{W} * H * 8);
+      for (UINT y = 0; y < H; ++y) {
+        for (UINT x = 0; x < W; ++x) {
+          const HALF grey = XMConvertFloatToHalf(std::pow((x < (W / 4) + (y / 3)) ? 0.02f : 0.5f, power));
+          const std::array<HALF, 4> texel = {grey, grey, grey, XMConvertFloatToHalf(1.f)};
+          std::memcpy(&bytes[(size_t{y} * W + x) * 8], texel.data(), 8);
+        }
+      }
+      return bytes;
+    };
+    // The hook's draw of `picture` into `target`: the compute shader threads it started.
+    const auto hooked_draw = [&](const Target& target, const std::vector<uint8_t>& picture) {
+      context->UpdateSubresource(target.texture.Get(), 0, nullptr, picture.data(), W * 8, 0);
+      context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+      context->Begin(counter.Get());
+      aa::OnTonemapDrawn(&commands);
+      context->End(counter.Get());
+      D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+      while (context->GetData(counter.Get(), &counted, sizeof(counted), 0) == S_FALSE) Sleep(1);
+      return counted.CSInvocations;
+    };
+    const std::vector<uint8_t> light = edge_picture(1.f);
+    for (const Case& one : {Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false}}) {
+      for (const bool hdr_mode : {true, false}) {
+        hdr = hdr_mode;
+        shader_injection.gamma_correction = 1.f;
+        const std::vector<uint8_t> encoded = edge_picture(1.f / TW_FRAME_GAMMA);
+        aa::Settings aa_settings = {.method = one.method, .object_motion = false};
+#include "frame_light_lines.inc"
+        cold();
+        present(aa_settings);  // the first frames make the textures
+        hooked_draw(output, light);
+        for (int index = 0; index < 2; ++index) {
+          present(aa_settings);
+          const UINT64 first_threads = hooked_draw(output, light);
+          const UINT64 second_threads = hooked_draw(screen, encoded);
+          const std::vector<uint8_t> first = Read(output.texture.Get(), 8);
+          size_t changed = 0;
+          for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+            if (std::memcmp(&first[texel * 8], &light[texel * 8], 8) != 0) ++changed;
+          }
+          const bool kept = Read(screen.texture.Get(), 8) == encoded;
+          std::printf("  G2 %s, %s: %d run(s) in the frame; the tone mapper's picture: %zu pixels smoothed, hdr_to_screen's: %s\n", one.name,
+                      hdr ? "HDR" : "SDR", int(first_threads != 0) + int(second_threads != 0), changed, kept ? "kept" : "CHANGED");
+          CHECK("G2", first_threads != 0 && second_threads == 0);
+          CHECK("G2", changed > 1000 && kept);
         }
       }
     }

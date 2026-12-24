@@ -1824,7 +1824,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  aa_settings.linear_frame = IsHDRMode();  // as Attila's: t00 writes linear in the HDR modes (aaf_ 11-26); SDR as before
+  // As Attila's: t00 writes linear in every mode; SDR as before for the temporal methods (aaf_ 11-26), not for SMAA and CMAA2.
+  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
