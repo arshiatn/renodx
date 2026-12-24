@@ -1656,7 +1656,9 @@ int main(int argc, char** argv) {
           const auto texel = std::bit_cast<std::array<uint32_t, 4>>(pairs[(pair * 2) + side]);
           const std::array<double, 3> base = {channel(texel[1], 0), channel(texel[1], 1), channel(texel[1], 2)};
           model[side] = texel[3];
-          roughness[side] = 1.0 - channel(texel[0], 3);
+          // 1 - the gloss as its map stores it: the G-buffer has what the map's sRGB view reads (R-3030).
+          const double gloss = channel(texel[0], 3);
+          roughness[side] = 1.0 - ((gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1.0 / 2.4)) - 0.055));
           const bool slm = model[side] == 1u;
           specular[side] = channel(texel[1], 3) * (slm ? luminance(channel(texel[2], 0), channel(texel[2], 1), channel(texel[2], 2)) : 1.0);
           albedo[side] = slm ? luminance(base[0] * base[0], base[1] * base[1], base[2] * base[2]) : luminance(base[0], base[1], base[2]);
@@ -1674,19 +1676,20 @@ int main(int argc, char** argv) {
     uint32_t differ = 0;
     uint32_t similar = 0;
     CHECK(compare(materials, &differ, &similar));
-    std::array<uint32_t, 4> mutants = {};
-    const std::array<std::pair<const char*, const char*>, 4> left_out = {{{"a.model == b.model", "true"},
+    std::array<uint32_t, 5> mutants = {};
+    const std::array<std::pair<const char*, const char*>, 5> left_out = {{{"a.model == b.model", "true"},
                                                                          {"RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)", "true"},
                                                                          {"abs(a.specular - b.specular) <= 0.25f", "true"},
-                                                                         {"abs(a.albedo - b.albedo) <= 0.25f", "true"}}};
+                                                                         {"abs(a.albedo - b.albedo) <= 0.25f", "true"},
+                                                                         {"GlossRoughness((float)(surface.texel.x >> 24u) / 255.f)", "1.f - (float)(surface.texel.x >> 24u) / 255.f"}}};
     for (size_t at = 0; at < left_out.size(); ++at) {
       uint32_t ignored = 0;
       CHECK(compare(with_mutant(materials, BRIDGE, left_out[at].first, left_out[at].second), &mutants[at], &ignored));
     }
     const bool part14 = differ == 0 && similar > 3000 && std::ranges::all_of(mutants, [](uint32_t count) { return count > 0; });
     std::printf("%s 14 similar materials: %u of 65536 pairs told otherwise than RTXPT's tests (%u alike); mutants without the model's, the roughness's, the "
-                "specular's, the albedo's test: %u, %u, %u, %u (each must be > 0)\n",
-                part14 ? "PASS" : "FAIL", differ, similar, mutants[0], mutants[1], mutants[2], mutants[3]);
+                "specular's, the albedo's test: %u, %u, %u, %u; with the roughness 1 - the gloss as the G-buffer holds it: %u (each must be > 0)\n",
+                part14 ? "PASS" : "FAIL", differ, similar, mutants[0], mutants[1], mutants[2], mutants[3], mutants[4]);
     failures += part14 ? 0 : 1;
   }
 

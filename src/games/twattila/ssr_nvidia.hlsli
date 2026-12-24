@@ -10,6 +10,8 @@
 #ifndef SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 #define SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 
+#include "./rr_specular.hlsli"
+
 // Whether the G-buffer's third target (`material`: its w) marks water.
 bool SsrNvidiaWater(float material) {
   return ((uint)floor(material * 255.f + 0.5f) & 4u) != 0u;
@@ -21,7 +23,7 @@ static const float SSR_NVIDIA_WATER_ROUGHNESS = 0.0300061f;
 
 // A surface's roughness from its gloss.
 float SsrNvidiaRoughness(float gloss, float material) {
-  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);
+  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : GlossRoughness(gloss);
 }
 
 // The chain (ssr_nvidia.hpp binds it at the game's second blur): light, and its confidence in a.

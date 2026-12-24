@@ -70,7 +70,7 @@ float Largest(float3 a, float3 b) {
 }
 
 // RTXPT's material of a specular-gloss one: Donut's conversion, then what its path tracer makes of it
-// (PathTracerSurfaceBridgeDonut.hlsli:447-456, its default index of refraction 1.5).
+// (PathTracerSurfaceBridgeDonut.hlsli:447-456, its default index of refraction 1.5). `gloss`: as the texture stores it (:115).
 MaterialSurface NvidiaSurface(float3 diffuse, float3 specular, float gloss) {
   MaterialSurface surface;
   float3 base;
@@ -92,8 +92,10 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   const float3 diffuse = Random3(state) * ((id.x & 1u) != 0u ? 1.f : 0.3f);
   const float3 specular = Random3(state) * ((id.x & 6u) == 0u ? 0.06f : (id.x & 6u) == 2u ? 0.3f : 1.f);
   const float gloss = Random(state);
+  // Ours gets what the game's sRGB view reads of it.
+  const float gloss_read = (gloss <= 0.04045f) ? (gloss / 12.92f) : pow((gloss + 0.055f) / 1.055f, 2.4f);
   const MaterialSurface nvidia = NvidiaSurface(diffuse, specular, gloss);
-  const MaterialSurface ours = MaterialConvert(diffuse, specular, gloss);
+  const MaterialSurface ours = MaterialConvert(diffuse, specular, gloss_read);
   const uint at = id.x * 10u;
   test_results[at] = Largest(ours.base_colour, nvidia.base_colour);
   test_results[at + 1u] = abs(ours.metalness - nvidia.metalness);
@@ -104,7 +106,7 @@ void Convert(uint3 id : SV_DispatchThreadID) {
   decoded.colour = diffuse;
   decoded.specular = specular;
   decoded.reflectance = 1.f;
-  decoded.gloss = gloss;
+  decoded.gloss = gloss_read;
   test_results[at + 5u] = all(asuint(MaterialSurfaceOf(MATERIAL_KIND_RIGID, decoded).base_colour) == asuint(nvidia.base_colour)) ? 0.f : 1.f;
   // CONTROLS: the energy taken off once more; no floor of 0.04 under the metalness.
   test_results[at + 6u] = Largest(ours.diffuse * (1.f - max(ours.f0.r, max(ours.f0.g, ours.f0.b))), nvidia.diffuse);

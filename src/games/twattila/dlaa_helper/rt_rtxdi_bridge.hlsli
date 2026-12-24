@@ -60,6 +60,8 @@ struct RAB_LightSample {
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/DI/ReSTIRDIParameters.h"
 
+#include "../rr_specular.hlsli"
+
 #if defined(PATH_DI)
 #include "./rt_light_point.hlsli"
 
@@ -345,14 +347,14 @@ float RAB_GetSurfaceLinearDepth(RAB_Surface surface) { return surface.view_depth
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:257 RAB_AreMaterialsSimilar.
 struct RAB_Material {
   uint model;
-  float roughness;  // 1 - gloss
+  float roughness;  // GlossRoughness
   float specular;   // the luminance of its specular reflectance
   float albedo;     // the luminance of its diffuse albedo
 };
 RAB_Material RAB_GetMaterial(RAB_Surface surface) {
   RAB_Material material;
   material.model = surface.texel.w & 0xFFu;
-  material.roughness = 1.f - (float)(surface.texel.x >> 24u) / 255.f;
+  material.roughness = GlossRoughness((float)(surface.texel.x >> 24u) / 255.f);
   // tw_point_light.hlsli's reads: slm's albedo squared, its reflectance times the specular colour; skin's both as they are.
   const float4 channel_2 = float4(surface.texel.y & 0xFFu, (surface.texel.y >> 8u) & 0xFFu, (surface.texel.y >> 16u) & 0xFFu, surface.texel.y >> 24u) / 255.f;
   material.specular = channel_2.w;
