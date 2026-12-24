@@ -1246,7 +1246,7 @@ bool graphics_found = false;
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 25> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): B057851F's vertex layout and position to the instruction.
     {.hash = 0xA96ACBCB, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0x04C7C807, .motion_shader = __motion_tree_campaignvegetation_04c7},
@@ -1268,6 +1268,8 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS =
     {.hash = 0x5E788ED3, .motion_shader = __motion_branch_branch_v3_5e78},
     {.hash = 0x5F79A748, .motion_shader = __motion_rope_rope_5f79, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_5f79},
     {.hash = 0x88CACF98, .motion_shader = __motion_ocean_shallow_ocean2_88ca, .kind = MotionKind::HISTORY, .history_textures = 0b101},
+    // The placed ropes (rope vs40_main_rigid; in no trace), on ships and siege engines that move.
+    {.hash = 0x88D8E9E9, .motion_shader = __motion_rigid_rope_88d8, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_88d8},
     {.hash = 0x92CC9B10, .motion_shader = __motion_oldocean_ocean_92cc},
     {.hash = 0xB057851F, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0xB9B62F83, .motion_shader = __motion_unit_weighted2_default_alpha_b9b6, .kind = MotionKind::UNIT},

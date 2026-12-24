@@ -2064,7 +2064,7 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): 6A599241's vertex layout and position to the instruction.
     {.hash = 0x1ACBD907, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x07936F02, .motion_shader = __motion_unit_weighted_0793, .kind = MotionKind::UNIT},
@@ -2097,6 +2097,8 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS =
     {.hash = 0x6A599241, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x72BD9CFD, .motion_shader = __motion_unit_weighted_standard_4_feat_72bd, .kind = MotionKind::UNIT},
     // Banners (rigidtextureblend 2_bones): FF969484's skinning to the byte, only their UVs differ.
+    // The placed ropes (rope vs40_main_rigid; in no trace), on ships that move.
+    {.hash = 0x655AB38D, .motion_shader = __motion_rigid_rope_655a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_655a},
     {.hash = 0x76225B91, .motion_shader = __motion_unit_weighted_ff96, .kind = MotionKind::UNIT},
     {.hash = 0x88A29130, .motion_shader = __motion_sail_sailsymbol_88a2, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_88a2},
     {.hash = 0x8DE94E2F, .motion_shader = __motion_rigid_default_flag_8de9, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_default_flag_8de9, .waves = true},
