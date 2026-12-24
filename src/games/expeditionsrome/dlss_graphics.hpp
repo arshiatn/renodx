@@ -343,11 +343,13 @@ constexpr auto GRAPHICS_SETTINGS = std::to_array<GraphicsSetting>({
     {"Shadow quality", L"r.Shadow.FadeResolution", "Distant object shadow fade", Better::LOWER, {KEEP, KEEP, KEEP, KEEP, 32.f},
      "Resolution at which distant objects' shadows fade out (smaller: later)."},
     {"Lighting and reflections", L"r.AmbientOcclusionLevels", "Ambient occlusion levels", Better::HIGHER, {KEEP, KEEP, 3.f, 3.f, KEEP},
-     "Detail levels of the ambient occlusion (shading in corners); 3 is the most."},
+     "Detail levels of the game's ambient occlusion (shading in corners); 3 is the most. GT-VBAO and ray-traced\n"
+     "ambient occlusion need it above 0 (the game's Post Processing at Low: 0) and look the same at every level."},
     {"Lighting and reflections", L"r.AmbientOcclusionMipLevelFactor", "Ambient occlusion detail (0: full)", Better::LOWER, {KEEP, .4f, .2f, 0.f, KEEP},
      "Detail of the ambient occlusion (0: full)."},
     {"Lighting and reflections", L"r.AOQuality", "Distance field ambient occlusion quality", Better::HIGHER, {KEEP, KEEP, 2.f, 2.f, KEEP},
-     "Quality of the large-scale (distance field) ambient occlusion."},
+     "Quality of the large-scale (distance field) ambient occlusion. No effect under GT-VBAO, ray-traced or\n"
+     "path-traced ambient occlusion."},
     {"Lighting and reflections", L"r.SSR.Quality", "Screen-space reflections", Better::HIGHER, {KEEP, 3.f, 4.f, 4.f, KEEP},
      "Quality of reflections on shiny surfaces."},
     // -1 (the game's): the post process volume's limit; 1: every roughness. Changes the look (ATN: wanted from Extreme).
@@ -384,14 +386,15 @@ constexpr auto GRAPHICS_SETTINGS = std::to_array<GraphicsSetting>({
     // In no preset but Max: they change the game's look (ATN's old Engine.ini had them). EXACT: the game's value
     // or this one. (Its distance field shadows / AO, contact and capsule shadows: the game has them at 1.)
     {OPTIONAL_GROUP, L"r.AmbientOcclusionMaxQuality", "Ambient occlusion at its highest quality", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, -100.f},
-     "-100: ambient occlusion at its highest quality even where a level asks for less (100: the level's own)."},
+     "-100: the game's ambient occlusion at its highest quality even where a level asks for less (100: the level's\n"
+     "own). No effect under GT-VBAO or ray-traced ambient occlusion."},
     {OPTIONAL_GROUP, L"r.LensFlareQuality", "Lens flare quality", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 3.f},
      "3: higher quality (bokeh-shaped) lens flares; the game uses 2."},
     // UE 4.23's screen-space global illumination: one cvar (no r.SSGI.Enable / HalfRes in this exe). Registered with 0
     // (off, the game's); the renderer draws it while the value is above 0 and clamps the quality to 1..4.
     {OPTIONAL_GROUP, L"r.SSGI.Quality", "Screen-space global illumination", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 4.f},
      "Light bounces off nearby surfaces onto others (Unreal's own, screen-space). Brighter shade, slower.\n"
-     "1-4: rays per pixel (4: least noise).",
+     "1-4: rays per pixel (4: least noise). No effect while Global Illumination on Graphics 1 of 2 is on (the default).",
      {1.f, KEEP, KEEP}},
     // In no preset (a load-time trade-off, not quality): read when an area's shaders load.
     {"Loading", L"r.CreateShadersOnLoad", "Shaders on load", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 1.f},
@@ -1809,7 +1812,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "In its place, also setting the game's render scale: DLSS: NVIDIA's (RTX), the best. FSR: AMD's, FSR 4 on\n"
                   "Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU.\n"
                   "Every ray-traced effect needs an upscaler. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
-    .in_game_aa_note = "In-game Anti-Aliasing must be Fast or Ultra with Temporal Upscaling on for DLSS, FSR and XeSS.",
+    .in_game_aa_note = "In-game Anti-Aliasing must be Fast or Ultra with Temporal Upscaling on, dynamic resolution off, for DLSS,\n"
+                       "FSR and XeSS.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling at its default: Bend Screen-Space Shadows and\n"
                      "GT-VBGI, the game's ambient occlusion and reflections.",
     .no_rays_tooltip = "No ray tracing: Bend Screen-Space Shadows and GT-VBGI, the game's ambient occlusion and reflections. The\n"
@@ -1954,10 +1958,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
           .default_value = 1.f,
           .label = "Live Render Scale",
           .section = TOOLS_SECTION,
-          .tooltip = "DLSS sets the game's render scale (Screen Percentage) from the Upscaling Mode, at once: DLAA 100%, Ultra\n"
-                     "Quality 77%, Quality 66.66%, Balanced 58%, Performance 50%, Ultra Performance 33.33%, Custom its row.\n"
-                     "Off: set Screen Percentage in the game's menu (it stops at 50%). The game's Anti-Aliasing Off puts its\n"
-                     "own value back.",
+          .tooltip = "The Upscaling Mode sets the game's render scale (Screen Percentage), at once. Off: set Screen Percentage in\n"
+                     "the game's menu (it stops at 50%). Anti-Aliasing at Game's TAA puts the game's own value back.",
           .is_visible = upscaling,
       },
       new Setting{
@@ -1967,8 +1969,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
           .default_value = 1.f,
           .label = "Replace the Game's TAA Pass (Faster)",
           .section = TOOLS_SECTION,
-          .tooltip = "DLSS writes straight into the game's TAA output and the game's TAA pass is skipped. Off: the game's TAA\n"
-                     "runs first and DLSS is merged with its alpha.",
+          .tooltip = "The upscaler's picture replaces the game's TAA, whose pass is skipped. Off: the game's TAA runs first and\n"
+                     "keeps its alpha.",
           .is_visible = upscaling,
       },
       // What the upscaler did (the timings measured only while this is drawn).
@@ -2144,7 +2146,9 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
                      "edges. 0: off. Off while ray-traced sun shadows or Bend Screen-Space Shadows are on. Max preset: 3%.",
           .max = 10.f,
           .format = "%.1f%%",
-          .is_enabled = [] { return screen_space_shadows_rows.enabled == 0.f; },
+          .is_enabled = [] {
+            return screen_space_shadows_rows.enabled == 0.f && !(ray_tracing_installed && ray_tracing_settings.sun_shadows);
+          },
       });
     }
   }
