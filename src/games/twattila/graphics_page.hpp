@@ -1147,8 +1147,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedPathTorchLight",
           .binding = &b.rt->path_torch_light,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Torch Light in Path-Traced GI (Experimental)",
+          .default_value = rt_scene::PATH_TORCH_LIGHT_DEFAULT,
+          .label = (rt_scene::PATH_TORCH_LIGHT_DEFAULT != 0.f ? "Torch Light in Path-Traced GI" : "Torch Light in Path-Traced GI (Experimental)"),
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."

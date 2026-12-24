@@ -158,7 +158,14 @@ $mutants = @(
   @{ N = 63; Gate = 14; File = 'addon.cpp'; What = 'this block''s number below its neighbour''s'; Anchor = 'saved) || saved < 13) {'
      Edit = 'saved) || saved < (tw_unified_mutant == 63 ? 10 : 13)) {' },
   @{ N = 64; Gate = 14; File = 'addon.cpp'; What = 'a saved 4 of Light Bounce Rays left'; Anchor = 'std::pair{"RayTracedLightBounceRays", 4.f}'
-     Edit = 'std::pair{"RayTracedLightBounceRays", (tw_unified_mutant == 64 ? -1.f : 4.f)}' }
+     Edit = 'std::pair{"RayTracedLightBounceRays", (tw_unified_mutant == 64 ? -1.f : 4.f)}' },
+  # 65 and 66: another branch's.
+  @{ N = 67; Gate = 13; File = 'rt_scene.hpp'; What = 'a first start without the torches on what a path meets'; Anchor = 'float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;'
+     Edit = 'float path_torch_light = (tw_unified_mutant == 67 ? 0.f : PATH_TORCH_LIGHT_DEFAULT);' },
+  @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
+     Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
+  @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

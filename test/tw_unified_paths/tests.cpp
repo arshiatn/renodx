@@ -25,7 +25,7 @@
 //    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
 //    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
-// T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset.
+// T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
 //    stands at an old default goes, what was chosen stays, once.
 // T14 (the other games) Every ray tracing row's default and start value and the RT/PT preset's values: as before Attila 64's change
@@ -846,7 +846,7 @@ static bool AoRows(Scene* /*scene*/) {
   return as_read;
 }
 
-static bool NvidiaDefaults(Scene* /*scene*/) {
+static bool NvidiaDefaults(Scene* scene) {
   using Wanted = std::vector<std::pair<const char*, float>>;
   PageRows& rows = Page(true, true);
   renodx::utils::settings::settings = &rows.settings;
@@ -871,13 +871,22 @@ static bool NvidiaDefaults(Scene* /*scene*/) {
     }))->on_change();
   };
   const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
-                      {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f}};
+                      {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f},
+                      {"RayTracedPathTorchLight", 1.f}};
   const bool first_start = as_wanted("a first start", own);
   press("Reset");
   const bool reset = as_wanted("Reset", own);
   press("RT/PT");
   const bool preset = as_wanted("RT/PT", own)
                       && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 2.f}, {"RayTracedSpecularOcclusion", 1.f}, {"RayTracedTorchDi", 0.f}});
+  // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
+  scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
+  std::optional<Words> bounce;
+  for (int frame = 0; frame < 160; ++frame) {
+    bounce = BounceFrame(scene, {}).bounce;
+  }
+  const bool torches_sent = bounce.has_value() && (bounce->paths & bridge_api::RT_PATH_TORCH_LIGHT) != 0u;
+  if (tw_unified_mutant == 0 && bounce.has_value()) std::printf("  RT/PT: rt_path_flags 0x%X\n", bounce->paths);
   press("Reset");
   const bool again = as_wanted("Reset after RT/PT", own);
   // What the request gets of them: one ray of the half-size form, the cache on, no own sky rays.
@@ -885,7 +894,7 @@ static bool NvidiaDefaults(Scene* /*scene*/) {
   const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
   const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc && !asked_for.path_sky_apart;
   renodx::utils::settings::settings = &Page().settings;
-  return first_start && reset && preset && again && sent;
+  return first_start && reset && preset && torches_sent && again && sent;
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -899,7 +908,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::string global = renodx::utils::settings::global_name;
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
-  constexpr const char* LAST = "14";
+  constexpr const char* LAST = "17";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -933,13 +942,16 @@ static bool SavedFiles(Scene* /*scene*/) {
   };
   bool ok = true;
   const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
-                     {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
+                     {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"}};
   const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
   // From every revision that was ever on a player's PC, and the one just before this block's.
   for (const char* revision : {"4", "8", "9", "10", "12"}) {
     start(revision, old);
     ok = left("the old defaults", others) && ok;
   }
+  // From revision 14 only the torches' row falls: a cache turned off since 13 was a choice.
+  start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}});
+  ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
   struct Case {
@@ -956,6 +968,7 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"2 rays at every pixel", {{"RayTracedAORays", "2"}, {"RayTracedAOQuarter", "0"}}, {}},
            Case{"the cache on", {{"RayTracedSharc", "1"}}, {{"RayTracedSharc", "1"}}},
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
+           Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
            Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
@@ -963,10 +976,11 @@ static bool SavedFiles(Scene* /*scene*/) {
     start("10", cell.saved);
     ok = left(cell.what, cell.wanted) && ok;
   }
-  // The cache turned off after the change.
+  // The cache and the torches turned off after the change.
   config[{presets[0], "RayTracedSharc"}] = "0";
+  config[{presets[0], "RayTracedPathTorchLight"}] = "0";
   RunRevisions();
-  ok = config.contains({presets[0], "RayTracedSharc"}) && ok;
+  ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && ok;
   // Each number higher than the one before it: a lower one would never run.
   ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
   config.clear();

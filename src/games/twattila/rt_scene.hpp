@@ -96,12 +96,16 @@ constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // SHaRC with Path Tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode; dxvk-remix rtx_options.h:498 IntegrateIndirectMode::SHaRC].
 constexpr float SHARC_DEFAULT = 1.f;
+// Torch Light in Path-Traced GI: the lights asked at every surface a path meets, the cache's update too [NV: RTXPT 1.9.0
+// PathTracerHandleHit.hlsli:443 HandleNEE, PathTracerSHaRC.hlsli:360; RTXDI FullSample LightingPasses.cpp:58-59].
+constexpr float PATH_TORCH_LIGHT_DEFAULT = 1.f;
 // Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
 constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
 constexpr float AMBIENT_RATE_DEFAULT = 2.f;
 #else
 // The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
 constexpr float SHARC_DEFAULT = 0.f;
+constexpr float PATH_TORCH_LIGHT_DEFAULT = 0.f;
 constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
@@ -147,7 +151,7 @@ struct Sliders {
   float lights_in_bounce = 0.f;
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
-  float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's

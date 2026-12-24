@@ -270,7 +270,7 @@ struct Settings {
   // With light_ratio (bridge RT_PATH_RATIO_FOLLOW): the ratio's history shorter while the camera moves. Experimental, off.
   bool light_ratio_follow = false;
   // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with the lights traced): the torches' and fires' light on
-  // the screen's surfaces a path meets too, not only on those nobody saw. Experimental, off.
+  // the screen's surfaces a path meets too, not only on those nobody saw. 64-bit Attila: on by default.
   bool path_torch_light = false;
   // Short Ray Light Fix (bridge RT_PATH_SHORT_RANGE, with Path Tracing): a path's first surface nearer than 0.3 m lit by the
   // paths, not the screen. Experimental, off.
