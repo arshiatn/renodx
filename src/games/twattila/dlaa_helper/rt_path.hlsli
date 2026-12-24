@@ -704,6 +704,10 @@ float3 KeptShade() {
 // [NV: KickstartRT docs/SDK_Integration_Guide.md:240-243, shaders/DirectLightingCache/Reflection_GI_rt.hlsli:133].
 bool LightHoldsSky() { return sun[uint2(3, 0)].w > 1.5f; }
 
+// Whether the light handed over for a place is known. Such a picture is last frame's and holds 0 where that did not show the place, as
+// a tile NVIDIA's injection has not met, which stores nothing there [NV: KickstartRT Injection_rt.hlsli:106, :177-194].
+bool LightKnown(float3 light_there) { return !LightHoldsSky() || any(light_there > 0.f); }
+
 // Path-Traced Ambient with the game's sun light (RT_PATH_SUN_LIGHT, its texel written): the light a path's hit on the
 // screen sends back is SeenDiffuseLight's, and the light learned from the screen stays as learned, the sun's the game's
 // (rt_cache_resolve.cs_6_5.hlsl).
@@ -1468,7 +1472,8 @@ float3 HitColour(float3 hit, float3 hit_normal) {
 bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_there, bool cached = true) {
   light_there = 0.f;
   uint2 pixel;
-  if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)) {
+  if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)
+      && LightKnown(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)])) {
     if ((path_flags & PATH_LIGHT_FINAL) != 0u) {
       light_there = max(light[pixel], 0.f);
       return true;

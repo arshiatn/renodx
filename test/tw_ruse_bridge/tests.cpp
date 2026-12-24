@@ -110,7 +110,8 @@
 //    runs the texel pass alone), on 99% of the open ground, in the first frame with a bounce and at the end: Ray-Traced (the
 //    control, 200 frames) x 1 and the bounce's own light; Path-Traced x 0 and the bounce's light with the game's ambient as light
 //    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on. Then the light
-//    itself, against the ambient x the sky seen (light_holds): on the open ground, and before a wall while the last picture is black.
+//    itself, against the ambient x the sky seen (light_holds): on the open ground, before a wall the last picture holds no light of (the
+//    paths light it themselves), and before it while the last picture is nearly black.
 //    Faults (run.ps1 -Fault): replaced (the add-on never tells its pass so; the last light alone fails), sky (no ambient cube: no sky),
 //    twice (the helper not told that the picture holds the sky: the wall's foot alone fails).
 // 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
@@ -2577,10 +2578,15 @@ int main(int argc, char** argv) {
       CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
 
-      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround). The last picture is black: a
-      // surface on the screen sends nothing back. The guides as addon.cpp sets them with this row: without them the helper learns nothing.
+      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround). The last picture is nearly black: a
+      // surface on the screen sends next to nothing back (0 would say that the picture did not show it: rt_path.hlsli LightKnown).
+      // The guides as addon.cpp sets them with this row: without them the helper learns nothing.
+      constexpr int NEARLY_BLACK = 2;
+      int picture_level = NEARLY_BLACK;
       state.guides = true;
-      main_pass = [&] { CHECK(SUCCEEDED(host->ColorFill(Level(scene.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, 0, 0, 0)))); };
+      main_pass = [&] {
+        CHECK(SUCCEEDED(host->ColorFill(Level(scene.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, picture_level, picture_level, picture_level))));
+      };
       for (const uint32_t mode : {1u, 2u}) {
         rays = ruse::ray_tracing::State{};
         rays.ground = true;
@@ -2668,10 +2674,10 @@ int main(int argc, char** argv) {
 
       // 12d's light itself, Path-Traced, against the closed form: the game's ambient, linear, x the share of the sky the ground sees.
       // `hidden` hides Lambert's form factor of its corners [Lambert 1760: 1 / (2 pi) x the sum over the edges of the angle each
-      // subtends x its plane's normal . the ground's]; what lies behind a surface the screen doesn't show (the plateau's underside)
-      // sends back between nothing and the whole ambient, so there the light has two ends. The bar, written before the run: 4 %, NRD's half
+      // subtends x its plane's normal . the ground's]; what lies there sends back between `sent[0]` and `sent[1]` of the ambient (a
+      // surface the screen doesn't show, the plateau's underside: 0 to 1), so there the light has two ends. The bar, written before the run: 4 %, NRD's half
       // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history).
-      const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, bool on_the_screen, const auto& judged) {
+      const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, const std::array<double, 2>& sent, const auto& judged) {
         constexpr int SETTLED_FRAMES = 200;
         constexpr double BAR = 0.04;
         const ULONGLONG began = GetTickCount64();
@@ -2708,8 +2714,8 @@ int main(int argc, char** argv) {
             hidden_sum += share;
             for (size_t channel = 0; channel < 3; ++channel) {
               const double arrived = Half(bounce, (index * 4) + channel) / std::pow(rays.ambient_colour[channel], 2.2f);
-              least[channel].push_back(arrived / (1 - share));
-              most[channel].push_back(on_the_screen ? arrived / (1 - share) : arrived);
+              least[channel].push_back(arrived / (1 - share + (share * sent[0])));
+              most[channel].push_back(arrived / (1 - share + (share * sent[1])));
             }
           }
         }
@@ -2737,7 +2743,7 @@ int main(int argc, char** argv) {
                                                    {plateau.box_max[0], plateau.box_min[1], plateau_z},
                                                    {plateau.box_max[0], plateau.box_max[1], plateau_z},
                                                    {plateau.box_min[0], plateau.box_max[1], plateau_z}}},
-                                                 false, [&](size_t index, const Vector&) { return expected[index] == 1; });
+                                                 {0.0, 1.0}, [&](size_t index, const Vector&) { return expected[index] == 1; });
       CHECK(open_ground_right);
       // The ambient counted once: a wall 30 m high and 40 m wide in the plateau's place, its lit side on the screen; the ground 5 to
       // 12 m before its middle (no part of the wall further than the paths' 50 m). The wall's albedo is rt_guides' UNKNOWN_ALBEDO, .35: with
@@ -2750,14 +2756,21 @@ int main(int argc, char** argv) {
           .box_max = {static_cast<float>(wall_x), static_cast<float>(wall_y + 2000.0), static_cast<float>(wall_top), 1.f},
           .height = ground.height,
       };
-      const bool wall_foot_right = light_holds("a wall's foot",
-                                               {{{wall_x, wall_y - 2000.0, ground.height},
-                                                 {wall_x, wall_y + 2000.0, ground.height},
-                                                 {wall_x, wall_y + 2000.0, wall_top},
-                                                 {wall_x, wall_y - 2000.0, wall_top}}},
-                                               true, [&](size_t, const Vector& point) {
-                                                 return point[0] > wall_x - 1200.0 && point[0] < wall_x - 500.0 && std::abs(point[1] - wall_y) < 800.0;
-                                               });
+      const std::array<std::array<double, 3>, 4> wall_corners = {{{wall_x, wall_y - 2000.0, ground.height},
+                                                                  {wall_x, wall_y + 2000.0, ground.height},
+                                                                  {wall_x, wall_y + 2000.0, wall_top},
+                                                                  {wall_x, wall_y - 2000.0, wall_top}}};
+      const auto wall_foot = [&](size_t, const Vector& point) {
+        return point[0] > wall_x - 1200.0 && point[0] < wall_x - 500.0 && std::abs(point[1] - wall_y) < 800.0;
+      };
+      // First a wall the last picture holds no light of (black: as where the camera has just turned to). Its light is not known: the paths
+      // light it by the half of the sky it faces at least, by the whole at most, x its albedo. Taken as known, 0, the foot is 6 to 10 %
+      // under the least. Before the other letter: the helper's cache has no light of this wall yet.
+      picture_level = 0;
+      const bool unlit_wall_right = light_holds("before a wall without a last picture", wall_corners, {0.5 * 0.35, 0.35}, wall_foot);
+      CHECK(unlit_wall_right);
+      picture_level = NEARLY_BLACK;
+      const bool wall_foot_right = light_holds("a wall's foot", wall_corners, {0.0, 0.0}, wall_foot);
       CHECK(wall_foot_right);
       wall.reset();
       main_pass = {};

@@ -71,7 +71,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 light_there = max(light[cell], 0.f);
   const float3 base = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
   const float3 guide = GuideNormal(pixel);
-  if (position.w <= 0.f) return;
+  if (position.w <= 0.f || !LightKnown(light_there)) return;
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
   // Path-Traced Ambient took the game's ambient away from the screen's light: with the game's sun light its light of no
   // view (rt_path.hlsli SeenDiffuseLight) as the paths' hits take it, else the base colour x the kept shade in the
