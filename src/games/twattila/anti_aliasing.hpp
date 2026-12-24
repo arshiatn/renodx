@@ -3356,8 +3356,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
-  // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di.
-  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty() && settings.torch_di;
+  // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di or runs
+  // Ray Reconstruction before its tone mapper.
+  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty()
+                          && (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));
   if (internal::grey_wanted.exchange(wants_grey, std::memory_order_relaxed) && !wants_grey) {
     middle_grey::latest.store(0.f, std::memory_order_relaxed);
     runtime.grey_readback = {};

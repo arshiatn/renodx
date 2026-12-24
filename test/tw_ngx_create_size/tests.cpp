@@ -268,8 +268,11 @@ int Resize() {
     expect(changed < (settled + restarted) / 2., std::format("{} the history stays at a new size: noise {:.4f}", name, changed));
     run(name + " larger", preset, {2688, 1512}, 3, grows ? 1 : 0);
     for (const auto& size : std::array<std::array<uint32_t, 2>, 5>{{{2624, 1476}, {2560, 1440}, {2688, 1512}, {2432, 1368}, {2688, 1512}}}) {
-      run(name + " dynamic resolution", preset, size, 3, 0);
+      run(name + " dynamic resolution", preset, size, 3, grows ? 1 : 0);
     }
+    // L costs what it was made for: Quality after Ultra Quality is made at Quality's size.
+    run(name + " Ultra Quality", preset, {2957, 1663}, 3, grows ? 1 : 0);
+    run(name + " Quality after it", preset, {2560, 1440}, 3, grows ? 1 : 0);
     run(name + " another mode", preset, {1920, 1080}, 3, 1);
     run(name + " outside every range", preset, {1696, 954}, 3, 1);
     run(name + " back inside", preset, {1920, 1080}, 3, 1);

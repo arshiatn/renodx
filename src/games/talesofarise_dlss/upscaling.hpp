@@ -43,8 +43,8 @@ struct BridgeUse {
 namespace internal {
 static std::mutex mutex;
 static BridgeUse use;
-// AskOptimalSize's: by feature this set's (PrepareBridge) requests answered without NGX's sizes, and the frames in a row
-// drawn at another size than NVIDIA's that it kept from the upscaler. The render thread's.
+// AskOptimalSize's: by feature this set's (PrepareBridge) requests answered without NGX's sizes, and the frames
+// at another size than NVIDIA's that it kept from the upscaler since the right size was last drawn. The render thread's.
 static std::array<uint32_t, twattila::dlaa_bridge::RENDER_SIZES_FEATURES> size_asks = {};
 static uint32_t late_frames = 0;
 
