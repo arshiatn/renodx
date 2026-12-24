@@ -1908,6 +1908,7 @@
 - [x] 12-24 01:4x: R-2952: both readers YES WITH CHANGES (texts finished); PARKED until a river recording: Attila's own data already has spray and foam rings for wading men and horses, first see whether they are enough Owner: coord.
 - [x] 12-24 01:4x: R-2955: designed and tried on Attila's own files: a beard, a crest and a mane become about 45,000 strands in 1.4 to 2.4 s, outline 91 to 94 % the same; Total War's photo mode comes first; two readers check; R-2953: after Total War's photo mode; no recording holds a Ryse head yet (place 2 of the planned recording does) Owner: coord.
 - [x] 12-24 01:4x: R-2957: confirmed by a second reader and ATN's old main menu screenshot; published rule (mpv), default On; fix written, waits for a coder's build Owner: coord.
+- [x] 12-24 01:4x: R-2849: merge texts for the cut-outs behind the moving bodies written (46 places, five faults cured on paper); one fresh reader checks Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
