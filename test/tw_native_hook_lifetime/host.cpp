@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
   auto engine_values = reinterpret_cast<int (*)(float*, float*, uint8_t*, float*, int)>(GetProcAddress(module, "EngineValues"));
   CHECK(install && remove && reactivate && engine_values);
   CHECK(engine_values(&scaled_value, &reset_value, &flag_value, &constant_value, 0) == 0);
-  auto* mapped_value = static_cast<float*>(VirtualAlloc(nullptr, sizeof(float), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  auto* mapped_value = static_cast<float*>(VirtualAlloc(nullptr, 2 * sizeof(float), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   CHECK(mapped_value != nullptr);
   *mapped_value = 10.f;
   auto mapped = reinterpret_cast<int (*)(float*, int)>(GetProcAddress(module, "MappedValue"));

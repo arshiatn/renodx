@@ -218,7 +218,7 @@ struct RestartValue {
   // The bits in ReShade.ini: as read at READY (absent: the game's default; text the plugin refuses: none), then as written.
   std::optional<uint32_t> mirrored;
 };
-// Under the mutex, filled by FindTweaks; kept across a detach (the Tweaks point into it until the next FindTweaks).
+// Under the mutex, filled by FindTweaks; kept across a detach (DetachAddon looks its Tweaks' cells up in it: IsRestartCell).
 static std::vector<RestartValue> restart_values;
 // FindTweaks has run (release: the Tweaks' values are final for readers that load it with acquire).
 static std::atomic_bool tweaks_found = false;
@@ -959,8 +959,8 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   bool pending = false;
-  // The cells of this READY's find only: Uninstall keeps the last ones (the add-on's detach still reads the Tweaks' values
-  // in them after it), so before the next find they are not walked.
+  // The cells of this READY's find only: Uninstall keeps the last ones (the add-on's detach still looks its Tweaks' cells
+  // up in them after it: IsRestartCell), so before the next find they are not walked.
   const bool values_found = internal::tweaks_found.load(std::memory_order_relaxed);
   for (internal::RestartValue& restart : internal::restart_values) {
     if (!values_found || restart.slot == nullptr) continue;

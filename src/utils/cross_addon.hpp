@@ -254,12 +254,15 @@ inline void InvokeModuleCallback(auto&& callback, Data& data) {
   }
 }
 
-// Writer protocols (utils::resource's view filter, utils::pipeline's bind cache): a reader trusts a shared map only while
-// every module writing it follows the protocol. The protocol's own block starts with the frozen fields
+// Writer protocols (utils::resource's view filter, utils::pipeline's bind cache, command_action's fast dispatch): a reader
+// trusts a shared map only while every module writing it follows the protocol. The protocol's own block starts with the frozen fields
 // {std::shared_mutex mutex; std::array<ModuleToken, N> modules; size_t module_count; ...}: the tokens of the modules built
 // with it. A module adds its token before its record in the map's control block turns active and removes it after the
 // record turns inactive, so an active record without a token is a module writing without the protocol (an add-on built
 // before it).
+// The fast dispatch keeps its opt-ins in such a block in the other order: its token goes in after command_action's record
+// turned active and out before it turns inactive. In between its reader finds a record without a token, and every command
+// takes RunCallbacks (the slow path).
 
 // False when every slot is taken: the token stays out, and the caller turns its protocol off.
 template <typename Block>

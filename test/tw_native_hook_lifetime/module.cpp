@@ -117,6 +117,15 @@ extern "C" __declspec(dllexport) int MappedValue(float* value, int phase) {
     if (*value != 10.f) return 2;
   }
   tw::engine_tweaks::Uninstall(options, false);
-  return (*value == (phase == 1 ? 10.f : 20.f)) ? 0 : 3;
+  if (*value != (phase == 1 ? 10.f : 20.f)) return 3;
+  // Every other game's call (no second argument): a value outside a loaded image is left alone and not kept.
+  value[1] = 10.f;
+  tw::engine_tweaks::Option other = {.scale = 2.f, .tweaks = {{.name = "mapped, not kept", .value = value + 1}}};
+  std::array<tw::engine_tweaks::Option*, 1> others = {&other};
+  tw::engine_tweaks::internal::Apply(others);
+  tw::engine_tweaks::Uninstall(others);
+  other.tweaks[0].seen = false;
+  tw::engine_tweaks::internal::Restore(others);
+  return (value[1] == 20.f && !other.tweaks[0].seen) ? 0 : 4;
 }
 extern "C" __declspec(dllexport) constexpr const char* NAME = "Native hook lifetime test";
