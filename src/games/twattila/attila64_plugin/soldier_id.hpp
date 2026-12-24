@@ -129,7 +129,9 @@ constexpr uint32_t NextNumber(uint32_t number) noexcept {
   ++number;
   return number + (((number & 0xffffu) == 0u) ? 1u : 0u);
 }
-// The next power of two above twice the keys of the frame before (d_motion.md 3.2): at most half full.
+// The next power of two above twice the keys of the frame before (d_motion.md 3.2): at most half full. Begin gives at
+// least one key for each soldier submitted then: one out of view has no key, and a turn of the camera shows them all in
+// one frame (SHaRC's capacity is fixed, with room for a fast camera: docs/Integration.md:26, :196).
 constexpr uint32_t SlotsFor(uint32_t keys) noexcept {
   return std::clamp(std::bit_ceil((std::min(keys, SOLDIER_KEY_SLOTS_MAX) * 2u) + 1u), SLOTS_MIN, SOLDIER_KEY_SLOTS_MAX);
 }
@@ -279,9 +281,10 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
       submit->frame = now;
       break;
     }
+    const Totals before = TotalsOf(state.tables[now.number % TABLES]);
     const Frame next = {.number = NextNumber(now.number),
                         .tag = tag,
-                        .slots = SlotsFor(TotalsOf(state.tables[now.number % TABLES]).keys),
+                        .slots = SlotsFor(std::max(before.keys, before.index_end)),
                         .gap = now.number == 0 || tag != ((now.tag + 1u) & TAG_MASK)};
     if (!state.frame.compare_exchange_weak(packed, Pack(next), std::memory_order_acq_rel, std::memory_order_acquire)) {
       continue;

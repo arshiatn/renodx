@@ -165,6 +165,7 @@ struct Instances {
   uint32_t count = 0;
 };
 std::array<uint8_t, 64> meshes;  // their addresses
+uint32_t out_of_view_from = SOLDIERS;  // this one and all behind it are submitted, and the game draws nothing of them
 
 std::array<float, 12> RowsOf(const std::array<float, 3>& place, float turn, float ahead) {
   const float sine = std::sin(turn);
@@ -177,6 +178,7 @@ std::array<float, 12> RowsOf(const std::array<float, 3>& place, float turn, floa
 // for a second list), a car and two riders of one model.
 Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint32_t time) {
   Instances instances;
+  if (soldier >= out_of_view_from) return instances;
   const float turn = static_cast<float>(Mixed(soldier) % 1000u) * 0.006f + static_cast<float>(time) * 0.002f;
   const auto add = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part) {
     instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part};
@@ -233,6 +235,7 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
 // The record's byte that says how the game draws a soldier, as its pose leaves it: with nothing but its sprite as a card,
 // but one in 13 of those out of view (the card bit alone); every other as models.
 uint8_t FlagsOf(uint32_t soldier, const Instances& instances) {
+  if (soldier >= out_of_view_from) return 0;
   if (instances.count != 0) return 0x02;
   return ((soldier % 13u == 5u) ? uint8_t{0x40} : soldier_id::RECORD_DRAWN_AS_CARD);
 }
@@ -1336,6 +1339,20 @@ int wmain(int argc, wchar_t** argv) {
              && burst_moves_wrong == 0 && burst_known == burst_known_true && seen.last_missing <= 20,
          "a sudden crowd: the keys without a slot are counted and not found, none is wrong, every movement right, the "
          "next frame has room");
+  // All of them submitted, but only some in view, then all in view in one frame (a turn of the camera): the table has room.
+  for (const uint32_t in_view : {100u, 2000u}) {
+    out_of_view_from = in_view;
+    for (uint32_t frame = 0; frame < 3; ++frame) RunFrame(&loop);
+    out_of_view_from = SOLDIERS;
+    RunFrame(&loop);
+    const soldier_id::Frame turn = soldier_id::Unpack(soldier_id::state.frame.load());
+    const uint32_t turn_dropped =
+        soldier_id::TotalsOf(soldier_id::state.tables[turn.number % soldier_id::TABLES]).dropped;
+    std::printf("  %u soldiers in view, then 10,000: %u slots, %u keys without one (%u not found)\n", in_view, turn.slots,
+                turn_dropped, seen.last_missing);
+    Expect(turn.slots >= 2u * SOLDIERS && turn_dropped == 0 && seen.last_missing == 0 && seen.wrong == 0,
+           "a turn of the camera: no key is lost when the soldiers submitted out of view come into view");
+  }
 
   // A soldier submitted twice in a frame keeps its movement; a submit inside a submit leaves the outer soldier current.
   {
