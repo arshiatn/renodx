@@ -2950,6 +2950,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value != 50.f;
   });
+  // 2: every value an older version could save (its slider ended at 50 m, its default was 10 m): the open sky comes in behind
+  // any of them, not only behind 50 m.
+  graphics_page::ClearSavedRows(2, {"RayTracedLightBounceRange"}, "LightBounceRangeRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value > 50.f;
+  });
 #endif
   // Ray-Traced Smoke Shadow Quality at the smoke's shadow map: a preset saved at an old default (the rows' Medium, the RT/PT
   // preset's Ultra) is cleared once, another value kept.
@@ -2957,6 +2963,30 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     graphics_page::ClearSavedRows(1, {"RayTracedSmokeQuality"}, "SmokeQualityRevision", [](const std::string& preset) {
       float value = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSmokeQuality", value) && value != 1.f && value != 3.f;
+    });
+    // 2: High, the RT/PT preset's in Attila v2.5 to v2.5.7.
+    graphics_page::ClearSavedRows(2, {"RayTracedSmokeQuality"}, "SmokeQualityRevision", [](const std::string& preset) {
+      float value = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSmokeQuality", value) && value != 2.f;
+    });
+  }
+  // Rows saved at the default Attila's released versions had (up to v2.5.7), each cleared once, another value kept.
+  struct OldDefault {
+    const char* key;
+    float value;
+  };
+  constexpr std::array OLD_DEFAULTS = {
+      OldDefault{.key = "RayTracedLightBounceRays", .value = 4.f},
+      OldDefault{.key = "RayTracedLightBounceResolution", .value = 1.f},
+      OldDefault{.key = "RayTracedLightBounceRange", .value = 10.f},
+      OldDefault{.key = "PathTracingBounces", .value = 2.f},
+      OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},
+  };
+  for (int revision = 0; const OldDefault& row : OLD_DEFAULTS) {
+    ++revision;
+    graphics_page::ClearSavedRows(revision, {row.key}, "ReleasedDefaultsRevision", [&row](const std::string& preset) {
+      float value = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), row.key, value) && value != row.value;
     });
   }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
