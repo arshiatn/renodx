@@ -81,6 +81,8 @@ int wmain(int argc, wchar_t** argv) {
           upscaling::PrepareBridge(device.Get());
         }
         expect(asked != 0, label + "the answer took " + std::to_string(asked) + " frames without the upscaler");
+        // Not DLSS's answer in its place (OptimalSize takes that one until then, the same numbers).
+        expect(bridge::NgxRenderSizes(ray_reconstruction != 0 ? bridge::RENDER_SIZES_RR : bridge::RENDER_SIZES_DLSS).has_value(), label + "its own question is answered");
         for (const uint32_t mode : {bridge::RENDER_SIZES_QUALITY, bridge::RENDER_SIZES_BALANCED, bridge::RENDER_SIZES_PERFORMANCE, bridge::RENDER_SIZES_ULTRA_PERFORMANCE}) {
           const std::optional<Size> size = upscaling::OptimalSize(mode);
           const Size wanted = nvidias(feature, output, mode);
