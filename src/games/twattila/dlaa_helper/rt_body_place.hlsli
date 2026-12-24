@@ -42,7 +42,9 @@ uint BodyBarycentrics(float2 barycentrics) {
 
 // The point `hit` {body, triangle, BodyBarycentrics} of this scene: its place from the map's origin, its face's normal (`back`:
 // turned against the corners' order, as the path met it), the triangle's area in the world and its record. False: no triangle there,
-// or a soldier's cut took this point of it since [OURS OP-366: Falcor's kept hits are never cut with time; the rays' own test, StandsAt].
+// or a soldier's cut took this point of it since: such a path is undefined in today's scene, its weight 0, its confidence kept [NV: Wyman et
+// al. 2023, A Gentle Introduction to ReSTIR, side note 8 (a path's points glued to their triangles), 5.1.1 and Algorithm 4, lines 6 and 7;
+// the test at the point is the rays' own, StandsAt: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74].
 // HitSurfacePoint's sums in its order (rt_scene.hlsli); precise: every pass gives the point the same bits.
 bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out float area, out uint record) {
   // A compact cluster's corners lie at their places in the world.
