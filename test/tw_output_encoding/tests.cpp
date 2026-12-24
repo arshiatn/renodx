@@ -11,7 +11,10 @@
 // under <src root>: a look before Use, no graphics key in it (CONTROL: without the look, or with a graphics key, it is named).
 // tests.exe [control | <src root>].
 // A fake ReShade.ini, the real settings code, restarts between steps. `control`: the first start with Windows HDR on leaves no "off" mark; its sequence must then fail.
+#define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table (settings::Use's overlay)
+
 #include <windows.h>
+#include <deps/imgui/imgui.h>
 
 #include <cstdio>
 #include <cstring>
