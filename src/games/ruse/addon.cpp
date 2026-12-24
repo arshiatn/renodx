@@ -103,6 +103,7 @@ bool generation_presenting = false;
 // The DX11 proxy stopped for good (its device removed, or not made: utils/device_proxy.hpp), until the game's next swap chain.
 bool proxy_stopped = false;
 bool replay_before_stop = false;  // the replay's row then
+bool replay_followed = false;     // this start follows the game's buffers and draws for the replay (its events registered)
 uint32_t generation_changes_logged = 0;
 
 void OnLogResource(reshade::api::device* device, const reshade::api::resource_desc& desc, const reshade::api::subresource_data*,
