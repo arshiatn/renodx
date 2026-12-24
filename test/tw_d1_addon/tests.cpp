@@ -9,12 +9,19 @@
 //    The party's pass (0x2F56D195: the same light, unshadowed in a shadow cube that ends at 3): Player Light Intensity 2 is twice
 //    one light. The planted fault: the lamps' row must not move it.
 // 3. CombineUI (0x20163A55) over a black back buffer: white with UI Off (Screenshots) off, black with it on.
+// EoCApp.exe <shaders> helper (the helper next to this exe): the upscaler's textures while it is off.
+// 4. A frame as the game's (its PerView camera at the display's size, the sun's pass 0xCCCB7253 with the linear depth, noise
+//    through the tone mapper 0x30A1D40D): Anti-Aliasing on DLSS changes the scene (a picture came); off, the noise stays as it
+//    is and this process's video memory falls by the bridge's four textures at least (colour, depth, motion, result: 24
+//    bytes a pixel); on again, a picture again. The planted fault: an add-on that keeps them (run.ps1 -Addon) must fail on the
+//    memory alone.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dxgi.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -25,6 +32,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,8 +68,13 @@ static void Check(bool good, std::string_view what) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
-  SetEnvironmentVariableA("RENODX_TW_SET", SETTINGS);
+  if (argc != 2 && argc != 3) return 2;
+  const bool helper_mode = argc == 3;
+  SetEnvironmentVariableA("RENODX_TW_SET", (helper_mode ? "0:AntiAliasing=0" : SETTINGS));
+  if (helper_mode) {
+    // The add-on then reads renodx_set_now next to this exe (test_hooks.hpp); no recording: none is asked for a frame.
+    SetEnvironmentVariableA("RENODX_TW_RECORD", "no_recording");
+  }
   const HWND window = CreateWindowExW(0, L"STATIC", L"Divinity 1 add-on test", WS_POPUP, 0, 0, WIDTH, HEIGHT, nullptr, nullptr, nullptr, nullptr);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
@@ -196,6 +209,115 @@ int main(int argc, char** argv) {
     context->Unmap(staging.Get(), 0);
     return value;
   };
+
+  if (helper_mode) {
+    const auto sun_shader = game_shader(0xCCCB7253);
+    const auto tone_map_shader = game_shader(0x30A1D40D);
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIAdapter3> memory;
+    device.As(&dxgi_device);
+    dxgi_device->GetAdapter(&adapter);
+    if (!sun_shader || !tone_map_shader || FAILED(adapter.As(&memory))) {
+      std::printf("FAIL no shaders or adapter\n");
+      return 1;
+    }
+    std::vector<float> noise(size_t{WIDTH} * HEIGHT * 4);
+    std::mt19937 random(1);
+    std::ranges::generate(noise, [&] { return static_cast<float>(random() % 1000) / 1000.f; });
+    const Picture scene = make(FLOAT4, true, {});
+    const Picture noise_picture = make(FLOAT4, true, {});
+    context->UpdateSubresource(noise_picture.texture.Get(), 0, nullptr, noise.data(), WIDTH * 16, 0);
+    // PerView: View (none), Projection and ViewProjection (near 1, far 100), ViewPos, ViewInfo.
+    std::vector<float> camera(14 * 4, 0.f);
+    for (const size_t row : {0, 1, 2, 3}) camera[(row * 4) + row] = 1.f;
+    for (const size_t matrix : {4, 8}) {
+      camera[(matrix * 4) + 0] = 1.358f;
+      camera[(matrix * 4) + 5] = 2.4142f;
+      camera[(matrix * 4) + 10] = 100.f / 99.f;
+      camera[(matrix * 4) + 11] = -100.f / 99.f;
+      camera[(matrix * 4) + 14] = 1.f;
+    }
+    camera[51] = 1.f;
+    camera[52] = 100.f;
+    camera[53] = 1.f;
+    camera[54] = WIDTH;
+    camera[55] = HEIGHT;
+    const auto camera_constants = constants(camera);
+    const auto tone_map_constants = constants(std::vector<float>(7 * 4, .5f));
+
+    std::array<wchar_t, MAX_PATH> module_path = {};
+    GetModuleFileNameW(nullptr, module_path.data(), MAX_PATH);
+    const auto folder = std::filesystem::path(module_path.data()).parent_path();
+    const auto set_row = [&](std::string_view entry) {
+      std::ofstream(folder / "renodx_set_now.part", std::ios::binary) << entry;
+      std::filesystem::rename(folder / "renodx_set_now.part", folder / "renodx_set_now");
+    };
+    const auto usage = [&] {
+      DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+      memory->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+      return static_cast<double>(info.CurrentUsage);
+    };
+    // One frame; true: the scene came out of the tone mapper's draw another than it went in.
+    const auto frame = [&] {
+      MSG message;
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+      const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+      context->RSSetViewports(1, &viewport);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+      context->UpdateSubresource(camera_constants.Get(), 0, nullptr, camera.data(), 0, 0);
+      context->PSSetConstantBuffers(12, 1, camera_constants.GetAddressOf());
+      context->PSSetConstantBuffers(0, 1, tone_map_constants.GetAddressOf());
+      draw(sun_shader.Get(), result.target.Get(), {white.view.Get(), half.view.Get(), white.view.Get(), white.view.Get(), white.view.Get()});
+      context->CopyResource(scene.texture.Get(), noise_picture.texture.Get());
+      draw(tone_map_shader.Get(), shafts.target.Get(), {scene.view.Get()});
+      context->CopyResource(staging.Get(), scene.texture.Get());
+      float off = 0.f;
+      if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        std::vector<float> row(size_t{WIDTH} * 4);
+        std::memcpy(row.data(), static_cast<const uint8_t*>(mapped.pData) + (size_t{HEIGHT / 2} * mapped.RowPitch), row.size() * 4);
+        context->Unmap(staging.Get(), 0);
+        for (size_t texel = 0; texel < WIDTH; ++texel) off += std::abs(row[texel * 4] - noise[(((size_t{HEIGHT / 2} * WIDTH) + texel) * 4)]) / WIDTH;
+      }
+      swap_chain->Present(1, 0);
+      return off > .01f;
+    };
+    // Frames until `done` (true) or `seconds` are over (false).
+    const auto frames_until = [&](float seconds, const auto& done) {
+      const auto from = std::chrono::steady_clock::now();
+      while (std::chrono::duration<float>(std::chrono::steady_clock::now() - from).count() < seconds) {
+        if (done(frame())) return true;
+      }
+      return false;
+    };
+    const auto changed = [](bool now) { return now; };
+    constexpr double SET_BYTES = 24. * WIDTH * HEIGHT;
+    const bool off_at_start = !frames_until(3.f, changed);
+    const double before = usage();
+    set_row("0:AntiAliasing=5;");
+    const bool picture = frames_until(180.f, changed);
+    frames_until(2.f, [](bool) { return false; });
+    const double with_upscaler = usage();
+    set_row("0:AntiAliasing=0;");
+    const bool freed = frames_until(20.f, [&](bool) { return with_upscaler - usage() >= SET_BYTES; });
+    const double after = usage();
+    const bool off_again = !frames_until(1.f, changed);
+    set_row("0:AntiAliasing=5;");
+    const bool picture_again = frames_until(180.f, changed);
+    constexpr double MB = 1024. * 1024.;
+    std::printf("this process's video memory: %.1f MB before, %.1f with the upscaler, %.1f with it off again (its set %.1f)\n", before / MB,
+                with_upscaler / MB, after / MB, SET_BYTES / MB);
+    Check(off_at_start && off_again, "Anti-Aliasing off: the game's scene as it is");
+    Check(picture, "DLSS: a picture");
+    Check(freed, "off again: the upscaler's textures are given back");
+    Check(picture_again, "DLSS again: a picture again");
+    std::printf("%s\n", (failures == 0 ? "PASS" : "FAIL"));
+    context->ClearState();
+    std::fflush(stdout);
+    return (failures == 0 ? 0 : 1);
+  }
 
   std::array<Step, 8> steps;
   const auto start = std::chrono::steady_clock::now();

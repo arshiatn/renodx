@@ -2,10 +2,12 @@
 # shaders (tests.cpp): the light shafts' cut in Rendering Mode SDR, Local and Player Light Intensity, UI Off. -Census: the game's compiled
 # shaders (not in the repo). -ReShade: a ReShade64.dll with add-on support. -OutDir: the build and run folder. -Build: only the
 # compile. -NoBuild: an earlier compile's exe. A hidden window, about 10 seconds under a shared ticket of tools/tw's GPU lock.
+# -Helper: the upscaler's textures while Anti-Aliasing is off instead (tests.cpp's 4), the helper (renodx-tw-dlaa64.exe and its
+# DLLs) already in -OutDir; up to a few minutes where its shaders are compiled first.
 param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true)][string]$OutDir,
       [string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$ReShade = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\reshade_suites\reshade680_amd64\ReShade64.dll'),
-      [switch]$Build, [switch]$NoBuild)
+      [switch]$Build, [switch]$NoBuild, [switch]$Helper)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -18,6 +20,7 @@ if (-not $NoBuild) {
   if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 add-on test compile failed' }
 }
 if ($Build) { return }
+if ($Helper -and -not (Test-Path -LiteralPath "$OutDir\renodx-tw-dlaa64.exe")) { throw "-Helper: no renodx-tw-dlaa64.exe in $OutDir" }
 foreach ($old in 'ReShade.ini', 'ReShade.log', 'ReShadePreset.ini') { if (Test-Path -LiteralPath "$OutDir\$old") { Remove-Item -LiteralPath "$OutDir\$old" } }
 Copy-Item -LiteralPath $ReShade -Destination "$OutDir\dxgi.dll" -Force
 Copy-Item -LiteralPath $Addon -Destination $OutDir -Force
@@ -26,11 +29,11 @@ $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\t
 $record = $null
 if (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d1_addon (10 s)' -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d1_addon' -Kind shared -SettleS 0 -NeedVramGb $(if ($Helper) { 3 } else { 2 }) -NeedRamGb $(if ($Helper) { 3 } else { 2 })
 }
 try {
   Set-Location -LiteralPath $OutDir
-  & $exe $Census
+  if ($Helper) { & $exe $Census helper } else { & $exe $Census }
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
