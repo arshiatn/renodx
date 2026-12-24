@@ -2049,11 +2049,13 @@ inline void AddDrawn(uint64_t key) {
 }
 
 // Host::object_engine: the frame's captures come to no trace (refused, or none was asked). One over a gone mesh leaves the old shape in the
-// helper, and its things are the new one's: not known any more. (A reshaped one is still theirs.) runtime.mutex held.
+// helper, and its things are the new one's: not known any more. A reshaped one is still theirs [NV: dxvk-remix rtx_scene_manager.cpp:589-601,
+// a rejected draw leaves the entry there is; rtx_accel_manager.cpp:1291-1294, the change is built later], but for one the helper never had
+// [NV: rtx_scene_manager.cpp:1968-1984, a new entry goes]. runtime.mutex held.
 inline void ForgetLostCaptures() {
   if (host.object_engine == nullptr) return;
   for (const uint64_t key : runtime.captured_keys) {
-    if (const auto known = runtime.known.find(key); known != runtime.known.end() && known->second.gone && !known->second.reshaped) {
+    if (const auto known = runtime.known.find(key); known != runtime.known.end() && known->second.gone && (!known->second.reshaped || known->second.triangles == 0)) {
       runtime.known.erase(known);
     }
   }
@@ -3769,7 +3771,9 @@ void Capture(Context& command, const SceneShader& shader) {
           first_corner = arguments.first_vertex;
         }
         key = 14695981039346656037ull;
-        for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(index_buffer)}, (uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset,
+        // A draw without indices: whatever index buffer is still bound is no part of it.
+        for (const uint64_t value : {(INDEXED ? uint64_t{reinterpret_cast<uintptr_t>(index_buffer)} : 0ull),
+                                     (INDEXED ? ((uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset) : 0ull),
                                      uint64_t{first_corner}, uint64_t{vertex_count}, uint64_t{base_vertex},
                                      uint64_t{reinterpret_cast<uintptr_t>(input.vertex_buffers[0])}, (uint64_t{input.strides[0]} << 32) | input.offsets[0],
                                      (kept_mask != nullptr ? AtlasKey(read_mask_resource(), shader.mask_channel) : 0ull)}) {
@@ -3777,7 +3781,7 @@ void Capture(Context& command, const SceneShader& shader) {
         }
       }
       // [OURS OP-338: hers captures a mesh in its own space, ours is streamed out in the world and its first copy's matrix taken out: from a
-      // tiny one's corners a larger copy would be wrong by as many times theirs.] So what is under a tenth has a mesh for each tenth of its size.
+      // tiny one's corners a larger copy would be wrong by as many times theirs.] So what is under a tenth has a mesh for each power of ten.
       constexpr float SMALL = 0.1f;
       const auto& axes = world_object.place.axes;
       const float smallest = std::min({std::hypot(axes[0], axes[3], axes[6]), std::hypot(axes[1], axes[4], axes[7]), std::hypot(axes[2], axes[5], axes[8])});
@@ -3790,9 +3794,14 @@ void Capture(Context& command, const SceneShader& shader) {
       object_places::Instance& thing = *drawn.thing;
       const auto known_mesh = runtime.known.find(key);
       const bool known = (known_mesh != runtime.known.end() && !known_mesh->second.gone) || runtime.captured_keys.contains(key);
+      // Rewritten beside its vertices or in them: the rays have it in its shape before, and there it stays until it is captured [NV:
+      // rtx_blas_build_budget.h:51-72, what waits draws its original mesh; rtx_scene_manager.cpp:589-601, a rejected draw leaves its entry].
+      const bool own_shape = known_mesh != runtime.known.end() && known_mesh->second.reshaped && known_mesh->second.triangles != 0;
       // Without an inverse its matrix can't be taken out (OP-338).
       if (!known) {
-        thing.without_frame = runtime.frame;  // until it is captured (Tracker::Captured)
+        if (!own_shape) {
+          thing.without_frame = runtime.frame;  // until it is captured (Tracker::Captured)
+        }
         const float determinant = (axes[0] * ((axes[4] * axes[8]) - (axes[5] * axes[7]))) + (axes[1] * ((axes[5] * axes[6]) - (axes[3] * axes[8])))
                                   + (axes[2] * ((axes[3] * axes[7]) - (axes[4] * axes[6])));
         if (!(std::abs(determinant) > 9.997891e-13f)) {
@@ -3832,8 +3841,8 @@ void Capture(Context& command, const SceneShader& shader) {
                                             thing.middle[0], thing.middle[1], thing.middle[2], game[0], game[1], game[2]));
         }
       }
-      // [OURS OP-339: her budget (rtx_blas_build_budget.h:51-72) is for replacement meshes, whose original is drawn meanwhile; what waits here is
-      // missing for some frames.]
+      // [OURS OP-339: her budget (rtx_blas_build_budget.h:51-72) is for replacement meshes, whose original is drawn meanwhile; a new mesh that
+      // waits here is missing for some frames, a rewritten one stands in its shape before.]
       if (waits) return;
       if (alone) {
         mix(object_places::PlaceKey(world_object.place));
@@ -7849,6 +7858,11 @@ inline void Update(const Settings& settings) {
     });
   }
   runtime.slices_wanted.clear();
+  // The list's most things (Tracker::Keep, once a trace) in a frame that came to none too: a moving thing is a new one each frame while no
+  // box comes back [NV: dxvk-remix rtx_options.h:668].
+  if (internal::host.object_engine != nullptr && runtime.traced_frame + 1 != runtime.frame && runtime.things.Count() >= object_places::OBJECTS_TO_KEEP) {
+    runtime.things.ForgetUndrawn(runtime.frame - 1);
+  }
   // A frame that drew the scene and was not traced (a resize, no camera, a refused request) told the helper nothing: its meshes keep the
   // frame they were last drawn in before it (not the last traced one: one that came into view only now was unseen for longer), or a
   // cut by age between the two would leave one known here that the helper let go. With the row off too: it may be switched on later
