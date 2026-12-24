@@ -2594,6 +2594,29 @@ inline void RestoreGameViewportsAndScissors(ID3D11DeviceContext* native) {
   }
 }
 
+// The interface's draws at the display's size. In a frame with a main view they come after its 3D part. With that part still open at
+// one and no main camera uploaded, this frame has none (a loading screen's first: `scaling` follows the frame before): the part ends
+// here, and the viewport and scissor scaled as they were bound are the display's again.
+constexpr auto OnInterfaceDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!scaling.load(std::memory_order_relaxed)) return {};
+  auto* native = ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  native->RSGetViewports(&count, &viewport);
+  const std::unique_lock lock(runtime.mutex);
+  // Upload::frame, not its camera's `valid`: another view written into the same buffer later clears that one.
+  if (count == 0 || viewport.Width != static_cast<float>(runtime.render_width) || viewport.Height != static_cast<float>(runtime.render_height)
+      || std::ranges::any_of(runtime.uploads, [](const Upload& upload) { return upload.frame == runtime.frame; })) {
+    return {};
+  }
+  scaling.store(false);
+  main_view.store(false, std::memory_order_relaxed);
+  runtime.scene_end_frame = runtime.frame;
+  RestoreGameViewportsAndScissors(native);
+  return {};
+};
+
 // Whether an upscaler with `settings` runs before the tone mapper.
 inline bool BeforeToneMap(const Settings& settings) {
   return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method);
@@ -3546,6 +3569,10 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
   return now;
 }
 
+// The interface's own vertex shaders (sprite.hlsl vertex_gamma, vertex): Attila and Thrones, Rome II, Warhammer, then Warhammer II, Troy
+// and Pharaoh.
+constexpr std::array<uint32_t, 8> INTERFACE_VERTEX_SHADERS = {0x3274EE35, 0xB3861097, 0x7672DBF7, 0x2EE7D007, 0x7352682F, 0x3D911E41, 0x5EEFB3A9, 0x163A87E1};
+
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
 // render-size textures at the display's size below 100% (`region_reads`, with the half-size passes drawn whole and the
@@ -3567,6 +3594,10 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   for (const uint32_t hash : full_depth_shaders) {
     renodx::utils::command_action::Register(
         internal::OnFullDepthDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t hash : INTERFACE_VERTEX_SHADERS) {
+    renodx::utils::command_action::Register(
+        internal::OnInterfaceDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
   reshade::register_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::register_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
@@ -3679,6 +3710,7 @@ inline ComPtr<ID3D11BlendState> LayerCoverBlend(ID3D11DeviceContext* native, ID3
 inline void Uninstall() {
   view_share::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnFullDepthDraw);
+  renodx::utils::command_action::Unregister(internal::OnInterfaceDraw);
   renodx::utils::command_action::Unregister(internal::OnSceneRead);
   renodx::utils::command_action::Unregister(internal::OnPointsDraw);
   renodx::utils::command_action::Unregister(internal::OnLateSceneDraw);
