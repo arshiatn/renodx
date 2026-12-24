@@ -11,6 +11,13 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   blur and the tonemapper run at the output size, so nothing after DLSS is upscaled again.
 - **Graphics settings** beyond the game's menu, applied live: preset buttons and one choice per setting.
 
+### Known fault: Ray Tracing in the Helper (found 2026-12-23)
+
+- **Ray Tracing in the Helper has never traced anything in this game**, in any version since 2026-11-16: the add-on did not
+  ask the helper for the rays' textures. With the row on, the in-process rays are off too: no ray-traced effect is drawn, the
+  sun's shadows are the game's own. Every line below that says "with Ray Tracing in the Helper" describes code nobody has
+  seen run. The row's tooltip says so until one start of the game has shown the rays.
+
 ### Fixes 2026-12-22 (built only, not run in game)
 
 - Fixed: doubled edges and halos on moving things with DLSS (motion and depth read at the pixel, as NVIDIA's Unreal plugin),

@@ -40,7 +40,7 @@ holds what the bridge is asked for, shared with Expeditions: Rome), as in the To
 colour, motion and depth (1 - UE's reversed depth: the helper's runs forward); Ray Reconstruction's guides (`0x7A1E0D31`)
 go into the bridge's textures; FSR and XeSS get the forward projection. The ray tracing runs in-process by default (its own
 D3D12 device, `talesofarise_dlss/rt_shadows.hpp`, its outputs at the lighting pass's t41-t44); Ray Tracing in the Helper
-(Experimental, off; `ray_tracing.hpp`) traces the same effects in the helper by the official methods. Without the helper (the HDR-only download)
+(Experimental, off; `ray_tracing.hpp`) is meant to trace the same effects in the helper by the official methods (not seen running yet: `README_DLSS.md`). Without the helper (the HDR-only download)
 Anti-Aliasing stays at the game's TAA and the rows show the full-download note.
 
 Fixes 2026-12-22 (built only, not run in game): the DLSS and ray tracing part's are in `README_DLSS.md`. Here: window and

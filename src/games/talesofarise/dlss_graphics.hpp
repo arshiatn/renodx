@@ -3317,8 +3317,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                            .value_type = SettingValueType::BOOLEAN,
                                            .default_value = 0.f,
                                            .label = "Ray Tracing in the Helper (Experimental)",
-                                           .tooltip = "The ray-traced effects traced in the helper, as in the Total War games.\n"
-                                                      "Its sun shadows replace the game's shadow maps.\n"
+                                           .tooltip = "Not finished: with it on, ray-traced effects can be missing (the game's own shadows stay).\n"
+                                                      "Meant to trace them in the helper, as in the Total War games.\n"
                                                       "Restart the game after changing it.",
                                            .is_enabled = [] { return twattila::feature_settings::Upscaling(aa_sliders); },
                                        });
