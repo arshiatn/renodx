@@ -1926,6 +1926,7 @@
 - [x] 12-24 02:3x: R-2952: 12-24 02:3x: final texts half done, saved; an old replay (Tiber ford) seems to hold several hundred men in water, second look open; R-2940: 12-24 02:3x: first reading says most of these draws are fading arrows and javelins, not ropes; a second reader decides Owner: coord.
 - [x] 12-24 02:3x: R-2381: 12-24 02:3x: step N1's merged code gets two blind readers now, step N2's seven sources become one text; R-2520: 12-24 02:3x: the final texts K1 to K5 get a fresh reader before the coder Owner: coord.
 - [x] 12-24 02:4x: R-2952: 12-24 02:4x: other games = R-2967; Troy and Pharaoh already have waves of their own Owner: coord.
+- [x] 12-24 02:4x: R-2584: 12-24 02:4x: a fresh reader found 6 real faults in 7b to 7d (one could lose the card), texts corrected; 7c's proofs need new recordings; R-2929: 12-24 02:4x: the leak itself is gone since the newer blur; NVIDIA's rule for blur + light through skin designed, two blind readers check; R-2914: 12-24 02:4x: designed (four steps), two blind readers check Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
