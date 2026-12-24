@@ -44,8 +44,9 @@ enum class Rule : uint8_t { WRITER,
                             WHOLE_MESH,
                             PLANTS_LAST,
                             KNOWN_FIRST,
-                            CAPTURES_BEFORE_GRASS };
-constexpr std::array<const char*, 16> RULE_NAMES = {
+                            CAPTURES_BEFORE_GRASS,
+                            INSIDE_THE_FRAME };
+constexpr std::array<const char*, 17> RULE_NAMES = {
     "WRITER (a read's bytes were last written by the expected writer)",
     "WAIT (a wait lies between a write and its read, for the processor's the fence)",
     "OVERWRITE (a wait lies between a use of bytes and the next write over them)",
@@ -62,6 +63,7 @@ constexpr std::array<const char*, 16> RULE_NAMES = {
     "PLANTS_LAST (no plant sways while a draw without a still copy is left out, or a capture by count)",
     "KNOWN_FIRST (no soldier whose sizes are known is left out behind one of a set without sizes)",
     "CAPTURES_BEFORE_GRASS (no grass without a still copy comes in while a capture is left out by count)",
+    "INSIDE_THE_FRAME (what nothing stands in for is all in, in the request that asks for it, while the card has memory)",
 };
 
 struct Finding {
@@ -265,6 +267,9 @@ enum class Fault : uint8_t {
   SOLDIERS_PAST_ROOM,  // bytes kept for the known soldiers the room of clusters leaves out
   BYTES_PAST_LIMIT,    // memory also for the clusters the card's limit leaves out
   OPENING_STEP_BY_STEP,  // ClusterBudget::all_steps never set: the opening too grows one step a request
+  ROOM_FROM_WORKER,      // after the opening the room of clusters waits for the worker, whatever is left out
+  BYTES_FROM_WORKER,     // the memory
+  PLANTS_IN_FRAME,       // it grows inside the request for plants with a still copy too
 };
 
 // What the CLASes' room is: the budget, or the check switch's (an implicit build in a room of counts, the places and the budget
@@ -304,7 +309,8 @@ struct Frame {
   uint32_t grass_triangles = 0;  // a captured grass's, drawn while its UVs find room
   uint32_t grass_captures = 1;   // so many of them, behind the other captures
   bool opening = true;        // the room may grow inside the request
-  bool room_held = false;     // the room of clusters doesn't: its heaps are still on the worker
+  bool room_held = false;     // where only plants with a still copy need it, its heaps are still on the worker
+  bool room_refused = false;  // the card has no memory for a bigger room of clusters
   bool ask_and_wait = false;  // C3b: in the opening the sizes are asked and waited for before the draws are placed
   bool answer_late = false;   // C3b: no answer in time
   bool sway = false;          // only some clusters are kept, their places packed
@@ -356,7 +362,7 @@ class Model {
   Coverage coverage;
   ArgumentsLayout rooms;
   std::map<uint64_t, Set> sets;
-  bool all_steps_in_opening = true;  // ClusterBudget::all_steps; off: the test arm, one step a request there too
+  bool all_steps_in_opening = true;  // ClusterBudget::all_steps; off: the test arm, one step a request always
   uint32_t cluster_limit = CLUSTER_LIMIT;  // the card's, for both runs
 
   Model(Mode mode, Fault fault, uint64_t limit, ArgumentsLayout first_rooms)
@@ -561,7 +567,9 @@ class Model {
     // The room in clusters, once.
     const uint64_t wanted = count.templated + built_wanted;
     const uint32_t limit = (fault_ == Fault::GROWN_PAST_LIMIT) ? CLUSTER_LIMIT : cluster_limit;
-    while (!frame.room_held && rooms.room < wanted && rooms.room < limit) {
+    const uint64_t needed_clusters = count.placed.clusters + built_wanted;  // nothing stands in for these
+    const uint64_t in_frame = (frame.room_held ? ((fault_ == Fault::ROOM_FROM_WORKER) ? 0 : needed_clusters) : wanted);
+    while (!frame.room_refused && rooms.room < in_frame && rooms.room < limit) {
       rooms.room = GrownRoom(rooms.room, wanted, limit);
       MapRooms();
     }
@@ -594,7 +602,11 @@ class Model {
                                                                         : std::min<uint64_t>(count.templated, limit - built_asked) * MOST_BLOCKS * CLUSTER_BLOCK_BYTES;
     const uint64_t sized = std::min((count.placed.known + count.swaying.known) * CLUSTER_BLOCK_BYTES, templated_most);
     const uint64_t waiting = std::min((count.placed.waiting_clusters + count.swaying.waiting_clusters) * MOST_BLOCKS * CLUSTER_BLOCK_BYTES, templated_most - sized);
-    GrowBudget(built_need + sized, waiting, frame.opening);
+    const uint64_t placed_sized = std::min(count.placed.known * CLUSTER_BLOCK_BYTES, templated_most);
+    const uint64_t placed_waiting = std::min(count.placed.waiting_clusters * MOST_BLOCKS * CLUSTER_BLOCK_BYTES, templated_most - placed_sized);
+    const uint64_t needed = built_need + placed_sized;
+    const bool short_now = (all_steps_in_opening && fault_ != Fault::BYTES_FROM_WORKER && needed + placed_waiting > budget.mapped) || fault_ == Fault::PLANTS_IN_FRAME;
+    GrowBudget(built_need + sized, waiting, (all_steps_in_opening && fault_ != Fault::BYTES_FROM_WORKER) ? needed : 0, frame.opening, short_now);
     // The order of one memory: the known template draws, the run from triangles, then the sets without sizes.
     if (fault_ == Fault::ALL_KEPT_FOR_BUILT) known_blocks = 0;
     if (fault_ == Fault::SOLDIERS_PAST_ROOM) known_blocks = count.placed.known;
@@ -658,6 +670,7 @@ class Model {
     std::optional<uint64_t> others_at_first_unit;
     bool placed_left_out = false;
     bool new_set_in = false;
+    bool known_left_out = false;  // of the draws without a still copy, from templates whose sizes are known or from triangles
     const std::map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     for (const bool templated_run : {true, false}) {
       for (const Draw& draw : frame.draws) {
@@ -729,6 +742,7 @@ class Model {
         if (!draw.still_copy && instances != draw.instances) {
           ++coverage.draws_left_out;
           placed_left_out = placed_left_out || templated_run;
+          known_left_out = known_left_out || !templated_run || set.places.settled;
         }
         if (instances == 0) continue;
         if (!templated_run) {
@@ -773,6 +787,10 @@ class Model {
     uint32_t captured = std::min(captures, built_fit - built_compact);
     if (fault_ == Fault::CAPTURES_WITHOUT_LIMIT) captured = std::min(captures, rooms.room - built_compact);
     coverage.captures_left_out += captures - captured;
+    const bool card_full = frame.room_refused || budget.refused || needed_clusters > limit || needed > budget.limit || built_refused;
+    if (all_steps_in_opening && !card_full && (known_left_out || captured != captures)) {
+      machine.findings.push_back({Rule::INSIDE_THE_FRAME, std::format("request {}: {} of {} captures in{}", request_, captured, captures, known_left_out ? ", known draws left out" : "")});
+    }
 
     // Every run's length is known: the starts.
     ClusterStarts starts = StartsOf(0, (fault_ == Fault::INSTANCES_AT_LAST_START) ? last_built_bytes_ : built_bytes, other_blocks, unit_blocks);
@@ -939,9 +957,9 @@ class Model {
     }
   }
 
-  // The budget's growth, once a request: inside it in the opening, else (and while the last one was refused) by the heaps the worker
-  // made since the request before, one try at a time.
-  void GrowBudget(uint64_t known, uint64_t waiting, bool opening) {
+  // The budget's growth, once a request: inside it in the opening and where what nothing stands in for is short, else (and while the
+  // last one was refused) by the heaps the worker made since the request before, one try at a time.
+  void GrowBudget(uint64_t known, uint64_t waiting, uint64_t needed, bool opening, bool short_now) {
     const auto lower_limit = [&] {
       ++coverage.refused_growths;
       if (fault_ == Fault::LIMIT_LOWERED || fault_ == Fault::GROWTH_IN_ONE_PIECE) budget.limit = budget.mapped;
@@ -956,10 +974,10 @@ class Model {
     }
     budget.grown = 0;
     budget.all_steps = all_steps_in_opening && opening && fault_ != Fault::OPENING_STEP_BY_STEP;
-    const uint64_t target = budget.Target(known, waiting);
+    const uint64_t target = budget.Target(known, waiting, needed);
     const uint64_t steps = budget.StepsTo(target);
     if (steps == 0) return;
-    const bool inside = opening && !budget.refused;
+    const bool inside = (opening || short_now) && !budget.refused;
     uint64_t given = std::min(steps, free_steps_);
     if (inside) {
       const uint64_t made = std::min(steps - given, card_steps_);
@@ -1046,19 +1064,19 @@ void TestNumbers() {
   const ClusterBudget wide = {.mapped = 0, .limit = 16384 * MB, .all_steps = true};
   const std::map<uint64_t, uint64_t> held_by_need = {{985, 1152}, {1064, 1280}, {920, 1152}, {926, 1152}, {528, 768}, {601, 768}, {583, 768}, {705, 896}, {684, 896}, {701, 896}};
   for (const auto& [need, held] : held_by_need) {
-    Check(wide.Target(need * MB, 0) == held * MB, std::format("target: {} MB known, all steps at once", need));
+    Check(wide.Target(need * MB, 0, 0) == held * MB, std::format("target: {} MB known, all steps at once", need));
     ClusterBudget stepped = {.mapped = 0, .limit = 16384 * MB};
     uint64_t requests = 0;
-    for (uint64_t target = 0; (target = stepped.Target(need * MB, 0)) > stepped.mapped; ++requests) {
+    for (uint64_t target = 0; (target = stepped.Target(need * MB, 0, 0)) > stepped.mapped; ++requests) {
       stepped.TakeSteps(target, 1);
-      Check(stepped.Target(need * MB, 0) == stepped.mapped, "target: a second step in one request");
+      Check(stepped.Target(need * MB, 0, 0) == stepped.mapped, "target: a second step in one request");
       stepped.grown = 0;
     }
     Check(stepped.mapped == held * MB && requests == held / 128, std::format("target: {} MB known, one step a request", need));
   }
-  Check(wide.Target(0, 326000ull * 8960) == 2816 * MB, "target: 326,000 clusters waiting, no step to spare");
-  Check(ClusterBudget{.limit = 700 * MB, .all_steps = true}.Target(985 * MB, 0) == 700 * MB
-            && ClusterBudget{.mapped = 640 * MB, .limit = 700 * MB}.Target(985 * MB, 0) == 700 * MB,
+  Check(wide.Target(0, 326000ull * 8960, 0) == 2816 * MB, "target: 326,000 clusters waiting, no step to spare");
+  Check(ClusterBudget{.limit = 700 * MB, .all_steps = true}.Target(985 * MB, 0, 0) == 700 * MB
+            && ClusterBudget{.mapped = 640 * MB, .limit = 700 * MB}.Target(985 * MB, 0, 0) == 700 * MB,
         "target: at most the limit");
   const ClusterBudget budget = {.mapped = 1000, .limit = 1000};
   Check(budget.InstancesThatFit(400, 200, 9, 100) == 2 && budget.InstancesThatFit(400, 250, 2, 100) == 2 && budget.InstancesThatFit(400, 251, 9, 100) == 1
@@ -1090,22 +1108,28 @@ void TestNumbers() {
   }
 
   // A growth: those of its steps the card gave are kept, the limit stays, the next request asks for one more.
-  Check(ClusterBudget{.mapped = 384 * MB, .limit = 16384 * MB}.Target(136 * MB, 855 * MB) == 512 * MB, "target: clusters waiting, one step a request");
+  Check(ClusterBudget{.mapped = 384 * MB, .limit = 16384 * MB}.Target(136 * MB, 855 * MB, 0) == 512 * MB, "target: clusters waiting, one step a request");
+  // On paper: what nothing stands in for whole, 695.3 MB in 6 steps; a set without sizes one step beside it; the plants' bytes (1,500 MB known) one step.
+  const ClusterBudget running = {.mapped = 512 * MB, .limit = 16384 * MB};
+  Check(running.Target(700 * MB, 0, 696 * MB) == 768 * MB && running.Target(300 * MB, 855 * MB, 300 * MB) == 640 * MB && running.Target(1500 * MB, 0, 300 * MB) == 640 * MB
+            && ClusterBudget{.mapped = 512 * MB, .limit = 700 * MB}.Target(800 * MB, 0, 800 * MB) == 700 * MB,
+        "target: after the opening, whole for what nothing stands in for");
+  Check(ClusterBudget{.mapped = 640 * MB, .limit = 16384 * MB, .grown = 128 * MB}.Target(700 * MB, 0, 600 * MB) == 640 * MB, "target: asked again in one request");
   ClusterBudget growing = {.mapped = 128 * MB, .limit = 2100 * MB, .all_steps = true};
   Check(growing.StepsTo(2100 * MB) == 16 && growing.StepsTo(128 * MB) == 0 && growing.StepsTo(0) == 0 && growing.StepsTo(129 * MB) == 1, "growth: its steps");
   growing.TakeSteps(2048 * MB, 5);
   Check(growing.mapped == 768 * MB && growing.refused && growing.limit == 2100 * MB && growing.grown == 640 * MB, "growth: the steps before a refusal");
   growing.grown = 0;
-  Check(growing.Target(1500 * MB, 0) == 896 * MB && growing.Target(0, 0) == 128 * MB, "growth: one step after a refusal");
+  Check(growing.Target(1500 * MB, 0, 1500 * MB) == 896 * MB && growing.Target(0, 0, 0) == 128 * MB, "growth: one step after a refusal");
   growing.TakeSteps(896 * MB, 0);
-  Check(growing.mapped == 768 * MB && growing.refused && growing.Target(1500 * MB, 0) == 896 * MB, "growth: refused again, asked again");
+  Check(growing.mapped == 768 * MB && growing.refused && growing.Target(1500 * MB, 0, 1500 * MB) == 896 * MB, "growth: refused again, asked again");
   growing.TakeSteps(896 * MB, 1);
   growing.grown = 0;
-  Check(growing.mapped == 896 * MB && !growing.refused && growing.Target(5000 * MB, 0) == 2100 * MB, "growth: whole again after a step");
+  Check(growing.mapped == 896 * MB && !growing.refused && growing.Target(5000 * MB, 0, 0) == 2100 * MB, "growth: whole again after a step");
   growing.TakeSteps(2100 * MB, 10);
   Check(growing.mapped == 2100 * MB && !growing.refused, "growth: a last step cut by the limit");
   growing.limit = 1000 * MB;
-  growing.TakeSteps(growing.Target(5000 * MB, 0), 0);
+  growing.TakeSteps(growing.Target(5000 * MB, 0, 0), 0);
   Check(growing.mapped == 2100 * MB && !growing.refused, "growth: a limit that fell takes nothing back");
 
   // The compare: good places in any order, then each of its four tests.
@@ -1144,7 +1168,7 @@ void TestNumbers() {
   count.AddDraw(asked_places, 4, 2, true, true);
   count.AddDraw(WorstPlaces(2, MOST_BLOCKS), 2, 1, true, false);
   count.AddDraw(asked_places, 8, 4, false, false);
-  Check(count.templated == 12 && count.built == 8 && count.placed.known == 72 && count.swaying.known == 48 && count.placed.waiting_clusters == 2
+  Check(count.templated == 12 && count.placed.clusters == 8 && count.swaying.clusters == 4 && count.built == 8 && count.placed.known == 72 && count.swaying.known == 48 && count.placed.waiting_clusters == 2
             && count.swaying.waiting_clusters == 0,
         "count: the draws' runs and blocks");
   ClusterPlaces refused_places = WorstPlaces(2, MOST_BLOCKS);
@@ -1175,6 +1199,12 @@ struct Planted {
 
 void Repeat(Model* model, uint32_t times, const Frame& frame) {
   for (uint32_t time = 0; time < times; ++time) model->Request(frame);
+}
+
+void JumpAfterOpening(Model* model) {
+  model->Send(1, 1000);
+  Repeat(model, 3, {.draws = {{1, 100}}, .captures = 20000, .ask_and_wait = true});
+  Repeat(model, 3, {.draws = {{1, 260}}, .captures = 20000, .opening = false, .room_held = true});
 }
 
 const std::vector<Planted> PLANTED = {
@@ -1709,6 +1739,23 @@ const std::vector<Planted> PLANTED = {
         },
         .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.placed == 5 * (40000 + 61000); },
     },
+    // After the opening 260 soldiers of 1,000 clusters come where 100 stood, 20,000 captures behind them.
+    {
+        .name = "S13 the room for them from the worker, a request late",
+        .fault = Fault::ROOM_FROM_WORKER,
+        .rule = Rule::INSIDE_THE_FRAME,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = JumpAfterOpening,
+        .met = [](const Model& good) { return good.coverage.draws_left_out == 0 && good.coverage.captures_left_out == 0; },
+    },
+    {
+        .name = "S13b their memory from the worker, a request late",
+        .fault = Fault::BYTES_FROM_WORKER,
+        .rule = Rule::INSIDE_THE_FRAME,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = JumpAfterOpening,
+        .met = [](const Model& good) { return good.coverage.draws_left_out == 0 && good.coverage.captures_left_out == 0; },
+    },
 };
 
 void TestPlanted() {
@@ -1772,7 +1819,7 @@ void TestFullCard() {
       const uint64_t left_out = model.coverage.draws_left_out;
       model.Request(frame);
       if (all_in == 0 && model.coverage.draws_left_out == left_out) all_in = request + 1;
-      Check((arm == Arm::ALL_STEPS && frame.opening) || model.budget.mapped <= before + ClusterBudget::STEP_BYTES,
+      Check(arm == Arm::ALL_STEPS || model.budget.mapped <= before + ClusterBudget::STEP_BYTES,
             "full card: more than one step in a request");
     }
     Outcome outcome = last(&model, frame);
@@ -1818,8 +1865,8 @@ void TestFullCard() {
   Check(starved.placed == 0, "full card: everything kept for the captures isn't seen");
   // The logged battle start (12-20, log 161711): 92,768 captured clusters in the first request, no template yet, 555 MB. On
   // paper 256, 384 and 512 MB hold 42,785, 64,178 and 85,570 of them.
-  const auto logged_start = [](Arm arm, Fault fault) {
-    Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
+  const auto logged_start = [](Arm arm) {
+    Model model(Mode::BUDGET, Fault::NONE, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
     model.all_steps_in_opening = arm == Arm::ALL_STEPS;
     std::array<uint64_t, 6> left_out = {};
     for (uint64_t& captures : left_out) {
@@ -1831,12 +1878,15 @@ void TestFullCard() {
     return left_out;
   };
   constexpr std::array<uint64_t, 6> STEPPED_START = {49983, 28590, 7198};
-  Check(logged_start(Arm::ALL_STEPS, Fault::NONE) == std::array<uint64_t, 6>{}, "logged battle start: nothing left out with all steps at once");
-  Check(logged_start(Arm::ONE_STEP, Fault::NONE) == STEPPED_START, "logged battle start: one step a request is whole at the 4th");
-  const std::array<uint64_t, 6> not_set = logged_start(Arm::ALL_STEPS, Fault::OPENING_STEP_BY_STEP);
-  Check(not_set == STEPPED_START, "logged battle start: an opening that grows step by step isn't seen");
-  std::printf("caught the opening one step a request: %llu, %llu and %llu of 92,768 captures left out in requests 1 to 3 (all steps at once: none)\n",
-              not_set[0], not_set[1], not_set[2]);
+  Check(logged_start(Arm::ALL_STEPS) == std::array<uint64_t, 6>{}, "logged battle start: nothing left out with all steps at once");
+  Check(logged_start(Arm::ONE_STEP) == STEPPED_START, "logged battle start: one step a request is whole at the 4th");
+  // 326,000 clusters without sizes, 2,785.6 MB at their most, on a card that has them: all in at once; step by step only at request 4,
+  // with their sizes.
+  const Outcome unsized = battle_start(Arm::ALL_STEPS, Fault::NONE, 100, false, 100);
+  const Outcome not_set = battle_start(Arm::ALL_STEPS, Fault::OPENING_STEP_BY_STEP, 100, false, 100);
+  Check(unsized.all_in == 1 && unsized.mapped == 2816 * MB, "battle start without sizes: whole at once");
+  Check(not_set.all_in == 4 && not_set.mapped == 896 * MB, "battle start without sizes: an opening that grows step by step isn't seen");
+  std::printf("caught the opening one step a request: all in at request %u (all steps at once: %u)\n", not_set.all_in, unsized.all_in);
   // As many soldiers of one model, in one draw: 23,347,200 bytes.
   const Outcome one_model = [&] {
     Model model(Mode::BUDGET, Fault::NONE, 2 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
@@ -1862,20 +1912,47 @@ void TestFullCard() {
   Check(handed_over.placed == 120000 && handed_over.captures == 6000, "one limit: the captures' room goes to the soldiers that come later");
   const Outcome both_short = one_limit(Fault::NONE, 40000);
   Check(both_short.placed == 120000 && both_short.captures == 11072, "one limit: both short, the soldiers first");
-  // 100 known soldiers and 20,000 captures (341 MB, 512 mapped) in a room of 163,840, then 260 soldiers in one request, its bigger room and its
-  // heaps still on the worker: 163 soldiers have room and leave 840 clusters of it, 5 MB, to the captures.
-  const auto sudden_crowd = [&](Fault fault) {
+  // 100 known soldiers and 20,000 captures (341 MB, 512 mapped) in a room of 163,840, then 260 soldiers in one request after the opening.
+  const auto sudden_crowd = [&](Fault fault, bool card_full, uint32_t requests) {
     Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
     model.Send(1, 1000);
     Repeat(&model, 3, {.draws = {{1, 100}}, .captures = 20000, .ask_and_wait = true});
     Check(model.rooms.room == 163840 && model.budget.mapped == 512 * MB && model.coverage.captures_left_out == 0, "sudden crowd: what is there first");
-    return last(&model, {.draws = {{1, 260}}, .captures = 20000, .opening = false, .room_held = true, .card_steps = 0});
+    const Frame frame = {.draws = {{1, 260}}, .captures = 20000, .opening = false, .room_held = true, .room_refused = card_full, .card_steps = (card_full ? 0 : UINT64_MAX)};
+    const Coverage before = model.coverage;
+    Repeat(&model, requests, frame);
+    return Outcome{.placed = model.coverage.placed - before.placed, .captures = (uint64_t{20000} * requests) - (model.coverage.captures_left_out - before.captures_left_out), .mapped = model.budget.mapped / MB};
   };
-  const Outcome crowd = sudden_crowd(Fault::NONE);
-  Check(crowd.placed == 163000 && crowd.captures == 840, "sudden crowd: soldiers without room hold no bytes");
-  const Outcome crowd_past_room = sudden_crowd(Fault::SOLDIERS_PAST_ROOM);
+  // On paper: 260 x 2,321,536 + 125,479,936 bytes are 695.3 MB, so 768 at once; the step to spare (823.3, 896) comes from the worker, asked in
+  // the second request and mapped in the third.
+  const Outcome crowd = sudden_crowd(Fault::NONE, false, 1);
+  const Outcome crowd_after = sudden_crowd(Fault::NONE, false, 3);
+  Check(crowd.placed == 260000 && crowd.captures == 20000 && crowd.mapped == 768, "sudden crowd: all in, in the request that asks for them");
+  Check(crowd_after.placed == 780000 && crowd_after.captures == 60000 && crowd_after.mapped == 896, "sudden crowd: and in the next two");
+  // The card full: 163 soldiers have room and leave 840 clusters of it, 5 MB, to the captures.
+  const Outcome crowd_refused = sudden_crowd(Fault::NONE, true, 1);
+  Check(crowd_refused.placed == 163000 && crowd_refused.captures == 840, "sudden crowd: soldiers without room hold no bytes");
+  const Outcome crowd_past_room = sudden_crowd(Fault::SOLDIERS_PAST_ROOM, true, 1);
   Check(crowd_past_room.placed == 163000 && crowd_past_room.captures == 0, "sudden crowd: bytes for soldiers past the room aren't seen");
-  std::printf("caught bytes for soldiers past the room: %llu captures in (else %llu)\n", crowd_past_room.captures, crowd.captures);
+  std::printf("sudden crowd   %llu of 260,000 soldiers' and %llu of 20,000 captures in at once, %llu MB\n"
+              "caught bytes for soldiers past the room: %llu captures in (else %llu)\n",
+              crowd.placed, crowd.captures, crowd.mapped, crowd_past_room.captures, crowd_refused.captures);
+  // 100 known soldiers (232.5 MB with 1,000 captures, 384 mapped, a room of 139,264), then 200 plants of 1,000 clusters that have a still copy: the room
+  // and the memory stay as they are in that request, the plants with room sway, the others stand still.
+  const auto sudden_plants = [&](Fault fault) {
+    Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
+    model.Send(1, 1000);
+    model.Send(2, 1000);
+    Repeat(&model, 3, {.draws = {{1, 100}, {2, 1, false, true}}, .captures = 1000, .ask_and_wait = true});
+    Check(model.rooms.room == 139264 && model.budget.mapped == 384 * MB && model.coverage.standing_still == 0, "sudden plants: what is there first");
+    Frame frame = {.draws = {{1, 100}, {2, 200, false, true}}, .captures = 1000, .opening = false, .room_held = true};
+    const Outcome outcome = last(&model, frame);
+    return std::array<uint64_t, 4>{outcome.placed, outcome.captures, outcome.mapped / MB, model.rooms.room};
+  };
+  Check(sudden_plants(Fault::NONE) == std::array<uint64_t, 4>{100000, 1000, 384, 139264}, "sudden plants: a still copy stands in, no heap is made in the request");
+  const std::array<uint64_t, 4> plants_in_frame = sudden_plants(Fault::PLANTS_IN_FRAME);
+  Check(plants_in_frame[2] == 512, "sudden plants: memory made in the request isn't seen");
+  std::printf("caught memory made in the request for plants that have a still copy: %llu MB\n", plants_in_frame[2]);
   // sea1's 200,454 clusters, no answer in time: at most 131,048 come in, so 1,120 MB are the most they can need.
   const auto late_start = [&](Fault fault) {
     Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
@@ -1890,8 +1967,8 @@ void TestFullCard() {
   Check(late_uncut == 1792, "one limit: memory for clusters it leaves out isn't seen");
   std::printf("one limit  131,072 clusters: %llu of 120,000 soldiers' and %llu of 6,000 captures in; sea1 without sizes: %llu MB (uncut %llu)\n",
               handed_over.placed, handed_over.captures, late_mapped, late_uncut);
-  // A new model of 100 soldiers in a running battle: one step while its sizes are away for three requests. With them 353.5 MB are
-  // known, so 512 MB hold it with the step to spare.
+  // A new model of 100 soldiers in a running battle: a step in each of the three requests its sizes are away, 854.5 MB at their most
+  // beside 139.3 known. With them 353.5 MB are known, so no more is asked for.
   const Outcome joined = [&] {
     Model model(Mode::BUDGET, Fault::NONE, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
     model.Send(1, 1000);
@@ -1902,7 +1979,7 @@ void TestFullCard() {
     Repeat(&model, 11, frame);
     return last(&model, frame);
   }();
-  Check(joined.placed == 160000 && joined.mapped == 512 * MB, "running battle: a new model's growth");
+  Check(joined.placed == 160000 && joined.mapped == 768 * MB, "running battle: a new model's growth");
   std::printf(
       "battle start  one step a request: all in at request %u (sizes waited for: %u), %llu MB; all steps at once: %u, %llu MB\n"
       "running battle: a new model of 100,000 clusters: 384 to %llu MB\n",
@@ -1964,6 +2041,7 @@ void TestRandom() {
           .grass_triangles = below(12000),
           .grass_captures = 1 + below(3),
           .opening = request < 10 || below(4) == 0,
+          .room_held = below(2) == 0,
           .ask_and_wait = below(3) != 0,
           .answer_late = below(6) == 0,
           .sway = below(2) == 0,
@@ -1981,7 +2059,7 @@ void TestRandom() {
       }
       const uint64_t mapped_before = model.budget.mapped;
       model.Request(frame);
-      Check((model.all_steps_in_opening && frame.opening) || model.budget.mapped <= mapped_before + ClusterBudget::STEP_BYTES,
+      Check(model.all_steps_in_opening || model.budget.mapped <= mapped_before + ClusterBudget::STEP_BYTES,
             "random: more than one step in a request");
       Check(model.machine.findings.empty(), std::format("random scene {} request {}: {}", scene, request,
                                                         model.machine.findings.empty() ? "" : model.machine.findings[0].text));

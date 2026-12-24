@@ -120,6 +120,7 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
 // counted from the first capture on that may find no room for its UVs.
 struct RequestCount {
   struct Blocks {
+    uint64_t clusters = 0;
     uint64_t known = 0;
     uint64_t waiting_clusters = 0;  // their size not back yet
   };
@@ -137,6 +138,7 @@ struct RequestCount {
     }
     templated += clusters;
     Blocks& blocks = (still_copy ? swaying : placed);
+    blocks.clusters += clusters;
     if (places.settled) {
       blocks.known += uint64_t{places.blocks} * instances;
     } else {
@@ -232,11 +234,13 @@ struct ClusterBudget {
   // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
   // the clusters still waiting for their size, whose bytes shrink when it is back. After the opening one step a request, however
   // often it is asked in it [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2646-2661, which counts the loads under way at
-  // their most as well].
-  [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting) const {
-    const uint64_t wanted = std::max(known + waiting, known + STEP_BYTES);
-    const uint64_t target = std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);
-    return (all_steps && !refused) ? target : std::min(target, mapped - grown + STEP_BYTES);
+  // their most as well]. `needed`: those of the known bytes that nothing stands in for, whole at once [NV: RTX Remix a437ee8
+  // rtx_accel_manager.cpp:1303, a structure's memory is made at its real size in the frame that builds it].
+  [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting, uint64_t needed) const {
+    const auto in_steps = [this](uint64_t bytes) { return std::min((bytes + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit); };
+    const uint64_t target = in_steps(std::max(known + waiting, known + STEP_BYTES));
+    if (refused) return std::min(target, mapped - grown + STEP_BYTES);
+    return all_steps ? target : std::max(std::min(target, mapped - grown + STEP_BYTES), in_steps(needed));
   }
 
   [[nodiscard]] constexpr uint64_t StepsTo(uint64_t target) const {
@@ -245,8 +249,8 @@ struct ClusterBudget {
 
   // A growth to `target` of which the card gave the first `steps` (asked for one after the other, up to the first refusal):
   // they are kept, and nothing else changes, so the next request asks again [NV: vk_lod_clusters scene_streaming.cpp:535-550,
-  // :2655-2666: one step a request, a refused one returns 0]. The caller asks on its worker while `refused` is set. [OURS:
-  // the worker, as for every heap after the opening; NVIDIA grows inside the frame.]
+  // :2655-2666: one step a request, a refused one returns 0]. The caller asks on its worker while `refused` is set, and for
+  // plants whose still copy stands in meanwhile.
   constexpr void TakeSteps(uint64_t target, uint64_t steps) {
     const uint64_t before = mapped;
     refused = steps < StepsTo(target);

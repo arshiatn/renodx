@@ -13438,8 +13438,8 @@ class RtScene12 {
     return limit;
   }
 
-  // RENODX_TW_TEST_CLAS_GROWTH=one | all (GPU harness): clas_ grows one step a request in the set's opening too, or by all its steps
-  // after it too. RENODX_TW_TEST_CLAS_PAUSE=<requests>: so many between two tries after a refused one (none: the next request asks).
+  // RENODX_TW_TEST_CLAS_GROWTH=one | all (GPU harness): clas_ grows one step a request, in the set's opening and for what nothing stands
+  // in for too, or by all its steps after it too. RENODX_TW_TEST_CLAS_PAUSE=<requests>: so many between two tries after a refused one (none: the next request asks).
   enum class ClasGrowthTest { OFF, ONE, ALL };
   static ClasGrowthTest TestClasGrowth() {
     static const ClasGrowthTest test = [] {
@@ -16791,7 +16791,8 @@ class RtScene12 {
                                   MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth"));
       need_event_ = "a Mega Geometry room growth";
     };
-    if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    // The worker's room (waited for where it is still being made). False: no memory for it.
+    const auto put_in_grown_room = [&] {
       const std::unique_ptr<ClusterRoom> made = cluster_growing_.get();
       // Its heaps first, whatever becomes of the room: the pools' next tiles come from them. A moved-out heap left in the
       // list would count as free tiles (cleared).
@@ -16800,12 +16801,16 @@ class RtScene12 {
         made->new_heaps.heaps.clear();
       }
       // The room grew past it inside a request meanwhile (grow_now): not put in.
-      const bool outgrown = made && !made->refused && made->room <= cluster_room_;
-      if (made && !made->refused && !outgrown && UseClusterRoom(made.get())) {
+      if (made && !made->refused && made->room <= cluster_room_) return true;
+      if (made && !made->refused && UseClusterRoom(made.get())) {
         say_room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1));
-      } else if (!outgrown) {
-        clusters_tier_below();
+        return true;
       }
+      clusters_tier_below();
+      return false;
+    };
+    if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      put_in_grown_room();
     }
     // The tiles a reserved room's mapping takes past the room mapped now (MapPools' steps); clas_'s are clas_budget_'s.
     const auto room_tiles = [&](const ClusterRoom& made) {
@@ -16817,14 +16822,16 @@ class RtScene12 {
     };
     // PKG-F F3 step 3: in the set's opening a reserved room grows inside the request, before anything that reads its
     // layout is recorded, its tiles mapped at once (a wait for heaps is allowed there: pkgf_design 5): nothing is left out
-    // (the 11-01 battle start). After it a growth maps inside the request only when the made heaps cover its tiles and
-    // the heap MapPools keeps ahead, mapping only (no CreateHeap inside a request after the opening, so no new hitch
-    // class); else it is left to the worker (one line a request). Not with a committed room (its buffers would change
-    // under work already recorded).
+    // (the 11-01 battle start). After it the same for what has nothing to stand in (soldiers, captures, grass without a still
+    // copy): its memory is made inside the frame [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:1303; vk_lod_clusters 5da505b
+    // scene_streaming.cpp:550, :2659]. A growth only plants with a still copy need maps inside the request when the made heaps
+    // cover its tiles and the heap MapPools keeps ahead, else it is left to the worker (one line a request), as Remix's
+    // replacements wait and show their original meshes (rtx_scene_manager.cpp:971-989). Not with a committed room (its buffers
+    // would change under work already recorded).
     const bool room_opening = tiled_pools_ && room_requests_ < RoomOpeningRequests();
     // False once this request left a growth to the worker or a growth failed (no second try: each may make heaps and wait).
     bool room_grows_now = tiled_pools_ && clusters_;
-    const auto grow_now = [&](uint32_t room) {
+    const auto grow_now = [&](uint32_t room, bool heaps_waited_for) {
       ClusterRoom made;
       if (!SizeClusterRoom(room, &made)) {
         // Asked again under the next lower limit; none left: no second try.
@@ -16833,7 +16840,7 @@ class RtScene12 {
         room_grows_now = cluster_limit_ < limit_asked;
         return;
       }
-      if (const uint64_t tiles = room_tiles(made); !room_opening && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
+      if (const uint64_t tiles = room_tiles(made); !heaps_waited_for && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
         room_grows_now = false;
         slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters left to the worker at request {} "
                                     "({} MB of tiles, {} MB free in the heaps made, one heap of it kept ahead).",
@@ -16844,8 +16851,8 @@ class RtScene12 {
       const auto mapping_from = std::chrono::steady_clock::now();
       if (MakeClusterRoom(&made) && UseClusterRoom(&made)) {
         const std::chrono::duration<double, std::milli> mapping = std::chrono::steady_clock::now() - mapping_from;
-        say_room_grown(std::format(", mapped before the build ({}) at request {} in {:.2f} ms",
-                                   (room_opening ? "the set's opening" : "after the opening, heaps already made"),
+        const std::string_view after_opening = (heaps_waited_for ? "after the opening, nothing stands in" : "after the opening, heaps already made");
+        say_room_grown(std::format(", mapped before the build ({}) at request {} in {:.2f} ms", (room_opening ? "the set's opening" : after_opening),
                                    own_value_ + 1, mapping.count()));
       } else {
         room_grows_now = false;
@@ -17241,7 +17248,12 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     // Inside the request (grow_now), once: nothing recorded reads the room's layout yet.
     while (room_grows_now && cluster_room_ < clusters_wanted_ && cluster_room_ < cluster_limit_) {
-      grow_now(GrownRoom(cluster_room_, clusters_wanted_, cluster_limit_));
+      const bool heaps_waited_for = room_opening || cluster_room_ < request_count.placed.clusters + built_wanted;
+      if (heaps_waited_for && cluster_growing_.valid()) {
+        room_grows_now = put_in_grown_room();
+      } else {
+        grow_now(GrownRoom(cluster_room_, clusters_wanted_, cluster_limit_), heaps_waited_for);
+      }
     }
 #endif
     clusters_crowded_ = clusters_wanted_ * 4 > uint64_t{cluster_room_} * 3;
@@ -17356,7 +17368,12 @@ class RtScene12 {
       const uint64_t sized = std::min(need_.asked_blocks * CLUSTER_BLOCK_BYTES, templated_most);
       const uint64_t known = built_need + sized;
       const uint64_t waiting = std::min(need_.unsized_clusters * cluster_most_blocks_ * CLUSTER_BLOCK_BYTES, templated_most - sized);
-      const uint64_t target = clas_budget_.Target(known, waiting);
+      // Of these, what nothing stands in for: its known bytes whole, for a set without sizes a step a request, both inside the request.
+      const bool one_step = TestClasGrowth() == ClasGrowthTest::ONE;
+      const uint64_t placed_sized = std::min(request_count.placed.known * CLUSTER_BLOCK_BYTES, templated_most);
+      const uint64_t placed_waiting = std::min(request_count.placed.waiting_clusters * cluster_most_blocks_ * CLUSTER_BLOCK_BYTES, templated_most - placed_sized);
+      const uint64_t needed = built_need + placed_sized;
+      const uint64_t target = clas_budget_.Target(known, waiting, one_step ? 0 : needed);
       if (const uint64_t steps = clas_budget_.StepsTo(target); steps != 0) {
         // What the pools and a room on the worker may still take in this request comes first: without the pools the scene is lost. Every
         // slot's share, as the next requests take the other slots'.
@@ -17399,13 +17416,15 @@ class RtScene12 {
         }
         constexpr uint64_t STEP_TILES = ClusterBudget::STEP_BYTES / POOL_TILE_BYTES;
         const uint64_t tiles = tiles_ahead + (steps * STEP_TILES);
-        const bool inside = room_opening && !clas_budget_.refused;
+        const bool inside = (room_opening || (!one_step && needed + placed_waiting > clas_budget_.mapped)) && !clas_budget_.refused;
+        const auto growing_from = std::chrono::steady_clock::now();
         uint64_t given = steps;
         HRESULT refused = S_OK;
         if (ChecksPlaces()) {
           // No-op: the budget is only compared with, the whole room stays mapped (UseClusterRoom).
         } else if (inside) {
-          // In the opening a wait for heaps is allowed (grow_now). As many whole steps as the card gave beside the pools'.
+          // A wait for heaps is allowed (grow_now). As many whole steps as the card gave beside the pools'.
+          if (FreePoolTiles() < tiles && clas_growing_.valid()) refused = take_heaps(&clas_growing_);
           if (FreePoolTiles() < tiles && pool_heaps_coming_.valid()) refused = take_heaps(&pool_heaps_coming_);
           if (FreePoolTiles() < tiles) {
             PoolHeapsMade made = PoolHeaps(PoolHeapsFor(tiles));
@@ -17434,10 +17453,11 @@ class RtScene12 {
         }
         if (given != 0) {
           cluster_refusals_said_ &= ~128u;
+          const std::chrono::duration<double, std::milli> growing = std::chrono::steady_clock::now() - growing_from;
           slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} MB for the clusters now, of {} at most, at request {} ({:.1f} MB known, {:.1f} MB at most for the "
-                                      "{} still without a size).",
+                                      "{} still without a size; {:.2f} ms in the request).",
                                       (slow_report_.empty() ? "" : "\n"), clas_budget_.mapped >> 20, clas_budget_.limit >> 20, own_value_ + 1,
-                                      static_cast<double>(known) / (1 << 20), static_cast<double>(waiting) / (1 << 20), need_.unsized_clusters);
+                                      static_cast<double>(known) / (1 << 20), static_cast<double>(waiting) / (1 << 20), need_.unsized_clusters, growing.count());
         }
       }
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
