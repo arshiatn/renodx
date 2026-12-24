@@ -1,6 +1,7 @@
 # plant.py <repository> <folder> <fault>: src\utils, src\mods and the headers tests.cpp needs of src\games, copied to
 # <folder> with one planted fault. The text it replaces must stand there exactly once. No fault: the names, one a line,
-# each with the part of the test that must fail and the architectures that see it.
+# each with the part of the test that must fail and the architectures that see it. "card": a fault for a test on the
+# graphics card, not run here: resource_upgrade_transfer\run.ps1 or tw_device_proxy_removal\run.ps1 with -Include <folder>.
 import shutil
 import sys
 from pathlib import Path
@@ -32,6 +33,18 @@ FAULTS = {
         "  if (!resize && hwnd != nullptr && utils::swapchain::IsDXGI(swapchain)) {\n",
         "  if (!resize && hwnd != nullptr && renodx::utils::data::Get<DeviceData>(device) != nullptr) {\n"),
     "typed_past_range": ("V1", "x64 x86", "utils/settings.hpp", "slider_flags | ImGuiSliderFlags_AlwaysClamp", "slider_flags"),
+    "drops_bound": (
+        "S1 the pass bound its own", "card", "utils/state.hpp",
+        "          snapshot.bound_objects.emplace_back().Attach(object);\n", "          object->Release();\n"),
+    "refuses_gpu_source": (
+        "W19", "card", "utils/resource_upgrade.hpp",
+        "  const auto original_format = FindOriginalFormat(dest, read_desc.texture.format);\n",
+        "  if (!IsCpuReadableTexture(device, source, read_desc)) return nullptr;\n"
+        "  const auto original_format = FindOriginalFormat(dest, read_desc.texture.format);\n"),
+    "reads_the_original": ("W19 out of a source's 8-bit clone", "card", "utils/resource_upgrade.hpp", ".read_source = read_source,", ".read_source = source,"),
+    "keeps_surfaces": (
+        "references == 1u", "card", "utils/device_proxy.hpp",
+        "      src_surface->Release();\n", "", "      dst_surface->Release();\n", ""),
     "stops_threads_pharaoh": ("D1 hung", "x64", "games/twpharaohdynasties/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
     "stops_threads_warhammer": ("D1 hung", "x64", "games/twwarhammer2/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
     "stops_threads_warhammer_3": ("D1 hung", "x64", "games/twwarhammer3/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
