@@ -13,6 +13,7 @@
 // D7 (12-24) Texture LOD Bias in the games that own their Resolution Scale (Rome Remastered, both Divinity games: AppendAa without
 //    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
 //    rows of a game with render_scale stay the same with and without motion_view.
+// D8 (12-24) Grass Shadow Fix: hidden where no capture of the game is grass (Rome Remastered), as the grass rows beside it.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -222,7 +223,22 @@ int main() {
   const bool bias_without = bias != nullptr && bias->is_visible();
   Check(bias != nullptr && bias->default_value == 2.f && !bias_closed && bias_shown && !bias_without,
         "D7 Texture LOD Bias: Sharper by default, under More Options while an upscaler runs");
+  // D8.
+  sliders.method = 5.f;
+  rays.sun_shadows = 1.f;
+  const auto fix_shown = [&](bool grass) {
+    static std::array<twattila::rt_scene::SceneShader, 2> scene = {};
+    scene[1].grass = grass;
+    twattila::rt_scene::internal::scene_shaders = scene;
+    const Setting* fix = find(owned, "RayTracedGrassShadowFix");
+    const Setting* range = find(owned, "RayTracedGrassRange");
+    return fix != nullptr && range != nullptr && fix->is_visible() == range->is_visible() ? int{fix->is_visible()} : -1;
+  };
+  const int without_grass = fix_shown(false);
+  const int with_grass = fix_shown(true);
+  twattila::rt_scene::internal::scene_shaders = {};
   draw_more_options(owned, false);
+  Check(without_grass == 0 && with_grass == 1, "D8 Grass Shadow Fix, as the grass rows beside it: hidden without a grass capture, shown with one");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

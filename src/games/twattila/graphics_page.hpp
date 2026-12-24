@@ -1470,7 +1470,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                    "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
         .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
-        .is_visible = more_rays,
+        .is_visible = [more_rays] { return more_rays() && rt_scene::internal::GrassInScene(); },
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
