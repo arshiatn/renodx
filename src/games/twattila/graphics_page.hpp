@@ -647,8 +647,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             if (!dragging) percent = static_cast<int>(b.aa->render_scale);
             ImGui::SliderInt("Custom Render Scale", &percent, feature_settings::MIN_CUSTOM_SCALE, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
             dragging = ImGui::IsItemActive();
-            if (ImGui::IsItemDeactivatedAfterEdit()) renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
-            return false;
+            const bool let_go = ImGui::IsItemDeactivatedAfterEdit();
+            if (let_go) {
+              renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
+            }
+            return let_go;  // true: saved
           },
           .is_visible = [b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; },
       });
