@@ -81,6 +81,9 @@ $Controls = @(
   @{ Name = 'one_winding'; Cases = 'v'; File = 'dlaa_bridge.hpp'; Texts = @('const bool odd = ((key[0] > key[1]) != (key[0] > key[2])) != (key[1] > key[2]);', 'const bool odd = false;') },
   # w: the bytes from one vertex further.
   @{ Name = 'next_vertex'; Cases = 'w'; Texts = @('const int64_t first = int64_t{grass->offset} +', 'const int64_t first = int64_t{grass->offset} + grass->stride +') },
+  # w to z: the captured UV's halves cut off by the check alone, so every mesh is refused; w: a tie to the even half.
+  @{ Name = 'halves_cut_off'; Cases = 'wxyz'; Texts = @('std::bit_cast<uint32_t>(value) + 0x1000u;', 'std::bit_cast<uint32_t>(value);') },
+  @{ Name = 'halves_to_even'; Cases = 'w'; Texts = @('std::bit_cast<uint32_t>(value) + 0x1000u;', 'std::bit_cast<uint32_t>(value) + 0x0FFFu + ((std::bit_cast<uint32_t>(value) >> 13) & 1u);') },
   # w: grass in a dynamic buffer taken for a placed mesh; a write into grass's vertices not heard.
   @{ Name = 'dynamic_placed'; Cases = 'w'; Texts = @('dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;', '') },
   @{ Name = 'vertices_unwatched'; Cases = 'w'; Texts = @('watch(grass->buffer);', '') },

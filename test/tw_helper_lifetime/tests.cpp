@@ -801,16 +801,19 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
       }
+      // A harness's request waits at most 3 s for the rays' making it started (R-748), the game's not at all (R-2611,
+      // R-2918): a trace opens them once they are made. Whether they opened after the log's line `since`.
+      const auto traced_until_opened = [&](const char* since) {
+        return Reached([&] {
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
+          get_past();
+          const std::string so_far = read_log();
+          const size_t found = so_far.find(since);
+          return found != std::string::npos && so_far.find("Ray tracing opened in", found) != std::string::npos;
+        }, bridge.process);
+      };
       if (start.upgrade || (start.first_answer_ms == 0 && start.ray_tracing)) {
-        // A harness's request waits at most 3 s for the rays' making it started (R-748), the game's not at all (R-2611,
-        // R-2918): a trace opens them once they are made.
-        const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
-        Check(Reached([&] {
-                bridge_api::TraceScene(game.context.Get(), trace);
-                get_past();
-                return read_log().find("Ray tracing opened in") != std::string::npos;
-              }, bridge.process),
-              "the rays opened once made");
+        Check(traced_until_opened(""), "the rays opened once made");
       }
       if (start.idle_trace) {
         // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
@@ -818,8 +821,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         bridge_api::TraceScene(game.context.Get(), trace);
         get_past();
         Sleep(start.idle_ms);
-        bridge_api::TraceScene(game.context.Get(), trace);
-        get_past();
+        Check(traced_until_opened("Opened side by side (after 10 s idle): "), "the rays opened again once made");
       }
       if (start.bridge_version != 0) {
         // Each kind's first request runs on the mapped block itself (a queued one on a whole copy): the Light Bounce's and

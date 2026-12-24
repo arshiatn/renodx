@@ -109,3 +109,4 @@ if ($failed.Count) {
   throw 'SCENE EXPOSURE: failed'
 }
 'SCENE EXPOSURE: ALL PASSED'
+exit 0  # the last planted fault ended its program with an error, as it must

@@ -39,6 +39,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <shared_mutex>
 #include <source_location>
 #include <span>
@@ -384,6 +385,7 @@
 #include "rt_neeat_first_5_1.h"
 #include "rt_neeat_first_5_1_omm.h"
 #include "rt_neeat_inputs.h"
+#include "rt_neeat_twins.h"
 #define RENODX_NEEAT 1
 #endif
 // RENODX_TW_PATH_PROBE (tests only: build.ps1 compiles these with RENODX_TW_PATH_PROBE_BUILD set): rt_path.hlsli ProbeTexel.
@@ -1825,7 +1827,14 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       if (!pipelines_ahead_.empty()) return;  // the player's list makes them
 #endif
-      const auto add_ahead = [&](std::span<const unsigned char> code) { made_ahead_.push_back({.code = code}); };
+      const auto add_ahead = [&](std::span<const unsigned char> code) {
+        made_ahead_.push_back({.code = code});
+#if defined(RENODX_NEEAT)
+        if (const auto twin = NeeatTwinOf(code.data()); !twin.empty()) {
+          made_ahead_.push_back({.code = twin});
+        }
+#endif
+      };
       const auto add_query_ahead = [&](std::span<const unsigned char> code, std::span<const unsigned char> code_omm) {
         add_ahead(dxr12_ ? code_omm : code);
       };
@@ -1972,6 +1981,9 @@ class RtScene12 {
       fog_pipeline_.Reset();
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
+#if defined(RENODX_NEEAT)
+      neeat_twins_.clear();
+#endif
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
       }
@@ -2286,9 +2298,15 @@ class RtScene12 {
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
     if (dxr12_) {
       MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
+#if defined(RENODX_NEEAT)
+      MakeSerPaths({RT_PATH_SER_NEEAT, RT_PATH_SER_ONE_NEEAT, RT_PATH_SER_GI_NEEAT}, std::addressof(path_ser_neeat_));
+#endif
 #if defined(RENODX_NRD)
       if (path_ser_.general) {
         MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
+#if defined(RENODX_NEEAT)
+        MakeSerPaths({RT_PATH_SER_NRD_NEEAT, RT_PATH_SER_ONE_NRD_NEEAT, RT_PATH_SER_GI_NRD_NEEAT}, std::addressof(nrd_path_ser_neeat_));
+#endif
       }
 #endif
     }
@@ -6233,6 +6251,9 @@ class RtScene12 {
       if (twin != rows_twins_.end()) {
         twin->stem_swapped = false;
       }
+#if defined(RENODX_NEEAT)
+      neeat_swapped_.erase(std::string(stem));
+#endif
       return true;
     }
     ComPtr<ID3D12PipelineState> made;
@@ -6243,6 +6264,13 @@ class RtScene12 {
     }
     KeepCode(made.Get(), code.data(), code.size());
     pipeline = made;
+#if defined(RENODX_NEEAT)
+    // A swapped build has no twin: while a stem that lights a hit is swapped, every hit keeps the light grid.
+    if (neeat_twins_.contains(base->second.Get()) && neeat_swapped_.emplace(stem).second) {
+      slow_report_ += std::format("{}[TW ray tracing] SwapStem {}: NEE-AT is off at the paths' hits while it is swapped (its base side ran with it).",
+                                  (slow_report_.empty() ? "" : "\n"), stem);
+    }
+#endif
     if (twin != rows_twins_.end()) {
       twin->stem_swapped = true;
       // The DXIL does not say its defines: said whenever the rows could be asked (the twin made, or a loaded request's bits).
@@ -8332,10 +8360,33 @@ class RtScene12 {
         // NEE-AT picks the torches at the hits too where this frame's trace made its lists (RecordNeeat; a request alone keeps the light
         // grid), at the counts and with the firefly thresholds the first surfaces had [NV: RTXPT 303b408a Rtxpt/SampleUI.cpp:54-81 one
         // pair of counts for a path's every vertex].
-        const bool neeat_paths = torch_light && !pt_module && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height);
+        const bool neeat_paths = torch_light && !pt_module && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height)
+                                 && !neeat_twin_failed_ && neeat_swapped_.empty();
 #else
         constexpr bool neeat_paths = false;
 #endif
+        // A pass that lights a hit: its build that picks the torches there as this request does.
+        const auto hits_build = [&](ID3D12PipelineState* own) -> ID3D12PipelineState* {
+#if defined(RENODX_NEEAT)
+          const auto found = neeat_twins_.find(own);
+          if (!neeat_paths || found == neeat_twins_.end()) return own;
+          NeeatTwin& twin = found->second;
+          if (!twin.state && !MakePso(twin.code.data(), twin.code.size(), &twin.state)) {
+            // This pass's torches are missing or old for the one frame; the requests after it take the light grid at every hit.
+            twin.state.Reset();
+            if (!std::exchange(neeat_twin_failed_, true)) {
+              slow_report_ += std::format("{}[TW ray tracing] NEE-AT: a build of the paths' hits failed: they keep the light grid.", (slow_report_.empty() ? "" : "\n"));
+            }
+            return own;
+          }
+          if (details_ && !std::exchange(neeat_hits_said_, true)) {
+            slow_report_ += std::format("{}[TW ray tracing] NEE-AT picks the torches at the paths' hits from frame {}: their own builds.", (slow_report_.empty() ? "" : "\n"), frame);
+          }
+          return twin.state.Get();
+#else
+          return own;
+#endif
+        };
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
@@ -8516,9 +8567,7 @@ class RtScene12 {
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
 #if defined(RENODX_NEEAT)
-                                | (neeat_paths ? (LIGHTS_NEEAT | (neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT)
-                                                  | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT))
-                                               : 0u)
+                                | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)) : 0u)
 #endif
                                 | ((whole_outputs && !denoised_light && lobes_frame_ == frame && specular_f0_) ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
@@ -9001,7 +9050,7 @@ class RtScene12 {
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;
           Mark(list, L"radiance cache");
-          list->SetPipelineState(cache_fill_pipeline_.Get());
+          list->SetPipelineState(hits_build(cache_fill_pipeline_.Get()));
           list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, cache_owners_->GetGPUVirtualAddress());
           list->Dispatch((fill_width + 7) / 8, (fill_height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
@@ -9412,7 +9461,7 @@ class RtScene12 {
               sharc_depth_twin_said_ = true;
               slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth 3, its ReGIR twin from frame {}", (slow_report_.empty() ? "" : "\n"), frame);
             }
-            list->SetPipelineState(update_state.Get());
+            list->SetPipelineState(hits_build(update_state.Get()));
             set_light_size(shared.rt_light_size);
             list->Dispatch((sharc_grid.blocks[0] + 7) / 8, (sharc_grid.blocks[1] + 7) / 8, 1);
             set_light_size(carried_light_size);
@@ -9475,6 +9524,15 @@ class RtScene12 {
 #endif
         if (nrd_paths) {
           ser_paths = std::addressof(nrd_path_ser_);
+        }
+#endif
+#if defined(RENODX_NEEAT)
+        if (neeat_paths) {
+          const bool made_without = ser_paths->general != nullptr;
+          ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_neeat_ : nrd_path_ser_neeat_);
+          if (made_without && !ser_paths->general && (requested & dlaa_bridge::RT_PATH_SER) != 0 && !std::exchange(neeat_ser_said_, true)) {
+            slow_report_ += std::format("{}[TW ray tracing] Path Tracing SER: its paths that pick torches by NEE-AT failed: their compute builds run.", (slow_report_.empty() ? "" : "\n"));
+          }
         }
 #endif
         const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
@@ -9639,18 +9697,18 @@ class RtScene12 {
           if (unified && details_) {
             gi_kernels += unified_stem;
           }
-          list->SetPipelineState(unified ? unified_probe : path_probe_pipeline_.Get());
+          list->SetPipelineState(unified ? unified_probe : hits_build(path_probe_pipeline_.Get()));
 #else
-          list->SetPipelineState(path_probe_pipeline_.Get());
+          list->SetPipelineState(hits_build(path_probe_pipeline_.Get()));
 #endif
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else
 #endif
         if (path_traced && reuse_suspects && !sharc) {
-          list->SetPipelineState(path_tests_pipeline_.Get());
+          list->SetPipelineState(hits_build(path_tests_pipeline_.Get()));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && sharc) {
-          list->SetPipelineState(path_state);
+          list->SetPipelineState(hits_build(path_state));
           set_light_size(shared.rt_light_size);
           list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           set_light_size(carried_light_size);
@@ -9675,7 +9733,7 @@ class RtScene12 {
           };
           list->DispatchRays(&rays);
         } else if (path_traced) {
-          list->SetPipelineState(unified_gi ? gi_state(path_state) : path_state);
+          list->SetPipelineState(unified_gi ? gi_state(path_state) : hits_build(path_state));
           list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
@@ -10085,7 +10143,7 @@ class RtScene12 {
         if (reflect_own && !reflect_made) {
           Mark(list, L"reflection reservoirs");
           const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_);
-          list->SetPipelineState(reflect_build(reservoir_pipeline));
+          list->SetPipelineState(hits_build(reflect_build(reservoir_pipeline)));
           list->Dispatch(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
           reflect_frame_ = frame;
@@ -10113,7 +10171,7 @@ class RtScene12 {
           const ComPtr<ID3D12PipelineState>& samples_pipeline =
               (whole_pass ? reflect_whole_pipeline_ : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
-          list->SetPipelineState(reflect_build(reflect_state));
+          list->SetPipelineState(hits_build(reflect_build(reflect_state)));
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           if (sharc) {
             set_light_size(carried_light_size);
@@ -11632,9 +11690,8 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
-  // rt_camera.hlsli, a paths request's: NEE-AT picks the torches at the hits (LIGHTS_REGIR's builds without its cells), the torches
-  // looked at and the rays there (NEEAT_PICKS).
-  static constexpr uint32_t LIGHTS_NEEAT = 1u << 21;
+  // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there
+  // (NEEAT_PICKS).
   static constexpr uint32_t LIGHTS_NEEAT_CANDIDATES_SHIFT = 16;
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
@@ -22246,10 +22303,18 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_); the RECORDER build keeps its
-  // DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, and neeat_twins_ for a build that
+  // has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT,
+  // for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+    const auto note_neeat_twin = [&] {
+#if defined(RENODX_NEEAT)
+      if (const auto twin = NeeatTwinOf(code); !twin.empty()) {
+        neeat_twins_.insert_or_assign(state->Get(), NeeatTwin{.code = twin});
+      }
+#endif
+    };
 #if defined(RENODX_RECORDER)
     // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
     // code taken (once).
@@ -22265,6 +22330,7 @@ class RtScene12 {
             *result = S_OK;
           }
           KeepCode(state->Get(), code, bytes);
+          note_neeat_twin();
           return true;
         }
       }
@@ -22286,8 +22352,18 @@ class RtScene12 {
       KeepCode(state->Get(), code, bytes);
     }
 #endif
+    if (made) {
+      note_neeat_twin();
+    }
     return made;
   }
+#if defined(RENODX_NEEAT)
+  // The code of a build's twin whose hits pick the torches by NEE-AT (empty: it lights no hit).
+  static std::span<const unsigned char> NeeatTwinOf(const void* code) {
+    const auto twin = std::ranges::find_if(NEEAT_TWINS, [&](const auto& pair) { return pair.first.data() == code; });
+    return (twin != std::end(NEEAT_TWINS)) ? twin->second : std::span<const unsigned char>{};
+  }
+#endif
 
   // The lock step: what the GPU's progress, the bake threads and the rooms' growth give a request is the requests' alone
   // (Trace waits for every earlier request and for them), under RENODX_TW_TEST_LOCKSTEP and, the recorder's, while a
@@ -25429,6 +25505,23 @@ class RtScene12 {
   uint32_t neeat_wanted_frame_ = UINT32_MAX;
   NeeatPickCounts neeat_picks_ = {};
   std::array<float, 2> neeat_thresholds_ = {};
+  // The builds that light a hit, by the light grid's: their twins that pick the torches there by NEE-AT alone (build.ps1 DxcHits). Builds
+  // apart, not a branch: a frame without torches runs none of NEE-AT's code [NV: RTXPT 303b408a Rtxpt/Sample.cpp:1313-1326 PT_NEE_ENABLED].
+  // A twin's pipeline is taken or made at its first need (Paths' hits_build; Initialize makes most ahead). One that failed, or the swapped
+  // stems that have none (SwapStem): the hits keep the light grid.
+  struct NeeatTwin {
+    std::span<const unsigned char> code;
+    ComPtr<ID3D12PipelineState> state;
+  };
+  std::unordered_map<ID3D12PipelineState*, NeeatTwin> neeat_twins_;
+  std::set<std::string> neeat_swapped_;
+  bool neeat_twin_failed_ = false;
+  bool neeat_hits_said_ = false;
+  bool neeat_ser_said_ = false;
+  SerPaths path_ser_neeat_;  // Path Tracing SER's
+#if defined(RENODX_NRD)
+  SerPaths nrd_path_ser_neeat_;
+#endif
   uint64_t neeat_refused_pixels_ = UINT64_MAX;
   std::array<uint32_t, 4> neeat_said_ = {};
 #endif

@@ -1178,7 +1178,8 @@ void ConeReaches(float ray_length, inout PathCone cone) {
 #error PATH_NEEAT needs PATH_REGIR: the whole list and RTXDI's random numbers
 #endif
 #include "./rt_neeat.hlsli"
-#define TORCH_NEEAT (TORCH_LIGHT_IN_PATHS && (lights_in_bounce & LIGHTS_NEEAT) != 0u)
+// Builds apart, not a branch (rt_d3d12.hpp neeat_twins_): with both ways to pick in one build a day's paths, which pick no torch, took 16 %
+// longer [NV: RTXPT compiles its light picking in or out, Sample.cpp:1313 PT_NEE_ENABLED].
 // Where a surface stands in its path, for NEE-AT's pick there: PathRadiance and SHaRC's update keep it.
 struct PathPlace {
   uint2 pixel;        // the render pixel the path belongs to: its votes and its tile's list
@@ -1465,9 +1466,10 @@ float3 TorchLightSent(float3 light) {
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
 #if defined(PATH_NEEAT)
-  if (TORCH_NEEAT && UnseenLocalLights()) return emitted + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
-#endif
+  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+#else
   if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
+#endif
   return emitted;
 }
 
@@ -1552,8 +1554,8 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     return light_leaving + albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
 #else
 #if defined(PATH_NEEAT)
-    if (TORCH_NEEAT) return light_leaving + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
-#endif
+    return light_leaving + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+#else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
@@ -1562,6 +1564,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
     light_leaving += TorchLightSent(albedo * TorchLight(surface, normal, light_seed));
+#endif
 #endif
   }
   return light_leaving;
@@ -1599,7 +1602,7 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
       // path did (REUSE_TEST_SEEN_LIGHTS_FRAME, tests: keyed by the frame too). NVIDIA's adaptive light sampling: by the frame
       // always, its lists are new each frame [NV: RTXPT PathTracer\PathTracerNEE.hlsli, the sample's index in every seed].
 #if defined(PATH_NEEAT)
-      const bool by_frame = TORCH_NEEAT || (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
+      const bool by_frame = true;
 #else
       const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
 #endif
@@ -3477,12 +3480,10 @@ void ProbeTexel(uint2 id) {
       for (uint ray = 0u; ray < rays; ++ray) {
         const uint4 ray_seed = uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u);
 #if defined(PATH_NEEAT)
-        if (TORCH_NEEAT) {
-          value += base * NeeatTorchLight(surface, normal, base, ray_seed);
-          continue;
-        }
-#endif
+        value += base * NeeatTorchLight(surface, normal, base, ray_seed);
+#else
         value += base * TorchLight(surface, normal, ray_seed);
+#endif
       }
       value /= rays;
     }

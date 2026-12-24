@@ -67,3 +67,4 @@ foreach ($fault in $faults) {
 }
 if ($missed.Count -gt 0) { throw "faults not caught: $($missed -join ', ')" }
 'Light list test passed; every fault caught.'
+exit 0  # the last planted fault ended its program with an error, as it must

@@ -189,3 +189,4 @@ if ($failed.Count) {
   throw 'BEFORE TONE MAPPING: failed'
 }
 'BEFORE TONE MAPPING: ALL PASSED'
+exit 0  # the last planted fault ended its program with an error, as it must
