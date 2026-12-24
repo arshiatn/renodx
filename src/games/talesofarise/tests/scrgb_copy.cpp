@@ -4,10 +4,13 @@
  *
  * A copy of the finished frame into an 8-bit texture (a capture or fade), on the CPU: the add-on's copy_resource
  * handler (addon.cpp OnCopyResource) and then utils' (resource_upgrade.hpp OnCopyResource), in ReShade's order, on
- * resource records as the swap chain module leaves them. The command list records the copy utils issues.
+ * resource records as the swap chain module leaves them. The command list records the copy utils issues. Its device is
+ * D3D11 without utils' 8-bit draw (EightBitCopyData; test/resource_upgrade_transfer runs that draw): where utils would
+ * draw an RGBA16F texture into an 8-bit one, no copy is issued, since D3D11 has no plain copy between the two.
  *  scrgb    scRGB: buffer 0 is the real RGBA16F buffer, its clone (the swap chain pass's copy) off. The capture's clone
  *           and its view made before the copy turn on, and buffer 0 is copied into the clone. CONTROL: before the fix
- *           the capture's clone stays off and the copy misses it (in game utils draws it into the 8-bit capture: clamped).
+ *           the capture's clone stays off and the copy misses it (in game utils draws it into the 8-bit capture: clamped). Run here
+ *           without the add-on's handler (plain).
  *  hdr10    HDR10: buffer 0's clone on; its clone is copied into the capture's clone, the capture's view reads it.
  *  early    before the tone mapper: the capture's clone and view stay off.
  *  into_bb  a copy into buffer 0 in scRGB: its clone and view stay off (the pass would overwrite it: black), the copy
@@ -19,7 +22,7 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <stdexcept>
+#include <exception>
 #include <utility>
 #include <vector>
 
@@ -33,16 +36,19 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #endif
 #include "../addon.cpp"
+
+#include "../../expeditionsrome/tests/reshade_mocks.hpp"
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
 
-// The ReShade exports the utilities call (no ReShade in this process).
+#include "../../../../test/no_dialogs.hpp"
+
+// The ReShade exports the utilities call (no ReShade in this process; ReShadeGetConfigValue is reshade_mocks.hpp's).
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
-__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
 __declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
@@ -55,57 +61,15 @@ namespace copy_test {
 using namespace reshade::api;  // NOLINT(google-build-using-namespace)
 namespace res = renodx::utils::resource;
 
-#define UNEXPECTED(what) { throw std::runtime_error("unexpected command list call: " what); }
+struct Device : mock::Device {
+  // None of utils' own objects on this device.
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
+};
 
-// Records the copies utils issues; any other call is a test failure.
-struct CommandList : command_list {
+// Records the copies utils issues; any other call throws.
+struct CommandList : mock::CommandList {
   std::vector<std::pair<uint64_t, uint64_t>> copies;
-  uint64_t get_native() const override { UNEXPECTED("get_native") }
-  device* get_device() override { UNEXPECTED("get_device") }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { UNEXPECTED("get_private_data") }
-  void set_private_data(const uint8_t guid[16], const uint64_t data) override { UNEXPECTED("set_private_data") }
-  void barrier(uint32_t count, const resource* resources, const resource_usage* old_states, const resource_usage* new_states) override { UNEXPECTED("barrier") }
-  void begin_render_pass(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds = nullptr) override { UNEXPECTED("begin_render_pass") }
-  void end_render_pass() override { UNEXPECTED("end_render_pass") }
-  void bind_render_targets_and_depth_stencil(uint32_t count, const resource_view* rtvs, resource_view dsv = {0}) override { UNEXPECTED("bind_render_targets_and_depth_stencil") }
-  void bind_pipeline(pipeline_stage stages, pipeline pipeline) override { UNEXPECTED("bind_pipeline") }
-  void bind_pipeline_states(uint32_t count, const dynamic_state* states, const uint32_t* values) override { UNEXPECTED("bind_pipeline_states") }
-  void bind_viewports(uint32_t first, uint32_t count, const viewport* viewports) override { UNEXPECTED("bind_viewports") }
-  void bind_scissor_rects(uint32_t first, uint32_t count, const rect* rects) override { UNEXPECTED("bind_scissor_rects") }
-  void push_constants(shader_stage stages, pipeline_layout layout, uint32_t param, uint32_t first, uint32_t count, const void* values) override { UNEXPECTED("push_constants") }
-  void push_descriptors(shader_stage stages, pipeline_layout layout, uint32_t param, const descriptor_table_update& update) override { UNEXPECTED("push_descriptors") }
-  void bind_descriptor_tables(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables) override { UNEXPECTED("bind_descriptor_tables") }
-  void bind_index_buffer(resource buffer, uint64_t offset, uint32_t index_size) override { UNEXPECTED("bind_index_buffer") }
-  void bind_vertex_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint32_t* strides) override { UNEXPECTED("bind_vertex_buffers") }
-  void bind_stream_output_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint64_t* max_sizes, const resource* counter_buffers, const uint64_t* counter_offsets) override { UNEXPECTED("bind_stream_output_buffers") }
-  void draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) override { UNEXPECTED("draw") }
-  void draw_indexed(uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) override { UNEXPECTED("draw_indexed") }
-  void dispatch(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { UNEXPECTED("dispatch") }
-  void draw_or_dispatch_indirect(indirect_command type, resource buffer, uint64_t offset, uint32_t draw_count, uint32_t stride) override { UNEXPECTED("draw_or_dispatch_indirect") }
   void copy_resource(resource source, resource dest) override { copies.emplace_back(source.handle, dest.handle); }
-  void copy_buffer_region(resource source, uint64_t source_offset, resource dest, uint64_t dest_offset, uint64_t size) override { UNEXPECTED("copy_buffer_region") }
-  void copy_buffer_to_texture(resource source, uint64_t source_offset, uint32_t row_length, uint32_t slice_height, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { UNEXPECTED("copy_buffer_to_texture") }
-  void copy_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, const subresource_box* dest_box, filter_mode filter = filter_mode::min_mag_mip_point) override { UNEXPECTED("copy_texture_region") }
-  void copy_texture_to_buffer(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint64_t dest_offset, uint32_t row_length = 0, uint32_t slice_height = 0) override { UNEXPECTED("copy_texture_to_buffer") }
-  void resolve_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, uint32_t dest_x, uint32_t dest_y, uint32_t dest_z, format format) override { UNEXPECTED("resolve_texture_region") }
-  void clear_depth_stencil_view(resource_view dsv, const float* depth, const uint8_t* stencil, uint32_t rect_count = 0, const rect* rects = nullptr) override { UNEXPECTED("clear_depth_stencil_view") }
-  void clear_render_target_view(resource_view rtv, const float color[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { UNEXPECTED("clear_render_target_view") }
-  void clear_unordered_access_view_uint(resource_view uav, const uint32_t values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { UNEXPECTED("clear_unordered_access_view_uint") }
-  void clear_unordered_access_view_float(resource_view uav, const float values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { UNEXPECTED("clear_unordered_access_view_float") }
-  void generate_mipmaps(resource_view srv) override { UNEXPECTED("generate_mipmaps") }
-  void begin_query(query_heap heap, query_type type, uint32_t index) override { UNEXPECTED("begin_query") }
-  void end_query(query_heap heap, query_type type, uint32_t index) override { UNEXPECTED("end_query") }
-  void copy_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, resource dest, uint64_t dest_offset, uint32_t stride) override { UNEXPECTED("copy_query_heap_results") }
-  void begin_debug_event(const char* label, const float color[4] = nullptr) override { UNEXPECTED("begin_debug_event") }
-  void end_debug_event() override { UNEXPECTED("end_debug_event") }
-  void insert_debug_marker(const char* label, const float color[4] = nullptr) override { UNEXPECTED("insert_debug_marker") }
-  void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { UNEXPECTED("dispatch_mesh") }
-  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { UNEXPECTED("dispatch_rays") }
-  void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { UNEXPECTED("copy_acceleration_structure") }
-  void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { UNEXPECTED("build_acceleration_structure") }
-  void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { UNEXPECTED("query_acceleration_structures") }
-  void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { UNEXPECTED("update_buffer_region") }
-  void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { UNEXPECTED("update_texture_region") }
 };
 
 // A 1280x720 texture: its record and one shader resource view made with it (before any copy, as UE4's RHI makes a render
@@ -129,7 +93,7 @@ struct Result {
 
 }  // namespace copy_test
 
-int main() {
+int main() try {
   using namespace copy_test;  // NOLINT(google-build-using-namespace)
   renodx::utils::resource::upgrade::Use(DLL_PROCESS_ATTACH);
   // The swap chain module's targets: a back buffer's clone, and the post-tone-mapper frame's (addon.cpp ConfigureAddon).
@@ -146,7 +110,8 @@ int main() {
   const Texture float_texture = {.handle = 0x50000u, .format = format::r16g16b16a16_float};
 
   // One game copy through both handlers, as ReShade calls them (the add-on registered before utils).
-  const auto copy = [](const Texture& source, const Texture& dest, bool tonemapped) {
+  Device device;
+  const auto copy = [&device](const Texture& source, const Texture& dest, bool tonemapped, bool with_addon = true) {
     for (const Texture* texture : {&source, &dest}) {
       res::UpsertResourceInfo({texture->handle}, [texture](res::ResourceInfo* info, bool) {
         *info = {
@@ -177,7 +142,10 @@ int main() {
     }
     frame_tonemapped.store(tonemapped);
     CommandList commands;
-    OnCopyResource(&commands, {source.handle}, {dest.handle});
+    commands.owner = &device;
+    if (with_addon) {
+      OnCopyResource(&commands, {source.handle}, {dest.handle});
+    }
     renodx::utils::resource::upgrade::OnCopyResource(&commands, {source.handle}, {dest.handle});
     Result result = {.dest_view = renodx::utils::resource::upgrade::GetResourceViewClone({dest.handle + VIEW}).handle,
                      .copies = commands.copies};
@@ -198,6 +166,10 @@ int main() {
   check(scrgb.copies == Copies{{scrgb_buffer.handle, capture.handle + CLONE}}, "scrgb: buffer 0 copied into the capture's clone");
   check(scrgb.dest_view == capture_clone_view, "scrgb: the capture's view (made before the copy) then reads its clone");
 
+  const Result plain = copy(scrgb_buffer, capture, true, false);
+  check(!plain.dest_clone_enabled && plain.dest_view == 0u && plain.copies.empty(),
+        "CONTROL, plain: without the add-on's handler the capture's clone and view stay off, and nothing is copied into it");
+
   const Result hdr10 = copy(hdr10_buffer, capture, true);
   check(hdr10.dest_clone_enabled, "hdr10: the capture's clone turns on");
   check(hdr10.copies == Copies{{hdr10_buffer.handle + CLONE, capture.handle + CLONE}}, "hdr10: buffer 0's clone copied into the capture's clone");
@@ -205,6 +177,7 @@ int main() {
 
   const Result early = copy(scrgb_buffer, capture, false);
   check(!early.dest_clone_enabled && early.dest_view == 0u, "early: before the tone mapper the capture's clone and view stay off");
+  check(early.copies.empty(), "early: no plain copy of RGBA16F into 8 bits");
 
   const Result into_bb = copy(capture_on, scrgb_buffer, true);
   check(!into_bb.dest_clone_enabled && into_bb.dest_view == 0u, "into_bb: buffer 0's clone and view stay off");
@@ -217,7 +190,11 @@ int main() {
   // CONTROL: an RGBA16F texture that is no swap chain buffer, its clone off, is not the frame.
   const Result float_copy = copy(float_texture, capture, true);
   check(!float_copy.dest_clone_enabled && float_copy.dest_view == 0u, "float: a non-swap-chain RGBA16F source turns no clone on");
+  check(float_copy.copies.empty(), "float: no plain copy of RGBA16F into 8 bits");
 
   std::printf("%s (%d failed)\n", failures == 0 ? "All passed" : "FAILED", failures);
   return failures == 0 ? 0 : 1;
+} catch (const std::exception& error) {
+  std::printf("FAILED: %s\n", error.what());
+  return 1;
 }
