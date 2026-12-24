@@ -35,8 +35,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   RTXDI_PTInitialSamplingRuntimeParameters parameters = RTXDI_EmptyPTInitialSamplingRuntimeParameters();
   PT_SET_EYES(parameters)
   RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
+  RTXDI_PTInitialSamplingParameters sampling = g_Const.restirPT.initialSampling;
+  sampling.numInitialSamples = PT_INITIAL_SAMPLES;
   const RTXDI_PTReservoir reservoir =
-      GenerateInitialSamples(g_Const.restirPT.initialSampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
+      GenerateInitialSamples(sampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
   RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
@@ -53,6 +55,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;
 #else
-  if (sky_kept) own_sky[sky_set][pixel] = float4(user_data.sky_sum / g_Const.restirPT.initialSampling.numInitialSamples, 1.f);
+  if (sky_kept) own_sky[sky_set][pixel] = float4(user_data.sky_sum / PT_INITIAL_SAMPLES, 1.f);
 #endif
 }

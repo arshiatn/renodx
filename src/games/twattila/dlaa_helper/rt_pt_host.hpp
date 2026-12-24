@@ -27,10 +27,10 @@
 
 namespace twattila::dlaa_helper {
 
-// A pixel traces one path a frame: F Medium's value (UserInterface.cpp:397), and what the host sends wherever ReSTIR runs.
+// A pixel traces one path a frame (PT_INITIAL_SAMPLES): the library's default (spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp:32) and all
+// three presets' value (UserInterface.cpp:379, :397, :415), and what the host sends wherever ReSTIR runs.
 // The reservoir stores its random index in 8 bits (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:276), so more
 // paths would wrap it and break the replay.
-inline constexpr uint32_t PT_INITIAL_SAMPLES = 1;
 static_assert(PT_INITIAL_SAMPLES == 1);
 
 // The neighbour offsets' buffer (R8G8_SNORM; filled by rtxdi::FillNeighborOffsetBuffer), ReSTIR PT's own beside ReSTIR DI's.
