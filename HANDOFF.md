@@ -1953,6 +1953,7 @@
 - [x] 12-24 04:4x: R-745: one finished text (N/gtvd/final): one march before the lighting with last frame's light; two blind readers run; default only after ATN has seen pairs; R-2550: read a second time: 3 must cured in the text; ready after the torch round and the checkerboard branch; R-2563: reader runs; R-2916: checked again: no fault; card chain left Owner: coord.
 - [x] 12-24 04:4x: R-2811: read a second time: the cost setting is right, memory bar holds in the model; ready after memory step 5; R-2586: read a second time: stays off until its card test; Ray Reconstruction's own input for the picture before fog goes into the read test; R-2837: no own numbers needed any more: the range is nvpro_core2's, the cap touches only the white; short reader runs Owner: coord.
 - [x] 12-24 04:5x: R-2563: read a second time: split in A (after group 8, no ray, 0 MB, all of the counted gain) and B (33.2 MB, only if a close charge on a recording needs it) Owner: coord.
+- [x] 12-24 04:5x: R-2922: coder started, with the Bend round; R-2961: coder started Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
