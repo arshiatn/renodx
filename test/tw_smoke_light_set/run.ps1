@@ -76,3 +76,4 @@ $lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }
 "PASS fault, not_cleared: $($failed[0])"
+exit 0  # the last planted fault ended its program with an error, as it must

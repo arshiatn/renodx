@@ -85,7 +85,7 @@ try {
       }
       "CONTROL $($control.Define): the older-addon regression failed on its own check, as it must"
     }
-    return
+    exit 0  # the last control ended its program with an error, as it must
   }
   $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
   if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }

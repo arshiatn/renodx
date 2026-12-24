@@ -51,3 +51,4 @@ try {
 } finally { if ($record) { Exit-GpuLock -Record $record } }
 if ($failed.Count) { throw "FAILED: $($failed -join '; ')" }
 "tw_late_sun: $($Rows.Count) row(s) as they must be"
+exit 0  # the last planted fault ended its program with an error, as it must

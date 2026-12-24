@@ -92,3 +92,4 @@ if ($Before) {
 }
 if ($failed.Count) { throw "Reflex ping test failed: $($failed -join ', ')" }
 'ALL PASSED, every fault caught'
+exit 0  # the last planted fault ended its program with an error, as it must

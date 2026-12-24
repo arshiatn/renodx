@@ -56,3 +56,4 @@ foreach ($mutant in $mutants.GetEnumerator()) {
   if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see the gate" }
   "Mutant $($mutant.Key) failed as it must."
 }
+exit 0  # the last planted fault ended its program with an error, as it must
