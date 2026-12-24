@@ -464,6 +464,10 @@ class FrameGeneration12 {
       SignalOnly(value);
       return false;
     }
+    // Tests only (RENODX_TW_CONTROL_DEFINES): the release's Reflex off is forgotten, the player's is not set again.
+#if defined(CONTROL_FG_REFLEX_STAYS_OFF)
+    reflex_off_ = false;
+#endif
     if (std::exchange(reflex_off_, false) || shared->fg_reflex_boost != reflex_boost_ || shared->fg_frame_limit != frame_limit_) {
       reflex_boost_ = shared->fg_reflex_boost;
       frame_limit_ = shared->fg_frame_limit;

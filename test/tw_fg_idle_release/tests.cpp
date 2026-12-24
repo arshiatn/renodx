@@ -21,9 +21,11 @@
 // W3 DLSS, FSR for 3 s, then XeSS for 14 s: the release goes on beside the third one, W1's bar and one line.
 // W4 FSR again, the same size: its window is the top one of the game's, over DLSS's hidden one (frame_generation.hpp hides the
 //    first it finds).
-// Without a bar: the first release's steps after a Reflex limit of 5 frames a second (its nine presents are not to be paced).
+// W5 DLSS after its release with the same Reflex limit of 5 frames a second as before it: the limit holds again (the release
+//    turned Reflex off, and no setting changed that would send it again).
+// W6 the first release's second step after that limit takes under 500 ms (its five presents, paced, take 1000).
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
-// must fail W3 and W4: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too: the steps to compare with).
+// must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <winternl.h>
@@ -270,7 +272,7 @@ int Child(bool switch_part) {
       }
     }
     request.frame_limit = 5;
-    const bool limited = alone[bridge_api::FG_BACKEND_FSR] >= 0 && stretch(bridge_api::FG_BACKEND_DLSS, 2000);
+    const std::optional<Stretch> limited = (alone[bridge_api::FG_BACKEND_FSR] >= 0 ? stretch(bridge_api::FG_BACKEND_DLSS, 2000) : std::nullopt);
     request.frame_limit = 0;
     if (!limited) {
       std::printf("NOT RUN: no switch without both (%s)\n", bridge_api::FrameGenerationStatus().c_str());
@@ -283,7 +285,12 @@ int Child(bool switch_part) {
       if (alone[other] < 0) continue;
       const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
       if (other == bridge_api::FG_BACKEND_XESS) {
-        check(stretch(bridge_api::FG_BACKEND_DLSS, 2000).has_value(), "DLSS again before XeSS");
+        request.frame_limit = 5;
+        const std::optional<Stretch> limited_again = stretch(bridge_api::FG_BACKEND_DLSS, 2000);
+        request.frame_limit = 0;
+        check(limited_again && limited_again->per_second <= std::max(8.0, limited->per_second * 1.5),
+              std::format("W5 DLSS after its release, the same limit of 5: {:.1f} frames a second, {:.1f} before it (at most 8, or half more)",
+                          (limited_again ? limited_again->per_second : 0.0), limited->per_second));
         off();
         for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 3000;) frame(false);
       }
@@ -323,7 +330,10 @@ int Child(bool switch_part) {
     check(fsr_again && under != nullptr && IsWindowVisible(top) && !IsWindowVisible(under), "W4 FSR's window again lies over DLSS's hidden one");
     const std::vector<long> firsts = Numbers(log_after, LET_GO, "(steps ");
     const std::vector<long> seconds = Numbers(log_after, LET_GO, " and ");
-    if (!firsts.empty() && !seconds.empty()) std::printf("REFLEX steps %ld and %ld ms after a limit of 5 frames a second\n", firsts.front(), seconds.front());
+    if (!firsts.empty() && !seconds.empty()) {
+      std::printf("REFLEX steps %ld and %ld ms after a limit of 5 frames a second\n", firsts.front(), seconds.front());
+      check(seconds.front() < 500, std::format("W6 the release's second step after that limit: {} ms (under 500)", seconds.front()));
+    }
     for (size_t at = log_after.find(LET_GO); at != std::string::npos; at = log_after.find(LET_GO, at + 1)) {
       std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
     }
