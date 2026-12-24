@@ -53,7 +53,11 @@ RT_PT_BIT PT_SHINE_WHOLE = 4096u;
 
 // The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
 // so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.
+#if defined(PT_LAB_FOUR_PATHS)  // tests only (test/tw_rt_pt/nrd.hpp: a later path's distance)
+RT_PT_BIT PT_INITIAL_SAMPLES = 4u;
+#else
 RT_PT_BIT PT_INITIAL_SAMPLES = 1u;
+#endif
 
 struct PtConstants {
   // The library's per-pass parameters. The name is NVIDIA's sample's: the library's neighbour choice reads

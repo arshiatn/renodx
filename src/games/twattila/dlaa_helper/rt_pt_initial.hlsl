@@ -55,7 +55,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
 #if defined(PT_RESTCV)
-  pt_restcv[PtRestcvPlace(pixel, 0u)] = pt_whole_light / g_Const.restirPT.initialSampling.numInitialSamples;
+  pt_restcv[PtRestcvPlace(pixel, 0u)] = pt_whole_light / PT_INITIAL_SAMPLES;
 #endif
   if (PT_SHINE_ON) {
     if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);

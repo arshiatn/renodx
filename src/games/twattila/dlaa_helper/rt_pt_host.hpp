@@ -125,7 +125,7 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
-  bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
+  bool sky_first = false;           // PT_SKY_FIRST
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
   uint32_t mirror_bounces = 4;      // PtConstants::extra_mirror_bounces

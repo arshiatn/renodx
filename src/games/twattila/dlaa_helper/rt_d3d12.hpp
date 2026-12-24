@@ -9358,11 +9358,8 @@ class RtScene12 {
           const PtKernel spatial = (pt_passes.select ? (lobes ? PT_SPATIAL_MATCHED : PT_SPATIAL_MATCHED_MATTE) : (lobes ? PT_SPATIAL : PT_SPATIAL_MATTE));
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
-          // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
-          if (std::string ran = std::format("{} {} {}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem); ran != pt_ran_) {
-            slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {} runs {}.", (slow_report_.empty() ? "" : "\n"), frame, ran);
-            pt_ran_ = std::move(ran);
-          }
+          // No picture shows a frame without the shine that runs its code all the same: the log names what ran.
+          std::string ran;
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           const bool restcv = pt_frame.reuse.restcv;
@@ -9403,6 +9400,11 @@ class RtScene12 {
             list->SetPipelineState(pt_set_.pipelines[pass.kernel].Get());
             list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
             list->ResourceBarrier(1, &uav_barrier);
+            ran += std::format(" {}", PT_KERNELS[pass.kernel].stem);
+          }
+          if (ran != pt_ran_) {
+            slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {} runs{}.", (slow_report_.empty() ? "" : "\n"), frame, ran);
+            pt_ran_ = std::move(ran);
           }
           pt_run_ = ((pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame) ? pt_run_ + 1 : 1u);
           pt_frame_ = frame;

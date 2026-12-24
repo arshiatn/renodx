@@ -87,11 +87,14 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     if (!run("", {"PICTURE_GBUFFER"}) || !run("", {"PICTURE_FIRST_RAYS"})) return Check(false, "N-1: the first rays");
     const std::vector<Row4> rays = picture.Rows(size_t{PICTURE_PIXELS} * 6);
     const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
-    if (!run("rt_pt_initial.hlsl", {})) return Check(false, "N-1: the plain pass");
+    const std::vector<std::string> counted = (paths == 1) ? std::vector<std::string>{} : std::vector<std::string>{"PT_LAB_FOUR_PATHS"};  // the count stands in the shader
+    if (!run("rt_pt_initial.hlsl", counted)) return Check(false, "N-1: the plain pass");
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
     for (const std::string mutant : {"", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
-      const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD"} : std::vector<std::string>{"PT_NRD", mutant};
+      std::vector<std::string> defines = counted;
+      defines.emplace_back("PT_NRD");
+      if (!mutant.empty()) defines.push_back(mutant);
       if (!run("rt_pt_initial.hlsl", defines)) return Check(false, "N-1: the pass for NRD");
       const std::vector<Stored> stored = picture.Reservoirs(slot);
       const std::vector<Row4> sky = picture.OwnSky();

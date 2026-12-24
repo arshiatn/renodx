@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v72's block read as v71's", "  if (version >= 72) return sizeof(Shared);\n", ""),
+  ("v76's block read as v72's", "  if (version >= 76) return sizeof(Shared);\n", ""),
+  ("v72's block read as v71's", "  if (version >= 72) return offsetof(Shared, specular_f0);\n", ""),
   ("v71's block read as v69's", "  if (version >= 71) return offsetof(Shared, rt_late_depth);\n", ""),
   ("v69's block read as v68's", "  if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes\n", ""),
   ("v68's block read as v67's", "  if (version >= 68) return offsetof(Shared, fsr_masks);\n", ""),
@@ -24,6 +25,7 @@ FAULTS = [
   ("a field after v69's without a version", "  uint32_t fsr_inputs = 0;\n", "  uint32_t fsr_inputs = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v71's without a version", "  uint32_t fg_haze_end = 0;  // 0 (the block ends on 8 bytes)\n", "  uint32_t fg_haze_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v72's without a version", "  uint32_t rt_late_fill = 0;\n", "  uint32_t rt_late_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 
