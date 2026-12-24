@@ -499,6 +499,8 @@ void BuildRuntimeData() {
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     rysesonofrome::specular_aa::Restore(context);
+    // Off: its texture of the render size goes.
+    if (specular_anti_aliasing == 0.f) rysesonofrome::specular_aa::Release();
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
     const bool per_pixel =
