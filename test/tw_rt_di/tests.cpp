@@ -83,7 +83,8 @@
 //    within one step of R11G11B10; the metres to the picked point within 1 mm (or a half float's step) of the point
 //    di_probe.hlsl gives; 0 and 0 without a light; the reservoirs as they were. Mutants: the metres to the lamp's centre; no
 //    floor under F0; the matte light without its division by 1 - reflectance; none at a reflectance of 1; the matte light without
-//    the reservoir's weight.
+//    the reservoir's weight. Then real torches in the battle fog: the two parts are the shipped build's light again. Mutant: the
+//    parts without the fog.
 // 24. The history's tests: RTX Remix's, by the angle between the view and the floor's own plane, the light surface's normal
 //    tilted off it: nine pixels from three camera places. Mutants: no cosine; the light surface's normal; no floor under
 //    the cosine.
@@ -3906,6 +3907,29 @@ int main(int argc, char** argv) {
       std::printf("%s 23 mutant (%s; must fail): %s\n", caught ? "PASS" : "FAIL", mutant.what, text(found).c_str());
       failures += caught ? 0 : 1;
     }
+
+    // Real torches in the battle fog (rt_battle_fog.hlsli's texels), dimmer: no pair value may pass 65504 at an F0 of 0.01. The metres and
+    // Lambert's light are not judged: a real torch's ray starts elsewhere, and `lambert` has no fog.
+    std::ranges::fill(kinds, 0x08080808u);  // RT_LIGHT_REAL, a byte a light
+    for (uint32_t light = 0; light < LIGHTS; ++light) {
+      for (size_t channel = 0; channel < 3; ++channel) colours[light][channel] *= 0.05f;
+    }
+    auto foggy = sun;
+    foggy[10] = {0.f, 0.f, 0.f, 100.f};
+    foggy[11] = {0.5f, 0.02f, 0.f, 0.9f};
+    foggy[12] = {1.f, 0.f, 1.f, 2.f};
+    fill(sun_texture.Get(), foggy.data(), 16);
+    CHECK(run(false, PAIR_FRAME, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
+    constexpr const char* FOG = "weight * TorchFogLeft(torch.real, light_sample.position, surface.position)";
+    for (const bool without : {false, true}) {
+      Parts found;
+      CHECK(judge(without ? with_mutant(pair_shader, L"rt_di_shade.hlsl", FOG, "weight") : pair_shader, &found));
+      const bool right = found.lit > 1000000 && found.stray == 0 && (without ? found.apart > 0 : found.apart == 0);
+      std::printf("%s 23 %s: %s\n", right ? "PASS" : "FAIL", without ? "mutant (real torches, the parts without the fog; must fail)" : "real torches in the battle fog", text(found).c_str());
+      failures += right ? 0 : 1;
+    }
+    fill(sun_texture.Get(), sun.data(), 16);
+    kinds = {};
   }
   if (ComPtr<ID3D12InfoQueue> messages; checked) {
     CHECK(SUCCEEDED(device.As(&messages)));

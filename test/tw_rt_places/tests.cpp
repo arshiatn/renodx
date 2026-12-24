@@ -301,6 +301,8 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
 // F: the battle fog's mark (the sun texture's texel 12) after a trace whose last fog draw lies `age` frames back: it stays at 1, it is
 // gone from 2 on, also under a predicate of the game's that skips, and it is nobody's without a fog draw ever (Warhammer III's numbers).
 // Texels 10, 11 and 13 stay. After a Judge.
+// The mark ends before the request goes out: `fog_frame_at_request` is what the helper's side found while the asker waited.
+std::atomic<uint64_t> fog_frame_at_request = 0;
 std::string FogMark(Scene* scene) {
   auto* context = scene->context.Get();
   auto& runtime = core::internal::runtime;
@@ -336,7 +338,7 @@ std::string FogMark(Scene* scene) {
       core::internal::Trace(context, scene->depth.Get(), scene->camera.Get());
       context->SetPredication(nullptr, FALSE);
       traced = runtime.traced_frame == runtime.frame;
-      noted = runtime.fog_numbers_frame == (stays ? drawn : NEVER);
+      noted = runtime.fog_numbers_frame == (stays ? drawn : NEVER) && fog_frame_at_request.load() == runtime.fog_numbers_frame;
     }
     context->CopyResource(scene->sun.Get(), sun.texture.Get());
     D3D11_MAPPED_SUBRESOURCE read = {};
@@ -407,6 +409,7 @@ int main() {
   std::atomic_bool helper_stop = false;
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+      fog_frame_at_request.store(core::internal::runtime.fog_numbers_frame);  // the asker waits
       shared->evaluated = 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
@@ -437,7 +440,7 @@ int main() {
     }
   }
   const std::string fog_wrong = FogMark(&scene);
-  std::printf("%s F the fog's mark ends one frame after its last draw%s%s\n", fog_wrong.empty() ? "PASS" : "FAIL", fog_wrong.empty() ? "" : "; wrong:", fog_wrong.c_str());
+  std::printf("%s F the fog's mark ends one frame after its last draw, before the request%s%s\n", fog_wrong.empty() ? "PASS" : "FAIL", fog_wrong.empty() ? "" : "; wrong:", fog_wrong.c_str());
   failed += fog_wrong.empty() ? 0 : 1;
 #define PLACES_MUTANT(number, gates, jittered_only, what) {number, gates, jittered_only, what},
   static constexpr Mutant MUTANTS[] = {PLACES_MUTANTS(PLACES_MUTANT)};

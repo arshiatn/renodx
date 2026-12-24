@@ -4,7 +4,8 @@
  */
 
 // Attila's battle fog (shaders/battlefog00) along a light path that is not the camera's straight ray: what the helper's
-// reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli ThroughFog). The curve and the colour are
+// reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli ThroughFog), and what it takes of a real
+// torch's light on the way to what it lights (dlaa_helper/rt_camera.hlsli TorchFogLeft). The curve and the colour are
 // the game's own; its numbers stand in the sun texture's texels 10 to 12 (rt_fog_numbers.cs_5_0.hlsl), texel 12's w the
 // mark. A reader asks the mark, never the numbers' age: the add-on takes it away when the fog is gone (rt_core.hpp Trace).
 // The sun texture's texels 9 to 15, all the fog's forms:

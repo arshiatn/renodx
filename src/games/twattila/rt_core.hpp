@@ -1828,11 +1828,6 @@ inline bool TorchReal() {
   return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
 }
 
-// Whether somebody reads the battle fog's numbers (rt_battle_fog.hlsli). Each reader adds its own term. Under the lock.
-inline bool FogNumbersWanted() {
-  return (runtime.settings.reflections && runtime.settings.reflection_fog) || TorchReal();
-}
-
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
 // the brightest torches [OURS OP-349: that a store without a reader takes no memory is RTX Remix's RtxPass, rtx_resources.cpp:1810-1830].
