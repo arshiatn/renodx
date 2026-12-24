@@ -1,8 +1,7 @@
-// Divinity: Original Sin EE's replaced passes besides the tone map (bloom, god rays, UI, FXAA, SMAA, vignette, fog of
-// war, outlines, fire, candles, lights, the exe's colour shader) on the GPU, Vanilla exact: in Rendering Mode SDR (Native)
-// each add-on shader gives the game's own bytes' picture, and a deliberately wrong copy of it (o0.x * 0.99 + 0.004 at its end,
-// written by run.ps1) must not. The light passes (point and spot, plain and shadowed): their Player / Local Light
-// Intensity row at 2 in HDR gives twice the game's light. The tone map has its own test (test/tw_divinity1).
+// Divinity: Original Sin EE's replaced passes besides the tone map (bloom, depth of field, vignette, UI, SMAA's edges, the sun
+// shadows' filter) on the GPU, Vanilla exact: in Rendering Mode SDR each add-on shader gives the game's own bytes' picture, and
+// a deliberately wrong copy of it (its output * 0.99 + 0.004, written by run.ps1) must not. The tone map has its own test
+// (test/tw_divinity1).
 // Inputs as the game's shader declares them (its reflection, the game's shaders ship it): every 2D texture a 3840 x 2160
 // screen buffer, but game data at the game's size (a line's t<slot>=<width>x<height>: SMAA's area / search textures,
 // the PCSS cascade atlas; cube and array shadow maps 64 x 64), all of fixed noise (0 - 1 for passes after the tone map,
@@ -15,7 +14,7 @@
 // (refactoringAllowed set in the game's and ours, as they ship): a gap there is a real one in our shader (godsrays
 // 0x940951FA's 0.00262 at 4K was our DXBC's float tap counter and multiply position, R-661). Printed only, a
 // diagnostic: both with the flag cleared ("as written", R-649a).
-// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]
+// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [soft] [cb<slot>=<file> ...]
 // [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. A line's cb<slot> files (floats, whitespace
 // apart, zeros after them) are a fourth input set's constant buffers at those slots: values that reach a pass's branch
 // the noise does not.
@@ -92,37 +91,23 @@ static divinity::ShaderInjectData VanillaInjection() {
           .sun_shadow_softness = 1.f};
 }
 
+#else
+// Rendering Mode SDR, every row at its default (addon.cpp).
+static divinity::ShaderInjectData VanillaInjection() {
+  return {
+      .peak_white_nits = 1000.f, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .swap_chain_encoding = 1.f,
+      .rendering_mode = RENDERING_MODE_SDR, .gamma_correction = 1.f, .hue_clip = 0.9f, .highlight_saturation_shift = 0.5f,
+      .bloom = 1.f, .vignette = 1.f, .depth_of_field = 1.f, .sun_shadow_softness = 1.f,
+  };
+}
+#endif
+
 // "soft" passes: twice the sun's light size.
 static divinity::ShaderInjectData ChangedInjection() {
   auto changed = VanillaInjection();
   changed.sun_shadow_softness = 2.f;
   return changed;
 }
-#else
-// Rendering Mode SDR (Native), every row at its default (addon.cpp).
-static divinity::ShaderInjectData VanillaInjection() {
-  return {
-      .peak_white_nits = 1000.f, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .swap_chain_encoding = 1.f,
-      .tonemap_type = 0.f, .vignette = 1.f, .bloom = 1.f, .godrays = 1.f, .ui = 1.f, .firehighlightmultiplier = 1.f,
-      .candlehighlightmultiplier = 1.f, .candlehighlightmultiplierpsycho = 1.f, .player_light_intensity = 1.f,
-      .local_light_intensity = 1.f, .exposure = 1.f, .highlights = 1.f, .shadows = 1.f, .cone_response_exponent = 1.f,
-      .contrast = 1.f, .purity_scale = 1.f, .brazier_boost_enabled = 0.f, .hue_clip = 0.7f, .v35_exposure = 1.f,
-      .v35_highlights = 1.f, .v35_shadows = 1.f, .v35_contrast = 1.f, .v35_highlight_contrast = 1.f,
-      .v35_shadow_contrast = 1.f, .v35_flare = 0.f, .v35_saturation = 1.f, .v35_dechroma = 0.f,
-      .v35_highlight_saturation = 1.f, .v35_roll_off = 1.f, .v35_gamut_compression = 1.f, .ext_hue_clip = 0.7f,
-      .sun_shadow_softness = 1.f,
-  };
-}
-
-// "row" passes: the light rows at 2 in HDR (Extended), the light passes' output doubles.
-static divinity::ShaderInjectData ChangedInjection() {
-  auto changed = VanillaInjection();
-  changed.tonemap_type = 3.f;
-  changed.player_light_intensity = 2.f;
-  changed.local_light_intensity = 2.f;
-  return changed;
-}
-#endif
 
 // A game-data texture's own size by slot (the manifest's t<slot>=<width>x<height>).
 using TextureSizes = std::map<UINT, std::pair<UINT, UINT>>;
@@ -383,7 +368,6 @@ int main(int argc, char** argv) {
     float worst = 0.f;
     float as_written_worst = 0.f;  // printed only: both programs with refactoringAllowed cleared
     float mutant_worst = 0.f;  // caught when any input set shows it (saturate hides it where a set's output is past 1)
-    float row_worst = 0.f;     // a light pass at its row's 2 against twice the game's light
     float soft_change = 0.f;   // a soft pass at Sun Shadow Softness 2 against the game's shadow
     bool flat = true;  // the game's output one value everywhere: these inputs reach one branch only
     std::string skipped;
@@ -411,13 +395,6 @@ int main(int argc, char** argv) {
       as_written_worst = std::max(as_written_worst, Difference(Draw(game_as_written, inputs, injection.Get()),
                                                                Draw(addon_as_written, inputs, injection.Get()), post));
       mutant_worst = std::max(mutant_worst, Difference(game, Draw(mutant_code, inputs, injection.Get()), post));
-      if (row == "row") {
-        auto twice = game;
-        for (auto& texel : twice) {
-          for (int channel = 0; channel < 3; ++channel) texel[channel] *= 2.f;
-        }
-        row_worst = std::max(row_worst, Difference(twice, Draw(addon_code, inputs, changed_injection.Get()), post));
-      }
       if (row == "soft") soft_change = std::max(soft_change, Difference(game, Draw(addon_code, inputs, changed_injection.Get()), post));
     }
     if (!skipped.empty()) {
@@ -428,12 +405,10 @@ int main(int argc, char** argv) {
     std::printf("0x%s (%s): add-on against the game's bytes %.3g (as written %.3g, printed only), the wrong copy "
                 "%.3g%s", hash.c_str(), stage.c_str(), worst, as_written_worst, mutant_worst,
                 (flat ? " (the game's output one value: one branch only)" : ""));
-    if (row == "row") std::printf("; its light row at 2 against twice the game's light %.3g", row_worst);
     if (row == "soft") std::printf("; Sun Shadow Softness 2 against the game's shadow %.3g", soft_change);
     std::printf("\n");
     CHECK(worst <= TOLERANCE);
     CHECK(mutant_worst > TOLERANCE);
-    CHECK(row != "row" || row_worst <= TOLERANCE);
     CHECK(row != "soft" || soft_change > TOLERANCE);
     ++passes;
   }
