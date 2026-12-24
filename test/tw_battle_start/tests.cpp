@@ -485,11 +485,12 @@ int RunCase(std::string_view name) {
   if (name == "all_in_battle") {
     // Ray tracing, Ray Reconstruction and frame generation all turned on in a battle with DLSS alone, in one new set: their
     // devices and runtimes made in one request beside the rays' programs. The longest request is reported (NVIDIA's runtimes
-    // start in it).
+    // start in it; past 5 s, on a full PC, the frames go on without the helper until its answer). Told what the add-on tells with
+    // Ray Reconstruction on: not DLSS (anti_aliasing.hpp WarmAhead).
     menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
     menus.EvaluateSoon(false, "the battle with DLSS alone");
     for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
-    menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING | WARM_FRAME_GENERATION;
+    menus.features = WARM_RECONSTRUCTION | WARM_RAY_TRACING | WARM_FRAME_GENERATION;
     menus.guides = true;
     menus.rays = true;
     menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -500,6 +501,11 @@ int RunCase(std::string_view name) {
     }
     std::printf("RESULT all_in_battle: the longest request %.1f ms\n", menus.longest_request);
     menus.EvaluateSoon(true, "the set's first request answered");  // the rays' line comes before frame generation's opening in it
+    // A pause: the helper's idle wake (1 s without a request) finds made what the settings ask for, and starts nothing. Taken here,
+    // so that no pause of a full PC's puts it (its requests skipped meanwhile) among the frames counted below.
+    menus.PresentFor(2500.0);
+    menus.EvaluateSoon(true, "Ray Reconstruction answers after a pause");
+    Check(Lines("Warmed ahead (the settings): DLSS's runtime in") == 1, "DLSS's runtime not started again beside Ray Reconstruction");
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
