@@ -66,6 +66,7 @@ FAULTS = [
     (103, "B7", "a mesh's mark only while it is placed", None, None, None),
     # The game's part: seen as long as the driver mixes up two stream outputs to one place in one submission (tests.cpp Frame).
     (104, "B24", "no present between two frames", None, None, None),
+    (105, "B25", "another capture's read", None, None, None),
 ]
 SHARED = {  # two faults in one text
     (CORE, "        if (!own_shape) {\n          thing.without_frame = runtime.frame;"): "        if (tw_fault != 34 && (tw_fault == 43 || !own_shape)) {\n          thing.without_frame = runtime.frame;",

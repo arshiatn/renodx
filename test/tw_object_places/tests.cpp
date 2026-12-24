@@ -21,8 +21,8 @@
 //   B10 a buffer written again, freed and taken again;   B11 matrices that can't be read;   B12 lost read-backs, many rows, another level;
 //   B13 a shape that changes;   B14 one mesh to the view and the shadow maps;   B16 rt_place without a list writes what it wrote before;
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
-//   still things alone;   B23 a scene that no frame draws any more;   B24 a frame that comes to no trace, then one that does;   L two materials
-//   whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
+//   still things alone;   B23 a scene that no frame draws any more;   B24 a frame that comes to no trace, then one that does;   B25 captures to
+//   one place in one submission, a read of each before the next one;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
 // Planted faults (faults.py: one build with all of them, chosen by `fault <n>`; each must FAIL its bar).
 #include <windows.h>
 #include <d3d11.h>
@@ -75,7 +75,7 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 // The planted fault (0: none): faults.py's in the add-on's files (tw_fault), and these in the helper's part and the game's.
 static int planted = 0;
-enum HelperFault { FAULT_CLAIMED = 101, FAULT_NOT_LISTED, FAULT_WHILE_PLACED, FAULT_NO_PRESENT };
+enum HelperFault { FAULT_CLAIMED = 101, FAULT_NOT_LISTED, FAULT_WHILE_PLACED, FAULT_NO_PRESENT, FAULT_OTHER_READ };
 namespace places = twattila::object_places;
 
 extern "C" __declspec(dllexport) const char* const NAME = "Object places test";
@@ -137,6 +137,9 @@ RWStructuredBuffer<float4> written : register(u0);
 cbuffer Scatter : register(b0) { uint4 unused; uint4 counts; }
 [numthreads(64, 1, 1)] void scatter(uint3 id : SV_DispatchThreadID) { if (id.x < counts.w) written[changed_numbers[id.x]] = changed_rows[id.x]; }
 float4 pixel() : SV_Target { return 1.f; }
+Buffer<float4> output : register(t0);
+RWBuffer<float4> output_read : register(u0);
+[numthreads(64, 1, 1)] void read_output(uint3 id : SV_DispatchThreadID) { output_read[id.x] = output[id.x]; }
 )";
 
 struct Object {
@@ -565,6 +568,53 @@ class Game {
     test_scene.listed_while_placed = planted == FAULT_WHILE_PLACED;
   }
 
+  // How the add-on reads a stream output before it writes the same place again: a copy for the processor (a plant's facts, the particle
+  // lights), a copy on the card (a left out mesh's corners), a compute shader (the soldiers' batch). None of them waits here.
+  enum Read { COPY_STAGING, COPY_CARD, COMPUTE, READS };
+  static constexpr UINT READ_SLOTS = 4;
+  using Corners4 = std::array<std::array<float, 4>, CORNERS>;
+  // The first mesh's corners in the capture buffer, as they are now, into `slot`.
+  void ReadCapture(Read how, UINT slot) {
+    if (!slot_views_[0]) {
+      const auto make = [&](const D3D11_BUFFER_DESC& desc, ComPtr<ID3D11Buffer>* buffer) { CHECK(SUCCEEDED(device_.native->CreateBuffer(&desc, nullptr, buffer->GetAddressOf()))); };
+      make({.ByteWidth = READ_SLOTS * sizeof(Corners4), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ}, &slots_staging_);
+      make({.ByteWidth = READ_SLOTS * sizeof(Corners4), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS}, &slots_card_);
+      for (UINT index = 0; index < READ_SLOTS; ++index) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+        desc.Buffer = {.FirstElement = index * CORNERS, .NumElements = CORNERS};
+        CHECK(SUCCEEDED(device_.native->CreateUnorderedAccessView(slots_card_.Get(), &desc, slot_views_[index].GetAddressOf())));
+      }
+      const auto code = Compile("read_output", "cs_5_0");
+      CHECK(SUCCEEDED(device_.native->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, read_output_.GetAddressOf())));
+    }
+    const auto& objects_of = core::internal::runtime.objects;
+    if (how == COMPUTE) {
+      ID3D11ShaderResourceView* no_view = nullptr;
+      ID3D11UnorderedAccessView* no_output = nullptr;
+      context_->CSSetShader(read_output_.Get(), nullptr, 0);
+      context_->CSSetShaderResources(0, 1, objects_of.captured_srv.GetAddressOf());
+      context_->CSSetUnorderedAccessViews(0, 1, slot_views_[slot].GetAddressOf(), nullptr);
+      context_->Dispatch(1, 1, 1);
+      context_->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+      context_->CSSetShaderResources(0, 1, &no_view);
+      return;
+    }
+    const D3D11_BOX range = {.left = 0, .top = 0, .front = 0, .right = sizeof(Corners4), .bottom = 1, .back = 1};
+    context_->CopySubresourceRegion((how == COPY_CARD ? slots_card_ : slots_staging_).Get(), 0, slot * sizeof(Corners4), 0, 0, objects_of.captured.Get(), 0, &range);
+  }
+  // What the reads found; waits for the card.
+  [[nodiscard]] std::array<Corners4, READ_SLOTS> TakeReads(Read how) {
+    if (how != COPY_STAGING) {
+      context_->CopyResource(slots_staging_.Get(), slots_card_.Get());
+    }
+    std::array<Corners4, READ_SLOTS> found = {};
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context_->Map(slots_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) std::exit(2);
+    for (size_t slot = 0; slot < found.size(); ++slot) std::memcpy(&found[slot], static_cast<const uint8_t*>(mapped.pData) + (slot * sizeof(Corners4)), sizeof(Corners4));
+    context_->Unmap(slots_staging_.Get(), 0);
+    return found;
+  }
+
   // Whether the last frame's rays have object `index` whole.
   [[nodiscard]] bool Holds(size_t index) const {
     Scene scene(twattila::dlaa_bridge::SceneTriangles());
@@ -590,10 +640,13 @@ class Game {
   void Rewritten(UINT mesh) {
     core::internal::OnIndexWrite(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[mesh].Get())}, 0, CORNERS * 12, core::internal::INDEX_UPDATE);
   }
-  // Unreal's buffer of `mesh` is destroyed, and another made at its address holds what the mesh is now.
+  // Unreal's buffer of `mesh` is destroyed, and another made at its address holds what the mesh is now. What nobody draws of the old one
+  // goes with it [OURS OP-340: a mesh is told by its buffers' addresses].
   void Freed(UINT mesh) {
     core::internal::OnDestroyMeshBuffer(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[mesh].Get())});
     context_->UpdateSubresource(vertex_buffers_[mesh].Get(), 0, nullptr, MeshCorners(mesh).data(), 0, 0);
+    judge.Erase([&](const Judge::Thing& thing) { return thing.mesh == mesh; });
+    std::erase_if(judge.meshes, [&](const auto& entry) { return entry.first.first == mesh; });
   }
 
   Counts Frame() {
@@ -698,7 +751,7 @@ class Game {
     core::Update(SETTINGS);
     // The game's present submits the frame. Without it a frame that came to no trace and the next one are one submission, and of two stream outputs
     // to one place in it the first one's corners stayed in half of B24's rounds (NVIDIA 595.79, RTX 5090): a mesh stood where the eye had been.
-    if (planted != FAULT_NO_PRESENT) {
+    if (presents && planted != FAULT_NO_PRESENT) {
       context_->Flush();
     }
     ++frame_;
@@ -714,6 +767,7 @@ class Game {
   Judge judge;
   Counts last;
   bool traced = true;
+  bool presents = true;  // false: the next frame goes into the same submission
   bool strict = false;  // the scene is what was drawn, no more: the judge isn't asked
   bool by_base = false;  // the meshes of one vertex buffer by the draw's base vertex alone
   bool every_draw = false;  // the host says SceneShader::every_draw of what is captured every frame
@@ -1109,6 +1163,11 @@ class Game {
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> upload_views_;
   std::array<ComPtr<ID3D11Buffer>, 3> number_streams_;
   ID3D11Buffer* number_stream_ = nullptr;
+  // ReadCapture's.
+  ComPtr<ID3D11Buffer> slots_staging_;
+  ComPtr<ID3D11Buffer> slots_card_;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, READ_SLOTS> slot_views_;
+  ComPtr<ID3D11ComputeShader> read_output_;
 };
 
 using Triangles = std::vector<TestScene::Triangle>;
@@ -1932,6 +1991,70 @@ void NoTrace(Game* game, Style style) {
   Tell(game, "B24", std::string(NAMES[style]) + ", captured in a frame without a trace, then 11 cm on in one with it", worst, worst.still == worst.frames);
 }
 
+// B25: B24's captures with no present between them: four in a row to one place, each from the other of two eyes and each read before the next
+// one, then one that is traced. Each read has the corners of its own frame, the scene those of the last: what a game does to one place inside
+// a submission (D3D11.3 functional spec 4.2: the results are those of the order of the calls). Without a read between them it is B24's fault
+// 104: told, not judged, so that a row that passes says how often the card would have failed it.
+void ReadBetween(Game* game, Style style) {
+  constexpr std::array<const char*, Game::READS> BETWEEN = {"a copy for the processor", "a copy on the card", "a compute shader's read"};
+  Begin(game, style);
+  game->Add({.name = "a cart", .mesh = 3, .place = {1.875f, 0.f, 0.f}, .turn = 0.117f});
+  Stand(game, 8);
+  const Vector middle = game->eye;
+  const auto stand = [&](uint32_t frame) {
+    const float step = ((frame & 1) != 0 ? 0.08f : 0.f);
+    game->eye = {middle[0] + step, middle[1] + step, middle[2]};
+  };
+  // One round: the reads of its frames without a trace, then its traced frame.
+  const auto round = [&](int read, bool alone, Worst* worst) {
+    game->Forget();
+    game->traced = false;
+    game->presents = alone;
+    for (uint32_t frame = 0; frame < Game::READ_SLOTS; ++frame) {
+      stand(frame);
+      game->Frame();
+      if (read < Game::READS) {
+        game->ReadCapture(static_cast<Game::Read>(read), (planted == FAULT_OTHER_READ && !alone) ? (frame + 1) % Game::READ_SLOTS : frame);
+      }
+      if (alone) game->TakeReads(static_cast<Game::Read>(read));
+    }
+    game->traced = true;
+    const Worst traced = Run(game, 1, [&](uint32_t) { stand(0); });
+    game->presents = true;
+    if (worst != nullptr) {
+      worst->missing = std::max(worst->missing, traced.missing);
+      worst->extra = std::max(worst->extra, traced.extra);
+      worst->drawn_missing = std::max(worst->drawn_missing, traced.drawn_missing);
+      worst->bad += traced.bad;
+      worst->still += traced.still;
+      ++worst->frames;
+    }
+  };
+  // Each read's truth: the same with the card waited for after every frame.
+  round(Game::COPY_STAGING, true, nullptr);
+  const auto truth = game->TakeReads(Game::COPY_STAGING);
+  CHECK(truth[0] == truth[2] && truth[1] == truth[3]);
+  CHECK(truth[0] != truth[1]);
+  for (int read = 0; read <= Game::READS; ++read) {
+    Worst worst;
+    uint32_t wrong = 0;
+    for (uint32_t index = 0; index < 200; ++index) {
+      round(read, false, &worst);
+      if (read == Game::READS) continue;
+      const auto found = game->TakeReads(static_cast<Game::Read>(read));
+      for (size_t slot = 0; slot < found.size(); ++slot) wrong += (found[slot] == truth[slot] ? 0 : 1);
+    }
+    if (read == Game::READS) {
+      std::printf("B25  told: %s, captures to one place with nothing between them: %u of %u traced frames wrong\n", NAMES[style], worst.bad, worst.frames);
+      game->missing_names.clear();
+      game->extra_names.clear();
+    } else {
+      Tell(game, "B25", std::string(NAMES[style]) + ", captures to one place in one submission, between them " + BETWEEN[read] + ": " + std::to_string(wrong) + " of "
+           + std::to_string(worst.frames * Game::READ_SLOTS) + " reads wrong", worst, wrong == 0 && worst.still == worst.frames);
+    }
+  }
+}
+
 // L: one mesh with two materials whose masks are scaled otherwise: their UVs are captured with the mesh, so each has its own.
 void Materials(Game* game) {
   Begin(game, UE_421);
@@ -2062,6 +2185,9 @@ int main(int argc, char** argv) {
   }
   if (asked("B24")) {
     for (int style = 0; style < STYLES; ++style) NoTrace(&game, static_cast<Style>(style));
+  }
+  if (asked("B25")) {
+    for (int style = 0; style < STYLES; ++style) ReadBetween(&game, static_cast<Style>(style));
   }
   if (asked("L")) Materials(&game);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
