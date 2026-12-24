@@ -44,7 +44,9 @@ namespace twattila::dlaa_bridge {
 // nothing for an older add-on, and says so.
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
-constexpr uint32_t VERSION = 75;
+// v78 (no bytes, R-2806): the add-on takes the battle fog's mark (rt_battle_fog.hlsli) away when the fog is gone, and the helper dims
+// a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
+constexpr uint32_t VERSION = 78;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -513,7 +515,7 @@ constexpr uint32_t RT_PATH_CACHE_FILL = 65536;
 // The colour (`color`, last frame's when the paths read it) holds the light's square root (DLSS L, M, Ray Reconstruction).
 constexpr uint32_t RT_PATH_COLOR_SQUARE_ROOT = 131072;
 // Fog in Reflections (a reflections request's; helpers before 97 ignore it): the game's fog between a pixel and what its rays
-// met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_leg_fog.hlsli; texel 9's w 0: none).
+// met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_battle_fog.hlsli's head has all their forms).
 constexpr uint32_t RT_REFLECTIONS_FOG = 262144;
 // Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a mirror's reflection (one ray, no
 // history, no filter: calm water) within the range its neighbours on the same surface show.

@@ -32,7 +32,11 @@ $mutants = @(
      Edit = '  for (size_t index = 0; index < elements.size(); ++index) elements[index] = static_cast<float>(matrix[tw_places_mutant == 8 ? ((index % 4) * 4) + (index / 4) : index]);' },
   # The test's right places are made without RowsFromEye, so a fault in it has to show.
   @{ N = 9; Gates = '1S'; Jittered = 'false'; File = 'camera_rows.hpp'; What = 'the rows taken from the camera''s place without its z'
-     Anchor = '      from_eye[row + 3] += from_eye[row + axis] * eye[axis];'; Edit = '      from_eye[row + 3] += (tw_places_mutant == 9 && axis == 2) ? 0. : from_eye[row + axis] * eye[axis];' }
+     Anchor = '      from_eye[row + 3] += from_eye[row + axis] * eye[axis];'; Edit = '      from_eye[row + 3] += (tw_places_mutant == 9 && axis == 2) ? 0. : from_eye[row + axis] * eye[axis];' },
+  @{ N = 10; Gates = 'F'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the fog''s mark never taken away'
+     Anchor = '    if (runtime.fog_numbers_frame != UINT64_MAX && runtime.fog_numbers_frame + 1 < runtime.frame) {'; Edit = '    if (tw_places_mutant != 10 && runtime.fog_numbers_frame != UINT64_MAX && runtime.fog_numbers_frame + 1 < runtime.frame) {' },
+  @{ N = 11; Gates = 'F'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the game''s predicate skips the mark''s end'
+     Anchor = "      // The game's predicate would skip an update too: this one is not asked for again.`n      const PredicateOff predicate_off(native);"; Edit = '      std::optional<PredicateOff> predicate_off; if (tw_places_mutant != 11) predicate_off.emplace(native);' }
 )
 $float32 = @'
 // Mutant 2: the cofactors as they were before 12-22.

@@ -2383,9 +2383,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     auto& objects = runtime.objects;
     const std::unique_lock lock(runtime.mutex);
     const auto& bridge = dlaa_bridge::bridge;
-    // Who reads the numbers: Fog in Reflections. Each new reader adds its own: the fog's march, lit smoke, Ray
-    // Reconstruction's guides, real torches.
-    const bool wanted = runtime.settings.reflections && runtime.settings.reflection_fog;
+    const bool wanted = internal::FogNumbersWanted();
     ComPtr<ID3D11Buffer> lighting;
     ComPtr<ID3D11Buffer> fog;
     if (wanted) {
