@@ -1509,6 +1509,10 @@ float sprite_size = 20.f;  // pixels on screen
 tw::engine_tweaks::Option shadow_map = {.scale = 0.f};
 // Two Shadow Cascades Under Rays (Experimental, off; Attila's row): Rome II's shadow quality switch (shadow_cascades.hpp).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), two cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 uint8_t* shadow_cascades_code = nullptr;  // null: not found, or its values another mod's
 bool shadow_cascades_searched = false;
 bool two_shadow_cascades_written = false;
@@ -2120,7 +2124,7 @@ void OnInitDevice(reshade::api::device*) {
   std::array<tw::engine_tweaks::Option*, 5> sliders = {&model_detail, &terrain_detail, &building_detail, &campaign_trees, &shadow_map};
   tw::engine_tweaks::Update(L"empire.retail.dll", sliders, twattila::engine_code::ModelDetailStatus(model_detail.scale), &graphics_sliders_found,
                             graphics_status);
-  SetShadowCascades(shadow_cascades_row != 0.f && rays_skip_cascades_row != 0.f
+  SetShadowCascades(shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_skip_cascades_row != 0.f
                     && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).shadows_only);
 }
 
@@ -2155,12 +2159,16 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   rt_settings.shadows_only = rt_settings.shadows_only && rays_skip_cascades_row != 0.f;
-  SetShadowCascades(shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  SetShadowCascades(shadow_cascades_row != 0.f && rays_shadow_the_sun && rt_settings.shadows_only);
   // The smoke's shadows without rays: the rays bring their own smoke; at Smoke Shadow Quality's Shadow Map it comes from the map.
   auto smoke_map_settings = smoke_map_sliders;
   smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);
   twattila::smoke_map::Update(smoke_map_settings);
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
@@ -2876,6 +2884,8 @@ bool AttachAddon() {
     }
     reshade::set_config_value(nullptr, "renodx", "SettingsRevision", SETTINGS_REVISION);
   }
+
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
 
   // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);

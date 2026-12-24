@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Changed: **Reflection Quality** stops at 1024 steps with the Hierarchical method, as in Attila: 16x is now the same as 8x. (Not run
   in game.)
 - Changed: **DLSS, FSR and XeSS run before bloom, exposure and tone mapping**, the place NVIDIA's guide asks for. Depth of field,

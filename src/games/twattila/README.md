@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more (the
+  helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.

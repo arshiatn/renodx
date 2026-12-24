@@ -11,6 +11,10 @@
 // 3b. RaysShadowTheSun (Two Shadow Cascades Under Rays follows it, not the rows alone): unknown without sun draws, yes after
 //    a frame whose sun draws took the rays' shadows, no after 600 frames of sun draws without them, yes at once after.
 //    CONTROLs: 599 such frames, 2000 without sun draws, one frame with the rays in between.
+// 3c. The same through the add-on's own sun light draw (OnSunDraw) on the card, over the shadow setup's code (6): the rays shadowed
+//    the sun, then the helper is gone (dlaa_bridge has no ray tracing): two cascades for 599 frames, the game's four from the
+//    600th on. The game's MSAA: the no in its first frame, none before it. Planted (run.ps1 -Fault): the sun's
+//    draw not noted without the helper, as before; the MSAA not asked.
 // 4. CONTROL: Unit Detail 2x on foot soldiers doubles index 0 alone (the hook runs, it is no pass-through).
 // 5. Small Soldiers as Sprites (Scales::sprite_pixels, anti_aliasing::MainFocalPixels) through the ImposterDistance hook over
 //    a stand-in for the game's (the size's distance + (random - 0.5) x its fade width, from the 18 the display holds):
@@ -245,7 +249,7 @@ int main(int argc, char** argv) {
 
   // 3b. The answer after one frame: its sun drawn or not, the rays' occlusion made or not.
   const auto answer_after = [&](bool sun_drawn, bool occlusion) {
-    if (sun_drawn) scene::internal::runtime.sun_frame = scene::internal::runtime.frame;
+    if (sun_drawn) scene::internal::runtime.sun_drawn_frame = scene::internal::runtime.frame;
     present(true, occlusion, GAME_DETAIL);
     return scene::RaysShadowTheSun();
   };
@@ -256,7 +260,7 @@ int main(int argc, char** argv) {
     return true;
   };
   scene::internal::runtime.occlusion_frame = UINT64_MAX;
-  scene::internal::runtime.sun_frame = UINT64_MAX;
+  scene::internal::runtime.sun_drawn_frame = UINT64_MAX;
   CHECK(unknown_for(2000, false));
   CHECK(unknown_for(599, true));
   CHECK(answer_after(true, true) == true);
@@ -497,6 +501,14 @@ int main(int argc, char** argv) {
     }
     // A temporal method watches without the row too: TAA at 4 samples, the row off, keeps the focal.
     EXPECT(focal_is(run({.method = Method::TAA, .samples = 4, .tan_half = 0.5f}), HEIGHT / (2.f * 0.5f)));
+    // 3c. The rays' answer under the game's MSAA at once; with one sample unknown again (a yes or a no of before stays).
+    scene::internal::runtime.settings.shadows_only = true;
+    scene::internal::runtime.occlusion_frame = UINT64_MAX;
+    scene::internal::runtime.sun_drawn_frame = UINT64_MAX;
+    EXPECT(scene::RaysShadowTheSun() == false);
+    EXPECT(focal_is(run({.method = Method::TAA}), EXPECTED));
+    EXPECT(!scene::RaysShadowTheSun().has_value());
+    scene::internal::runtime.settings.shadows_only = false;
     EXPECT(msaa_warnings() == warnings_before + 1);
     // CONTROL: no main view, no focal: an orthographic camera, a half-size viewport, a half-size depth target.
     for (const Method method : {Method::OFF, Method::TAA}) {
@@ -570,6 +582,47 @@ int main(int argc, char** argv) {
     CHECK(!changed.empty());
     for (const size_t index : changed) {
       CHECK(std::ranges::any_of(shadow::CASCADE_OFFSETS, [&](size_t offset) { return index >= offset && index < offset + 4; }));
+    }
+    // 3c. The helper gone after a session whose rays shadowed the sun.
+    {
+      using Microsoft::WRL::ComPtr;
+      ComPtr<ID3D11Device> d3d;
+      ComPtr<ID3D11DeviceContext> context;
+      CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                        d3d.GetAddressOf(), nullptr, context.GetAddressOf())));
+      mock::Device sun_device;
+      sun_device.native = d3d;
+      mock::CommandList commands;
+      commands.owner = &sun_device;
+      commands.native = context;
+      static const twattila::light_bounce::SunDraw SUN = {.shader_hash = 0x3c3c3c3cu, .gbuffer_slot = 7, .camera_slot = 0, .sun_direction = 0};
+      twattila::anti_aliasing::internal::runtime.msaa_frame = UINT64_MAX;
+      scene::internal::shadow_map = MAP;
+      scene::internal::active = true;
+      CHECK(!twattila::dlaa_bridge::bridge.ray_tracing);
+      bool rays_shadow_the_sun = false;  // the add-ons' OnPresent
+      const auto frame = [&](bool rays) {
+        renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command;
+        command.cmd_list = &commands;
+        command.callback_data = &SUN;
+        scene::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+        scene::internal::shadow_map = MAP;  // nothing is bound here for the draw to learn it from
+        present(true, rays, GAME_DETAIL);
+        rays_shadow_the_sun = scene::RaysShadowTheSun().value_or(rays_shadow_the_sun);
+        hooks::shadow_map::Set(2.f, rays_shadow_the_sun);
+      };
+      frame(true);
+      CHECK(rays_shadow_the_sun && differing(two).empty());
+      for (int index = 0; index < 599; ++index) {
+        frame(false);
+        CHECK(differing(two).empty());
+      }
+      frame(false);
+      CHECK(!rays_shadow_the_sun && differing(sizes_2x).empty());
+      frame(true);
+      CHECK(rays_shadow_the_sun && differing(two).empty());
+      scene::internal::active = false;
+      std::printf("3c the helper gone: two cascades for 599 frames, then the game's; the rays back: two at once\n");
     }
     // Off again, then the game's size: the game's bytes.
     hooks::shadow_map::Set(2.f, false);

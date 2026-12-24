@@ -1279,6 +1279,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   internal::TurnLightRingBeforeTrace(native, draw.camera_slot);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  runtime.sun_drawn_frame = runtime.frame;
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
     BoundSlots<ID3D11ShaderResourceView, 16> views;
     native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -2546,9 +2547,9 @@ inline bool CastersSkipped() {
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
-// after a frame whose sun draws took their shadows; no once SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none
-// with them in between (no helper, a GPU without ray tracing); else unknown (the menus, a battle's first frames). Every
-// present after Update.
+// after a frame whose sun draws took their shadows; no at once under the game's MSAA (no upscaler, so no rays), and once
+// SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none with them in between (no helper, a GPU without ray
+// tracing); else unknown (the menus, a battle's first frames). Every present after Update.
 inline std::optional<bool> RaysShadowTheSun() {
   constexpr uint32_t SUN_FRAMES_WITHOUT_RAYS = 600;  // [OURS: ten seconds at 60 fps, longer than the helper takes to start]
   static uint32_t without = 0;
@@ -2556,8 +2557,10 @@ inline std::optional<bool> RaysShadowTheSun() {
     without = 0;
     return true;
   }
+  if (anti_aliasing::GameMsaa()) return false;
   const std::shared_lock lock(internal::runtime.mutex);
-  const uint64_t sun_frame = internal::runtime.sun_frame;
+  // Not sun_frame: without the helper no sun is ever written, and the last session's yes would stay for good.
+  const uint64_t sun_frame = internal::runtime.sun_drawn_frame;
   if (!internal::runtime.settings.shadows_only || sun_frame == UINT64_MAX || sun_frame + 1 != internal::runtime.frame) return std::nullopt;
   if (++without < SUN_FRAMES_WITHOUT_RAYS) return std::nullopt;
   without = SUN_FRAMES_WITHOUT_RAYS;
