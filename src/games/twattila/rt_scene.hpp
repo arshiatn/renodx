@@ -2843,7 +2843,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     });
   }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
-  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_parameters`): with Ray
+  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_range`): with Ray
   // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
   const auto nvidia_reach_read = [sliders, aa] {
     return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f

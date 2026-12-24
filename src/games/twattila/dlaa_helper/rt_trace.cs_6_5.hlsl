@@ -31,7 +31,7 @@ static const uint PART_SUN = 1u << 30;
 #include "./rt_nrd_normal.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
-static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
+static const uint PATH_AO_NRD_PARAMETERS = 128u;  // the reach grows with the view depth, NVIDIA's B (without it: a test arm)
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 static const uint PATH_AO_CHECKERBOARD = 1024u;      // AMD's checkerboard: every second pixel traces its ambient, the others the next frame
@@ -152,10 +152,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // rt_trace_ao_hit's builds, R-1820, R-2808): for NRD (REBLUR's occlusion, rt_nrd_front.hlsl) each ray's compressed hit
     // distance, 2 t / (t + f), a miss 2, averaged [NV: NRD 8f54396 NRD.hlsli:28-41, :800-805, README.md:333-373 (OCCLUSION:
     // the mean is the input)], the rays ended nowhere (NRD_RAY_REACH), with the HitDistanceParameters the host gives this
-    // REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:942: the same parameters both ends). PATH_AO_NRD_PARAMETERS:
-    // NVIDIA's own, f = A + 0.1 viewZ with A = 3 m [NV: NRD-Sample main a4f1be9 NRDSample.cpp:255, :3745; C is 1 at a
-    // diffuse ray's roughness]. Without it (the AO reach row's own steps): f = the range [OURS OP-245: A = the player's range, B = 0
-    // (NRDSettings.h asks > 0; nothing divides by it, NRD.hlsli:574-579), C = 1: the AO keeps that world-space radius].
+    // REBLUR (rt_d3d12.hpp "NRD REBLUR (AO)"; README.md:942: the same parameters both ends): f = A + 0.1 viewZ, A = 3 m
+    // [NV: NRD-Sample main a4f1be9 NRDSample.cpp:255, :3745; C is 1 at a diffuse ray's roughness] or the AO reach row's own
+    // range [NV: A is the AO's reach, NRD issue 94].
     // `ambient` takes half of it, 0 to 1, as the finish reads the denoised one out (rt_nrd_finish.hlsl). WHITE_NOISE_SITES
     // (AMD FSR Ray Regeneration's rays): `ambient` is min(t, f) / f and the rays end at f; NRD, which draws them until AMD's
     // is shown, gets its own from the same rays.

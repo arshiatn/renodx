@@ -190,7 +190,7 @@ class Nrd12 {
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
-    const bool first = frame_index_ == 0;
+    const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
@@ -226,7 +226,7 @@ class Nrd12 {
     common.strandThickness = NRD_STRAND_METRES * units_per_metre;
     // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
     // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
-    common.frameIndex = frame_index_;
+    common.frameIndex = frame;  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
     common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
@@ -242,7 +242,7 @@ class Nrd12 {
         || first_table + dispatch_count + 1 > MAX_TABLES) {
       return false;
     }
-    ++frame_index_;
+    ++runs_;
     frames_since_reset_ = frames_since_reset;
     last_frame_ = frame;
     last_width_ = width;
@@ -311,7 +311,7 @@ class Nrd12 {
 
   // NrdFramesSinceReset, for the settings of the Run of `frame`.
   uint32_t FramesSinceReset(uint32_t frame, bool restart) const {
-    return NrdFramesSinceReset({.frames = frame_index_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
+    return NrdFramesSinceReset({.frames = runs_, .since_reset = frames_since_reset_, .last_frame = last_frame_}, frame, restart);
   }
 
   // NrdFps by `clock` or the fixed frame time.
@@ -319,9 +319,9 @@ class Nrd12 {
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
   // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
-  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view).
+  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view). `light_packed`: rt_nrd_finish.hlsl's.
   void Finish(ID3D12GraphicsCommandList* list, nrd::ResourceType output, ID3D12Resource* shown, const D3D12_SHADER_RESOURCE_VIEW_DESC& shown_view, ID3D12Resource* written, DXGI_FORMAT written_format,
-              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM) {
+              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM, uint32_t light_packed = 0) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[output], table, 0, &barriers);
@@ -337,11 +337,24 @@ class Nrd12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC second_view = {.Format = second_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(second, nullptr, &second_view, Cpu(table + srv_count_ + 1));
     }
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &light_packed, sizeof(light_packed));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // Finish where this frame's Run refused a checkerboard's light (R16G16B16A16_FLOAT, width x height): this object's packed input, stretched
+  // over the picture. The next Run misses this frame, so it restarts, whatever the last rect was.
+  void FinishRefused(ID3D12GraphicsCommandList* list, UINT slot, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* written,
+                     uint32_t width, uint32_t height) {
+    BindWithoutRun(list, slot);
+    last_width_ = width;
+    last_height_ = height;
+    Finish(list, nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, positions, positions_view, written, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, 2);
   }
 
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
@@ -385,21 +398,14 @@ class Nrd12 {
   // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
   // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
   // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
-  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
-  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true. `flags`:
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
   // caller leaves PAIR_PATHS out and the torches come finished in `light`).
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
                   uint32_t width, uint32_t height, float strength, uint32_t flags) {
     assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
-    if (!ran) {
-      slot_ = slot;
-      next_table_ = 0;
-      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_.Get());
-    }
+    if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
@@ -486,11 +492,11 @@ class Nrd12 {
     return history;
   }
   Kept Saved() const {
-    return {.frame_index = frame_index_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
+    return {.frame_index = runs_, .last_frame = last_frame_, .last_width = last_width_, .last_height = last_height_,
             .last_view_to_clip = last_view_.view_to_clip, .last_world_to_view = last_view_.world_to_view, .last_jitter = last_view_.jitter, .last_eye = last_view_.eye};
   }
   void Restore(const Kept& kept) {
-    frame_index_ = kept.frame_index;
+    runs_ = kept.frame_index;
     // At most this many frames since its last reset: its frames after the first (a recording's fields hold no more; they
     // stay as they are so that the older recordings still fit).
     frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;
@@ -504,7 +510,7 @@ class Nrd12 {
     common.isMotionVectorInWorldSpace = true;
     common.denoisingRange = denoising_range;
     common.timeDeltaBetweenFrames = fixed_frame_ms;
-    common.frameIndex = frame_index_ - 1;
+    common.frameIndex = last_frame_;
     nrd::SetCommonSettings(*instance_, common);
   }
 #endif
@@ -558,6 +564,15 @@ class Nrd12 {
     texture->state = after;
     return barrier;
   }
+  // Before a finishing pass where this frame's Run refused: the heap, the root signature and `slot`'s first table, which Run sets only when it
+  // goes through.
+  void BindWithoutRun(ID3D12GraphicsCommandList* list, UINT slot) {
+    slot_ = slot;
+    next_table_ = 0;
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_.Get());
+  }
   UINT TableStart() { return ((slot_ * MAX_TABLES) + next_table_++) * (srv_count_ + uav_count_); }
   D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT index) const { return {heap_->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{index} * descriptor_size_)}; }
   D3D12_GPU_DESCRIPTOR_HANDLE Gpu(UINT index) const { return {heap_->GetGPUDescriptorHandleForHeapStart().ptr + (uint64_t{index} * descriptor_size_)}; }
@@ -597,7 +612,7 @@ class Nrd12 {
   uint32_t constants_size_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
-  uint32_t frame_index_ = 0;
+  uint32_t runs_ = 0;  // 0: none yet
   uint32_t frames_since_reset_ = 0;
   uint32_t last_frame_ = 0;
   uint32_t last_width_ = 0;

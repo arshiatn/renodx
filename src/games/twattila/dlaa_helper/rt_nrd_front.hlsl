@@ -23,7 +23,9 @@
 
 static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.hpp)
 
-#if !defined(NRD_FRONT_BOUNCE)
+#if defined(NRD_FRONT_BOUNCE)
+#include "./rt_checkerboard.hlsli"
+#else
 // view_projection (b3: the trace's, or the reflections' request's: the camera NRD's Run takes apart); path_flags
 // (REFLECT: ReflectAlpha). The Light Bounce's request has its own (b2).
 #include "./rt_camera.hlsli"
@@ -90,7 +92,7 @@ cbuffer Bounce : register(b2) {
   uint bounce_width;
   uint bounce_height;
   uint bounce_scale;
-  uint bounce_guides;  // 1: the G-buffer guides hold this frame's; 2: hit_distance is compressed already, else metres
+  uint bounce_guides;  // 1: the G-buffer guides hold this frame's; 2: hit_distance is compressed already, else metres; from 4 on: rt_camera.hlsli bounce_field
 };
 bool GuidesHeld() { return (bounce_guides & 1u) != 0u; }
 #if defined(NRD_BOUNCE_MOTION)
@@ -214,6 +216,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FRONT_BOUNCE)
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+  // A checkerboard's light lies at (x >> 1, y), in and out; the depth, the normal and the motion are every pixel's [NV: NRD-Sample
+  // a4f1be9 TraceOpaque.cs.hlsl:403-416, :729-737; NRDSettings.h:45-52].
+  const uint field = bounce_guides >> 2u;
+  const bool traced_texel = CheckerboardTraced(id.xy, field);
+  const uint2 packed_id = CheckerboardPlace(id.xy, field);
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
 #if defined(NRD_BOUNCE_MOTION)
   bounce_motion[id.xy] = render_motion[pixel] / (float)bounce_scale;
@@ -248,11 +255,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FRONT_SUN)
     penumbra[id.xy] = NRD_FP16_MAX;
     translucency[id.xy] = 1.f;
-#else
-    signal[id.xy] = 0.f;
+#elif defined(NRD_FRONT_BOUNCE)
+    if (traced_texel) signal[packed_id] = 0.f;
 #if defined(NRD_SH)
     signal_direction[id.xy] = 0.f;
 #endif
+#else
+    signal[id.xy] = 0.f;
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
     ambient_view_z[id.xy] = SKY_VIEW_Z;
@@ -334,14 +343,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
-  const float bounce_hit = ((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]
-                                                        : REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
+  if (!traced_texel) return;
+  const float bounce_hit = ((bounce_guides & 2u) != 0u) ? hit_distance[packed_id]
+                                                        : REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f);
 #if defined(NRD_SH)
   float4 packed_direction;
   signal[id.xy] = REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true);
   signal_direction[id.xy] = packed_direction;
 #else
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true);
+  signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true);
 #endif
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's compressed

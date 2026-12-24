@@ -567,7 +567,7 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
 // NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample
 // NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
-// Ray-Traced AO Range) both take `rt_ambient_range`.
+// Ray-Traced AO Range) `rt_ambient_range` takes the place of the 3 m.
 constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
 // holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.

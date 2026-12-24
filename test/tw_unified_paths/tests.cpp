@@ -20,7 +20,7 @@
 // T9 River Mirror in Rays: the trace's scene flag at its second value alone, the row (the game's 15 % by default) only with a
 //    helper that reads it.
 // T10 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
-//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_parameters`), one of the two always.
+//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_range`), one of the two always.
 // T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
 //    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
 //    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
