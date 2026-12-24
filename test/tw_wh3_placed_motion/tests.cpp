@@ -14,7 +14,8 @@
  * Bars, written before any run, for each thing over frames 8 to 11 of 12 (a mesh's movement is known from the fifth on):
  *   at least 500 pixels; at most 0.1 % of them more than 0.01 px + 0.2 % of the motion off (the motion is kept as 16-bit floats, cut off);
  *   where nothing of these is drawn, exactly the game's velocity; and what moves on its own moves at least 0.05 px against the camera's.
- * Arms: 100 %, 66 % (both input shaders), the campaign map's scale at 100 % (a twentieth). Planted faults: each must miss a bar.
+ * Arms: 100 %, 66 % (both input shaders; all four in one draw), the campaign map's scale at 100 % (a twentieth). Else each thing is a mesh
+ * and a draw of its own: what moves is known by mesh, so none hides behind another. Planted faults: each must miss a bar.
  */
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -26,6 +27,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -213,7 +216,7 @@ struct Family {
   ComPtr<ID3D11GeometryShader> stream;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11Buffer> vertices;
-  ComPtr<ID3D11Buffer> indices;
+  std::array<ComPtr<ID3D11Buffer>, THINGS> indices;  // a mesh each: object motion's key
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;  // t0 to t3
 };
 
@@ -322,9 +325,8 @@ void MakeRig(const std::string& game_shaders) {
     Require(!code.empty() && SUCCEEDED(device->CreateVertexShader(code.data(), code.size(), nullptr, &family.shader))
                 && SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &PLACE, 1, &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &family.stream))
                 && SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), &family.layout)), "a game's shader");
-    // A mesh of its own each: object motion's key is the index buffer.
     family.vertices = MakeBuffer(vertices.data(), vertices.size() * sizeof(Vertex), D3D11_BIND_VERTEX_BUFFER);
-    family.indices = MakeBuffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
+    for (auto& mesh : family.indices) mesh = MakeBuffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
     family.views = {nullptr, waves, (index == 0 ? waves : flag_view), wave_view};
   }
   std::array<uint32_t, 6 * 4> config = {};
@@ -378,6 +380,7 @@ struct Arm {
   const char* name;
   std::array<UINT, 2> render_size = {WIDTH, HEIGHT};
   bool campaign = false;
+  bool one_draw = false;            // the four of a family
   std::span<const uint8_t> inputs;  // dlss_inputs or dlss_scaled_inputs
   std::function<void()> plant;      // after the add-on's Install
   bool must_miss = false;
@@ -474,7 +477,6 @@ void BindFamily(const Family& family, const Frame& frame, UINT number) {
   constexpr std::array<UINT, 2> OFFSETS = {};
   context->IASetInputLayout(family.layout.Get());
   context->IASetVertexBuffers(0, 2, buffers.data(), STRIDES.data(), OFFSETS.data());
-  context->IASetIndexBuffer(family.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
   context->VSSetShader(family.shader.Get(), nullptr, 0);
   const std::array<ID3D11Buffer*, 3> constants = {frame.constants.Get(), rig.config.Get(), rig.environment.Get()};
   context->VSSetConstantBuffers(0, 3, constants.data());
@@ -566,10 +568,15 @@ int Run(const Arm& arm) {
       BindFamily(rig.families[family], frame, family);
       const auto rows = om::internal::state.shaders.shaders;
       const auto row = std::ranges::find(rows, rig.families[family].hash, &om::MotionShader::hash);
-      Command command = {.cmd_list = &commands, .arguments = {.index_count = rig.index_count, .instance_count = THINGS}, .callback_data = (row != rows.end() ? &*row : nullptr)};
-      const auto result = (row != rows.end() ? om::internal::OnMovingDraw.operator()<om::MotionShader>(command) : renodx::utils::command_action::CallbackResult<Command>{});
-      context->DrawIndexedInstanced(rig.index_count, THINGS, 0, 0, 0);
-      if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+      for (UINT thing = 0; thing < (arm.one_draw ? 1 : THINGS); ++thing) {
+        context->IASetIndexBuffer(rig.families[family].indices[thing].Get(), DXGI_FORMAT_R16_UINT, 0);
+        Command command = {.cmd_list = &commands,
+                           .arguments = {.index_count = rig.index_count, .instance_count = (arm.one_draw ? THINGS : 1), .first_instance = thing},
+                           .callback_data = (row != rows.end() ? &*row : nullptr)};
+        const auto result = (row != rows.end() ? om::internal::OnMovingDraw.operator()<om::MotionShader>(command) : renodx::utils::command_action::CallbackResult<Command>{});
+        context->DrawIndexedInstanced(rig.index_count, command.arguments.instance_count, 0, 0, thing);
+        if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+      }
     }
     bind_output();
     context->IASetInputLayout(rig.wall_layout.Get());
@@ -644,7 +651,7 @@ int Run(const Arm& arm) {
           context->Draw(4, 0);
         } else {
           context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-          context->IASetIndexBuffer(rig.families[0].indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+          context->IASetIndexBuffer(rig.families[0].indices[0].Get(), DXGI_FORMAT_R16_UINT, 0);
           context->DrawIndexed(rig.index_count, 0, 0);
         }
       }
@@ -685,19 +692,25 @@ int Run(const Arm& arm) {
   missed += (same_elsewhere ? 0 : 1);
   std::printf("  %s %s: elsewhere %zu px, %zu not the game's velocity; drawn again in %zu of %u frames\n", (same_elsewhere ? "ok " : "off"), arm.name, elsewhere, elsewhere_wrong, redrawn_frames, FRAMES);
   // Off: its tables and target go, and the next run starts anew.
-  const bool had_objects = om::internal::state.objects.device != nullptr;
+  if (!arm.must_miss && om::internal::state.objects.device == nullptr) {
+    ++failures;
+    std::printf("FAIL %s: no memory of the add-on's to let go\n", arm.name);
+  }
   placed::OnPresent(false);
-  const bool freed = had_objects && om::internal::state.objects.device == nullptr && placed::internal::state.depth == nullptr;
+  const bool freed = om::internal::state.objects.device == nullptr && placed::internal::state.depth == nullptr;
   const bool silent = placed::BeforeUpscaler(context.Get(), rig.depth.view.Get()) == nullptr;
-  missed += (freed && silent ? 0 : 1);
-  if (!freed || !silent) std::printf("  off %s: turned off, its memory %s, its motion %s\n", arm.name, (freed ? "goes" : "STAYS"), (silent ? "goes" : "STAYS"));
+  // No bar of a planted arm's: a failure of its own.
+  if (!freed || !silent) {
+    ++failures;
+    std::printf("FAIL %s: turned off, its memory %s, its motion %s\n", arm.name, (freed ? "goes" : "STAYS"), (silent ? "goes" : "STAYS"));
+  }
   placed::Uninstall();
   return missed;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   if (argc < 2) {
     std::printf("usage: tests <the game's csos>\n");
     return 2;
@@ -712,8 +725,8 @@ int main(int argc, char** argv) {
   constexpr std::array<UINT, 2> BELOW = {2560, 1440};
   const std::vector<Arm> arms = {
       {.name = "100 %", .inputs = __dlss_inputs},
-      {.name = "66 %", .render_size = BELOW, .inputs = __dlss_inputs},
-      {.name = "66 %, after the tone mapper", .render_size = BELOW, .inputs = __dlss_scaled_inputs},
+      {.name = "66 %", .render_size = BELOW, .one_draw = true, .inputs = __dlss_inputs},
+      {.name = "66 %, after the tone mapper", .render_size = BELOW, .one_draw = true, .inputs = __dlss_scaled_inputs},
       {.name = "campaign map", .campaign = true, .inputs = __dlss_inputs},
       {.name = "PLANTED no jitters", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->resize(3); }); }, .must_miss = true},
       {.name = "PLANTED last frame's jitter is this one's", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->back().source = (64 * 16) + 4; }); }, .must_miss = true},
@@ -724,6 +737,7 @@ int main(int argc, char** argv) {
          copies->push_back({.destination = 64, .source = 10 * 16, .bytes = 64});
        }); }, .must_miss = true},
       {.name = "PLANTED the wave's clock not recorded", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[0].record_shader = __motion_record_rigid_placed; }); }, .must_miss = true},
+      {.name = "PLANTED a standing flag's waving not asked for", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[1].waves = false; }); }, .must_miss = true},
       {.name = "PLANTED a flag drawn as a banner", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[1].motion_shader = __motion_rigid_texture_blend; }); }, .must_miss = true},
       {.name = "PLANTED no rows (as before)", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { rows->clear(); }); }, .must_miss = true},
       {.name = "PLANTED the upscaler's inputs without it", .inputs = __dlss_inputs, .must_miss = true, .motion_unbound = true},
@@ -737,4 +751,7 @@ int main(int argc, char** argv) {
   }
   std::printf("%s (%d failures)\n", (failures == 0 ? "ALL PASS" : "FAILED"), failures);
   return failures == 0 ? 0 : 1;
+} catch (const std::exception& error) {
+  std::printf("FAILED: %s\n", error.what());
+  return 2;
 }

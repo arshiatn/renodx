@@ -60,7 +60,7 @@ if ($Step -in 'all', 'run') {
   }
   $code = $LASTEXITCODE
   $lines
-  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 10 -and @($lines -match '^PASS ').Count -eq 14
+  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 11 -and @($lines -match '^PASS ').Count -eq 15
   Set-Content -LiteralPath $verdict -Value "$(if ($passed) { 'PASS' } else { 'FAIL' }) exit $code, $(@($lines -match '^PASS ').Count) arms as they must be, $(@($lines -match '^FAIL ').Count) not" -Encoding ascii
   if (-not $passed) { throw 'WARHAMMER III PLACED MOTION: failed' }
   'WARHAMMER III PLACED MOTION: ALL PASSED'
