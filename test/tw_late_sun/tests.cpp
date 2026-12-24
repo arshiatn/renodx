@@ -6,8 +6,8 @@
 //              of its lit ones 1; the ground's own answer there wrong on >= 20 % of the shadowed; tint's alpha 1 on it and 0
 //              elsewhere; another frame or another size: alpha 0 everywhere, and the fence answers.
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
-//              (H8): the two pictures within 1/255 (built-in, no filter under Ray Reconstruction) or 4/255 (NRD) on >= 99 % of
-//              the penumbra.
+//              (H8): the two pictures within 4/255 on >= 99 % of the penumbra (NRD's SIGMA, with its history or, at Built-in, without one:
+//              OP-066); under Ray Reconstruction, one ray and no filter, the same answer on >= 99.9 % of the surface.
 //   Where the ground is not the late surface's truth in its own frames (bed, start, idle), the truth is made first: the same frames with
 //              the ground at the late surface's own place and no late request. NRD turns its blur by the frame's number, one for all
 //              denoisers (R-2917), and no turn comes back later: so the late surface's frames get the truth's own numbers again. Both are
@@ -35,7 +35,7 @@
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
-// fault=turn (bed=1 route=nrd): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
+// fault=turn (bed=1 route=nrd or builtin): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
 // fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
@@ -307,7 +307,10 @@ int main(int argc, char** argv) {
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
   std::vector<RtCapture> captures;
-  for (uint32_t first = 0; first < corners.size(); first += 6) captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC});
+  // The ground is terrain: a part's triangle over 200 m is garbage to the helper (rt_scene_data.hlsli MAX_PART) and left out.
+  for (uint32_t first = 0; first < corners.size(); first += 6) {
+    captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC | (first == 0 ? RT_TERRAIN : 0u)});
+  }
   const auto clear = [&](ID3D11Texture2D* texture, UINT pixel_bytes) {
     const std::vector<uint8_t> zeros(PIXELS * pixel_bytes);
     fill(texture, zeros.data(), TEXTURE_WIDTH * pixel_bytes);
@@ -504,18 +507,18 @@ int main(int argc, char** argv) {
     size_t of_late = 0;
     int64_t sum = 0;
     std::array<size_t, 6> apart = {};  // more than 0, 4, 8, 16, 32, 64 of 255
-    const int bar = (by_nrd ? 4 : 1);
+    constexpr int BAR = 4;
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       if (expected[pixel] == 2 || ground[pixel] < 5 || ground[pixel] > 250) continue;
       ++penumbra;
       const int difference = int{visibility[pixel]} - int{ground[pixel]};
-      close += static_cast<size_t>(std::abs(difference) <= bar);
+      close += static_cast<size_t>(std::abs(difference) <= BAR);
       sum += difference;
       for (size_t step = 0; step < apart.size(); ++step) apart[step] += static_cast<size_t>(std::abs(difference) > (step == 0 ? 0 : 2 << step));
       of_late += static_cast<size_t>(visibility[pixel] >= 5 && visibility[pixel] <= 250);
     }
     std::printf("  soft: %zu penumbra pixels, %.3f %% within %d/255 of the ground's own, %.1f %% penumbra in both\n", penumbra,
-                100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), bar,
+                100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), BAR,
                 100.0 * static_cast<double>(of_late) / static_cast<double>(std::max<size_t>(penumbra, 1)));
     std::printf("  soft: %.3f / 255 brighter on the mean; over 0, 4, 8, 16, 32, 64: %zu %zu %zu %zu %zu %zu\n",
                 static_cast<double>(sum) / static_cast<double>(std::max<size_t>(penumbra, 1)), apart[0], apart[1], apart[2], apart[3], apart[4], apart[5]);

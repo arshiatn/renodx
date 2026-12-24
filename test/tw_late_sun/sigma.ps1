@@ -10,7 +10,7 @@
 #   T12  NRD, Built-in, NRD: the frames after the way back are a fresh NRD's.   T12b Built-in after NRD shows no frame of before.
 #   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD.
 #   T14  one denoiser is made, 334 MiB +- 2 at 3840 x 2160.
-#   T11  the debug layer has no word on any of it, and both layers are filtered (partly lit pixels).
+#   T11  the debug layer has no word on any of it that the helper before the change does not get too, and both layers are filtered (partly lit pixels).
 #        It can not see a view written while the card still reads it (Built-in to NRD: EnsureNrd's wait): tests.cpp waits for the card
 #        behind every frame, and a missing wait is not to be planted on the card. That one is by reading.
 # Each has its planted fault or a row that must differ (RENODX_TW_TEST_SIGMA_FAULT, the recorder's helper reads it), which must fail it.
@@ -44,7 +44,7 @@ $rows = @(
   'half_jitter|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=half_drawn',
   'words_rows|hash|fault=words_alone RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=rows',
   'words_half|hash|fault=words_alone RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=half',
-  'layer|now|RENODX_TW_D3D12_DEBUG=1|steps=N4,B6,N4,B4,H2,B2 guides=slope')
+  'layer|now|RENODX_TW_D3D12_DEBUG=1|steps=N4,B6,N4,B4,H2,B2 guides=slope', 'layer_before|before|RENODX_TW_D3D12_DEBUG=1|steps=N4,B6,N4,B4,H2,B2 guides=slope')
 if (-not $JudgeOnly) {
   . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
   New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -133,9 +133,14 @@ Differs 'no_hard_sun' 'hard' 'T10 no sun in its place: seen'
 Differs 'plain' 'hard' 'T10 soft and hard are not one picture'
 $filtered = @((Frames 'plain') | Where-Object { $_.Pixels[0][2] -gt 10000 -and $_.Pixels[1][2] -gt 10000 -and $_.Pixels[2][2] -gt 1000 -and $_.Status -match 'NRD SIGMA without history' }).Count
 Say ($filtered -eq 8) "T11 the ground, the water and the ropes have soft shadows by SIGMA without history ($filtered of 8 frames)"
-$words = @(Get-Content -LiteralPath "$Out\layer.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'D3D12: (CORRUPTION|ERROR|WARNING)' })
+# Its words with their counts. Those of the device's start are the helper's of before too (the SDK's advice #989 on CheckFeatureSupport).
+function Told([string]$name) { , @(Get-Content -LiteralPath "$Out\$name.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match 'D3D12: ((CORRUPTION|ERROR|WARNING).*)') { $Matches[1] } }) }
+function Layered([string]$name) { (Frames $name).Count -eq 22 -and [bool](Select-String -LiteralPath "$Out\$name.log" -Pattern 'debug layer on' -Quiet) }
+$told_before = Told 'layer_before'
+"before: $($told_before.Count) word(s): $($told_before -join ' | ')"
+$words = @((Told 'layer') | Where-Object { $told_before -cnotcontains $_ })
 $words | Select-Object -First 8
-Say ((Frames 'layer').Count -eq 22 -and $words.Count -eq 0 -and [bool](Select-String -LiteralPath "$Out\layer.log" -Pattern 'debug layer on' -Quiet)) 'T11 no word of the debug layer'
+Say ((Layered 'layer') -and (Layered 'layer_before') -and $words.Count -eq 0 -and @($told_before -match '^(CORRUPTION|ERROR)').Count -eq 0) 'T11 no word of the debug layer that is new, no error before'
 $fresh = @{}; foreach ($frame in (Frames 'fresh')) { $fresh[$frame.Frame] = $frame }
 function NotFresh([string]$name) {
   $frames = @((Frames $name) | Select-Object -Last 10)
