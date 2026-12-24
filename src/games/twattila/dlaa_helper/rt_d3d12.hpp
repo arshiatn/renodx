@@ -15147,7 +15147,7 @@ class RtScene12 {
     return host.context->Begin(ask);
   }
 
-  // An albedo guide's own format: 8 bits a channel from an add-on or a take before v76.
+  // An albedo guide's own format: 8 bits a channel from an add-on or a take before v80.
   static DXGI_FORMAT AlbedoFormat(ID3D12Resource* guide) {
     return (guide != nullptr) ? guide->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT;
   }

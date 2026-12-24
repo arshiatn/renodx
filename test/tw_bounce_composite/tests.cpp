@@ -2501,7 +2501,9 @@ void Guides() {
     raised += (added != 0.0) ? 1 : 0;
     for (size_t channel = 0; channel < 3; ++channel) {
       const double wanted = own[channel] + added;
-      off += (std::abs(got[channel] - wanted) <= wanted / (channel == 2 ? 32.0 : 64.0)) ? 0 : 1;
+      // One step of the format at this value: 6 bits of mantissa (blue 5) under the value's power of 2, whose least is 2^-14.
+      const double step = std::ldexp(1.0, std::ilogb(std::max(wanted, 0x1p-14)) - (channel == 2 ? 5 : 6));
+      off += ((wanted == 0.0) ? got[channel] == 0.0 : std::abs(got[channel] - wanted) <= step) ? 0 : 1;
     }
   }
   Bar(13, both_black > 1000 && both_zero == 0 && raised >= both_black && off == 0,
