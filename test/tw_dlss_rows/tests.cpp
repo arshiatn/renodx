@@ -14,6 +14,7 @@
 //    its DLL missing, DLSS refused).
 // D8 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
 //    at each step of a pull, is not drawn.
+// D9 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -60,6 +61,7 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   feature::AppendSss(&settings, &shadows);
   feature::AppendAa(&settings, sliders, true, true);
   twattila::rt_scene::AppendSettings(&settings, &rays, sliders, true, true, feature::AA_SECTION, &strength);
+  settings.push_back(new Setting{.key = "ssao_sky", .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = twattila::lighting_settings::AO_SECTION});
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
@@ -203,6 +205,14 @@ int main() {
   const auto under_quality = scales_shown(2.f);
   sliders.dlss_mode = 0.f;
   Check(under_custom == 1 && under_quality == 0 && live_hidden, "D8 one Custom Render Scale, applied when let go, under Custom alone");
+  // D9.
+  std::string forgotten;
+  for (auto setting = attila.rbegin(); setting != attila.rend(); ++setting) {
+    if ((*setting)->section != page::RT_SECTION) continue;
+    if ((*setting)->value_type == renodx::utils::settings::SettingValueType::TEXT && (*setting)->label.empty()) break;
+    forgotten += " " + ((*setting)->key.empty() ? (*setting)->label : (*setting)->key);
+  }
+  Check(forgotten.empty(), "D9 no row left over behind the last section:" + (forgotten.empty() ? std::string(" none") : forgotten));
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

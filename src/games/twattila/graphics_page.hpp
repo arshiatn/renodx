@@ -924,6 +924,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});
     page.Keep("RayReconstructionBeforeToneMap");
+    page.Take({.match = "AntiAliasingReflectionDistanceHint", .section = section, .shown = more(&more_aa, reconstructing), .only_some_games = true});
     // With Ray Reconstruction, or by a row's own condition (WH3's FSR Reactive Particles).
     for (Setting* setting : b.rr_inputs) {
       setting->section = section;
