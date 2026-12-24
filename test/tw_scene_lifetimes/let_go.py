@@ -1,0 +1,77 @@
+"""Does every place in the helper's source that lets go of a thing a scene points at hand it to HoldByScene?
+
+A log (README.md) shows only the places a run reached. This reads the source instead: a line that gives a bottom or top level, a
+cluster buffer or a micromap array to releases_, or overwrites, resets or erases one with no hold in the lines beside it, is
+named. It knows the members by their names: a new member that holds such a thing goes into THING, a new function that lets one go
+into HOLDERS.
+  python -I let_go.py <rt_d3d12.hpp>    0: every place holds; 1: the others are named
+"""
+import pathlib
+import re
+import sys
+
+# With and without the last _: the helper's own members, and SceneSet's. Not made-> (a room on its way in, in no scene yet) nor a declaration.
+TOP = r'(?<!made->)(?<!> )\b(?:blas(?:\[\w+\])?|tlas_?|clas_?|cluster_blases_?\[\w+\])'
+THING = rf'(?:{TOP}|\b(?:micromaps|micromap_inputs|own))'
+HOLD = r'\bHoldByScene\('
+MESH = r'\b(?:HoldByScene|ReleaseBlas|ReleaseMesh)\('
+# What takes a thing away; the call that has to stand beside it (none: always wrong); how many lines before and after it.
+TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes, hold, before, after in (
+    (rf'(?:releases_\.push_back\(|^\s*\.\w+ = ).*std::move\([^()]*{THING}\)', None, 0, 0),
+    (rf'{THING}(?:\.Reset\(\)| = nullptr| = \{{\}})', None, 0, 0),
+    (r'\bmicromap(?:s|_inputs) = std::move\(', HOLD, 10, 0),
+    (rf'{TOP} = (?:std::move|Buffer)\(', MESH, 10, 0),
+    (r'\bmesh = \{\.blas = ', MESH, 10, 0),
+    (rf'for \(auto\* \w+ : \{{std::addressof\([^()]*{THING}\)', HOLD, 0, 1),
+    (r'\b(?:idle|scene_sets_\[\w+\]) = \{\};', HOLD, 3, 0),
+    (r'\bmeshes_\.(?:erase|clear)\(', r'\bReleaseMesh\(', 4, 0),
+    (r'\bsets_\.(?:erase|clear)\(', r'\bfree_set\(', 4, 0),
+    (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 7),
+    (r'\berase_if\(sets_,', r'\bfree_set\(', 0, 7),
+)]
+# Micromap arrays no list built: in no scene.
+NEVER_BUILT = re.compile(r'^set->micromap(?:s|_inputs)\.Reset\(\);$')
+# build_sun_alone's `*blas`, inside it alone: the smoke's and the sun cards' structures, only in the smoke's top level, which no kept scene has.
+SUN_ALONE_BODY = 'const auto build_sun_alone = '
+SUN_ALONE = re.compile(r'\*blas\b')
+SUN_ALONE_CALL = re.compile(r'\bbuild_sun_alone\((?!std::addressof\((?:sun_cards|smoke)_blas_\))')
+# The functions that let things go for others, or a room as a whole: what each has to call.
+HOLDERS = {
+    'void UsePlacedRoom(': ('HoldByScene("top"',),
+    'bool UseClusterRoom(': ('HoldByScene("clusters"',),
+    'void ReleaseMesh(': ('ReleaseBlas(&', 'HoldByScene("micromaps"'),
+    'void ReleaseBlas(': ('HoldByScene("blas"',),
+}
+
+
+def main() -> int:
+    lines = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').splitlines()
+    code = [line.split('//')[0] for line in lines]
+    seen = 0
+    wrong = []
+    alone = next((at for at, line in enumerate(code) if SUN_ALONE_BODY in line), len(code))
+    alone_end = next((at for at in range(alone, len(code)) if code[at].startswith('      };')), alone)
+    for at, line in enumerate(code):
+        for takes, hold, before, after in TAKES:
+            if not takes.search(line) or NEVER_BUILT.match(line.strip()) or (alone < at < alone_end and SUN_ALONE.search(line)):
+                continue
+            seen += 1
+            if hold is None or not any(hold.search(near) for near in code[max(at - before, 0):at + after + 1]):
+                wrong.append(f'{at + 1}: {lines[at].strip()}')
+            break
+    wrong += [f'{at + 1}: {lines[at].strip()}' for at, line in enumerate(code) if SUN_ALONE_CALL.search(line)]
+    for holder, calls in HOLDERS.items():
+        start = next((at for at, line in enumerate(code) if holder in line), None)
+        if start is None:
+            wrong.append(f'{holder} not found')
+            continue
+        end = next(at for at in range(start, len(code)) if code[at].startswith('  }'))
+        for call in calls:
+            seen += 1
+            if not any(call in line for line in code[start + 1:end]):
+                wrong.append(f'{start + 1}: {holder} without {call}')
+    print(f"{'FAIL' if wrong else 'PASS'} let_go: {seen} places, {len(wrong)} without a hold", *wrong, sep='\n  ')
+    return 1 if wrong else 0
+
+
+sys.exit(main())
