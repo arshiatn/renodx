@@ -1,8 +1,16 @@
 {
- "commit": "34665b3a8424b95a166e08974c39b88df0d60014",
- "epoch": 1798155106,
- "asked": 1798155316,
+ "commit": "9a77b17caae94b85a46cbac950c4582cbf3c78a0",
+ "epoch": 1798154562,
+ "asked": 1798155334,
  "jobs": [
+  {
+   "target": "twattila",
+   "arch": "x64"
+  },
+  {
+   "target": "twattila",
+   "arch": "x86"
+  },
   {
    "target": "divinity2originalsindefinitive",
    "arch": "x64"
@@ -62,8 +70,22 @@
   {
    "target": "twwarhammer3",
    "arch": "x64"
+  },
+  {
+   "target": "tests",
+   "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "dlss_rows",
+  "addon_rows",
+  "bridge_bits",
+  "bridge_layout",
+  "bridge_old_block",
+  "path_frames",
+  "scene_lifetimes",
+  "sharc_depth_row",
+  "bounce_rr"
+ ],
  "plants": []
 }
