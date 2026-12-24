@@ -1,29 +1,31 @@
 // Two game shaders that cut bright light at 1, and our copies without the cut in the HDR modes, on the graphics card against the
 // game's own bytes: Rome Remastered's upscaler (AMD CAS: 0x3C19543E with scaling, 0xF27A8C95 without) and Warhammer III's
 // geomantic web on the campaign map (0xB84E91DC).
-// The bars, set before any number. P is the display's peak in the frame, in the frame's gamma (cas.hlsli):
+// The bars, set before any number. P is the display's peak in the frame, 1 = UI Brightness (cas.hlsli):
 // UPSCALER 1. P = 1 (Rendering Mode SDR with Paper White = UI Brightness; Output SDR) on noise from 0 to 1: the game's picture to the bit.
-//          2. P above 1 on noise from 0 to P: P x the game's shader on the picture / P within 1e-4 x P; in the HDR modes after a cut
-//             to 0 .. P here, in Rendering Mode SDR as it is.
+//          2. P above 1. Rendering Mode SDR: noise from 0 to P in the frame's gamma, P x the game's shader on the picture / P within
+//             1e-4 x P. HDR modes (AMD's rule: linear Rec.2020, the peak as 1): noise from .02 to .98 there, handed over as the frame
+//             holds it; the game's shader on the noise itself is AMD's filter. Ours, back in linear Rec.2020 / peak: within 1e-4.
 //          3. Flat patches of 600 nits and of (900, 300, 40) nits at a 1000 nit peak: within 1 % (the game's own: 203 at most).
-//          4. Wide-gamut reds (negative green and blue): a flat one keeps its three numbers within 1 %; between two of them no
-//             pixel leaves their range (no green, so AMD's weights must not sharpen) by more than AMD's fast reciprocal is wrong at
-//             most: the sum of the weights is divided out with it, so a flat picture leaves its value by as much. (The first
-//             form of this row, 1e-5, asked for an exact division, which neither AMD's filter nor the game has.)
+//          4. A flat wide-gamut red (negative green and blue) keeps its three numbers within 1 %. What the display can not show counts
+//             as what the proxy cuts it to: an edge from a color above the peak and outside Rec.2020 gives the picture of the cut
+//             color's edge within 0.1 % of the peak.
+//          5. Known answers at 1000 nits, UI 203, worked out from ffx_cas.h apart from this code: within 1 nit, both shaders at a render
+//             pixel's center, where the scaling one is the other.
+//          (An edge between two reds that must not be sharpened guarded our old form in BT.709: AMD's rule does sharpen it.)
 // WEB      1. Random materials, textures and cameras: ours cut to 0 .. 1 here is the game's to the bit, at least a tenth of the numbers
 //             above 1 and a tenth between 0 and 1.
 //          2. The orange, yellow and lime of the game's material files at full strength: each keeps its red to green ratio within
 //             0.1 % (the game's own gives one yellow for all three).
 // The programs run as written for the bits (refactoringAllowed cleared: the driver may join the operations of one and not of the
 // other); as shipped, the rows to the bit hold within 1e-4.
-// Planted faults (run.ps1, each a shader with one text changed) and the game's own bytes in ours' place must fail.
+// Planted faults (run.ps1, each a shader with a text or two changed) and the game's own bytes in ours' place must fail.
 // Arguments: folder with the .cso files: <hash>_game, <hash>_ours, <hash>_fault*.
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -179,28 +181,32 @@ struct Display {
   float ui_white;
   float gamma_correction;
 
-  // The largest number of the frame, in the frame's gamma.
-  [[nodiscard]] float FramePeak() const {
-    if (encoding == 2.f) return 1.f;
-    const float nits = (hdr >= 0.5f ? peak : std::max(paper_white, ui_white));
-    return std::pow(nits / ui_white, 1.f / Gamma());
-  }
   [[nodiscard]] float Gamma() const { return (gamma_correction != 0.f ? 2.2f : 2.f); }
   [[nodiscard]] float Encode(float nits) const { return std::copysign(std::pow(std::abs(nits) / ui_white, 1.f / Gamma()), nits); }
   [[nodiscard]] float Nits(float encoded) const { return std::copysign(std::pow(std::abs(encoded), Gamma()) * ui_white, encoded); }
 };
+
+// BT.2087, linear light.
+constexpr std::array<Color, 3> BT709_TO_BT2020 = {{{0.627403914f, 0.329283038f, 0.043313048f}, {0.069097289f, 0.919540395f, 0.011362316f}, {0.016391439f, 0.088013308f, 0.895595253f}}};
+constexpr std::array<Color, 3> BT2020_TO_BT709 = {{{1.66049095f, -0.58764112f, -0.07284983f}, {-0.12455047f, 1.1328999f, -0.00834943f}, {-0.01815076f, -0.1005789f, 1.11872966f}}};
+
+Color Multiply(const std::array<Color, 3>& matrix, const Color& color) {
+  Color result = {};
+  for (size_t row = 0; row < 3; ++row) result[row] = (matrix[row][0] * color[0]) + (matrix[row][1] * color[1]) + (matrix[row][2] * color[2]);
+  return result;
+}
 
 constexpr std::array<Display, 3> PEAK_IS_ONE = {{
     {"Rendering Mode SDR", 0.f, 0.f, 1000.f, 203.f, 203.f, 1.f},
     {"Output SDR, PsychoV35", 4.f, 2.f, 1000.f, 203.f, 120.f, 1.f},
     {"Output SDR, Rendering Mode SDR", 0.f, 2.f, 1000.f, 300.f, 100.f, 0.f},
 }};
-constexpr std::array<Display, 4> PEAK_ABOVE_ONE = {{
+constexpr std::array<Display, 3> HDR_MODES = {{
     {"PsychoV35, 1000 nits", 4.f, 0.f, 1000.f, 203.f, 203.f, 1.f},
     {"Extended, 800 nits, UI 120", 1.f, 1.f, 800.f, 203.f, 120.f, 1.f},
     {"PsychoV35, 1000 nits, gamma 2.0", 4.f, 0.f, 1000.f, 203.f, 203.f, 0.f},
-    {"Rendering Mode SDR, Paper White 300, UI 100", 0.f, 0.f, 1000.f, 300.f, 100.f, 1.f},
 }};
+constexpr Display SDR_ABOVE_ONE = {"Rendering Mode SDR, Paper White 300, UI 100", 0.f, 0.f, 1000.f, 300.f, 100.f, 1.f};
 
 Picture Upscale(ID3D11PixelShader* pixel, ID3D11VertexShader* vertex, bool is_scaled, const Picture& input, const Display& display) {
   const UINT width = (is_scaled ? INPUT_WIDTH : WIDTH);
@@ -261,21 +267,38 @@ int JudgeUpscaler(const Shader& game, const Shader& ours, bool is_scaled, bool i
     failed += Row(is_printed, is_equal && shipped <= 1e-4f,
                   Text("  1 %s: %s, as shipped %.2g apart", display.name, is_equal ? "the game's to the bit" : "NOT the game's bits", shipped));
   }
-  for (const Display& display : PEAK_ABOVE_ONE) {
-    const float peak = display.FramePeak();
+  {
+    const float peak = std::pow(SDR_ABOVE_ONE.paper_white / SDR_ABOVE_ONE.ui_white, 1.f / SDR_ABOVE_ONE.Gamma());
     Picture bright = noise;
     for (float& value : bright) value *= peak;
-    Picture expected = Upscale(game.as_shipped.Get(), vertex.Get(), is_scaled, noise, display);
-    Picture found = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, bright, display);
-    for (size_t index = 0; index < found.size(); ++index) {
-      if (index % 4 == 3) continue;
-      expected[index] *= peak;
-      if (display.hdr >= 0.5f) found[index] = std::clamp(found[index], 0.f, peak);
+    Picture expected = Upscale(game.as_shipped.Get(), vertex.Get(), is_scaled, noise, SDR_ABOVE_ONE);
+    const Picture found = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, bright, SDR_ABOVE_ONE);
+    for (size_t index = 0; index < expected.size(); ++index) {
+      if (index % 4 != 3) expected[index] *= peak;
     }
     const float difference = LargestDifference(expected, found);
-    failed += Row(is_printed, difference <= 1e-4f * peak, Text("  2 %s, peak %.3f in the frame: %.2g from the game's filter on the picture / peak", display.name, peak, difference));
+    failed += Row(is_printed, difference <= 1e-4f * peak, Text("  2 %s, peak %.3f in the frame: %.2g from the game's filter on the picture / peak", SDR_ABOVE_ONE.name, peak, difference));
   }
-  const Display& display = PEAK_ABOVE_ONE[0];
+  for (float& value : noise) value = 0.02f + (0.96f * value);
+  for (const Display& display : HDR_MODES) {
+    Picture frame = noise;
+    size_t negative = 0;
+    for (size_t texel = 0; texel < frame.size(); texel += 4) {
+      const Color nits = Multiply(BT2020_TO_BT709, {noise[texel] * display.peak, noise[texel + 1] * display.peak, noise[texel + 2] * display.peak});
+      for (size_t channel = 0; channel < 3; ++channel) frame[texel + channel] = display.Encode(nits[channel]);
+      negative += (std::ranges::min(nits) < 0.f ? 1 : 0);
+    }
+    Picture found = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, frame, display);
+    for (size_t texel = 0; texel < found.size(); texel += 4) {
+      const Color light = Multiply(BT709_TO_BT2020, {display.Nits(found[texel]), display.Nits(found[texel + 1]), display.Nits(found[texel + 2])});
+      for (size_t channel = 0; channel < 3; ++channel) found[texel + channel] = light[channel] / display.peak;
+    }
+    const float difference = LargestDifference(Upscale(game.as_shipped.Get(), vertex.Get(), is_scaled, noise, display), found);
+    failed += Row(is_printed, difference <= 1e-4f && negative * 10 >= texels,
+                  Text("  2 %s: %.2g of the peak from AMD's filter in linear Rec.2020, %.0f %% of the texels outside BT.709", display.name, difference,
+                       100.0 * static_cast<double>(negative) / static_cast<double>(texels)));
+  }
+  const Display& display = HDR_MODES[0];
   const auto encode = [&](const Color& nits) { return Color{display.Encode(nits[0]), display.Encode(nits[1]), display.Encode(nits[2])}; };
   const size_t middle = ((size_t{HEIGHT / 2} * WIDTH) + (WIDTH / 4)) * 4;
   for (const Color& nits : {Color{600.f, 600.f, 600.f}, Color{900.f, 300.f, 40.f}, Color{200.f, -8.f, -2.f}}) {
@@ -291,24 +314,48 @@ int JudgeUpscaler(const Shader& game, const Shader& ours, bool is_scaled, bool i
     failed += Row(is_printed, is_right, Text("  %d flat (%g, %g, %g) nits: ours (%.1f, %.1f, %.1f), the game's (%.1f, %.1f, %.1f)", nits[1] < 0.f ? 4 : 3, nits[0], nits[1], nits[2],
                                              shown[0], shown[1], shown[2], shown[3], shown[4], shown[5]));
   }
-  const Color bright_red = encode({200.f, -8.f, -2.f});
-  const Color dark_red = encode({60.f, -2.4f, -0.6f});
-  const Picture edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, bright_red, dark_red), display);
-  // APrxMedRcpF1() of ffx_a.h: its error repeats with each power of two.
-  float reciprocal_error = 0.f;
-  for (float value = 1.f; value < 2.f; value += 1.f / 65536.f) {
-    const float first = std::bit_cast<float>(0x7EF19FFFu - std::bit_cast<uint32_t>(value));
-    reciprocal_error = std::max(reciprocal_error, std::abs((first * ((-first * value) + 2.f) * value) - 1.f));
+  const Color beyond = Multiply(BT2020_TO_BT709, {3000.f, -100.f, 500.f});
+  const Color shown = Multiply(BT2020_TO_BT709, {1000.f, 0.f, 500.f});
+  const Color sky = {100.f, 100.f, 100.f};
+  const Picture beyond_edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, encode(beyond), encode(sky)), display);
+  const Picture shown_edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, encode(shown), encode(sky)), display);
+  float apart = 0.f;
+  for (size_t index = 0; index < shown_edge.size(); ++index) {
+    if (index % 4 != 3) apart = std::max(apart, std::abs(display.Nits(beyond_edge[index]) - display.Nits(shown_edge[index])));
   }
-  float outside = 0.f;
-  for (UINT x = 4; x < WIDTH - 4; ++x) {
+  failed += Row(is_printed, apart <= 0.001f * display.peak, Text("  4 an edge from beyond the display's peak and colors: %.2g nits from the edge of what it shows", apart));
+
+  struct Answer {
+    const char* name;
+    bool is_dot;  // one pixel of `bright` on `dark`, else a straight edge
+    Color bright;
+    Color dark;
+    Color bright_side;
+    Color dark_side;
+  };
+  static const std::array<Answer, 5> ANSWERS = {{
+      {"white 203 beside 60", false, {203.f, 203.f, 203.f}, {60.f, 60.f, 60.f}, {224.16f, 224.16f, 224.16f}, {38.68f, 38.68f, 38.68f}},
+      {"white 203, one pixel on 60", true, {203.f, 203.f, 203.f}, {60.f, 60.f, 60.f}, {288.01f, 288.01f, 288.01f}, {38.68f, 38.68f, 38.68f}},
+      {"gray 100 beside 40", false, {100.f, 100.f, 100.f}, {40.f, 40.f, 40.f}, {112.17f, 112.17f, 112.17f}, {27.8f, 27.8f, 27.8f}},
+      {"cloud 600 beside sky 100", false, {600.f, 600.f, 600.f}, {100.f, 100.f, 100.f}, {648.82f, 648.82f, 648.82f}, {49.93f, 49.93f, 49.93f}},
+      {"fire (700, 200, 20), one pixel on smoke 20", true, {700.f, 200.f, 20.f}, {20.f, 20.f, 20.f}, {864.32f, 243.48f, 19.98f}, {-5.51f, 7.89f, 19.81f}},
+  }};
+  for (const Answer& answer : ANSWERS) {
+    // The size of the target for both: every pixel lies on a render pixel's center.
+    const size_t pixel = (size_t{HEIGHT / 2} * WIDTH) + (WIDTH / 2) - 1;
+    const Color bright = encode(answer.bright);
+    Picture input = Halves(false, (answer.is_dot ? encode(answer.dark) : bright), encode(answer.dark));
+    std::ranges::copy(bright, &input[pixel * 4]);
+    const Picture found = Upscale(ours.as_shipped.Get(), vertex.Get(), false, input, display);
+    float off = 0.f;
+    Color nits = {};
     for (size_t channel = 0; channel < 3; ++channel) {
-      const float value = edge[(((size_t{HEIGHT / 2} * WIDTH) + x) * 4) + channel];
-      const auto [lowest, highest] = std::minmax(bright_red[channel], dark_red[channel]);
-      outside = std::max(outside, std::max(lowest - value, value - highest) / std::max(std::abs(lowest), std::abs(highest)));
+      nits[channel] = display.Nits(found[(pixel * 4) + channel]);
+      off = std::max({off, std::abs(nits[channel] - answer.bright_side[channel]), std::abs(display.Nits(found[((pixel + 1) * 4) + channel]) - answer.dark_side[channel])});
     }
+    failed += Row(is_printed, off <= 1.f, Text("  5 %s: ours (%.1f, %.1f, %.1f), AMD's (%.1f, %.1f, %.1f), both sides within %.2g nits", answer.name, nits[0], nits[1], nits[2],
+                                               answer.bright_side[0], answer.bright_side[1], answer.bright_side[2], off));
   }
-  failed += Row(is_printed, outside <= reciprocal_error + 1e-5f, Text("  4 an edge between two wide-gamut reds: %.2g of their numbers outside their range, AMD's reciprocal is up to %.2g wrong", outside, reciprocal_error));
   return failed;
 }
 

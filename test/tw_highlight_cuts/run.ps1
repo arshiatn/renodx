@@ -1,6 +1,6 @@
 # Bright light the game cuts at 1, Rome Remastered's upscaler and Warhammer III's geomantic web, on the graphics card (tests.cpp,
 # its bars): the working tree's shaders, the games' own bytes (-RomeCso, -WarhammerCso, only read) and the planted faults, each
-# the working tree's shader with one text changed. -OutDir: where the test exe and the csos go (default build\tw_highlight_cuts).
+# the working tree's shader with a text or two changed. -OutDir: where the test exe and the csos go (default build\tw_highlight_cuts).
 param([string]$RomeCso = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\shader_map\sets\romeremastered\cso',
       [string]$WarhammerCso = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
@@ -30,14 +30,15 @@ $slashed = $root.Replace('\', '/')
 $rome = "$root\src\games\twromeremastered"
 $cas = [IO.File]::ReadAllText("$rome\cas.hlsli").Replace('#include "./shared.h"', "#include `"$slashed/src/games/twromeremastered/shared.h`"")
 $casFaults = [ordered]@{
-  fault1_peak_is_one       = @('/ SI.graphics_white_nits).xxx).x;', '* 0.f + 1.f).xxx).x;')
-  fault2_peak_not_put_back = @('return float4(color * peak, 1.f);', 'return float4(color, 1.f);')
-  fault3_cut_in_hdr        = @('if (HDR < 0.5f || SI.swap_chain_encoding == 2.f) color', 'color')
-  fault4_negatives_cut     = @('return float4(color * peak, 1.f);', 'return float4(max(color, 0.f) * peak, 1.f);')
-  fault5_green_as_it_is    = @('saturate(color.g)', 'color.g')
-  fault6_peak_in_light     = @('return EncodeFrame((', 'return ((')
-  fault7_no_cut_in_sdr     = @('if (HDR < 0.5f || SI.swap_chain_encoding == 2.f) color', 'if (false) color')
-  fault8_paper_white       = @('SI.peak_white_nits : max', 'SI.diffuse_white_nits : max')
+  fault1_peak_is_one       = @('/ SI.graphics_white_nits).xxx;', '* 0.f + 1.f).xxx;')
+  fault2_peak_not_put_back = @('weight + 2.f))) * peak;', 'weight + 2.f)));')
+  fault3_gamma_kept_in_hdr = @('return HDR < 0.5f || SI.swap_chain_encoding == 2.f;', 'return true;')
+  fault4_matrix_left_out   = @('renodx::color::bt2020::from::BT709(DecodeFrame(color))', 'DecodeFrame(color)', 'renodx::color::bt709::from::BT2020(color)', 'color')
+  fault5_cut_in_bt709      = @('BT709(DecodeFrame(color))', 'BT709(saturate(DecodeFrame(color) * rcp_peak) / rcp_peak)')
+  fault6_input_not_cut     = @('color = saturate(color * rcp_peak);', 'color = color * rcp_peak;')
+  fault7_output_not_cut    = @('saturate(sum * (rcp_weight * (-rcp_weight * weight + 2.f)))', '(sum * (rcp_weight * (-rcp_weight * weight + 2.f)))')
+  fault8_light_in_sdr      = @('return HDR < 0.5f || SI.swap_chain_encoding == 2.f;', 'return false;')
+  fault9_paper_white       = @('SI.peak_white_nits : max', 'SI.diffuse_white_nits : max')
 }
 foreach ($shader in @(@('3C19543E', 'upscale00_0x3C19543E.ps_5_0.hlsl'), @('F27A8C95', 'upscale01_0xF27A8C95.ps_5_0.hlsl'))) {
   $text = [IO.File]::ReadAllText("$rome\shaders\$($shader[1])")
@@ -46,8 +47,12 @@ foreach ($shader in @(@('3C19543E', 'upscale00_0x3C19543E.ps_5_0.hlsl'), @('F27A
   Build-Shader "$($shader[0])_ours" $text
   foreach ($name in $casFaults.Keys) {
     $change = $casFaults[$name]
-    if ($text.Split([string[]]@($change[0]), 'None').Count -ne 2) { throw "${name}: '$($change[0])' is not there once" }
-    Build-Shader "$($shader[0])_$name" $text.Replace($change[0], $change[1])
+    $fault = $text
+    for ($i = 0; $i -lt $change.Count; $i += 2) {
+      if ($fault.Split([string[]]@($change[$i]), 'None').Count -ne 2) { throw "${name}: '$($change[$i])' is not there once" }
+      $fault = $fault.Replace($change[$i], $change[$i + 1])
+    }
+    Build-Shader "$($shader[0])_$name" $fault
   }
   [IO.File]::Copy("$RomeCso\0x$($shader[0]).ps_5_0.cso", "$shaders\$($shader[0])_game.cso")
 }

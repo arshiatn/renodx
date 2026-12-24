@@ -3,12 +3,10 @@
 
 // The game's upscaler (below 100% Resolution Scale, Anti-Aliasing on Game's): AMD FidelityFX CAS, CasFilter() of ffx_cas.h
 // 1.20190610 with its fast approximations and the green channel's weights, as the game compiled it.
-//   Copyright (c) 2017-2019 Advanced Micro Devices, Inc. MIT License (the credits on the add-on's About page).
-// The game cuts the picture at 1 = UI Brightness. Here the display's peak is 1 inside the filter, AMD's rule for HDR (ffx_cas.h,
-// "SUGGESTIONS FOR INTEGRATION" and "INPUT FORMAT SPECIFIC CASES": 0 to 1 is 0 to the nits where the display clips), and no cut
-// in the HDR modes: the frame holds wide-gamut colors as negative BT.709 numbers. AMD wants Rec.2020 there, where nothing is
-// negative: the sums of the colors come out the same in both, the weights take their green from 0 to 1 as AMD's input must be.
-// The game's own departure from AMD stays: it filters the picture in its gamma, AMD asks for linear light.
+//   Copyright (c) 2017-2019 Advanced Micro Devices, Inc. MIT License: ffx_cas_LICENSE.txt.
+// The game runs it on the picture in its gamma and cuts at 1 = UI Brightness: Rendering Mode SDR and Output SDR keep that. The HDR
+// modes take AMD's rule (ffx_cas.h, "CAS INPUT REQUIREMENTS" and "HDR10 output via scRGB"): linear Rec.2020, 0 to 1 = 0 to the nits
+// where the display clips, and back after the filter.
 
 #include "./shared.h"
 
@@ -21,16 +19,23 @@ cbuffer UpscalerConstants : register(b0) {
   uint4 casConst1 : packoffset(c2);  // x: the ring's weight at full sharpening, -1/8 to -1/5
 }
 
-// The display's peak in the frame (swap_chain_proxy_pixel_shader.ps_5_x.hlsl cuts there), in the frame's gamma.
-float CasPeak() {
-  return EncodeFrame((((HDR >= 0.5f) ? SI.peak_white_nits : max(SI.diffuse_white_nits, SI.graphics_white_nits))
-                      / SI.graphics_white_nits).xxx).x;
+// Rendering Mode SDR and Output SDR: the filter as the game runs it, on the picture in its gamma.
+bool CasAsGame() {
+  return HDR < 0.5f || SI.swap_chain_encoding == 2.f;
 }
 
-// A texel, w: its green for the weights, which AMD's sums take from 0 to 1 only.
+// What the filter takes as 1: the display's peak (swap_chain_proxy_pixel_shader.ps_5_x.hlsl cuts there), as light in the HDR modes.
+float CasPeak() {
+  const float3 peak = (((HDR >= 0.5f) ? SI.peak_white_nits : max(SI.diffuse_white_nits, SI.graphics_white_nits)) / SI.graphics_white_nits).xxx;
+  return (CasAsGame() ? EncodeFrame(peak) : peak).x;
+}
+
+// A texel, w: its green for the weights.
 float4 CasLoad(int2 texel, float rcp_peak) {
-  const float3 color = InputTexture.Load(int3(texel, 0)).rgb * rcp_peak;
-  return float4(color, saturate(color.g));
+  float3 color = InputTexture.Load(int3(texel, 0)).rgb;
+  if (!CasAsGame()) color = renodx::color::bt2020::from::BT709(DecodeFrame(color));
+  color = saturate(color * rcp_peak);
+  return float4(color, color.g);
 }
 
 float CasRcpLow(float value) {
@@ -45,9 +50,8 @@ float CasRing(float lowest, float highest) {
 
 float4 CasOutput(float3 sum, float weight, float peak) {
   const float rcp_weight = asfloat(0x7EF19FFFu - asuint(weight));
-  float3 color = sum * (rcp_weight * (-rcp_weight * weight + 2.f));
-  if (HDR < 0.5f || SI.swap_chain_encoding == 2.f) color = saturate(color);  // Rendering Mode SDR and Output SDR: as the game
-  return float4(color * peak, 1.f);
+  const float3 color = saturate(sum * (rcp_weight * (-rcp_weight * weight + 2.f))) * peak;
+  return float4(CasAsGame() ? color : EncodeFrame(renodx::color::bt709::from::BT2020(color)), 1.f);
 }
 
 #endif  // SRC_TWROMEREMASTERED_CAS_HLSLI_
