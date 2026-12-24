@@ -2960,6 +2960,7 @@ class RtScene12 {
     ResetLateTextures();
     late_rays_.Reset();
     late_rays_refused_ = false;
+    sharc_refused_ = false;
     late_trace_ = {};
     ambient_history_ = {};
     ambient_positions_.Reset();
@@ -6840,6 +6841,7 @@ class RtScene12 {
     // started: EnsureCache makes them again, zeroed.
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
+      sharc_refused_ = false;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -8629,7 +8631,7 @@ class RtScene12 {
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
         // sharc_downscale x sharc_downscale) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
         // reflections read it (their SHaRC variants).
-        bool sharc = sharc_path_pipeline_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
+        bool sharc = sharc_path_pipeline_ && !sharc_refused_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
 #if defined(RENODX_RECORDER)
         // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=<n>[,held|,cleared]: their variant of October hung the GPU at 4K, so
         // these run by the climb alone until they passed it. They read from the n-th frame after the cache's last clear on; `held`:
@@ -9249,6 +9251,14 @@ class RtScene12 {
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
           if (sharc && sharc_buffers_[index].Get() != kept) {
             ClearSharc();
+          } else if (!sharc) {
+            // As late_rays_refused_: what was made goes back, and it is asked again at the next set or scene.
+            sharc_refused_ = true;
+            for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
+              if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
+            }
+            slow_report_ += std::format("{}[TW ray tracing] No memory for SHaRC's radiance cache: the paths run without it until the next set or scene.",
+                                        slow_report_.empty() ? "" : "\n");
           }
         }
         // Radiance Cache Depth 3 (rt_restir_flags RT_RESTIR_SHARC_DEPTH_3): the update at propagation depth 3 with cache
@@ -25249,6 +25259,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
+  bool sharc_refused_ = false;    // no memory for them in this set and scene
   // What the cache was filled with; a request with another value empties it (RTX Remix's clears [NV: dxvk-remix
   // rtx_spatially_hashed_radiance_cache.cpp:401-431, :454-463], and the light the voxels hold: the torches').
   struct SharcFill {
