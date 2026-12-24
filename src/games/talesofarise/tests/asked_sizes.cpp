@@ -29,6 +29,9 @@
 #include "./warp.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Tales asked_sizes test";
+// The three names by which reshade.hpp finds its log.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return false; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::cout << "  log: " << message << "\n"; }
 
 int wmain(int argc, wchar_t** argv) {
