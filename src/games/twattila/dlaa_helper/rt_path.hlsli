@@ -3560,10 +3560,8 @@ void ProbeTexel(uint2 id) {
 // (NVIDIA RTX SDKs License; build.ps1 compiles its header from the copy in build\downloads\rtxdi: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence) on this frame's reservoirs between the paths and ReuseTexel, in
 // place: a texel whose light x W stands far above its 8 x 8 group's mean (RTXDI's GI weight) is emptied, so neither its
-// neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Its groupshared sums are sized for waves of
-// 32 lanes or more (RTXDI_BOILING_FILTER_MIN_LANE_COUNT, unchecked inside): narrower waves (Intel at 8 / 16, WARP) skip
-// it, a uniform test before its barriers [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
-// :18-21, :42); Intel / WARP keep today's GI until C39b runs the twin there; ATN 12-12 Q2]. REUSE_TEST_BOIL_PLANT
+// neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Every wave size (rt_pt_boiling.hlsli).
+// REUSE_TEST_BOIL_PLANT
 // (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's rt_reuse_boil_plant and, for the
 // unified mode's twin, rt_reuse_boil_unified_plant; the host takes it for REUSE_TEST_BOIL_PLANT): x 100 left an empty
 // reservoir empty (the T39 scenes' bounce is
@@ -3596,9 +3594,7 @@ groupshared float boil_weights[BOIL_SLOTS];
 groupshared uint boil_counts[BOIL_SLOTS];
 groupshared float boil_mean;
 #else
-#define RTXDI_ENABLE_BOILING_FILTER
-#define RTXDI_BOILING_FILTER_GROUP_SIZE 8
-#include "Rtxdi/Utils/BoilingFilter.hlsli"
+#include "./rt_pt_boiling.hlsli"
 #endif
 #if defined(BOIL_PLANT_WHOLE)
 groupshared float boil_plant_weights[64];  // the plant group's filter inputs, a slot a thread (the middle texel's 0)
@@ -3606,9 +3602,6 @@ groupshared float boil_plant_weights[64];  // the plant group's filter inputs, a
 static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 / 0.2 - 9 =) 41 x its group's mean
 
 void BoilTexel(uint2 id, uint2 local) {
-#if !defined(BOIL_TWIN)
-  if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
-#endif
   const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;

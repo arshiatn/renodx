@@ -8817,9 +8817,7 @@ class RtScene12 {
         // The hybrid's ReSTIR GI takes RTXDI GI's boiling filter too, at 0.2, Ray Reconstruction on or off [NV: RTXDI-Library
         // Source\ReSTIRGI.cpp:42-48; only ReSTIR PT turns it off under RR, ReSTIRPT.cpp:93-99]: a host bit, the filter's
         // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter; in reference builds
-        // the unified mode's filter too (RENODX_BOIL_PLANT, below: the plant's P_off / N_off rows). Waves under 32 lanes
-        // skip it (rt_path.hlsli BoilTexel) [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
-        // :18-21, :42); Intel / WARP keep today's GI until C39b (c39b.patch) runs the twin there; ATN 12-12 Q2].
+        // the unified mode's filter too (RENODX_BOIL_PLANT, below: the plant's P_off / N_off rows).
         static const bool hybrid_boil_off = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_OFF", nullptr, 0) != 0;
         if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
           constants.reuse_tests |= REUSE_TEST_BOIL;

@@ -23,7 +23,8 @@
 //    nearer, the same place within a permutation's 3 texels. The history's M stops at 10 + this frame's 1.
 // 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
 // 5. The boiling filter at RTXPT's strength: a texel 34 times its group goes, one 22 times it stays; out of the reflections' copy
-//    always, out of the bounce's reservoirs by the test switch alone.
+//    always, out of the bounce's reservoirs by the test switch alone. Part 23: the same from the form for cards with waves under 32
+//    lanes (Intel; rt_pt_boiling.hlsli CONTROL_BOIL_NARROW), run here at this card's own.
 // 6. The spatial neighbours: evenly over a disk of 32 render pixels, and the edge texels find theirs on the screen, as often as
 //    the table's offsets clamped there say.
 // 7. No kept sample arrives from behind a card that came in this frame, the sky's not through grass within 0.5 m of the start, nor
@@ -215,8 +216,6 @@ int main(int argc, char** argv) {
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
-  D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
-  CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1))));
   ComPtr<ID3D12CommandQueue> queue;
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));
@@ -759,6 +758,7 @@ int main(int argc, char** argv) {
   Pass made;
   Pass made_positions;
   Pass temporal_pass;
+  Pass temporal_narrow;
   Pass spatial_pass;
   Pass temporal_raytraced;
   Pass spatial_raytraced;
@@ -769,16 +769,17 @@ int main(int argc, char** argv) {
   Pass paths_nrd;
   Pass rays_nrd;
   Pass rays_far;
-  const std::array<Pass*, 9> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
+  const std::array<Pass*, 10> passes = {&made, &made_positions, &temporal_pass, &temporal_narrow, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
     std::vector<std::wstring> defines;
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 13> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 14> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
+                                              {helper + "rt_gi_temporal.hlsl", {L"CONTROL_BOIL_NARROW"}, &temporal_narrow},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
                                               {helper + "rt_gi_temporal.hlsl", {L"GI_BIAS_RAYTRACED"}, &temporal_raytraced},
                                               {helper + "rt_gi_spatial.hlsl", {L"GI_BIAS_RAYTRACED"}, &spatial_raytraced},
@@ -798,6 +799,7 @@ int main(int argc, char** argv) {
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     if (changed == "rt_bounce.cs_6_5.hlsl") return source.file.ends_with(changed);
+    if (changed == "rt_pt_boiling.hlsli") return source.defines == std::vector<std::wstring>{L"CONTROL_BOIL_NARROW"};
     return is_pass && source.file.ends_with(changed);
   };
   const auto make_passes = [&](const Mutant* mutant) {
@@ -1129,10 +1131,6 @@ int main(int argc, char** argv) {
     return holds;
   };
   const auto part_boil = [&]() {
-    if (options1.WaveLaneCountMin < 32) {
-      std::printf("   waves of %u lanes: RTXDI's filter needs 32, the pass skips it: not judged here\n", options1.WaveLaneCountMin);
-      return true;
-    }
     // The share of the planted groups' plants that are gone after the temporal pass: {the reflections' copy, the bounce's own}.
     const auto gone = [&](float plant, float strength) {
       const uint32_t kept_set = run_frame(far_below, {.sample = Sample::Plant, .history = false, .plant = plant, .boil = strength});
@@ -1158,6 +1156,12 @@ int main(int argc, char** argv) {
     std::printf("   gone from the reflections' copy / the bounce: 34 x the group %.4f / %.4f (1 / 0), 22 x %.4f / %.4f (0 / 0); with the test switch %.4f / %.4f (1 / 1), %.4f / %.4f (0 / 0)\n",
                 strong_shipped[0], strong_shipped[1], mild_shipped[0], mild_shipped[1], strong[0], strong[1], mild[0], mild[1]);
     return strong == Gone{1.0, 1.0} && mild == Gone{} && strong_shipped == Gone{1.0, 0.0} && mild_shipped == Gone{};
+  };
+  const auto part_boil_narrow = [&]() {
+    std::swap(temporal_pass, temporal_narrow);
+    const bool holds = part_boil();
+    std::swap(temporal_pass, temporal_narrow);
+    return holds;
   };
   const auto part_neighbours = [&]() {
     struct Found {
@@ -1905,7 +1909,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 23> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 24> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1927,7 +1931,8 @@ int main(int argc, char** argv) {
                                                                                {"19 the tests' arm", part_fresh},
                                                                                {"20 NRD's hit distances", part_nrd_distances},
                                                                                {"21 beside a plate, places from the eye", part_plate_eye},
-                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye}}};
+                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye},
+                                                                               {"23 the boiling filter on narrow waves", part_boil_narrow}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1971,7 +1976,11 @@ int main(int argc, char** argv) {
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
        "gi_boil_strength * 0.5714f", 5},
-      {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "    RTXDI_GIBoilingFilter(local.xy,", "    if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},
+      {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "  RTXDI_GIBoilingFilter(local.xy,", "  if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},
+      {"2c narrow waves skip the filter", "rt_gi_temporal.hlsl", "  RTXDI_GIBoilingFilter(local.xy,", "  if (WaveGetLaneCount() > 128u) RTXDI_GIBoilingFilter(local.xy,", 23},
+      {"2c the narrow filter's mean without the texel's own weight", "rt_pt_boiling.hlsli", "sum += pt_boil_weights[slot];",
+       "sum += (slot == local_index.x + local_index.y * RTXDI_BOILING_FILTER_GROUP_SIZE) ? 0.f : pt_boil_weights[slot];", 23},
+      {"2c the narrow filter's threshold without its 9", "rt_pt_boiling.hlsli", "1.f) - 9.f);", "1.f));", 23},
       {"2c the bounce's own reservoirs filtered too", "rt_gi_temporal.hlsl", "if (gi_boil_strength > 0.f) reservoir = filtered;", "reservoir = filtered;", 5},
       {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
        "    RTXDI_GISpatialResamplingParameters gi_spatial = ::gi_spatial;\n    gi_spatial.samplingRadius *= (float)bounce_scale;\n    RTXDI_RandomSamplerState rng", 6},

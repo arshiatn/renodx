@@ -21,8 +21,7 @@
 #include "Rtxdi/DI/TemporalResampling.hlsli"
 // RTXDI's boiling filter at the end of the temporal pass [NV: RTXDI FullSample DI\TemporalResampling.hlsl:75-80; RTXPT
 // RTXDI\TemporalResampling.hlsl:90-95], its 8 x 8 group (this pass's).
-#define RTXDI_ENABLE_BOILING_FILTER
-#define RTXDI_BOILING_FILTER_GROUP_SIZE 8
+#include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/DI/BoilingFilter.hlsli"
 
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/DI/TemporalResampling.hlsl:28 the temporal pass:
@@ -48,11 +47,8 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     }
   }
   // In every temporal-pass frame, history or not (FullSample filters each frame its temporal pass runs; its spatial-only
-  // mode, our DI_NO_TEMPORAL, has none). The wave test is uniform, before the barriers. [OURS: (a) RTXDI's filter sizes
-  // its sums for waves of 32 lanes or more (Utils\BoilingFilter.hlsli :18-21, slot = thread / lanes :42) and has no
-  // form below; narrower waves (Intel at 8 / 16, WARP) keep today's reservoirs (ATN 12-12, Q2; D-1: one layout-free
-  // reduction)]
-  if ((di_flags & DI_NO_TEMPORAL) == 0u && di_settings.boilingFilterParams.enableBoilingFilter != 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
+  // mode, our DI_NO_TEMPORAL, has none).
+  if ((di_flags & DI_NO_TEMPORAL) == 0u && di_settings.boilingFilterParams.enableBoilingFilter != 0u) {
     RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), di_settings.boilingFilterParams.boilingFilterStrength, reservoir);
   }
   // Every thread stores, a pixel without a DI surface its empty reservoir [NV: RTXDI FullSample DI\TemporalResampling.hlsl:84]
