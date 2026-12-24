@@ -1963,6 +1963,7 @@
 - [x] 12-24 05:4x: R-2957: coded (rome_video_colors_1224), card test PASS, seven planted faults seen; one fresh reader, then merge-ready; in-game menu check later; R-2645: coded (sharper_ground_1224), chain runs, two blind readers; off until ATN has looked; three pictures need a game start; R-2853: coded (dof_behind_dlss_1224), chain runs, two blind readers; off until ATN has seen the pair at 67 and 50 %; R-1542: ATN 05:4x: the ride flies this morning after his PC restart; the day form of the start line is being checked Owner: coord.
 - [x] 12-24 05:5x: R-2957: review done (yes), its test gets one more row, then merge-ready; R-2553: the smoke's own picture is coded, PASS on the card, both readers yes; their test texts go in before the merge Owner: coord.
 - [x] 12-24 06:0x: R-3000: a second blind reader agrees for the seven wonders' films (718x320); the cure joins the movie colours' round, a pair is with ATN Owner: coord.
+- [x] 12-24 06:1x: R-2801: ReSTIR GI keeps its light where ReSTIR PT is refused its memory; the card test passes whole (3b577653b); left: a fresh reader for that cure and the loss test in a quiet hour; R-1542: every helper is done; ATN restarts his PC, then the ride starts on his continue Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
