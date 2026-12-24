@@ -11,17 +11,16 @@
 // bitmask_ao.hlsli from the blur's depth and camera, over the part of the depth texture the game's blur reads (its
 // output's size), then a 5 x 5 depth-aware average inside the group; the game's vertical blur follows. Half resolution
 // (SI.ssao_resolution): over half the size (each pixel the top-left one of a 2 x 2) into t_rw_ssao_half, then the
-// AO_UPSAMPLE build over the output. Include after the game's shared.h.
-cbuffer camera : register(b0) {
-  float4x4 inv_projection : packoffset(c17);
-}
+// AO_UPSAMPLE build over the output. Below 100% the view is the textures' top-left corner (ao_view.hlsli): the AO is made
+// there, the rest is open. Include after the game's shared.h.
+#include "./ao_view.hlsli"
 
 Texture2D<float> gbuffer_depth_texture : register(t0);
 RWTexture2D<unorm float> t_rw_ssao : register(u0);
 
 static const uint GROUP_SIZE = 8;
 static const uint TILE_SIZE = GROUP_SIZE + 4;  // the group's pixels and a 2-pixel border
-static float2 ao_depth_size;
+static float2 ao_depth_size;  // the view's, in the depth's texels
 
 float AoDepth(float2 uv) {
   return gbuffer_depth_texture.Load(int3(min(uint2(saturate(uv) * ao_depth_size), uint2(ao_depth_size) - 1u), 0));
@@ -43,7 +42,11 @@ void main(uint3 coords : SV_DispatchThreadID) {
   uint2 size;
   t_rw_ssao.GetDimensions(size.x, size.y);
   if (any(coords.xy >= size)) return;
-  ao_depth_size = float2(size);
+  ao_depth_size = AoViewSize(float2(size));
+  if (any(coords.xy >= uint2(ao_depth_size))) {
+    t_rw_ssao[coords.xy] = 1.f;
+    return;
+  }
   const float2 uv = (coords.xy + 0.5f) / ao_depth_size;
   const float distance = AoDistance(uv, gbuffer_depth_texture.Load(int3(coords.xy, 0)));
   t_rw_ssao[coords.xy] = (distance > 0.f) ? AoUpsample(t_ao_half, int2(coords.xy), distance, 2.f) : 1.f;
@@ -54,11 +57,11 @@ void main(uint3 coords : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 th
           uint thread_index : SV_GroupIndex) {
   uint2 size;
   t_rw_ssao.GetDimensions(size.x, size.y);
-  ao_depth_size = float2(size);
+  ao_depth_size = AoViewSize(float2(size));
   const float2 texel = 1.f / ao_depth_size;
-  // Half resolution: this dispatch covers half the size, each of its pixels the top-left one of a 2 x 2.
+  // Half resolution: each of this dispatch's pixels is the top-left one of a 2 x 2.
   const uint scale = (SI.ssao_resolution != 0.f) ? 2u : 1u;
-  const uint2 ao_size = (size + scale - 1u) / scale;
+  const uint2 ao_size = (uint2(ao_depth_size) + scale - 1u) / scale;
   for (uint cell = thread_index; cell < TILE_SIZE * TILE_SIZE; cell += GROUP_SIZE * GROUP_SIZE) {
     const int2 ao_pixel = int2(group.xy * GROUP_SIZE + uint2(cell % TILE_SIZE, cell / TILE_SIZE)) - 2;
     const int2 pixel = ao_pixel * int(scale);
@@ -73,7 +76,16 @@ void main(uint3 coords : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 th
     tile_depth[cell] = depth;
   }
   GroupMemoryBarrierWithGroupSync();
-  if (any(coords.xy >= ao_size)) return;
+  [branch]
+  if (any(coords.xy >= ao_size)) {
+    // Past the view: open (Half: nothing there), so neither the game's vertical blur nor the upsample takes old values over its edge.
+    if (scale > 1u) {
+      t_rw_ssao_half[coords.xy] = float2(1.f, 0.f);
+    } else {
+      t_rw_ssao[coords.xy] = 1.f;
+    }
+    return;
+  }
   // The noise's 4 slice rotations spread over neighbours: averaged, as the game's collect averages its directions.
   const uint center = (thread.y + 2u) * TILE_SIZE + thread.x + 2u;
   float sum = 0.f;

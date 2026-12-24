@@ -2046,7 +2046,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .fog_shadows_label = "Fog Shadows (Experimental)",
     .reflections_tooltip = "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden. Needs an upscaler.",
-    .untraced_casters_tooltip = "Objects the game tessellates (its Tessellation on) also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "Objects the game tessellates (its Tessellation on) also cast ray-traced shadows.\n"
+                                "Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -2631,7 +2632,6 @@ void ConfigureAddon() {
   // Skip the Shadow Maps here: the waters take the rays' shadow (SHADOW_READER_SHADERS).
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
     if (setting->key == "RayTracedSkipCascades") {
@@ -2681,6 +2681,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
   // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
   twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(6, {"RayTracedUntracedCasters"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

@@ -2,6 +2,7 @@
 // Decompiled from the game's 91B4F89A by 3Dmigoto v1.3.16 (tools/tw/wh2/par_w2_make_perms.py); WARP
 // tools/tw/warp_tests/par_w2/run_perms.sh.
 #include "../shared.h"
+#include "../../twattila/render_scale.hlsli"
 
 cbuffer camera : register(b0)
 {
@@ -63,7 +64,8 @@ void main(
 
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.xy = g_screen_size.zw * r0.xy;
-  r1.xyz = distortion_texture.SampleLevel(distortion_sampler_s, r0.xy, 0).xyz;
+  // RenoDX: after DLSS, the distortion and the depth in their corner.
+  r1.xyz = distortion_texture.SampleLevel(distortion_sampler_s, r0.xy * FrameRenderShare(), 0).xyz;
   r0.zw = float2(-0.5,-0.5) + r1.xy;
   r0.zw = r0.zw * r1.zz;
   r0.xy = r0.zw * float2(0.0199999996,0.0199999996) + r0.xy;
@@ -77,7 +79,7 @@ void main(
   r1.xy = max(int2(0,0), (int2)r1.xy);
   r1.xy = min((int2)r1.xy, (int2)r0.zw);
   r1.zw = float2(0,0);
-  r1.z = gbuffer_channel_4_texture.Load(r1.xyz).x;
+  r1.z = gbuffer_channel_4_texture.Load(RenderShareTexel(r1.xyz)).x;
   r1.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r0.xyz = input_texture.SampleLevel(input_sampler_s, r0.xy, 0).xyz;
   o0.xyz = r0.xyz;

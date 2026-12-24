@@ -23,6 +23,17 @@
 //             1 / 64 of the AO. At most twice what a world of 1.04 units a metre shows (1.04: that rounding alone), and 0.1 %
 //   CONTROL   must differ: the battle's place at 0.04 and at 0 (nobody set the field). Must fail the 0.1 %: the world of 1 / 32 with
 //             the field 1, and with a thickness still in metres (Auto Thickness off)
+//
+// tests.exe --share <before root> <after root>: the line-sweep games' passes (Troy, Pharaoh, Warhammer, Warhammer II; units.py --share
+// compiles both roots) below 100 % render scale, where the view is the top-left corner of the screen's textures, on the graphics card:
+//   100 %     the shader before against this one: 0 pixels apart as written, none by more than 1 / 255 as built
+//   50, 58 %  the view in the corner of larger textures against textures of the view's own size: every pixel of the view the same bits, 1
+//             past it, though the depth there holds a near surface and the targets old values. Full and Half, with Depth Levels too
+//   post      a post in front of a wall: its shade, counted against the same wall without the post, reaches as many pixels at 50 % as at
+//             100 %; its lean is printed
+//   CONTROL   the shader before, and a camera that says the view fills the screen: over a tenth of the pixels apart; the shader before
+//             reaches more than 1.7 times as far
+//   Warhammer III's two passes, which include a changed file: the same bytes
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -95,16 +106,20 @@ constexpr const char* DIVINITY2 =
 constexpr const char* RUSE =
     "projection=1,1.7,1.00005,-5 size=3840,2160,0.000260416667,0.000462962963 range=2,0.5,0,1 options=1,0,0,0";
 
+// The line-sweep passes' camera (twwarhammer2/ao_view.hlsli): the view fills the screen.
+constexpr const char* WHOLE_VIEW =
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963";
+
 constexpr std::array<Job, 32> JOBS = {{
     {"twattila", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
     {"twthronesofbritannia", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
     {"twrome2", true, "ao_bitmask01.ps_5_0.hlsl", "ao_bitmask01", "ssao_exact_depth", ATTILA},
     {"twtroy", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ""},
-    {"twtroy", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
+    {"twtroy", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", WHOLE_VIEW},
     {"twpharaohdynasties", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ""},
-    {"twpharaohdynasties", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
-    {"twwarhammer", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
-    {"twwarhammer2", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", ""},
+    {"twpharaohdynasties", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", WHOLE_VIEW},
+    {"twwarhammer", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", WHOLE_VIEW},
+    {"twwarhammer2", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", WHOLE_VIEW},
     {"twwarhammer3", false, "ao_bitmask_collect01.cs_5_0.hlsl", "ao_bitmask_collect01", "ssao_exact_depth", ""},
     {"twwarhammer3", false, "ao_bitmask_collect02.cs_5_0.hlsl", "ao_bitmask_collect02", "ssao_exact_depth", ""},
     {"twshogun2completeedition", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth",
@@ -145,9 +160,10 @@ constexpr const char* UNITS_ATTILA =
     " g_vpos_texel_offset=0 g_AOResolution=3840,2160 g_VerticalFieldOfView=1.04719755 inv_projection+32=0,0,0,-5W,0,0,1,-1.00005";
 constexpr const char* UNITS_LINEAR =
     "g_Resolution=3840,2160,0.000260416667,0.000462962963 g_ToViewTransform=2.0528,-1.1547005,-1.0264,0.57735027 g_render_scale=0,0,0,0";
-constexpr const char* UNITS_MATRIX = "inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+constexpr const char* UNITS_MATRIX =
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
+    " inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 constexpr const char* UNITS_WARHAMMER3 = "ssao_overscan=1 ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
-constexpr const char* UNITS_COLLECT = "ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 constexpr const char* UNITS_SHOGUN2 =
     "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
 
@@ -161,7 +177,7 @@ constexpr std::array<UnitsJob, 13> UNITS_JOBS = {{
     {"twpharaohdynasties", "ao_bitmask", false, true, UNITS_LINEAR},
     {"twpharaohdynasties", "ao_bitmask_blur", true, false, UNITS_MATRIX},
     {"twwarhammer", "ao_bitmask_blur", true, false, UNITS_MATRIX},
-    {"twwarhammer2", "ao_bitmask_collect", true, false, UNITS_COLLECT},
+    {"twwarhammer2", "ao_bitmask_collect", true, false, UNITS_MATRIX},
     {"twwarhammer3", "ao_bitmask_collect01", true, false, UNITS_WARHAMMER3},
     {"twwarhammer3", "ao_bitmask_collect02", true, false, UNITS_WARHAMMER3},
     {"twshogun2completeedition", "ao_bitmask_collect", true, false, UNITS_SHOGUN2},
@@ -730,16 +746,15 @@ std::vector<char> AsWritten(const std::vector<char>& code) {
   return {written.begin(), written.end()};
 }
 
-// --units (the head of the file).
-int TestUnits(const std::string& before_root, const std::string& after_root, const std::string& only) {
-  // The place: ground seen from 18 m up, 35 degrees down (no sky), a box of 3 m by 3 m and 0.5 to 5 m high in every 8 m by 8 m.
-  // Metres along the view per pixel.
-  std::vector<float> place(size_t{WIDTH} * HEIGHT);
+// Ground seen from 18 m up, 35 degrees down (no sky), a box of 3 m by 3 m and 0.5 to 5 m high in every 8 m by 8 m. Metres along
+// the view per pixel.
+std::vector<float> BoxPlace(UINT width, UINT height) {
+  std::vector<float> place(size_t{width} * height);
   const float sine = std::sin(0.61086524f), cosine = std::cos(0.61086524f);
-  for (UINT y = 0; y < HEIGHT; ++y) {
-    for (UINT x = 0; x < WIDTH; ++x) {
-      const float across = (((x + 0.5f) / WIDTH * 2.f) - 1.f) * 1.0264f;
-      const float up = (1.f - ((y + 0.5f) / HEIGHT * 2.f)) * 0.57735027f;
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const float across = (((x + 0.5f) / width * 2.f) - 1.f) * 1.0264f;
+      const float up = (1.f - ((y + 0.5f) / height * 2.f)) * 0.57735027f;
       const std::array<float, 3> ray = {across, (up * cosine) - sine, cosine + (up * sine)};  // for 1 m along the view
       float nearest = -18.f / ray[1];
       // Below 5 m, where the boxes are: every cell the ray passes there.
@@ -756,9 +771,15 @@ int TestUnits(const std::string& before_root, const std::string& after_root, con
         }
         if (enter < leave) nearest = enter;
       }
-      place[(size_t{y} * WIDTH) + x] = nearest;
+      place[(size_t{y} * width) + x] = nearest;
     }
   }
+  return place;
+}
+
+// --units (the head of the file).
+int TestUnits(const std::string& before_root, const std::string& after_root, const std::string& only) {
+  const std::vector<float> place = BoxPlace(WIDTH, HEIGHT);
   int failures = 0;
   int judged = 0;
   std::printf("%-26s %-22s | %7s %7s | %8s %7s | %9s %9s | %8s %8s | %8s %8s | %8s %8s | %7s %7s\n", "game", "shader", "battle", "auto", "mean", "<0.999", "CTRL 0.04", "CTRL 0", "1/32",
@@ -846,9 +867,320 @@ int TestUnits(const std::string& before_root, const std::string& after_root, con
   return (failures == 0 && judged != 0) ? 0 : 1;
 }
 
+// --share: a line-sweep AO pass of ours, its Half upsample, and where it reads the depth.
+struct ShareJob {
+  const char* game;
+  const char* cso;
+  const char* upsample;
+  UINT depth_slot;
+};
+
+constexpr std::array<ShareJob, 4> SHARE_JOBS = {{
+    {"twtroy", "ao_bitmask_blur", "ao_upsample_blur", 0},
+    {"twpharaohdynasties", "ao_bitmask_blur", "ao_upsample_blur", 0},
+    {"twwarhammer", "ao_bitmask_blur", "ao_upsample_blur", 0},
+    {"twwarhammer2", "ao_bitmask_collect", "ao_upsample_collect", 2},
+}};
+// Warhammer III includes a changed file too.
+constexpr std::array<const char*, 2> SHARE_SAME_CODE = {"twwarhammer3\\ao_bitmask_collect01", "twwarhammer3\\ao_bitmask_collect02"};
+
+using Size = std::array<UINT, 2>;
+
+// --share: a picture of `view` pixels in the top-left corner of textures of `screen`; `viewport`: what the camera says it is.
+struct ShareView {
+  Size screen;
+  Size view;
+  Size viewport;
+  bool half = false;
+  bool levels = false;
+};
+
+ComPtr<ID3D11Texture2D> ShareTexture(Size size, DXGI_FORMAT format, UINT levels, const void* texels, UINT texel_bytes) {
+  const D3D11_TEXTURE2D_DESC desc = {size[0], size[1], levels, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {texels, size[0] * texel_bytes, 0};
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, (texels != nullptr ? &init : nullptr), &texture);
+  return texture;
+}
+
+// The AO at the screen's size (R16: finer than the game's 8 bits) after the pass, and the upsample at Half, as line_sweep_ao.hpp
+// DispatchInstead runs them. Empty: not run. Past the picture the depth holds a surface near the camera, and the targets old values.
+std::vector<uint16_t> DrawShare(const std::vector<char>& pass, const std::vector<char>& upsample, const std::vector<char>& levels_code, const std::vector<Constants>& buffers,
+                                UINT depth_slot, const std::vector<float>& depths, const ShareView& in) {
+  const UINT width = in.screen[0], height = in.screen[1];
+  const auto shader = [](const std::vector<char>& code) {
+    ComPtr<ID3D11ComputeShader> made;
+    device->CreateComputeShader(code.data(), code.size(), nullptr, &made);
+    return made;
+  };
+  const auto pass_shader = shader(pass), upsample_shader = shader(upsample), levels_shader = shader(levels_code);
+  if (!pass_shader || !upsample_shader || !levels_shader) return {};
+  std::vector<float> texels(size_t{width} * height, 0.3f);
+  for (UINT y = 0; y < in.view[1]; ++y) {
+    std::copy_n(depths.begin() + (size_t{y} * in.view[0]), in.view[0], texels.begin() + (size_t{y} * width));
+  }
+  const auto depth = ShareTexture(in.screen, DXGI_FORMAT_R32_FLOAT, 1, texels.data(), 4);
+  const std::vector<uint16_t> old_ao(size_t{width} * height, uint16_t{9000});
+  const auto ao = ShareTexture(in.screen, DXGI_FORMAT_R16_UNORM, 1, old_ao.data(), 2);
+  const Size half_size = {(width + 1) / 2, (height + 1) / 2};
+  constexpr std::array<uint16_t, 2> OLD_HALF = {0x2E66, 0x4D00};  // 0.1 at 20 m
+  const std::vector<std::array<uint16_t, 2>> old_half(size_t{half_size[0]} * half_size[1], OLD_HALF);
+  const auto half = ShareTexture(half_size, DXGI_FORMAT_R16G16_FLOAT, 1, old_half.data(), 4);
+  ComPtr<ID3D11ShaderResourceView> depth_view, half_view, levels_view;
+  ComPtr<ID3D11UnorderedAccessView> ao_write, half_write;
+  if (!depth || !ao || !half || FAILED(device->CreateShaderResourceView(depth.Get(), nullptr, &depth_view)) || FAILED(device->CreateShaderResourceView(half.Get(), nullptr, &half_view))
+      || FAILED(device->CreateUnorderedAccessView(ao.Get(), nullptr, &ao_write)) || FAILED(device->CreateUnorderedAccessView(half.Get(), nullptr, &half_write))) {
+    return {};
+  }
+  if (in.levels) {
+    // depth_levels.hpp Build over the whole depth.
+    constexpr UINT LEVELS = 5;
+    const auto levels = ShareTexture(half_size, DXGI_FORMAT_R32G32_UINT, LEVELS, nullptr, 8);
+    if (!levels || FAILED(device->CreateShaderResourceView(levels.Get(), nullptr, &levels_view))) return {};
+    context->CSSetShader(levels_shader.Get(), nullptr, 0);
+    for (UINT level = 0; level < LEVELS; ++level) {
+      D3D11_UNORDERED_ACCESS_VIEW_DESC write_desc = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+      write_desc.Texture2D.MipSlice = level;
+      ComPtr<ID3D11UnorderedAccessView> write;
+      device->CreateUnorderedAccessView(levels.Get(), &write_desc, &write);
+      ComPtr<ID3D11ShaderResourceView> above;
+      if (level != 0) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
+        view_desc.Texture2D = {level - 1, 1};
+        device->CreateShaderResourceView(levels.Get(), &view_desc, &above);
+      }
+      const std::array<ID3D11ShaderResourceView*, 2> none = {};
+      const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view.Get(), above.Get()};
+      context->CSSetShaderResources(0, 2, none.data());
+      context->CSSetUnorderedAccessViews(0, 1, write.GetAddressOf(), nullptr);
+      context->CSSetShaderResources(0, 2, inputs.data());
+      context->Dispatch((std::max(1u, half_size[0] >> level) + 7) / 8, (std::max(1u, half_size[1] >> level) + 7) / 8, 1);
+    }
+    context->ClearState();
+  }
+  std::vector<ComPtr<ID3D11Buffer>> constant_buffers;
+  for (const auto& constants : buffers) {
+    const D3D11_BUFFER_DESC desc = {static_cast<UINT>(constants.values.size() * 4 + 15) & ~15u, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    std::vector<float> bytes(desc.ByteWidth / 4);
+    std::ranges::copy(constants.values, bytes.begin());
+    const D3D11_SUBRESOURCE_DATA init = {bytes.data(), 0, 0};
+    auto& buffer = constant_buffers.emplace_back();
+    if (FAILED(device->CreateBuffer(&desc, &init, &buffer))) return {};
+    context->CSSetConstantBuffers(constants.slot, 1, buffer.GetAddressOf());
+  }
+  context->CSSetShaderResources(depth_slot, 1, depth_view.GetAddressOf());
+  if (in.levels) {
+    context->CSSetShaderResources(41, 1, levels_view.GetAddressOf());
+  }
+  const std::array<ID3D11UnorderedAccessView*, 2> writes = {ao_write.Get(), (in.half ? half_write.Get() : nullptr)};
+  context->CSSetUnorderedAccessViews(0, 2, writes.data(), nullptr);
+  context->CSSetShader(pass_shader.Get(), nullptr, 0);
+  const Size drawn = (in.half ? half_size : in.screen);
+  context->Dispatch((drawn[0] + 7) / 8, (drawn[1] + 7) / 8, 1);
+  if (in.half) {
+    const std::array<ID3D11UnorderedAccessView*, 2> output = {ao_write.Get(), nullptr};
+    context->CSSetUnorderedAccessViews(0, 2, output.data(), nullptr);
+    context->CSSetShaderResources(40, 1, half_view.GetAddressOf());
+    context->CSSetShader(upsample_shader.Get(), nullptr, 0);
+    context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+  }
+  context->ClearState();
+  D3D11_TEXTURE2D_DESC staging_desc = {};
+  ao->GetDesc(&staging_desc);
+  staging_desc.Usage = D3D11_USAGE_STAGING, staging_desc.BindFlags = 0, staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))) return {};
+  context->CopyResource(staging.Get(), ao.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  std::vector<uint16_t> result(size_t{width} * height);
+  for (UINT y = 0; y < height; ++y) {
+    std::memcpy(result.data() + (size_t{y} * width), static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch), size_t{width} * 2);
+  }
+  context->Unmap(staging.Get(), 0);
+  context->Flush();  // the released textures go
+  return result;
+}
+
+// --share (the head of the file).
+int TestShare(const std::string& before_root, const std::string& after_root) {
+  int failures = 0;
+  const auto check = [&failures](bool passed, const std::string& what) {
+    std::printf("%s %s\n", (passed ? "PASS" : "FAIL"), what.c_str());
+    failures += (passed ? 0 : 1);
+  };
+  const auto load = [](const std::string& root, const std::string& game, const std::string& cso) { return ReadFile(root + "\\" + game + "\\" + cso + ".cso"); };
+  for (const char* file : SHARE_SAME_CODE) {
+    const auto before = ReadFile(before_root + "\\" + file + ".cso"), after = ReadFile(after_root + "\\" + file + ".cso");
+    check(!before.empty() && before == after, std::string(file) + ": the same bytes as before");
+  }
+  const auto levels_code = load(after_root, "twtroy", "depth_levels");
+  const auto to_depth = [](std::vector<float> metres) {
+    std::ranges::transform(metres, metres.begin(), [](float along) { return 1.00005f - (5.f / along); });
+    return metres;
+  };
+  // A wall 40 m away that faces the camera, a post of 2 m by 2 m standing 1 m out of it in the middle: how far its shade reaches.
+  const auto post_place = [](Size view) {
+    std::vector<float> metres(size_t{view[0]} * view[1], 40.f);
+    for (UINT y = 0; y < view[1]; ++y) {
+      for (UINT x = 0; x < view[0]; ++x) {
+        const float across = (((x + 0.5f) / view[0] * 2.f) - 1.f) * 1.0264f * 39.f, up = (1.f - ((y + 0.5f) / view[1] * 2.f)) * 0.57735027f * 39.f;
+        if (std::abs(across) < 1.f && std::abs(up) < 1.f) {
+          metres[(size_t{y} * view[0]) + x] = 39.f;
+        }
+      }
+    }
+    return metres;
+  };
+  struct Shade {
+    std::array<int, 2> reach = {};    // left and right of the post: pixels to the last column over 0.002 darker than the wall without the post
+    std::array<double, 2> dark = {};  // and the darkness summed over them
+  };
+  const auto shade_of = [](const std::vector<uint16_t>& ao, const std::vector<uint16_t>& wall, const ShareView& in) {
+    Shade shade;
+    const int middle_x = static_cast<int>(in.view[0] / 2), middle_y = static_cast<int>(in.view[1] / 2);
+    const int post = static_cast<int>(std::lround(in.view[0] / (2.f * 1.0264f * 39.f)));  // half its width
+    for (int side = 0; side < 2; ++side) {
+      for (int step = post + 1; step < middle_x; ++step) {
+        double sum = 0.;
+        double wall_sum = 0.;
+        for (int row = -(post / 2); row < post / 2; ++row) {
+          const size_t at = (static_cast<size_t>(middle_y + row) * in.screen[0]) + (side == 0 ? middle_x - 1 - step : middle_x + step);
+          sum += ao[at] / 65535.;
+          wall_sum += wall[at] / 65535.;
+        }
+        const double darkness = 1. - (sum / ((post / 2) * 2));
+        if ((wall_sum - sum) / ((post / 2) * 2) > 0.002) {
+          shade.reach[side] = step - post;
+        }
+        shade.dark[side] += darkness;
+      }
+    }
+    return shade;
+  };
+  const auto boxes_1080 = to_depth(BoxPlace(1920, 1080)), boxes_1088 = to_depth(BoxPlace(1920, 1088)), boxes_58 = to_depth(BoxPlace(2227, 1253)), post = to_depth(post_place({1920, 1080})),
+             wall = to_depth(std::vector<float>(size_t{1920} * 1080, 40.f));
+  constexpr const char* BOXES = "ssao_radius=4 ssao_quality=2";
+  constexpr const char* POST = "ssao_radius=2 ssao_quality=3 ssao_thickness=2 ssao_directions=2";
+  // The view's pixels that are not those of textures of the view's own size, the pixels past the view that are not open, and the shaded share.
+  struct Apart {
+    size_t inside = 0;
+    size_t past = 0;
+    double shaded = 0.;
+  };
+  const auto compare = [](const std::vector<uint16_t>& corner, const std::vector<uint16_t>& whole, const ShareView& in) {
+    Apart apart;
+    if (corner.empty() || whole.empty()) return apart;
+    size_t shaded = 0;
+    for (UINT y = 0; y < in.screen[1]; ++y) {
+      for (UINT x = 0; x < in.screen[0]; ++x) {
+        const uint16_t value = corner[(size_t{y} * in.screen[0]) + x];
+        if (x < in.view[0] && y < in.view[1]) {
+          const uint16_t wanted = whole[(size_t{y} * in.view[0]) + x];
+          apart.inside += (value != wanted ? 1 : 0);
+          shaded += (wanted < 65000 ? 1 : 0);
+        } else {
+          apart.past += (value != 65535 ? 1 : 0);
+        }
+      }
+    }
+    apart.shaded = static_cast<double>(shaded) / (size_t{in.view[0]} * in.view[1]);
+    return apart;
+  };
+  for (const auto& job : SHARE_JOBS) {
+    const auto before_pass = load(before_root, job.game, job.cso), before_upsample = load(before_root, job.game, job.upsample);
+    const auto pass = load(after_root, job.game, job.cso), upsample = load(after_root, job.game, job.upsample);
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (before_pass.empty() || before_upsample.empty() || upsample.empty() || levels_code.empty() || FAILED(D3DReflect(pass.data(), pass.size(), IID_PPV_ARGS(&reflection)))) {
+      check(false, std::string(job.game) + ": its shaders");
+      continue;
+    }
+    bool ran = true;
+    const auto draw = [&](const std::vector<char>& with, const std::vector<char>& with_upsample, const std::vector<float>& depths, const ShareView& in, const char* scene_settings) {
+      std::vector<Constants> buffers = PatternBuffers(reflection.Get());
+      const auto field = Find(reflection.Get(), buffers, "units_per_metre");
+      if (field) {
+        std::ranges::fill(buffers[field->first].values, 0.f);
+      }
+      char camera[320];
+      std::snprintf(camera, sizeof(camera),
+                    "inv_projection=-5.132,0,0,0,0,-2.88675135,0,0,0,0,0,-5,0,0,1,-1.00005 g_screen_size=%u,%u,%.9g,%.9g g_viewport_dimensions=%u,%u,%.9g,%.9g ssao_resolution=%d",
+                    in.screen[0], in.screen[1], 1. / in.screen[0], 1. / in.screen[1], in.viewport[0], in.viewport[1], 1. / in.viewport[0], 1. / in.viewport[1], (in.half ? 1 : 0));
+      std::vector<uint16_t> result;
+      if (field && Apply(reflection.Get(), &buffers, DEFAULTS, false) && Apply(reflection.Get(), &buffers, camera, true) && Apply(reflection.Get(), &buffers, scene_settings, true)) {
+        result = DrawShare(with, with_upsample, levels_code, buffers, job.depth_slot, depths, in);
+      }
+      ran = ran && !result.empty();
+      return result;
+    };
+    for (const bool half : {false, true}) {
+      const std::string name = std::string(job.game) + (half ? " Half" : " Full");
+      // 100 %: as before. The driver may fold a refactoringAllowed shader two ways (R-641), so the bits are asked of the shaders as written.
+      const ShareView whole_1080 = {.screen = {1920, 1080}, .view = {1920, 1080}, .viewport = {1920, 1080}, .half = half};
+      const auto as_built = draw(pass, upsample, boxes_1080, whole_1080, BOXES), before = draw(before_pass, before_upsample, boxes_1080, whole_1080, BOXES);
+      const Apart written = compare(draw(AsWritten(pass), AsWritten(upsample), boxes_1080, whole_1080, BOXES),
+                                    draw(AsWritten(before_pass), AsWritten(before_upsample), boxes_1080, whole_1080, BOXES), whole_1080);
+      size_t steps = 0;
+      for (size_t i = 0; i < as_built.size() && i < before.size(); ++i) steps += (std::abs(int{as_built[i]} - int{before[i]}) > 257 ? 1 : 0);
+      check(ran && written.inside == 0 && written.shaded > 0.1 && steps == 0,
+            name + " 100 %: " + std::to_string(written.inside) + " pixels apart from before, as built " + std::to_string(steps) + " by more than 1 / 255; " + std::to_string(written.shaded) + " shaded");
+      struct Case {
+        const char* name;
+        ShareView in;
+        const std::vector<float>& depths;
+      };
+      const std::array<Case, 3> cases = {{
+          {" 50 %", {.screen = {3840, 2160}, .view = {1920, 1080}, .viewport = {1920, 1080}, .half = half}, boxes_1080},
+          {" 58 %", {.screen = {3840, 2160}, .view = {2227, 1253}, .viewport = {2227, 1253}, .half = half}, boxes_58},
+          // The levels end at 1 / 32: a view of whole 32s, so both sizes' levels hold the same texels.
+          {" 50 %, Depth Levels", {.screen = {3840, 2176}, .view = {1920, 1088}, .viewport = {1920, 1088}, .half = half, .levels = true}, boxes_1088},
+      }};
+      for (const auto& test : cases) {
+        ShareView alone = test.in;
+        alone.screen = test.in.view;
+        const auto whole = draw(pass, upsample, test.depths, alone, BOXES);
+        const Apart apart = compare(draw(pass, upsample, test.depths, test.in, BOXES), whole, test.in);
+        check(ran && apart.inside == 0 && apart.past == 0 && apart.shaded > 0.1,
+              name + test.name + ": " + std::to_string(apart.inside) + " pixels apart from textures of the view's size, " + std::to_string(apart.past) + " not open past it, " + std::to_string(apart.shaded)
+                  + " shaded");
+        ShareView wrong = test.in;
+        wrong.viewport = test.in.screen;
+        const Apart today = compare(draw(before_pass, before_upsample, test.depths, test.in, BOXES), whole, test.in);
+        const Apart unscaled = compare(draw(pass, upsample, test.depths, wrong, BOXES), whole, test.in);
+        const size_t tenth = size_t{test.in.view[0]} * test.in.view[1] / 10;
+        check(ran && today.inside > tenth && unscaled.inside > tenth,
+              name + test.name + " CONTROL: the shader before " + std::to_string(today.inside) + " pixels apart, a camera that says 100 % " + std::to_string(unscaled.inside));
+      }
+      const ShareView corner = {.screen = {3840, 2160}, .view = {1920, 1080}, .viewport = {1920, 1080}, .half = half};
+      const auto alone = draw(pass, upsample, post, whole_1080, POST), cured = draw(pass, upsample, post, corner, POST), today = draw(before_pass, before_upsample, post, corner, POST);
+      const auto alone_wall = draw(pass, upsample, wall, whole_1080, POST), cured_wall = draw(pass, upsample, wall, corner, POST), today_wall = draw(before_pass, before_upsample, wall, corner, POST);
+      if (!ran) {
+        check(false, name + " post: not run");
+        continue;
+      }
+      const auto reach_of = [&](const char* what, const std::vector<uint16_t>& ao, const std::vector<uint16_t>& without_post, const ShareView& in) {
+        const Shade shade = shade_of(ao, without_post, in);
+        std::printf("  %s post, %s: shade reaches %d pixels left, %d right; darkness %.2f left, %.2f right (lean %+.1f %%)\n", name.c_str(), what, shade.reach[0], shade.reach[1], shade.dark[0],
+                    shade.dark[1], 100. * (shade.dark[1] - shade.dark[0]) / std::max(shade.dark[1] + shade.dark[0], 1e-9));
+        return shade.reach[0] + shade.reach[1];
+      };
+      const int alone_reach = reach_of("100 %", alone, alone_wall, whole_1080), cured_reach = reach_of("50 %", cured, cured_wall, corner),
+                today_reach = reach_of("50 % before (CONTROL)", today, today_wall, corner);
+      check(alone_reach > 20 && cured_reach == alone_reach && today_reach > alone_reach * 1.7,
+            name + " post: the same reach at 50 %, " + std::to_string(static_cast<double>(today_reach) / std::max(alone_reach, 1)) + " times as far before");
+    }
+  }
+  std::printf("%s share: %d failed\n", (failures == 0 ? "PASS" : "FAIL"), failures);
+  return failures;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 4 && std::strcmp(argv[1], "--share") == 0) {
+    if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
+    return TestShare(argv[2], argv[3]);
+  }
   if (argc >= 4 && std::strcmp(argv[1], "--units") == 0) {
     if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
     return TestUnits(argv[2], argv[3], argc > 4 ? argv[4] : "");
