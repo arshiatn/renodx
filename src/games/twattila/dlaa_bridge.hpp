@@ -469,6 +469,8 @@ struct Bridge {
   // the helper's work (~0.25 ms of the game's frame): the game's GPU waits for the helper's next value at once and the
   // answer is read with the next request (`pending`).
   std::array<bool, REQUEST_KINDS> steady = {};
+  // What the last evaluation asked NVIDIA's feature for (Request).
+  std::array<uint32_t, 8> evaluated_for = {};
   std::array<uint64_t, REQUEST_KINDS> requested_ms = {};  // each kind's last request (GetTickCount64)
   bool pending = false;
   RequestKind pending_kind = EVALUATE;
@@ -1990,6 +1992,18 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     shared.ray_reconstruction = 0;
   }
   fill(&shared);
+  // Another upscaler, preset or size than the last evaluation's: the helper makes its feature inside this request, where they were
+  // let go its device and runtime too. Waited for, with an opening's time: a steady request would hold the next one instead, 20 s at
+  // most, and then DLSS is off. After the last request's answer above, which says steady again. Both presets: a refused Ray
+  // Reconstruction is still asked for while DLSS runs.
+  if (kind == EVALUATE) {
+    const std::array<uint32_t, 8> asks_for = {shared.ray_reconstruction, shared.ray_reconstruction_preset, shared.preset,
+                                              shared.width, shared.height, shared.output_width, shared.output_height,
+                                              (shared.dlss_exposure_written != 0 || shared.dlss_exposure > 0.f) ? 1u : 0u};
+    if (std::exchange(bridge.evaluated_for, asks_for) != asks_for) {
+      bridge.steady[EVALUATE] = false;
+    }
+  }
   if (traces) {
     if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
       fill_pages();
