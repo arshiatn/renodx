@@ -492,7 +492,8 @@ class FrameGeneration12 {
     // simulation start at the last answer; the helper's submission of it starts now. [OFFICIAL: nvapi.h
     // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
     // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
-    Marker(sl::PCLMarker::eSimulationEnd, token);
+    // Only behind its start: the first frame after a pause, or after a wait that ran out, had none.
+    if (std::exchange(simulation_started_, {}) == frame) Marker(sl::PCLMarker::eSimulationEnd, token);
     // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
     if (version_ >= 36 && shared->fg_left_click != 0) {
       sl::ReflexState reflex = {};
@@ -690,6 +691,7 @@ class FrameGeneration12 {
       // Taken before the simulation starts: a ping landing after it counts for the frame after.
       const bool pinged = window_.pinged.exchange(false);
       Marker(sl::PCLMarker::eSimulationStart, next);
+      simulation_started_ = frame + 1;
       if (pinged) {
         Marker(sl::PCLMarker::ePCLatencyPing, next);
       }
@@ -1343,6 +1345,7 @@ class FrameGeneration12 {
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
+  std::optional<uint32_t> simulation_started_;  // Streamline's number of the frame whose simulation start was sent
   uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
   std::optional<std::chrono::steady_clock::time_point> collecting_since_;  // ReleaseIdle's first step done (none: not begun)
   uint32_t presents_after_resize_ = 0;  // frame generation stays off for these presents
