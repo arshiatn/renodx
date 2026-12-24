@@ -2,8 +2,9 @@
 # helper's own shaders. Needs one add-on's compiled shader headers (-Shaders: a clip-space game's, build\rysesonofrome.include).
 # -OutDir: where the programs go. -Step build / run: the one alone; build makes a second program with the planted faults (faults.py).
 # -Step streams_build / streams: B16's draws of Total War (streams.cpp) alone, before and after; both and build and run have them, too.
+# -Step places: the run without them.
 # -Bars: some of the bars. The run holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller holds it.
-param([string]$Shaders = '', [string]$OutDir = '', [ValidateSet('both', 'build', 'run', 'faults', 'streams_build', 'streams')][string]$Step = 'both', [string[]]$Bars = @(), [string]$Dxc = '', [switch]$NoLock)
+param([string]$Shaders = '', [string]$OutDir = '', [ValidateSet('both', 'build', 'run', 'faults', 'streams_build', 'streams', 'places')][string]$Step = 'both', [string[]]$Bars = @(), [string]$Dxc = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Shaders -eq '') { $Shaders = Join-Path $root 'build\rysesonofrome.include' }
@@ -40,7 +41,7 @@ if ($Step -in 'both', 'run', 'streams') {
   Invoke-OnCard -Exe (Join-Path $build 'object_streams.exe') -Arguments 'streams.log', 'streams_base.log' -Minutes 4 -VramGb 2 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'Object streams test failed' }
 }
-if ($Step -in 'both', 'run') {
+if ($Step -in 'both', 'run', 'places') {
   Invoke-OnCard -Exe (Join-Path $build 'object_places.exe') -Arguments $Bars -Minutes 6 -VramGb 2 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'Object places test failed' }
 }

@@ -240,14 +240,12 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
 // depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (MaterialCoverage: leaves against their diffuse alpha).
-// Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
-// game draws with a fourth target, their own motion (R8G8, or the 16 bits addon.cpp gives it), and without it again once they
-// stand: such a mesh stays captured every frame until RELEASE_FRAMES after it last moved, then once more as a still one where
-// it stands now [OURS: that time, rt_core's own for a mesh not seen; the game tells of the motion alone]. The game's draws of
-// other objects with the same mesh count as moving with it. With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
-// draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): rt_core's cascade
-// capture, every frame, its shadow vertex shader with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row) and
-// a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
+// Captured every frame: skinned ones (the characters: SceneShader::dynamic) and waving ones. Every other is a thing of rt_core's list
+// (HOST.object_engine), whether it stands or moves (the game draws a moving one with a fourth target, its motion: R8G8, or the 16
+// bits addon.cpp gives it). With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
+// draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): its shadow vertex shader
+// with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row); a still one's mesh whole and once, a skinned or waving
+// one's every frame, a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
 // 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0). With Torch
 // and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
@@ -286,6 +284,9 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (!sun_map && !torch_shadows::IsAtlas(reinterpret_cast<uintptr_t>(map.Get()))) return false;
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
+    // What no matrix tells apart: a run of instances (its rows are in a stream that the game writes again into the same place:
+    // torch_shadows::TakeOnce), a caster whose matrix can't be read. Rather one twice than one of two missing.
+    shader->every_draw = true;
     shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);  // not under state.mutex: it takes runtime.mutex
     {
       const std::shared_lock lock(state.mutex);
@@ -302,6 +303,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     return torch_shadows::TakeCaster(native, map.Get(), shader->hash, shader->dynamic, covered && ready);
   }
   if (!gbuffer) return false;
+  shader->every_draw = true;  // as above
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_reference = 0;
   native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);

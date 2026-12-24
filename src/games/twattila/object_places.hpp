@@ -56,13 +56,14 @@ struct Engine {
   // The vertex shaders' other constant buffers shape the mesh too (Unreal: a spline's bends, a cluster's first instance): an object
   // is one with their content, too. CryEngine's are rewritten with things that don't.
   bool other_constants = false;
-  // An object has another vertex shader while it moves (CryEngine: one that gives its motion, too): no part of its mesh.
-  bool moving_shaders = false;
+  // The game draws one mesh with several vertex shaders and streams (CryEngine: a moving one's, the shadow maps'): it is its index range,
+  // its positions and its mask's texture (rt_core.hpp's Capture).
+  bool by_positions = false;
   // Unreal 4.23: the objects' rows in the structured buffer t0, `OBJECT_ROWS` an object, its number in a stream of the draw; the
   // compute shader that writes the changed rows there (t0 the rows, t1 their numbers, b0[1].w their count, u0 that buffer).
   uint32_t scatter_shader = 0;
 };
-constexpr Engine CRYENGINE = {.matrix = "ObjWorldMatrix", .camera_relative = "g_VS_ViewProjZeroMatr", .moving_shaders = true};
+constexpr Engine CRYENGINE = {.matrix = "ObjWorldMatrix", .camera_relative = "g_VS_ViewProjZeroMatr", .by_positions = true};
 constexpr Engine UNREAL_4_21 = {.metres = 0.01f, .other_constants = true};
 constexpr Engine UNREAL_4_23 = {.metres = 0.01f, .other_constants = true, .scatter_shader = 0x0F4690B3u};
 
@@ -134,6 +135,7 @@ struct Instance {
   uint64_t last_frame = 0;
   uint64_t moved_frame = 0;  // came to another place last (0: never)
   uint64_t alone_frame = 0;  // captured for that frame alone last
+  uint64_t without_frame = 0;  // drawn last while its mesh wasn't in the rays, or a gone one's shape was there under its key
   uint64_t changed_frame = 0;  // came in another shape last
   std::array<float, 3> middle = {};  // its box's in the world, metres; its place while there is no box
   bool boxed = false;
@@ -332,42 +334,18 @@ class Tracker {
     return {.thing = &group.things.back(), .found = Found::NEW, .shape_beside = shape_beside};
   }
 
-  // One mesh had two keys, `from` as the shadow maps drew it and `to` as the view does: `from`'s things of this shape are `to`'s from now on,
-  // each once. [NV: rtx_draw_call_tracker.cpp:153-178 reassociateMatch: the same thing under a new key, the old one is gone.] [OURS OP-336: all
-  // of a mesh at once; the shadow maps' draws aren't in her scene (d3d9_rtx.cpp:522-536). Undrawn under the old key, those out of view would
-  // stay beside what is drawn under the new one.]
-  void HandOver(uint64_t from, uint64_t to, uint64_t shape, uint64_t mesh) {
-    const auto source = groups_.find(from);
-    if (source == groups_.end()) return;
-    std::vector<Instance> taken;
-    Erase(&source->second, [&](const Instance& thing) {
-      if (thing.place.shape != shape) return false;
-      taken.push_back(thing);
-      return true;
-    });
-    if (taken.empty()) return;
-    Group& group = groups_[to];
-    for (Instance& thing : taken) {
-      const Middle where = MiddleOf(mesh, thing.place);
-      if (Instance* const there = At(&group, mesh, thing.place, where); there != nullptr) {
-        there->first_frame = std::min(there->first_frame, thing.first_frame);
-        there->last_frame = std::max(there->last_frame, thing.last_frame);
-        continue;
-      }
-      thing.mesh = mesh;
-      thing.middle = where.point;
-      thing.boxed = where.boxed;
-      File(&group, thing);
-    }
-  }
-
   // `mesh` is captured (again): its box is on its way, told apart from an earlier capture's by what this returns. `over_gone`: over one whose
-  // buffers went or were written again, so its undrawn things go with it.
+  // buffers went or whose indices were written again, so its undrawn things go with it.
   uint64_t Captured(uint64_t geometry, uint64_t mesh, bool over_gone, uint64_t frame) {
     boxes_[mesh] = {.capture = ++captures_};
     if (const auto group = groups_.find(geometry); group != groups_.end()) {
       if (over_gone) {
         Erase(&group->second, [&](const Instance& thing) { return thing.mesh == mesh && thing.last_frame != frame; });
+      }
+      for (Instance& thing : group->second.things) {
+        if (thing.mesh == mesh) {
+          thing.without_frame = 0;
+        }
       }
       RefileMesh(&group->second, mesh);
     }
@@ -410,7 +388,7 @@ class Tracker {
           why = &gone.once;
         } else if (thing.moved_frame == thing.last_frame) {
           why = &gone.moving;
-        } else if (!there || box == nullptr || (box->back && !box->box.any_corner)) {
+        } else if (!there || thing.without_frame == thing.last_frame || box == nullptr || (box->back && !box->box.any_corner)) {
           why = &gone.mesh;
         } else if (!box->back) {
           // [OURS OP-337: hers has a box at the draw and drops what has none; ours is two or three frames behind.]
@@ -427,12 +405,15 @@ class Tracker {
     return gone;
   }
 
-  // Everything not drawn since `frame`.
-  void ForgetUndrawn(uint64_t frame) {
+  // Everything not drawn since `frame`, of the meshes that `goes` says.
+  void ForgetUndrawn(uint64_t frame, const auto& goes) {
     for (auto& [geometry, group] : groups_) {
-      Erase(&group, [frame](const Instance& thing) { return thing.last_frame < frame; });
+      Erase(&group, [&](const Instance& thing) { return thing.last_frame < frame && goes(thing.mesh); });
     }
     EraseEmpty();
+  }
+  void ForgetUndrawn(uint64_t frame) {
+    ForgetUndrawn(frame, [](uint64_t) { return true; });
   }
   // The boxes of meshes that are gone from the rays' scene and that no thing has.
   void ForgetBoxes(const auto& known) {
@@ -446,10 +427,6 @@ class Tracker {
     count_ = 0;
   }
 
-  [[nodiscard]] bool Holds(uint64_t geometry) const {
-    const auto group = groups_.find(geometry);
-    return group != groups_.end() && !group->second.things.empty();
-  }
   [[nodiscard]] size_t Count() const { return count_; }
   // Each thing, those of one mesh after each other.
   void ForEach(const auto& take) {
@@ -1163,6 +1140,23 @@ inline const Source* AddShader(uint32_t hash, std::span<const uint8_t> code) {
   return &internal::sources.insert_or_assign(hash, std::move(source)).first->second;
 }
 
+// `key` with a constant register's 16 bytes: MurmurHash64A (Austin Appleby, public domain), `key` its seed. [NV: dxvk-remix
+// d3d9_rtx_geometry.cpp:165-168 hashes a vertex shader's constants, with XXH3, which none of the repository's libraries has.]
+inline uint64_t MixRegister(uint64_t key, const void* bytes) {
+  constexpr uint64_t MULTIPLIER = 0xC6A4A7935BD1E995ull;
+  constexpr uint32_t SHIFT = 47;
+  std::array<uint64_t, 2> words = {};
+  std::memcpy(words.data(), bytes, sizeof(words));
+  key ^= sizeof(words) * MULTIPLIER;
+  for (uint64_t word : words) {
+    word *= MULTIPLIER;
+    word ^= word >> SHIFT;
+    key = (key ^ (word * MULTIPLIER)) * MULTIPLIER;
+  }
+  key = (key ^ (key >> SHIFT)) * MULTIPLIER;
+  return key ^ (key >> SHIFT);
+}
+
 // `key` with the 16 bytes `buffer` holds from byte `at` on (a constant register), or with their address where they aren't kept.
 inline uint64_t MixConstant(uint64_t key, ID3D11Buffer* buffer, uint32_t at) {
   std::array<uint64_t, 2> values = {reinterpret_cast<uintptr_t>(buffer), at};
@@ -1173,8 +1167,7 @@ inline uint64_t MixConstant(uint64_t key, ID3D11Buffer* buffer, uint32_t at) {
       std::memcpy(values.data(), content->second.bytes.data() + at, sizeof(values));
     }
   }
-  for (const uint64_t value : values) key = (key ^ value) * 1099511628211ull;
-  return key;
+  return MixRegister(key, values.data());
 }
 
 // The object of the draw as bound on `native`: instances `first_instance` on, `instances` of them. `camera_position` (metres) gives the
@@ -1277,9 +1270,7 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
       for (uint32_t left = other.rows; left != 0; left &= left - 1) {
         const size_t at = size_t{static_cast<uint32_t>(std::countr_zero(left))} * 16;
         if (at + 16 > content->second.bytes.size()) break;
-        std::array<uint64_t, 2> values = {};
-        std::memcpy(values.data(), content->second.bytes.data() + at, sizeof(values));
-        for (const uint64_t value : values) mixed = (mixed ^ value) * 1099511628211ull;
+        mixed = MixRegister(mixed, content->second.bytes.data() + at);
       }
       mixed = (mixed ^ other.slot) * 1099511628211ull;
     }

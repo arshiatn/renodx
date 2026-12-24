@@ -156,6 +156,12 @@ int main(int argc, char** argv) {
     *found = camera;
     return true;
   };
+  // Two runs of one mesh have one key where the game writes their rows into the same place: every draw of them has to go in.
+  host.scene_draw = [](ID3D11DeviceContext* native, core::SceneShader* shader) {
+    const bool taken = rays::HOST.scene_draw(native, shader);
+    CHECK(!taken || shader->every_draw);
+    return taken;
+  };
   core::InstallReplayedScene(host);
 
   const auto make_buffer = [&](const void* data, size_t bytes, UINT bind) {

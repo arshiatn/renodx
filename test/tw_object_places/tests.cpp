@@ -152,6 +152,7 @@ struct Object {
   bool sky = false;               // rt_skies empties it
   bool every_frame = false;       // the host has it captured every frame (skinned, waving)
   uint32_t passes = 1;            // the picture's passes that draw it
+  bool cut_out = false;           // by a mask, its cut-off the picture's own in the picture, the shadow maps' in them
   uint32_t run = 1;               // instances of one draw without rows of their own, all at its place
   bool written = false;  // its constants as they are now
   ComPtr<ID3D11Buffer> constants;
@@ -298,7 +299,7 @@ class Judge {
       thing.unsure = false;
       if (thing.seen == frame) return false;
       const Mesh& mesh = meshes[{thing.mesh, thing.as.bend}];
-      if (cut || most || thing.created == thing.seen || thing.moved == thing.seen || !mesh.known) return true;
+      if (cut || most || thing.created == thing.seen || thing.moved == thing.seen || (!mesh.known && !mesh.captured)) return true;
       if (!mesh.back) return false;
       const place_card::Box box = BoxOf(thing.mesh, thing.as.bend);
       const place_card::Rows rows = RowsOf(thing.as);
@@ -383,6 +384,11 @@ class Game {
     cmd_list_.owner = &device_;
     context_ = cmd_list_.native.Get();
     auto& bridge = twattila::dlaa_bridge::bridge;
+    constexpr UINT SLICES = 8;
+    bridge.rt_atlas.texture = Texture(twattila::dlaa_bridge::RT_ATLAS_SIZE, twattila::dlaa_bridge::RT_ATLAS_SIZE, DXGI_FORMAT_R8_UNORM, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, SLICES);
+    device_.native->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, bridge.rt_atlas.uav.GetAddressOf());
+    bridge.rt_atlas_generation = 1;
+    device_.native->CreateShaderResourceView(Texture(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, mask_.GetAddressOf());
     bridge.ray_tracing = true;
     bridge.width = TARGET_SIZE;
     bridge.height = TARGET_SIZE;
@@ -449,7 +455,13 @@ class Game {
     // CryEngine: one large vertex buffer, a mesh at its offset; Unreal: a buffer a mesh.
     vertex_buffers_.clear();
     if (unreal_) {
-      for (UINT mesh = 0; mesh < MESHES; ++mesh) vertex_buffers_.push_back(Buffer(MeshCorners(mesh).data(), CORNERS * 12, D3D11_BIND_VERTEX_BUFFER));
+      std::vector<Vector> all;
+      for (UINT mesh = 0; mesh < MESHES; ++mesh) {
+        const auto corners = MeshCorners(mesh);
+        vertex_buffers_.push_back(Buffer(corners.data(), CORNERS * 12, D3D11_BIND_VERTEX_BUFFER));
+        all.insert(all.end(), corners.begin(), corners.end());
+      }
+      vertex_buffers_.push_back(Buffer(all.data(), all.size() * 12, D3D11_BIND_VERTEX_BUFFER));  // by_base
     } else {
       vertex_buffers_.push_back(Buffer(AllCorners().data(), (SECTION_VERTEX + CORNERS) * 12, D3D11_BIND_VERTEX_BUFFER));
     }
@@ -612,7 +624,8 @@ class Game {
       Object& object = objects[draws[at]];
       Bind(&object, at);
       action::CommandContext<action::DrawIndexedArguments> command = {
-          .cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = static_cast<uint32_t>(joined) * object.run, .first_index = (object.mesh == SECTION ? SECTION_INDEX : 0u)}};
+          .cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = static_cast<uint32_t>(joined) * object.run, .first_index = (object.mesh == SECTION ? SECTION_INDEX : 0u),
+                                              .vertex_offset = static_cast<int32_t>((by_base && object.mesh != SECTION) ? object.mesh * CORNERS : 0u)}};
       const size_t moving = (object.moves ? 1 : 0);
       context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
       core::SceneShader shader = {.hash = hashes_[moving], .dynamic = object.every_frame};
@@ -626,6 +639,8 @@ class Game {
         shader.mask_transform = &MASK;
         context_->PSSetConstantBuffers(3, 1, materials_[object.material - 1].GetAddressOf());
       }
+      static const core::MaskLimit CUT_OFF = core::LimitAt(0.4f);
+      if (object.cut_out) CutOut(&shader, &CUT_OFF);
       const uint32_t read = core::internal::runtime.object_report.read;
       for (uint32_t pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
       const uint32_t things = core::internal::runtime.object_report.read - read;
@@ -669,6 +684,7 @@ class Game {
   Counts last;
   bool traced = true;
   bool strict = false;  // the scene is what was drawn, no more: the judge isn't asked
+  bool by_base = false;  // the meshes of one vertex buffer by the draw's base vertex alone
   bool every_draw = false;  // the host says SceneShader::every_draw of what is captured every frame
   float shadow_reach = 1e9f;  // metres from the eye that the shadow maps reach
   UINT unread_mesh = UINT32_MAX;  // its things' constants aren't known
@@ -732,8 +748,8 @@ class Game {
     places::internal::OnInitResource(&device_, reshade::api::resource_desc(desc.ByteWidth, heap, usage), nullptr, usage, {reinterpret_cast<uint64_t>(buffer.Get())});
     return buffer;
   }
-  ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind) {
-    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
+  ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, UINT slices = 1) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
     ComPtr<ID3D11Texture2D> texture;
     if (FAILED(device_.native->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))) std::exit(2);
     return texture;
@@ -894,6 +910,13 @@ class Game {
     return own;
   }
 
+  void CutOut(core::SceneShader* shader, const core::MaskLimit* limit) {
+    shader->foliage = true;
+    shader->mask_slot = 0;
+    shader->mask_limit = limit;
+    context_->PSSetShaderResources(0, 1, mask_.GetAddressOf());
+  }
+
   // The casters into each shadow map, from a light above the scene.
   void DrawShadows(uint64_t now, bool view_known) {
     std::array<std::array<float, 4>, 14> light = {};
@@ -915,6 +938,8 @@ class Game {
         context_->OMSetRenderTargets(0, nullptr, shadow_maps_[map].Get());
         core::SceneShader shader = {.hash = shadow_hash_, .dynamic = object.every_frame};
         shader.cascade_keep = __rt_outside_view;
+        static const core::MaskLimit CUT_OFF = core::LimitAt(0.5f);
+        if (object.cut_out) CutOut(&shader, &CUT_OFF);
         action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
         const uint32_t read = core::internal::runtime.object_report.read;
         core::internal::Capture(command, shader);
@@ -927,8 +952,8 @@ class Game {
   }
 
   void Bind(Object* object, size_t draw) {
-    const UINT mesh_offset = ((unreal_ || object->mesh == SECTION) ? 0u : object->mesh * CORNERS * 12);
-    ID3D11Buffer* const vertices = vertex_buffers_[unreal_ ? object->mesh : 0].Get();
+    const UINT mesh_offset = ((unreal_ || by_base || object->mesh == SECTION) ? 0u : object->mesh * CORNERS * 12);
+    ID3D11Buffer* const vertices = vertex_buffers_[unreal_ ? (by_base ? MESHES : object->mesh) : 0].Get();
     std::array<ID3D11Buffer*, 2> streams = {vertices, scene_buffer_ ? number_stream_ : (unreal_ ? nullptr : vertices)};
     const std::array<UINT, 2> strides = {12, scene_buffer_ ? 4u : (unreal_ ? 0u : 12u)};
     const std::array<UINT, 2> offsets = {mesh_offset, scene_buffer_ ? static_cast<UINT>(draw * 4) : mesh_offset};
@@ -1033,6 +1058,7 @@ class Game {
   ComPtr<ID3D11DepthStencilView> depth_;
   std::vector<ComPtr<ID3D11Buffer>> vertex_buffers_;
   ComPtr<ID3D11Buffer> index_buffer_;
+  ComPtr<ID3D11ShaderResourceView> mask_;
   ComPtr<ID3D11Buffer> view_;
   ComPtr<ID3D11Buffer> loose_;
   std::array<ComPtr<ID3D11Buffer>, 8> turn_buffers_;
@@ -1383,17 +1409,82 @@ void Written(Game* game) {
     Tell(game, "B10", std::string("the vertex buffer written again, ") + each.what, worst, worst.still == each.captures);
     mesh_shift = {};
   }
-  Begin(game, UE_421);
-  game->strict = true;
-  for (int index = 0; index < 3; ++index) game->Add({.name = "an old barrel", .mesh = 4, .place = {static_cast<float>(index) * 4.f - 8.f, 6.f, 0.f}});
-  game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
-  Stand(game, 6);
-  for (size_t index = 0; index < 3; ++index) game->Remove(index);
-  mesh_shift[4] = 0.4f;
-  game->Freed(4);
-  game->Add({.name = "a new thing at the barrels' addresses", .mesh = 4, .place = {8.f, 9.f, 0.f}});
+  // A write among the 65,536 corners from a mesh's first on, or into its own: what is unseen of it stays, in its new shape.
+  scene();
+  const size_t twin = game->Add({.name = "a crate's twin behind the camera", .mesh = 1, .place = {0.f, -64.f, 0.f}});
+  Stand(game, 4);
+  game->objects[twin].drawn = false;
+  Stand(game, 4);
+  mesh_shift[SECTION] = 0.4f;
+  game->WriteCorners(SECTION_VERTEX * 12, CORNERS * 12);
+  const Worst beside = Stand(game, 4);
+  Tell(game, "B10", "the vertex buffer written behind a mesh whose twin is unseen: the twin stays", beside, game->Holds(twin));
+  mesh_shift = {};
+  constexpr size_t CRATE = 3;
+  const auto taken_again = [&] {
+    mesh_shift = {};
+    Begin(game, UE_421);
+    game->strict = true;
+    for (int index = 0; index < 3; ++index) game->Add({.name = "an old barrel", .mesh = 4, .place = {static_cast<float>(index) * 4.f - 8.f, 6.f, 0.f}});
+    game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+    Stand(game, 6);
+    for (size_t index = 0; index < CRATE; ++index) game->Remove(index);
+    mesh_shift[4] = 0.4f;
+    game->Freed(4);
+    game->Add({.name = "a new thing at the barrels' addresses", .mesh = 4, .place = {8.f, 9.f, 0.f}});
+  };
+  taken_again();
   const Worst worst = Stand(game, 10);
   Tell(game, "B10", "a mesh's buffer gone, another's at its address", worst, worst.still == 1);
+  // No room for new meshes in the frame: the new thing is missing, never there in the old one's shape.
+  const auto no_room = [](uint32_t) { core::internal::runtime.mesh_budget.room = 0; };
+  taken_again();
+  const Worst waits = Run(game, 3, no_room);
+  const Worst comes = Stand(game, 6);
+  Tell(game, "B10", "the same while the frame's room is full", comes, waits.extra == 0 && waits.missing == TRIANGLES && comes.still == 1);
+  // Then the view turns away: the crate stays, and nothing in the old shape where the new thing stood.
+  const auto away = [&](uint32_t frame) {
+    no_room(frame);
+    game->yaw = 3.1415927f;
+    for (Object& object : game->objects) object.drawn = false;
+  };
+  taken_again();
+  Run(game, 3, no_room);
+  Run(game, 3, away);
+  Tell(game, "B10", "it waits until the view turns away", {}, game->SceneSize() == TRIANGLES && game->Holds(CRATE));
+  taken_again();
+  test_scene.refuse = true;
+  Stand(game, 2);
+  test_scene.refuse = false;
+  Run(game, 3, away);
+  Tell(game, "B10", "its captures are refused until the view turns away", {}, game->SceneSize() == TRIANGLES && game->Holds(CRATE));
+  mesh_shift = {};
+  // A new mesh's first requests are refused, and one of its two things isn't drawn any more in the frame that is taken.
+  Begin(game, CRY_ONE);
+  game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+  Stand(game, 4);
+  game->Add({.name = "a wall", .mesh = 1, .place = {4.f, 0.f, 0.f}});
+  const size_t behind = game->Add({.name = "its twin behind the camera", .mesh = 1, .place = {0.f, -64.f, 0.f}});
+  test_scene.refuse = true;
+  Stand(game, 2);
+  test_scene.refuse = false;
+  game->objects[behind].drawn = false;
+  const Worst taken = Stand(game, 4);
+  Tell(game, "B10", "a mesh's first requests are refused, its twin is out of view then: it stays", taken, game->Holds(behind));
+  // Written again while the requests are refused: the unseen twin stays all the same.
+  scene();
+  const size_t unseen = game->Add({.name = "a crate's twin behind the camera", .mesh = 1, .place = {0.f, -64.f, 0.f}});
+  Stand(game, 4);
+  game->objects[unseen].drawn = false;
+  Stand(game, 4);
+  mesh_shift[SECTION] = 0.4f;
+  game->WriteCorners(SECTION_VERTEX * 12, CORNERS * 12);
+  test_scene.refuse = true;
+  Stand(game, 2);
+  test_scene.refuse = false;
+  for (Object& object : game->objects) object.drawn = object.drawn && object.mesh != 1;
+  Stand(game, 1);
+  Tell(game, "B10", "the same write, its captures refused: the twin stays", {}, game->Holds(unseen));
   mesh_shift = {};
 }
 
@@ -1408,6 +1499,18 @@ void Unread(Game* game) {
   const Worst worst = Stand(game, 10);
   game->unread_mesh = UINT32_MAX;
   Tell(game, "B11", "two walls whose matrix can't be read, a crate whose can", worst);
+
+  // Two meshes over one range of indices and one stream, told apart by the draw's base vertex alone.
+  for (const Style style : {CRY_OWN, UE_421}) {
+    Begin(game, style);
+    game->strict = true;
+    game->by_base = true;
+    game->Add({.name = "a wall", .mesh = 1, .place = {-4.f, 0.f, 0.f}});
+    game->Add({.name = "a crate over the same indices", .mesh = 2, .place = {0.f, 4.f, 0.f}});
+    const Worst based = Stand(game, 10);
+    game->by_base = false;
+    Tell(game, "B11", std::string(NAMES[style]) + ", two meshes by their base vertex alone", based, based.still == 2);
+  }
 
   // A run of instances without rows: told by its buffers, the helper keeps it for 300 frames.
   Begin(game, CRY_OWN);
@@ -1506,6 +1609,18 @@ void ReaderB(Game* game) {
 
 // B13: a shape that changes. B20: forty shapes round one point.
 void Shapes(Game* game) {
+  // The end of a spline and its tangent, bent to the left and to the right: two signs apart.
+  const auto spline = [](float side) {
+    const std::array<float, 8> registers = {380.f, side * 60.f, 5.f, 0.f, 350.f, side * 180.f, 0.f, 0.f};
+    auto& content = places::internal::contents[1];
+    content.bytes.resize(sizeof(registers));
+    std::memcpy(content.bytes.data(), registers.data(), sizeof(registers));
+    content.valid = true;
+    auto* const buffer = reinterpret_cast<ID3D11Buffer*>(uintptr_t{1});
+    return places::MixConstant(places::MixConstant(0, buffer, 0), buffer, 16);
+  };
+  Tell(game, "B13", "two splines that bend to either side are two shapes", {}, spline(1.f) != spline(-1.f));
+  places::internal::contents.erase(1);
   Begin(game, UE_421);
   game->strict = true;
   game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
@@ -1553,18 +1668,29 @@ void Shadows(Game* game, Style style) {
   }).bad;
   there = there && game->Holds(house) && game->Holds(roof);
   Tell(game, "B14", name + ", a roof drawn by the shadow maps alone, in view and out", worst, there);
-  // First by the shadow maps, then the view looks at one of them.
+  // A fence cut out by its mask: the picture's cut-off comes from another shader than the shadow maps'.
   Begin(game, style);
-  game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
-  const size_t behind = game->Add({.name = "a wall behind", .mesh = 1, .place = {0.f, -60.f, 0.f}, .drawn = false, .casts = true});
-  const size_t aside = game->Add({.name = "a wall aside", .mesh = 1, .place = {-300.f, -60.f, 0.f}, .drawn = false, .casts = true});
-  worst = Stand(game, 5);
-  const Worst turned = Run(game, 6, [&](uint32_t) {
-    game->yaw = 3.1415927f;
-    game->objects[0].drawn = false;
-    game->objects[behind].drawn = true;
-  });
-  Tell(game, "B14", name + ", a mesh of the shadow maps comes into view: each of its things once", turned, worst.bad == 0 && game->Holds(aside) && game->SceneSize() == 3 * TRIANGLES);
+  game->Add({.name = "a fence", .mesh = 1, .place = {4.f, 5.f, 0.f}, .casts = true, .cut_out = true});
+  const Worst fence = Stand(game, 6);
+  Tell(game, "B14", name + ", a fence stands once", fence, fence.still == 1 && game->SceneSize() == TRIANGLES);
+  // First by the shadow maps, then the view looks at one of them: no mesh is captured again.
+  for (const bool cut_out : {false, true}) {
+    for (const bool kept_map : {false, true}) {
+      Begin(game, style);
+      game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+      const size_t behind = game->Add({.name = "a wall behind", .mesh = 1, .place = {0.f, -60.f, 0.f}, .drawn = false, .casts = true, .cut_out = cut_out});
+      const size_t aside = game->Add({.name = "a wall aside", .mesh = 1, .place = {-300.f, -60.f, 0.f}, .drawn = false, .casts = true, .cut_out = cut_out});
+      worst = Stand(game, 5);
+      game->objects[aside].casts = !kept_map;
+      const Worst turned = Run(game, 6, [&](uint32_t) {
+        game->yaw = 3.1415927f;
+        game->objects[0].drawn = false;
+        game->objects[behind].drawn = true;
+      });
+      Tell(game, "B14", name + (cut_out ? ", cut out by a mask," : ",") + " a mesh of the shadow maps comes into view" + (kept_map ? ", its other thing isn't drawn any more" : "") + ": each of its things once",
+           turned, worst.bad == 0 && turned.still == 0 && game->Holds(aside) && game->SceneSize() == 3 * TRIANGLES);
+    }
+  }
 
   Begin(game, style);
   game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
@@ -1607,8 +1733,8 @@ void Skies(Game* game) {
   Tell(game, "B19", "a sky's capture is emptied and counted, a hut's isn't", with, without.bad == 0 && core::internal::runtime.object_report.emptied == 1);
 }
 
-// B21: the list's meshes fill the room.
-void FullRoom(Game* game) {
+// B21: the list's meshes fill the room: their triangles, or (`masks`) the atlas of the leaves' masks.
+void FullRoom(Game* game, bool masks) {
   Begin(game, CRY_ONE);
   for (int index = 0; index < 12; ++index) {
     game->Add({.name = "a thing", .mesh = static_cast<UINT>(index % 4), .place = {static_cast<float>(index % 4) * 5.f - 8.f, (index < 6 ? 0.f : -60.f), 0.f}, .turn = static_cast<float>(index)});
@@ -1621,15 +1747,19 @@ void FullRoom(Game* game) {
   const size_t before = core::internal::runtime.things.Count();
   size_t drawn = 0;
   for (const Object& object : game->objects) drawn += object.drawn ? 1 : 0;
-  for (auto& [key, seen] : core::internal::runtime.known) seen.triangles = 2'000'000;
+  for (auto& [key, seen] : core::internal::runtime.known) {
+    seen.triangles = (masks ? seen.triangles : 2'000'000);
+    seen.slice = (masks ? 3 : seen.slice);
+  }
   game->strict = true;  // the judge has no such room
   size_t left = before;
   for (int frame = 0; frame < 70 && left == before; ++frame) {
+    if (masks) core::internal::runtime.slices_wanted.insert(1);
     game->Frame();
     left = core::internal::runtime.things.Count();
   }
   const bool pass = before == 12 && left == drawn && drawn != 0;
-  std::printf("B21  %s the list's meshes over 6 million triangles: %zu things, then %zu, %zu drawn\n", pass ? "PASS" : "FAIL", before, left, drawn);
+  std::printf("B21  %s the list's meshes %s: %zu things, then %zu, %zu drawn\n", pass ? "PASS" : "FAIL", masks ? "hold every slice of the atlas" : "over 6 million triangles", before, left, drawn);
   failures += pass ? 0 : 1;
 }
 
@@ -1755,7 +1885,9 @@ int main(int argc, char** argv) {
     for (const Style style : {CRY_OWN, CRY_ONE, CRY_POOL, UE_421}) Once(&game, style);
   }
   if (asked("B19")) Skies(&game);
-  if (asked("B21")) FullRoom(&game);
+  if (asked("B21")) {
+    for (const bool masks : {false, true}) FullRoom(&game, masks);
+  }
   if (asked("L")) Materials(&game);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   std::fflush(stdout);
