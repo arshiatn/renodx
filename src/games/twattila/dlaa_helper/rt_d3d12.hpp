@@ -15033,6 +15033,8 @@ class RtScene12 {
 #endif
     }
     auto made = std::make_unique<Nrd12>();
+    // RENODX_TW_NRD_32BIT set: every denoiser's 16-bit float textures in 32 bits (R-3038).
+    made->promote_float16_to_32 = GetEnvironmentVariableW(L"RENODX_TW_NRD_32BIT", nullptr, 0) != 0;
     std::string error;
     Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
     const bool programs_kept = programs.finish != nullptr;
@@ -15093,8 +15095,8 @@ class RtScene12 {
       recorded.reset();
     }
 #endif
-    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
-                                made->Bytes() >> 20, width, height, made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
+    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}{}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
+                                made->Bytes() >> 20, width, height, made->promote_float16_to_32 ? " in 32 bits" : "", made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
     signal->denoiser = std::move(made);
     signal->size = {width, height};
     return true;

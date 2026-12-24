@@ -129,10 +129,19 @@ class Nrd12 {
         *kept = {.root = root_, .pipelines = pipelines_, .finish = finish_};
       }
     }
+    if (promote_float16_to_32) {
+      // NRD reads its history through a linear sampler, which D3D12 leaves optional for 32-bit formats: refused by the GPU = 16 bits.
+      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT}) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = format};
+        if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) || (support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) == 0) {
+          promote_float16_to_32 = false;
+        }
+      }
+    }
     const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, std::vector<Texture>* made) {
       made->resize(count);
       for (uint32_t index = 0; index < count; ++index) {
-        if (!Make(FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, &(*made)[index])) return false;
+        if (!Make(Promoted(FORMATS[static_cast<size_t>(textures[index].format)]), textures[index].downsampleFactor, &(*made)[index])) return false;
       }
       return true;
     };
@@ -166,6 +175,9 @@ class Nrd12 {
   // An input or output of the denoiser's, a texture of this object's: the size over `downsample`. Null: no memory.
   ID3D12Resource* Add(nrd::ResourceType type, DXGI_FORMAT format, uint32_t downsample = 1) {
     Texture& texture = own_[type];
+#if !defined(CONTROL_NRD_OUT_16BIT)  // CONTROL (tests only, R-3038): the switch on NRD's own textures alone
+    if (type >= nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST) format = Promoted(format);
+#endif
     return Make(format, downsample, &texture) ? texture.resource.Get() : nullptr;
   }
 
@@ -460,6 +472,12 @@ class Nrd12 {
     return bytes;
   }
 
+  // NRD's 16-bit float textures in 32 bits, set before Create (R-3038): a 16-bit store cuts, and the history feeds the cut back, a few per
+  // cent of the light. Off, as NVIDIA ships it [NV: NRDIntegration.h:203-204 promoteFloat16to32 "overkill, kills performance";
+  // NRDIntegration.hpp:262-268]. The outputs (OUT_*) with them [NV: NRD issue 83, its author: "when creating NRD resources, including
+  // internal ones, you can replace RGBA16f to RGBA32f without problems"; NRDDescs.h "RGBA16f+"]: REBLUR keeps its picture there between
+  // its passes (Reblur_Diffuse.hpp:12 DIFF_TEMP1). Off again after Create: the GPU does not filter 32-bit textures.
+  bool promote_float16_to_32 = false;
   // NRD's frame time in ms; 0 = NRD's own clock, which no other run repeats. REBLUR reads it, SIGMA and the occlusion
   // denoiser do not. Set by RENODX_TW_TEST_LOCKSTEP, the recorder, and R-1931's lab switch in the lab and hash builds
   // (rt_d3d12.hpp EnsureNrd, RENODX_TW_NRD_FIXED_FRAME_TIME).
@@ -538,6 +556,20 @@ class Nrd12 {
       DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
       DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
   };
+
+  DXGI_FORMAT Promoted(DXGI_FORMAT format) const {
+    if (!promote_float16_to_32) return format;
+    switch (format) {
+      case DXGI_FORMAT_R16_FLOAT:
+        return DXGI_FORMAT_R32_FLOAT;
+      case DXGI_FORMAT_R16G16_FLOAT:
+        return DXGI_FORMAT_R32G32_FLOAT;
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        return DXGI_FORMAT_R32G32B32A32_FLOAT;
+      default:
+        return format;
+    }
+  }
 
   bool Make(DXGI_FORMAT format, uint32_t downsample, Texture* texture) const {
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
