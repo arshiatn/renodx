@@ -11,9 +11,13 @@
 # passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
 # G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
 # passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
+# -Thrones: bars T1-T4 alone, Thrones of Britannia's tables and its two Install lines cut from its addon.cpp, with planted faults in
+# that text: the upscaler's hooks registered before the particles' layer (T2), t00's points looked for at slot 1 (T3), no render
+# share row for the sun's rays (T4). -Dumps: the folder with the shipped shaders (only read).
 # -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
 # -Step run: those programs.
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '',
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '', [switch]$Thrones,
+      [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
@@ -93,6 +97,50 @@ function New-FaultyMirror([hashtable]$Fault) {
   return $mirror
 }
 
+if ($Thrones) {
+  if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
+  $shipped = Join-Path $Dumps 'dump_shader_twthronesofbritannia_pack\cso\0x6DF94874.ps_4_0.cso'
+  if (-not (Test-Path -LiteralPath $shipped)) { throw "missing $shipped" }
+  $source = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twthronesofbritannia\addon.cpp')).Replace("`r`n", "`n")
+  $tables = @(foreach ($name in 'PARTICLE_LAYER_READERS', 'RENDER_SCALE_READS', 'SCENE_READERS', 'SCENE_POINTS_SHADERS', 'SCENE_LATE_DRAWS') {
+    $table = [regex]::Match($source, "(?s)constexpr std::array<[^>]*> $name = \{.*?\};\n")
+    if (-not $table.Success) { throw "Thrones' $name is not in its addon.cpp" }
+    $table.Value
+  }) -join "`n"
+  $install = @([regex]::Matches($source, '(?s)\n  twattila::(particle_layer::Install|anti_aliasing::InstallSceneReaders)\(.*?\);') | ForEach-Object { $_.Value.Replace('twattila::rt_scene::', '') })
+  if ($install.Count -ne 2 -or -not $source.Contains('AaSliders aa_sliders = {.dlss_input = 0.f};') -or -not $source.Contains('.has_dlss_input = true,')) {
+    throw 'T1 static bar: Thrones does not install its layer and its scene readers once each, with DLSS Input at Before and its row'
+  }
+  $row = '    {.shader_hash = 0x6DF94874, .slots = 0b1},'
+  $failed = @()
+  foreach ($planted in @{ Name = '' }, @{ Name = 'order'; Kills = 'T2' }, @{ Name = 'points'; Kills = 'T3'; Old = '.points_slot = 0}'; New = '.points_slot = 1}' },
+                       @{ Name = 'rays'; Kills = 'T4'; Old = $row; New = '    {.shader_hash = 0x00000001, .slots = 0b1},' }) {
+    $name = "thrones$(if ($planted.Name) { "_$($planted.Name)" })"
+    $folder = Join-Path $OutDir $name
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $text = $tables
+    if ($planted.Old) {
+      if (([regex]::Matches($text, [regex]::Escape($planted.Old))).Count -ne 1) { $failed += "$name`: its text is not there exactly once"; continue }
+      $text = $text.Replace($planted.Old, $planted.New)
+    }
+    [IO.File]::WriteAllText((Join-Path $folder 'thrones_tables.inc'), $text)
+    [IO.File]::WriteAllText((Join-Path $folder 'thrones_install.inc'), "$($(if ($planted.Name -eq 'order') { $install[1], $install[0] } else { $install }) -join '')`n")
+    $thronesExe = Join-Path $folder 'thrones.exe'
+    if ((Build-Test $repairRoot $thronesExe @('/DTW_THRONES', "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+    if ($Step -eq 'build') { continue }
+    $thronesRun = Invoke-Test $thronesExe @('W', $shipped)
+    if ($planted.Name) {
+      if (@($thronesRun.Lines | Where-Object { $_ -match "^FAIL $($planted.Kills) line" }).Count -eq 0) { $failed += "$name`: NOT KILLED (by $($planted.Kills))" } else { "$name`: killed by $($planted.Kills)" }
+    } elseif ($thronesRun.Code -ne 0 -or -not ($thronesRun.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "$name`: exit $($thronesRun.Code)" }
+  }
+  if ($failed.Count) {
+    $failed | ForEach-Object { "FAIL $_" }
+    throw 'THRONES: failed'
+  }
+  $(if ($Step -eq 'build') { 'THRONES: ALL BUILT' } else { 'THRONES: ALL PASSED' })
+  return
+}
+
 if ($Light) {
   if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
   $failed = @()
@@ -122,7 +170,7 @@ if ($Light) {
         $root = New-FaultyMirror @{ Old = '  } else if (first_draw || Temporal(runtime.settings.method)) {'; New = '  } else if (true || Temporal(runtime.settings.method)) {' }
         if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
       }
-      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^twwarhammer2?$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^(twwarhammer2?|twattila|twthronesofbritannia)$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
       if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
       if ($planted) {

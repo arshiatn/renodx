@@ -1331,7 +1331,7 @@ std::atomic<bool> at_start_stop = false;
 HMODULE addon_module_handle = nullptr;
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
-twattila::feature_settings::AaSliders aa_sliders;
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = 0.f};
 // Ray tracing's (twattila/rt_scene.hpp).
 twattila::rt_scene::Sliders rt_sliders;
 float ssr_denoiser = 1.f;  // twattila/ssr_hiz.hpp: the resolve's history
@@ -1544,6 +1544,24 @@ constexpr std::array<uint32_t, 20> PARTICLE_LAYER_READERS = {
     0x781681E4, 0x8BF6B657, 0x95398068, 0x6E20B0EF, 0xD0FAF089, 0x0D18E0E9, 0x40462368, 0x1A8B4861, 0x0872321D, 0x55D276C9,
     0x7E15EB30, 0x572661FA, 0x10D135FB, 0xD3F8514D, 0xBA669496, 0x9A80FD94, 0x01A26750, 0x76428D7D, 0x7B522144, 0xBF43914D,
 };
+// The upscaler before the tone mapper (anti_aliasing.hpp Settings::before_tone_map): the passes that read the lit scene after
+// the particles, the frame's first one first, as Attila's SCENE_READERS (the same bytes; its comment says which readers are left
+// out and why). D9123DE1 (the constant tone mapper that writes the gamma itself) and 9C0FC283 (its bright pass) ship here too: none
+// of 24 frame traces draws them. t00 reads its black and white points from a 1x1 texture the game fills with the CPU;
+// SCENE_POINTS_SHADERS' pass ships too, but none of those traces draws it.
+constexpr std::array<twattila::anti_aliasing::SceneReader, 4> SCENE_READERS = {{
+    {.shader_hash = 0x781681E4, .scene_slot = 0},  // luma / bloom downsample
+    {.shader_hash = 0x8BF6B657, .scene_slot = 1, .tone_mapper = true, .points_slot = 0},         // t00
+    {.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t09
+    {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t10
+}};
+constexpr std::array<uint32_t, 1> SCENE_POINTS_SHADERS = {0x00016F65};
+// The unit indicators and the materials of the engine's 3D UI layer, which it can draw into the lit scene after the first reader
+// above (anti_aliasing.hpp OnLateSceneDraw): none is drawn in 24 frame traces.
+constexpr std::array<uint32_t, 12> SCENE_LATE_DRAWS = {
+    0x5775146F, 0x6A1F6AEE, 0xB3283044, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x9BA9C52B, 0x9BC45B7A, 0xD5428B97, 0x0AF71080,
+    0xAA201AB1, 0xE9A5753D,
+};
 
 // What only the campaign map draws (ATN's campaign traces against the battle traces): its borders' VS (Attila's, in every
 // campaign frame), the shroud plane's VS, its sea (waterplane ps30_campaign, the low twin by name).
@@ -1613,8 +1631,9 @@ constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 51> RENDER_SCALE_READS = {{
     {.shader_hash = 0x781681E4, .slots = 0b1},  // luma / bloom downsample
+    {.shader_hash = 0x6DF94874, .slots = 0b1},  // the sun's rays: the scene's depth, over the whole half-size target
     {.shader_hash = 0x16390F4F, .slots = 0b11},  // shadow depth analysis
     {.shader_hash = 0xB4026AF2, .slots = 0b11, .whole = true},  // AO blur_x
     {.shader_hash = 0x6203C824, .slots = 0b10, .whole = true},  // AO blur_y
@@ -1824,8 +1843,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  // As Attila's: t00 writes linear in every mode; SDR as before for the temporal methods (aaf_ 11-26), not for SMAA and CMAA2.
-  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
+  aa_settings.linear_frame = true;  // as Attila's: t00 writes linear in every mode, its hdr_to_screen (t01-t16) encodes
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
@@ -2408,6 +2426,7 @@ void ConfigureAddon() {
                                              .motion_in_draw = &motion_in_draw_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
                                              .texts = &PAGE_TEXTS,
+                                             .has_dlss_input = true,
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
@@ -2613,6 +2632,9 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
+  twattila::anti_aliasing::InstallSceneReaders(
+      {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
 
   twattila::device_loss::InstallLast();

@@ -2522,9 +2522,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.warm_ahead = ATTILA64;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  // t00 writes linear in every mode (rrbi_ G0). SDR stays as before for the temporal methods (aaf_ 11-26); SMAA and CMAA2 have
-  // no second run on hdr_to_screen's encoded picture any more, so theirs on t00's light has to be right there too.
-  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
+  // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
+  aa_settings.linear_frame = true;
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {

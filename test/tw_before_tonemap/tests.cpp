@@ -104,9 +104,11 @@
 // G1 (R-196; built with TW_FRAME_LIGHT, without Attila's table of readers, run.ps1 -Light): what the upscalers get after the tone
 //     mapper with the frame's settings as that game's Update() states them (its own lines, cut from its addon.cpp) and its own built
 //     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M; SMAA and CMAA2 told that it is light, in
-//     Rendering Mode SDR too. The upscalers in SDR: light in the Warhammers (TW_FRAME_SDR_LIGHT), as before in Attila and Thrones (a
+//     Rendering Mode SDR too. The upscalers and SMAA T2x in SDR: light in Attila, Thrones and the Warhammers (TW_FRAME_SDR_LIGHT; a
 //     game whose passes are compiled for light: light there too; its SMAA and CMAA2 read no gamma: tw_aa_frame_gamma has their
 //     bits). Greys 0.001 to 4, ratio 1 within 1e-3, the picture back within 3e-3.
+// D1 (the same build): an SDR screen's steps 0 to 40 of 255 through DLSS K, FSR and XeSS (an upscaler that changes nothing) come
+//     back within 0.1 of a step. Told the light is an encoded picture (planted `hdr_alone`): the darkest are black.
 // G2 (the same build): SMAA and CMAA2 run once a frame, at the tone mapper's draw: the hdr_to_screen draw after it, the same
 //     picture encoded at the frame's gamma, dispatches nothing (counted) and keeps its bits; the first one changes at its edge, every
 //     frame. The bar was set before any run.
@@ -121,6 +123,14 @@
 // F5  DLSS, Ray Reconstruction, XeSS, TAA, and an FSR that takes no masks: no cover, none written, no hook runs (Ray Reconstruction's
 //     own copy apart).
 // F6  they start without a new set and without a history reset; DLSS Input at After: 1 - the cover left, and half of it.
+// T1-T4 (built with TW_THRONES, run.ps1 -Thrones): Thrones of Britannia's own tables and its two Install lines, cut from its addon.cpp,
+//     through command_action's registry in the order they are registered (bars set 12-24 before any run):
+// T1  its readers, points pass and late draws have a hook each; the readers are its particle layer's first four.
+// T2  Particle Resolution Half: the particles are in the picture the upscaler takes at the luma pass, that frame's; the luma pass and
+//     t00 read the result.
+// T3  points the game writes with the CPU, another pair every frame: the exposure is 1 / (white - black) of the frame before's.
+// T4  the sun's rays' shipped bytes with its RENDER_SCALE_READS row, over the whole half-size target: at 50 % the picture that 100 %
+//     gives (at most 0.1 % of the pixels apart; without the patch over 5 %), at 100 % the game's own bytes.
 // `before_tonemap.exe F` runs these alone (`F cost`: and reports what a frame costs); `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
 // the pictures not cut at white, both of which F1 must refuse.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
@@ -168,6 +178,15 @@ extern "C" __declspec(dllexport) const char* const NAME = "Before tone mapping t
 
 static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+#if defined(TW_THRONES)
+// The registry's own events: none runs here.
+extern "C" {
+__declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, reshade::addon_event, void*) {}
+}
+#endif
 
 namespace {
 
@@ -446,6 +465,14 @@ constexpr std::array<aa::SceneReader, 4> READERS = {LUMA, T00, T09, T10};
 constexpr std::array<uint32_t, 1> POINTS_SHADERS = {0x00016F65};
 constexpr uint32_t LATE_DRAW = 0x0124E91B;  // one of its SCENE_LATE_DRAWS
 
+#if defined(TW_THRONES)
+// Its tables' text as its addon.cpp has it (run.ps1 -Thrones).
+namespace thrones {
+#include "thrones_tables.inc"
+constexpr std::array<uint32_t, 1> PARTICLE_VERTEX_SHADER_HASHES = {0x25839CC5};  // rt_scene.hpp's, one of them
+}  // namespace thrones
+#endif
+
 std::vector<uint32_t> markers;  // Reflex's, as the add-on sends them
 int __cdecl NoteMarker(IUnknown*, twattila::reflex::internal::LatencyMarkerParams* params) {
   markers.push_back(params->marker_type);
@@ -702,7 +729,8 @@ int main(int count, char** arguments) {
     struct Case { const char* name; aa::Method method; uint32_t preset; bool root; };
     for (const Case& one : {Case{"DLSS K", aa::Method::DLAA, 11, false}, Case{"DLSS L", aa::Method::DLAA, 12, true}, Case{"DLSS M", aa::Method::DLAA, 13, true},
                             Case{"FSR", aa::Method::FSR, 0, false}, Case{"XeSS", aa::Method::XESS, 0, false},
-                            Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false}}) {
+                            Case{"SMAA", aa::Method::SMAA, 0, false}, Case{"CMAA2", aa::Method::CMAA2, 0, false},
+                            Case{"SMAA T2x", aa::Method::SMAA_T2X, 0, false}}) {
       for (const bool hdr_mode : {true, false}) {
         for (const float correction : {0.f, 1.f}) {
           hdr = hdr_mode;
@@ -721,8 +749,10 @@ int main(int count, char** arguments) {
           const float encoding = TW_FRAME_GAMMA;
           if (!aa::Upscales(one.method)) {
             const float told = runtime.objects.uploaded.frame_gamma;
-            // A game's passes compiled for light read no gamma.
-            const bool right = TW_FRAME_LINEAR_PASSES || told == 1.f;
+            // A game's passes compiled for light read no gamma; SMAA T2x in SDR: as the upscalers.
+            const bool told_light = hdr || !aa::Temporal(one.method) || TW_FRAME_SDR_LIGHT;
+            const bool ran = !aa::Temporal(one.method) || runtime.applied_frame == runtime.frame;
+            const bool right = ran && (TW_FRAME_LINEAR_PASSES || told == (told_light ? 1.f : encoding));
             if (!right) std::printf("  G1 %s, %s, Gamma Correction %g: told gamma %g\n", one.name, hdr ? "HDR" : "SDR", correction, told);
             CHECK("G1", right);
             continue;
@@ -750,6 +780,41 @@ int main(int count, char** arguments) {
                       correction, input_off, power, result_off, right ? "" : " RED");
           CHECK("G1", right);
         }
+      }
+    }
+    // D1: a row of the screen's darkest steps, for a picture too.
+    {
+      constexpr size_t STEPS = 41;
+      hdr = false;
+      shader_injection.gamma_correction = 1.f;
+      std::vector<HALF> dark(size_t{W} * H * 4);
+      for (size_t texel = 0; texel < size_t{W} * H; ++texel) {
+        std::fill_n(&dark[texel * 4], 3, XMConvertFloatToHalf(std::pow(float(texel % W % STEPS) / 255.f, float(TW_FRAME_GAMMA))));
+        dark[(texel * 4) + 3] = XMConvertFloatToHalf(1.f);
+      }
+      for (const Case& one : {Case{"DLSS K", aa::Method::DLAA, 11, false}, Case{"FSR", aa::Method::FSR, 0, false}, Case{"XeSS", aa::Method::XESS, 0, false}}) {
+        aa::Settings aa_settings = {.method = one.method, .dlaa_preset = one.preset, .object_motion = false};
+#include "frame_light_lines.inc"
+        cold();
+        answer = Result::INPUT;
+        for (int index = 0; index < 4; ++index) {
+          present(aa_settings);
+          sun_draw();
+          context->UpdateSubresource(output.texture.Get(), 0, nullptr, dark.data(), W * 8, 0);
+          context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+          aa::OnTonemapDrawn(&commands);
+        }
+        CHECK("D1", !evaluations.empty() && runtime.upscaled_frame == runtime.frame);
+        const Picture result = {Read(output.texture.Get(), 8)};
+        float off = 0.f;
+        std::string shown;
+        for (UINT step = 0; step < STEPS; ++step) {
+          const float back = 255.f * std::pow(std::max(result.At(step, H / 2, 1), 0.f), 1.f / float(TW_FRAME_GAMMA));
+          off = std::max(off, std::abs(back - float(step)));
+          shown += std::format(" {:.2f}", back);
+        }
+        std::printf("  D1 %s, SDR, the screen's steps 0 to %zu come back as%s\n", one.name, STEPS - 1, shown.c_str());
+        CHECK("D1", off <= 0.1f);
       }
     }
     // G2: a slanted edge between two greys, t00's light and then the same picture as hdr_to_screen writes it.
@@ -1563,6 +1628,190 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       context->UpdateSubresource(seeing_camera.Get(), 0, nullptr, seeing.data(), 0, 0);
       particle_camera = (sees ? seeing_camera : camera).Get();
     };
+#if defined(TW_THRONES)
+    // T1-T4.
+    {
+      using namespace thrones;
+      namespace action = renodx::utils::command_action;
+      context->ClearState();
+#include "thrones_install.inc"
+      const auto hooks_of = [](uint32_t shader) {
+        std::vector<action::internal::CallbackRegistration> hooks;
+        if (action::internal::shared.data != nullptr) {
+          action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(shader, [&](const auto& entry) {
+            for (const auto& hook : entry.second) {
+              if (hook.command_types == action::COMMAND_TYPE_DRAW) hooks.push_back(hook);
+            }
+          });
+        }
+        return hooks;
+      };
+      // A draw of `shader` through its hooks, in their order, as command_action.hpp RunCallbacks; `during` is the draw.
+      const auto hooked = [&](uint32_t shader, const auto& during) {
+        DrawContext command = {.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}, .matched_shader_hash = shader};
+        std::vector<action::CallbackResult<DrawContext>> results;
+        for (const auto& hook : hooks_of(shader)) {
+          hook.invoke(&command, hook.callback_data, &results.emplace_back());
+        }
+        during();
+        for (size_t index = results.size(); index-- > 0;) {
+          if (results[index].finalize_callback != nullptr) results[index].finalize_callback(command, results[index].post_data);
+        }
+      };
+      const auto seen_at = [&](UINT slot) {
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11Resource> resource;
+        context->PSGetShaderResources(slot, 1, view.GetAddressOf());
+        if (view) view->GetResource(resource.GetAddressOf());
+        return resource;
+      };
+
+      for (size_t index = 0; index < SCENE_READERS.size(); ++index) {
+        CHECK("T1", hooks_of(SCENE_READERS[index].shader_hash).size() == 2 && PARTICLE_LAYER_READERS[index] == SCENE_READERS[index].shader_hash);
+      }
+      for (const uint32_t shader : SCENE_POINTS_SHADERS) CHECK("T1", hooks_of(shader).size() == 1);
+      for (const uint32_t shader : SCENE_LATE_DRAWS) CHECK("T1", hooks_of(shader).size() == 1);
+
+      constexpr std::array<float, 4> CARD = {0.4f, 0.3f, 0.8f, 0.7f};
+      aa::Settings preset_k = native;
+      preset_k.dlaa_preset = 11;
+      std::array<float, 2> written_points = {0.25f, 4.25f};
+      // A frame in the game's order: the ground, a particle or none, the luma pass, the CPU's points, t00.
+      const auto thrones_frame = [&](bool particle) {
+        present(preset_k);
+        layer::Update(&swapchain);
+        sun_draw();
+        game_viewport(FULL);
+        context->ClearDepthStencilView(display->depth.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+        draw(Hook::NONE, {.colour = {0.9f, 0.6f, 0.2f, 1.f}, .depth = 0.5f, .seed = 1}, scene.rtv.Get(), display->depth.Get(), nullptr, written_depth.Get());
+        if (particle) {
+          draw(Hook::PARTICLES, {.rect = CARD, .colour = {6.f, 5.f, 4.f, 0.7f}, .depth = 0.3f, .seed = 2}, scene.rtv.Get(), display->read_only.Get(),
+               over.Get(), tested_depth.Get());
+        }
+        const size_t before = evaluations.size();
+        context->OMSetRenderTargets(1, downsample.rtv.GetAddressOf(), nullptr);
+        context->PSSetShaderResources(0, 1, scene.srv.GetAddressOf());
+        bool right = false;
+        hooked(0x781681E4, [&] { right = evaluations.size() == before + 1 && seen_at(0).Get() == static_cast<ID3D11Resource*>(runtime.objects.result.Get()); });
+        context->UpdateSubresource(points[0].texture.Get(), 0, nullptr, written_points.data(), 8, 0);
+        context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+        context->PSSetShaderResources(0, 2, std::array{points[0].srv.Get(), scene.srv.Get()}.data());
+        hooked(0x8BF6B657, [&] { right = right && seen_at(1).Get() == static_cast<ID3D11Resource*>(runtime.objects.result.Get()); });
+        right = right && seen_at(1).Get() == static_cast<ID3D11Resource*>(scene.texture.Get());
+        aa::OnTonemapDrawn(&commands);
+        context->PSSetShaderResources(0, 2, std::array<ID3D11ShaderResourceView*, 2>{}.data());
+        return right && evaluations.size() == before + 1;
+      };
+
+      // T2.
+      layer::half_resolution_row = 1.f;
+      cold();
+      for (int index = 0; index < 6; ++index) thrones_frame(false);
+      look(true);
+      thrones_frame(true);  // the layer's textures
+      CHECK("T2", thrones_frame(false));
+      const std::vector<uint8_t> bare = colour_plane();
+      CHECK("T2", thrones_frame(true));
+      CHECK("T2", layer::internal::runtime.closed_frame == layer::internal::runtime.frame);
+      const std::vector<uint8_t> with_particle = colour_plane();
+      const size_t changed = differing(bare, with_particle);
+      const size_t changed_elsewhere = differing(bare, with_particle, std::array{std::array{CARD[0] - 0.01f, CARD[1] - 0.01f, CARD[2] + 0.01f, CARD[3] + 0.01f}});
+      std::printf("  T2 the particle changed %zu pixels of the upscaler's input, %zu of them outside its card\n", changed, changed_elsewhere);
+      CHECK("T2", changed != SIZE_MAX && float(changed) > 0.9f * (CARD[2] - CARD[0]) * (CARD[3] - CARD[1]) * float(W) * float(H) && changed_elsewhere == 0);
+      layer::half_resolution_row = 0.f;
+      look(false);
+
+      // T3.
+      cold();
+      const size_t log_from = log_lines.size();
+      for (int index = 0; index < 6; ++index) thrones_frame(false);
+      for (const auto& pair : std::to_array<std::array<float, 2>>({{0.25f, 2.25f}, {0.5f, 8.5f}, {0.125f, 1.125f}, {0.f, 4.f}})) {
+        const float expected = 1.f / (written_points[1] - written_points[0]);
+        written_points = pair;
+        CHECK("T3", thrones_frame(false));
+        CHECK("T3", !evaluations.empty() && evaluations.back().exposure_written && std::abs(evaluations.back().exposure - expected) <= 1e-3f * expected);
+      }
+      CHECK("T3", logged_since(log_from, "other black and white points") == 0);
+
+      // T4: the depth is ground in blocks of 64 texels of the 50 % picture, or sky (1).
+      if (count > 2) {
+        std::ifstream file(arguments[2], std::ios::binary);
+        const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        const std::span code(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        const auto row = std::ranges::find(RENDER_SCALE_READS, 0x6DF94874u, &twattila::view_share::RegionRead::shader_hash);
+        const auto patched = twattila::view_share::internal::Patch(
+            code, twattila::view_share::internal::Reflect(code, twattila::dxbc::Read(code)), (row != RENDER_SCALE_READS.end() ? row->slots : 0));
+        CHECK("T4", !code.empty() && patched.region == 1 && !patched.code.empty());
+        ComPtr<ID3D11PixelShader> game_shader;
+        ComPtr<ID3D11PixelShader> patched_shader;
+        device->CreatePixelShader(code.data(), code.size(), nullptr, game_shader.GetAddressOf());
+        if (!patched.code.empty()) device->CreatePixelShader(patched.code.data(), patched.code.size(), nullptr, patched_shader.GetAddressOf());
+        CHECK("T4", game_shader && (patched.code.empty() || patched_shader));
+        if (!patched_shader) patched_shader = game_shader;
+        const Target whole_depth = MakeTarget(W, H, DXGI_FORMAT_R32_FLOAT);
+        const Target corner_depth = MakeTarget(W, H, DXGI_FORMAT_R32_FLOAT);
+        const Target rays = MakeTarget(W / 2, H / 2, DXGI_FORMAT_R16_FLOAT);
+        const auto depth_at = [](UINT x, UINT y) { return ((((x / 64) * 73856093u) ^ ((y / 64) * 19349663u)) & 4u) != 0 ? 1.f : 0.5f; };
+        std::vector<float> texels(size_t{W} * H);
+        for (UINT y = 0; y < H; ++y) {
+          for (UINT x = 0; x < W; ++x) texels[(size_t{y} * W) + x] = depth_at(x / 2, y / 2);
+        }
+        context->UpdateSubresource(whole_depth.texture.Get(), 0, nullptr, texels.data(), W * 4, 0);
+        for (UINT y = 0; y < H; ++y) {
+          for (UINT x = 0; x < W; ++x) texels[(size_t{y} * W) + x] = (x < W / 2 && y < H / 2) ? depth_at(x, y) : 1.f;
+        }
+        context->UpdateSubresource(corner_depth.texture.Get(), 0, nullptr, texels.data(), W * 4, 0);
+        // The pass after the tone mapper: g_screen_size (c27) and the viewport (c29) the display's, the sun a little off the middle.
+        std::array<float, 4 * 36> screen_camera = {};
+        for (const size_t at : {27, 29, 30}) std::ranges::copy(std::array{float(W), float(H), 1.f / float(W), 1.f / float(H)}, screen_camera.begin() + (at * 4));
+        const D3D11_SUBRESOURCE_DATA screen_data = {.pSysMem = screen_camera.data()};
+        ComPtr<ID3D11Buffer> screen_constants;
+        device->CreateBuffer(&camera_desc, &screen_data, screen_constants.GetAddressOf());
+        const ComPtr<ID3D11Buffer> sun_position = constant_buffer({0.55f, 0.4f, 0.f, 0.f});
+        const ComPtr<ID3D11Buffer> behind_share = constant_buffer({1.f, 1.f, 0.5f, 0.5f});
+        constexpr D3D11_SAMPLER_DESC POINT = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                              .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP};
+        ComPtr<ID3D11SamplerState> point_sampler;
+        device->CreateSamplerState(&POINT, point_sampler.GetAddressOf());
+        const Quad full_screen = {};
+        const auto rays_of = [&](ID3D11PixelShader* shader, const Target& depth_picture, ID3D11Buffer* share) {
+          context->ClearState();
+          context->UpdateSubresource(quad_buffer.Get(), 0, nullptr, &full_screen, 0, 0);
+          context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+          context->VSSetShader(vertex.Get(), nullptr, 0);
+          context->VSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
+          context->PSSetShader(shader, nullptr, 0);
+          context->PSSetConstantBuffers(0, 1, screen_constants.GetAddressOf());
+          context->PSSetConstantBuffers(1, 1, sun_position.GetAddressOf());
+          context->PSSetConstantBuffers(twattila::view_share::internal::SLOT, 1, &share);
+          context->PSSetSamplers(0, 1, point_sampler.GetAddressOf());
+          context->PSSetShaderResources(0, 1, depth_picture.srv.GetAddressOf());
+          context->RSSetState(rasterizer.Get());
+          const D3D11_VIEWPORT viewport = {.Width = float(W / 2), .Height = float(H / 2), .MaxDepth = 1.f};
+          context->RSSetViewports(1, &viewport);
+          context->OMSetRenderTargets(1, rays.rtv.GetAddressOf(), nullptr);
+          context->Draw(4, 0);
+          return Read(rays.texture.Get(), 2);
+        };
+        const auto apart = [](const std::vector<uint8_t>& first, const std::vector<uint8_t>& second) {
+          size_t pixels = 0;
+          for (size_t at = 0; at + 1 < first.size(); at += 2) {
+            if (std::memcmp(&first[at], &second[at], 2) != 0) ++pixels;
+          }
+          return float(pixels) / float(first.size() / 2);
+        };
+        const std::vector<uint8_t> at_full = rays_of(game_shader.Get(), whole_depth, nullptr);
+        const float ours = apart(rays_of(patched_shader.Get(), corner_depth, behind_share.Get()), at_full);
+        const float games = apart(rays_of(game_shader.Get(), corner_depth, behind_share.Get()), at_full);
+        std::printf("  T4 the sun's rays at 50 %%: %.4f %% of the pixels off 100 %%'s with the row, %.2f %% without it\n", 100.f * ours, 100.f * games);
+        CHECK("T4", ours <= 1e-3f && games > 0.05f);
+        CHECK("T4", rays_of(patched_shader.Get(), whole_depth, nullptr) == at_full);
+      } else {
+        CHECK("T4", !"the sun's rays' shipped bytes are the second argument");
+      }
+      return finish();
+    }
+#endif
     layer::half_resolution_row = 0.f;
 
     if (!before_alone || masks_alone) {
