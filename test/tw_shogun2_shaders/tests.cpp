@@ -2492,8 +2492,9 @@ static void TestSunTint(const std::string& games) {
 
 // 14. shaders/autoexposure00 (the game's auto exposure, cs_compute_tone_mapper_brightness 0x8233E11F: the mean luma along four
 //     focal points' crosses) on a 3840 x 2160 picture of luma 0.2 with a fire (400) on the first cross, the last frame's
-//     brightness 1 (a whole second's adaptation, so the result is the target): Modded Auto Exposure off (b13 all 0) the game's
-//     cso's brightness; on (4 stops) brighter than off (the fire weighs less). CONTROL: on without the fire the same as off.
+//     brightness 1 (a whole second's adaptation, so the result is the target): Modded Auto Exposure off (b13 all 0), and on
+//     without a number at t1, the game's cso's brightness; on with this picture's number (.8518: tw_scene_exposure's A10 measures
+//     it) 1.065 within 1% (each sample at most the number). CONTROL: on without the fire the same as off.
 //     The 64 x 64's pixel sizes scaled by the height (2160 / 64): the cross radius 8 -> 270, the fire's five texels (the
 //     focal point +-2 on its row: +-radius / 4) -> +-67.
 static void TestAutoExposure(const std::string& games, const std::string& folder) {
@@ -2533,14 +2534,15 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
   const auto injection = [](float protection) {
     ShaderInjectData data = {};
     data.auto_exposure_highlight_protection = protection;
-    data.auto_exposure_highlight_headroom_stops = 4.f;
     std::array<float, ((sizeof(ShaderInjectData) + 15) / 16) * 4> registers = {};
     std::memcpy(registers.data(), &data, sizeof(data));
     return Constants(registers.data(), sizeof(registers));
   };
   const std::array<ComPtr<ID3D11Buffer>, 2> protections = {injection(0.f), injection(1.f)};
+  constexpr float SHOWN_WHITE = 0.8518f;
+  const auto number = Srv(Texture(1, 1, DXGI_FORMAT_R32_FLOAT, &SHOWN_WHITE, 4, D3D11_BIND_SHADER_RESOURCE).Get());
   // The brightness one dispatch leaves from the last frame's 1.
-  const auto run = [&](ID3D11ComputeShader* shader, bool fire, ID3D11Buffer* protection) {
+  const auto run = [&](ID3D11ComputeShader* shader, bool fire, ID3D11Buffer* protection, ID3D11ShaderResourceView* shown_white) {
     std::vector<std::array<float, 4>> picture(static_cast<size_t>(WIDTH) * HEIGHT, {0.2f, 0.2f, 0.2f, 1.f});
     if (fire) {
       // On the first point's row (0.25, 0.25), as the shader places it: floor(point x size).
@@ -2564,6 +2566,7 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
     context->CSSetConstantBuffers(0, 2, constants.data());
     if (protection != nullptr) context->CSSetConstantBuffers(13, 1, &protection);
     context->CSSetShaderResources(0, 1, picture_view.GetAddressOf());
+    context->CSSetShaderResources(1, 1, &shown_white);
     context->CSSetUnorderedAccessViews(0, 1, output_view.GetAddressOf(), nullptr);
     context->Dispatch(1, 1, 1);
     context->ClearState();
@@ -2578,13 +2581,15 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
     context->Unmap(staging.Get(), 0);
     return brightness;
   };
-  const float game_fire = run(game.Get(), true, nullptr);
-  const float off_fire = run(ours.Get(), true, protections[0].Get());
-  const float on_fire = run(ours.Get(), true, protections[1].Get());
-  const float off_plain = run(ours.Get(), false, protections[0].Get());
-  const float on_plain = run(ours.Get(), false, protections[1].Get());
+  const float game_fire = run(game.Get(), true, nullptr, nullptr);
+  const float off_fire = run(ours.Get(), true, protections[0].Get(), number.Get());
+  const float unmeasured_fire = run(ours.Get(), true, protections[1].Get(), nullptr);
+  const float on_fire = run(ours.Get(), true, protections[1].Get(), number.Get());
+  const float off_plain = run(ours.Get(), false, protections[0].Get(), number.Get());
+  const float on_plain = run(ours.Get(), false, protections[1].Get(), number.Get());
   CHECK(Near(off_fire, game_fire, 1e-5f), "autoexposure00 off: brightness %f, the game's %f", off_fire, game_fire);
-  CHECK(on_fire > off_fire * 1.5f, "autoexposure00 on: brightness %f, off %f", on_fire, off_fire);
+  CHECK(unmeasured_fire == off_fire, "autoexposure00 on without a number: brightness %f, off %f", unmeasured_fire, off_fire);
+  CHECK(Near(on_fire, 1.065f, 0.01f), "autoexposure00 on: brightness %f, expected 1.065", on_fire);
   CHECK(on_plain == off_plain, "CONTROL autoexposure00 without the fire: on %f, off %f", on_plain, off_plain);
   std::printf("autoexposure00: with a fire on a cross off %.4f (the game's %.4f), Modded Auto Exposure on %.4f; without it %.4f both\n",
               off_fire, game_fire, on_fire, on_plain);
@@ -3904,6 +3909,8 @@ int main(int argc, char** argv) {
     const std::string part = argv[4];
     if (part == "13") {
       TestSunTint(games);
+    } else if (part == "14") {
+      TestAutoExposure(games, argv[3]);
     } else if (part == "17") {
       TestParticleQuads(games);
     } else if (part == "19") {
@@ -3913,7 +3920,7 @@ int main(int argc, char** argv) {
     } else if (part == "22") {
       TestAmbientIntoGame(games);
     } else {
-      std::printf("no part %s by itself (13, 17, 19, 21, 22)\n", part.c_str());
+      std::printf("no part %s by itself (13, 14, 17, 19, 21, 22)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);

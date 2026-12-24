@@ -1077,8 +1077,8 @@ which 13 done, NEEDS A TRACE 6, WON'T GET 14). Experimental rows off, in Reset, 
   mask) and ropes (4E3EE717) [0dbe2a0d].
 - **Water clarity** and **Water caustics** (DLSS addon Graphics, Attila's keys): rivers and lakes in battles (waterplane00);
   Attila's caustics worked out per pixel [65225afd].
-- **Modded Auto Exposure** (+ Sensitivity, Extra (Experimental), Attila's keys): the sun or a fire on a metering cross darkens
-  the picture less; autoexposure00 caps each sample at the last exposure's luma x 2^stops [63ba3a89].
+- **Modded Auto Exposure** (Extra (Experimental), Attila's key): the sun or a fire on a metering cross darkens the picture
+  less; autoexposure00 caps each sample at the luminance NVIDIA's tone mapper (Donut) would show as white in this picture.
 - **Unit/Building Indicator Brightness** (Extra (Experimental), some_indicators): indicator00-02 replaced, x the row in HDR
   [64bf817f].
 - **Torch and fire light in fog** (DLSS addon, under Ray-traced fog shadows, RayTracedLightGlow): fog01 adds the lights'
