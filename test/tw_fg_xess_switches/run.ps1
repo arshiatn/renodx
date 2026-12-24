@@ -1,7 +1,7 @@
 # XeSS Frame Generation's switches in the real helper (tests.cpp), Intel's DLLs replaced by a stand-in in -Out only.
 # -Helper: a folder with renodx-tw-dlaa64.exe and nvngx_dlss.dll; -Control: one of a helper before these rules, every part of
-# the test must fail on it. On the card, on a desktop of its own (no window on the screen).
-param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Control = '', [switch]$NoBuild, [switch]$NoLock)
+# the test must fail on it (-ControlParts: the parts it must fail in, as the test's bits). On the card, on a desktop of its own (no window on the screen).
+param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Control = '', [int]$ControlParts = 63, [switch]$NoBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -29,10 +29,10 @@ foreach ($run in @(@('new', $Helper), @('control', $Control))) {
   Copy-Item "$Out\fg_xess_switches.exe" $folder -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxess_fg.dll" -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxell.dll" -Force
-  Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 4 -VramGb 3 -RamGb 2 -NoLock:$NoLock
+  Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 6 -VramGb 3 -RamGb 2 -NoLock:$NoLock
   $codes[$name] = $LASTEXITCODE
 }
 if ($codes.new -ne 0) { "VERDICT FAIL: exit $($codes.new)"; exit 1 }
-if ($Control -ne '' -and $codes.control -ne 15) { "VERDICT FAIL: the control must fail in all four parts (15), got $($codes.control)"; exit 1 }
+if ($Control -ne '' -and $codes.control -ne $ControlParts) { "VERDICT FAIL: the control must fail in the parts $ControlParts, got $($codes.control)"; exit 1 }
 'VERDICT PASS'
 exit 0

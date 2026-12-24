@@ -28,7 +28,8 @@ void Write(const char* format, Values... values) {
   std::fflush(calls);
 }
 
-xefg_swapchain_result_t Answer(const char* call, uint32_t value) {
+// The code of the call's refusal, or success.
+xefg_swapchain_result_t Asked(const char* call) {
   static char refused[32] = {};
   static int code = 0;
   static int times = 0;
@@ -36,10 +37,15 @@ xefg_swapchain_result_t Answer(const char* call, uint32_t value) {
     const char* text = std::getenv("RENODX_TW_TEST_XEFG_REFUSE");
     return text != nullptr && sscanf_s(text, "%31s %d %d", refused, static_cast<unsigned>(sizeof(refused)), &code, &times) == 3;
   }();
-  const bool refuse = read && times > 0 && std::strcmp(call, refused) == 0;
-  if (refuse) --times;
-  Write("%s %u %s\n", call, value, (refuse ? "refused" : "taken"));
-  return refuse ? static_cast<xefg_swapchain_result_t>(code) : XEFG_SWAPCHAIN_RESULT_SUCCESS;
+  if (!read || times <= 0 || std::strcmp(call, refused) != 0) return XEFG_SWAPCHAIN_RESULT_SUCCESS;
+  --times;
+  return static_cast<xefg_swapchain_result_t>(code);
+}
+
+xefg_swapchain_result_t Answer(const char* call, uint32_t value) {
+  const xefg_swapchain_result_t result = Asked(call);
+  Write("%s %u %s\n", call, value, (result != XEFG_SWAPCHAIN_RESULT_SUCCESS ? "refused" : "taken"));
+  return result;
 }
 
 }  // namespace
@@ -61,10 +67,16 @@ xefg_swapchain_result_t xefgSwapChainD3D12GetSwapChainPtr(xefg_swapchain_handle_
   return SUCCEEDED(chain->QueryInterface(id, object)) ? XEFG_SWAPCHAIN_RESULT_SUCCESS : XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
 }
 xefg_swapchain_result_t xefgSwapChainD3D12TagFrameResource(xefg_swapchain_handle_t, ID3D12CommandList*, uint32_t frame, const xefg_swapchain_d3d12_resource_data_t* data) {
-  Write("tag %u %s\n", frame, (data->type == XEFG_SWAPCHAIN_RES_HUDLESS_COLOR ? "hudless" : "other"));
-  return XEFG_SWAPCHAIN_RESULT_SUCCESS;
+  const xefg_swapchain_result_t result = Asked("tag");
+  const char* kind = (data->type == XEFG_SWAPCHAIN_RES_HUDLESS_COLOR ? "hudless" : "other");
+  Write("tag %u %s\n", frame, (result != XEFG_SWAPCHAIN_RESULT_SUCCESS ? "refused" : kind));
+  return result;
 }
 xefg_swapchain_result_t xefgSwapChainTagFrameConstants(xefg_swapchain_handle_t, uint32_t frame, const xefg_swapchain_frame_constant_data_t* constants) {
+  if (const xefg_swapchain_result_t result = Asked("constants"); result != XEFG_SWAPCHAIN_RESULT_SUCCESS) {
+    Write("constants %u refused\n", frame);
+    return result;
+  }
   const float* place = constants->viewMatrix + 12;
   Write("constants %u %u %.3f,%.3f,%.3f\n", frame, constants->resetHistory, place[0], place[1], place[2]);
   return XEFG_SWAPCHAIN_RESULT_SUCCESS;
