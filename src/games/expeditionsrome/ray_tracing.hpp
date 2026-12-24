@@ -942,6 +942,18 @@ inline void Release(reshade::api::device* device) {
   if (state.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {
     state.device.Reset();
     state.private_state.Reset();
+    state.fullscreen.Reset();
+    state.guides.Reset();
+    state.shadow.Reset();
+    state.ambient.Reset();
+    state.reflection.Reset();
+    state.occlude_alpha.Reset();
+    state.guides_constants.Reset();
+    state.prepare.Reset();
+    state.resolve.Reset();
+    state.apply.Reset();
+    state.add.Reset();
+    state.bounce_constants.Reset();
     state.ambient_target = {};
     state.scene_view = {};
     state.prepared = {};

@@ -2315,6 +2315,10 @@ inline void Uninstall() {
       if (entry.controlling) entry.cvar.Set(entry.game_value);
       entry.controlling = false;
     }
+    if (live.controlling && live.finder.phase() == talesofarise::engine_scale::Finder::Phase::FOUND) {
+      live.finder.Set(live.game_value);
+    }
+    live.controlling = false;
     graphics.console.Refresh();
     RestoreTextureLodBias();
     for (auto& patch : jitter_position_patches) talesofarise::code_patch::ApplyCodePatch(&patch, false);
