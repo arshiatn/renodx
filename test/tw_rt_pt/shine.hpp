@@ -355,7 +355,7 @@ class ShineTest {
       }
       ++seeds;
       if (at.mutant.empty() && seeds >= 16 && seeds % 16 == 0
-          && std::ranges::all_of(regions, [](const Region& region) {
+          && std::ranges::all_of(regions, [this](const Region& region) {
                return (!(region.matte[0] > 0.) || MeanOf(region.matte).error * 3. <= reuse_.limit * region.expected.matte) && (!(region.expected.shine > 0.) || MeanOf(region.shine).error * 3. <= reuse_.limit * region.expected.shine);
              })) {
         break;
