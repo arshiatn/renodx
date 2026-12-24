@@ -76,6 +76,14 @@ $faults = @(
   @('M47', 18, $bounce, "        native->OMSetRenderTargets(0, nullptr, nullptr);`n        inputs[internal::RECEIVER_VIEW] = nullptr;", '        inputs[internal::RECEIVER_VIEW] = nullptr;'),
   @('M48', 18, $bounce, 'nrd_view = runtime.objects.nrd_view;', 'nrd_view = {};'),
   @('M49', 18, $bounce, ' || camera_cut::frame_cut.load(std::memory_order_relaxed),', ','),
+  # What the module hands to NRD: no cameras (NRD never runs, the trace's own light shows), its metres left out, the two motion views exchanged,
+  # the screen's size for the view's, the cut kept from it, its texels kept from the prepare.
+  @('M50', 18, $bounce, '.cameras = (history.cameras ? &*history.cameras : nullptr),', '.cameras = nullptr,'),
+  @('M51', 18, $bounce, '.units_per_metre = runtime.settings.units_per_metre,', ''),
+  @('M52', 18, $bounce, 'motion.drawn_motion.Get(), motion.drawn_depth.Get()}', 'motion.drawn_depth.Get(), motion.drawn_motion.Get()}'),
+  @('M53', 18, $bounce, 'nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};', 'nrd_view = {runtime.display_width, runtime.display_height};'),
+  @('M54', 18, $bounce, '.restart = camera_cut::frame_cut.load(std::memory_order_relaxed),', '.restart = false,'),
+  @('M55', 18, $bounce, 'inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();', 'inputs[internal::HISTORY_VIEW] = nullptr;'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
