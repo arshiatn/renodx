@@ -111,6 +111,8 @@ using Microsoft::WRL::ComPtr;
 constexpr uint32_t MAX_FRAMES = 1600;
 constexpr uint32_t MAX_TEXTURES = 300;
 constexpr uint32_t FAULT_NO_WAIT = 100;
+constexpr uint32_t FAULT_UNWAITED_SET = 102;  // a new set's first list goes over one the helper has not read
+constexpr uint32_t FAULT_ANY_ORDER = 101;  // both sides without the lists' requests: any request takes what is there, a list goes over an unread one
 
 [[noreturn]] void End(const char* what, HRESULT result = S_OK) {
   std::printf("FAIL: %s (0x%08lX)\n", what, static_cast<unsigned long>(result));
@@ -151,6 +153,8 @@ struct TestBlock {
   uint64_t card = 0;
   uint32_t targets_given = 0;
   uint32_t lists = 0;           // that read the textures, a request (Game sets 1: the mapping is zeroed memory)
+  uint32_t worker = 0;          // 1: a request is answered at once and its lists are recorded only when the next one is there, as the helper's worker behind its queue
+  uint32_t making_set = 0;      // 1: a new set of the bridge's is being made: that request waits for the new set's first one, however long the making takes
   uint32_t wait_for_first = 0;  // 1: the second one is recorded once the GPU is done with the first one of the request before
   std::array<std::array<uint8_t, MAX_TEXTURES>, MAX_FRAMES> targets = {};
   std::array<std::array<uint16_t, MAX_TEXTURES>, MAX_FRAMES> versions = {};
@@ -318,9 +322,13 @@ class Helper {
     for (;;) {
       const DWORD woken = WaitForMultipleObjects(2, handles.data(), FALSE, 50);
       if (woken == WAIT_TIMEOUT) {
+        if (test_->making_set == 0) {
+          RunWaiting();
+        }
         hold_->Signal(value_);  // no list follows: the last trace may run
         continue;
       }
+      if (woken == WAIT_OBJECT_0) RunWaiting();
       if (woken != WAIT_OBJECT_0) {
         // The game is gone. The lists still held end before anything they read is let go of; one waits for a value of the
         // game's that may never come any more.
@@ -330,6 +338,7 @@ class Helper {
       }
       if (shared_->generation != generation_ && shared_->fence != 0) {
         Check(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared_->fence)), IID_PPV_ARGS(fence_.ReleaseAndGetAddressOf())), "shared fence");
+        fences_.push_back(fence_);
       }
       generation_ = shared_->generation;
       if (shared_->color == 0) {
@@ -338,7 +347,14 @@ class Helper {
         SetEvent(done_);
         continue;
       }
-      const bool ran = Request();
+      if (test_->worker != 0 && test_->command == TRACE) {
+        waiting_ = shared_->value;
+        shared_->evaluated = 1;
+        shared_->done_value = shared_->value + 1;
+        SetEvent(done_);
+        continue;
+      }
+      const bool ran = Request(shared_->value, test_->command);
       ReadMessages();
       if (const HRESULT removed = device_->GetDeviceRemovedReason(); FAILED(removed)) Removed(removed);
       shared_->fence_generation = generation_;
@@ -398,7 +414,7 @@ class Helper {
       freed_before_ += manager_->test_freed_in_flight_;
     }
     manager_ = std::make_unique<twattila::dlaa_helper::HitTextures>();
-    manager_->fault_ = (test_->fault < FAULT_NO_WAIT) ? static_cast<Fault>(test_->fault) : Fault::NONE;
+    manager_->fault_ = (test_->fault < FAULT_NO_WAIT) ? static_cast<Fault>(test_->fault) : (test_->fault == FAULT_ANY_ORDER ? Fault::ANY_REQUESTS_LIST : Fault::NONE);
   }
 
   void MakeBuffer(uint64_t bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, ComPtr<ID3D12Resource>* buffer) {
@@ -465,17 +481,23 @@ class Helper {
     }
   }
 
-  bool Request() {
+  void RunWaiting() {
+    if (const uint64_t value = std::exchange(waiting_, 0); value != 0) {
+      Request(value, TRACE);
+    }
+  }
+
+  bool Request(uint64_t value, uint32_t command) {
+    asked_ = value;
     for (Slot& slot : slots_) {
       if (slot.value <= own_->GetCompletedValue()) Read(&slot);
     }
-    const uint64_t value = shared_->value;
-    if (test_->command == NO_TRACE) {
+    if (command == NO_TRACE) {
       queue_->Wait(fence_.Get(), value);
       queue_->Signal(fence_.Get(), value + 1);
       return false;
     }
-    if (test_->command == FRESH_MANAGER) Fresh();
+    if (command == FRESH_MANAGER) Fresh();
     queue_->Wait(fence_.Get(), value);
     for (uint32_t part = 0; part < test_->lists; ++part) {
       if (part == 1 && test_->wait_for_first != 0) WaitFor(released_);
@@ -521,7 +543,7 @@ class Helper {
       test_->not_as_asked += (manager_->TestFirst(id) != manager_->TestRequested(id)) ? 1u : 0u;
       test_->not_whole += (manager_->TestFirst(id) != 0) ? 1u : 0u;
     }
-    if (test_->command == COMPARE) {
+    if (command == COMPARE) {
       Finish();
       std::vector<Slot*> read;
       for (Slot& slot : slots_) read.push_back(&slot);
@@ -565,7 +587,7 @@ class Helper {
     LARGE_INTEGER after;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&before);
-    manager_->Record(list, value_ + 1, own_->GetCompletedValue());
+    manager_->Record(list, value_ + 1, own_->GetCompletedValue(), asked_);
     QueryPerformanceCounter(&after);
     const double ms = static_cast<double>(after.QuadPart - before.QuadPart) * 1000. / static_cast<double>(frequency.QuadPart);
     test_->record_ms += ms;
@@ -693,11 +715,14 @@ class Helper {
   ComPtr<ID3D12InfoQueue> messages_;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
+  std::vector<ComPtr<ID3D12Fence>> fences_;  // each set's, held to the end: the queue may still wait for the last ones
   ComPtr<ID3D12Fence> own_;
   ComPtr<ID3D12Fence> hold_;
   uint64_t value_ = 0;
   uint64_t released_ = 0;     // the last list that may run
   uint64_t newest_read_ = 0;  // the newest list whose trace was read
+  uint64_t waiting_ = 0;      // TestBlock::worker's request (0: none)
+  uint64_t asked_ = 0;        // the request whose lists are recorded
   ComPtr<ID3D12DescriptorHeap> heap_;
   ComPtr<ID3D12RootSignature> root_;
   ComPtr<ID3D12PipelineState> pipeline_;
@@ -730,6 +755,10 @@ struct Game {
   double write_ms_most = 0;
   uint32_t writes = 0;
   bool flat = false;
+  uint32_t frames_a_set = 0;  // a new set of the bridge's (another size, another fence) after so many; 0: none
+  uint32_t sets = 0;
+  uint32_t unread_at_set = 0;  // the last list not looked at when the new set's first request was filled
+  uint32_t written_over = 0;   // ... and another one in its place
   int failed = 0;
 
   Game() {
@@ -795,6 +824,13 @@ struct Game {
     LARGE_INTEGER before;
     LARGE_INTEGER after;
     QueryPerformanceFrequency(&frequency);
+    const bool new_set = frames_a_set != 0 && command == TRACE && writes % frames_a_set == frames_a_set - 1;
+    if (new_set) {
+      ++sets;
+      test->making_set = 1;
+      if (!bridge_api::Prepare(device.Get(), (sets % 2 != 0) ? 128 : 64, 64)) End("a new set");
+      frames.clear();  // the last fence's values
+    }
     QueryPerformanceCounter(&before);
     writer.Write(context.Get());
     QueryPerformanceCounter(&after);
@@ -805,7 +841,13 @@ struct Game {
     bridge_api::internal::Request(context.Get(), bridge_api::TRACE_SCENE, [&](bridge_api::Shared* shared) {
       shared->fg_request = 0;
       shared->rt_request = 1;
+      const uint32_t last_list = (new_set && writer.block_ != nullptr) ? writer.block_->to_helper.serial : 0;
       writer.Fill();
+      if (last_list != 0 && std::atomic_ref(writer.block_->to_addon.looked).load() != last_list) {
+        ++unread_at_set;
+        written_over += (writer.block_->to_helper.serial != last_list) ? 1u : 0u;
+      }
+      test->making_set = 0;
       test->command = command;
       test->no_result = no_result ? 1u : 0u;
       test->decoded = (writer.Route() == hit::ROUTE_DECODED) ? 1u : 0u;
@@ -839,7 +881,9 @@ struct Game {
   }
 };
 
-constexpr std::array<std::pair<const char*, uint32_t>, 12> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+constexpr std::array<std::pair<const char*, uint32_t>, 14> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+                                                                     {"order", FAULT_ANY_ORDER},
+                                                                     {"set", FAULT_UNWAITED_SET},
                                                                      {"freed", static_cast<uint32_t>(Fault::FREED_AT_ONCE)},
                                                                      {"descriptor", static_cast<uint32_t>(Fault::DESCRIPTOR_AT_ONCE)},
                                                                      {"index", static_cast<uint32_t>(Fault::INDEX_BEFORE_COPY)},
@@ -937,12 +981,17 @@ void Flat(Game* game, std::string_view cell) {
   }
 }
 
-// Frames until the helper has nothing on its way for a while.
+// The new sets that must meet a list the helper has not read (Game::frames_a_set). The helper's worker reads a list a request later, so
+// that one goes out every second request: which sets meet one hangs on the requests before them, hence on the PC's speed.
+constexpr uint32_t UNREAD_SETS = 3;
+
+// Frames until the helper has nothing on its way for a while, and until enough new sets met an unread list.
 void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
   auto* test = game->test;
   for (uint32_t frame = 0, quiet = 0; quiet < frames; ++frame) {
     if (frame > 3000) {
-      std::printf("  route %u, %u ids there, %s, %u in flight freed\n", game->writer.Route(), test->resident, (test->settled != 0 ? "nothing on its way" : "a load on its way"), test->freed_in_flight);
+      std::printf("  route %u, %u ids there, %s, %u in flight freed, %u of %u new sets with an unread list\n", game->writer.Route(), test->resident,
+                  (test->settled != 0 ? "nothing on its way" : "a load on its way"), test->freed_in_flight, game->unread_at_set, game->sets);
       End("it did not settle");
     }
     std::vector<Expected> expected;
@@ -952,7 +1001,8 @@ void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
     }
     const bool last = quiet + 1 == frames;
     game->on_fill = [&] {
-      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE) ? quiet + 1 : 0;
+      const bool sets_met = game->frames_a_set == 0 || game->unread_at_set >= UNREAD_SETS;
+      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met) ? quiet + 1 : 0;
       test->first_id = hit::FIRST_ID;
       test->count = MAX_TEXTURES - hit::FIRST_ID;
       test->unit_level = -30.f;  // every texture at its mip 0
@@ -968,6 +1018,9 @@ void Bytes(Game* game, std::string_view cell) {
   auto* test = game->test;
   test->budget = 2ull << 30;
   const bool decoded = cell == "bytes_b";
+  const bool new_sets = cell == "bytes_new_set";
+  test->worker = (new_sets || cell == "bytes_worker") ? 1u : 0u;
+  game->frames_a_set = new_sets ? 25 : 0;
   if (decoded) game->writer.test_refused_route_ = hit::ROUTE_BYTES;
   std::vector<GameTexture> textures;
   uint32_t number = 0;
@@ -1014,6 +1067,11 @@ void Bytes(Game* game, std::string_view cell) {
   game->Bar("bytes", test->wrong_bytes == 0);
   game->Bar("every mip there", test->compared_mips == mips);
   game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
+  if (new_sets) {
+    std::printf("  %u new sets, %u of them with a list the helper had not read: %u written over\n", game->sets, game->unread_at_set, game->written_over);
+    game->Bar("new sets with an unread list", game->unread_at_set >= UNREAD_SETS);
+    game->Bar("no unread list written over", game->written_over == 0);
+  }
 }
 
 // The frames' pace (Sleep's steps are up to 15.6 ms).
@@ -1146,9 +1204,9 @@ void Keep(Game* game) {
   frames(2 * WALK + 8, false);
   game->Bar("let go of once Keep stops", std::ranges::none_of(expected, [&](const Expected& texture) { return held(texture.id); }));
   // The next texture with this id: what is known of the one before it must not count for it.
-  const uint32_t version = game->writer.Version(ids[MASK]);
+  const uint32_t version = game->writer.textures_[ids[MASK]].version;
   game->writer.Free(ids[MASK]);
-  game->Bar("no version twice for an id", game->writer.Version(ids[MASK]) > version);
+  game->Bar("no version twice for an id", game->writer.textures_[ids[MASK]].version > version);
 }
 
 void RouteOff(Game* game) {
@@ -1470,10 +1528,10 @@ void Restarts(Game* game) {
   auto& input = block->to_helper;
   // A request's lists, the GPU `behind` lists back.
   const auto request = [&](uint64_t behind) {
-    ++input.serial;
+    input.value = ++input.serial;
     for (uint32_t part = 0; part < LISTS; ++part) {
       ++value;
-      manager.Record(list.Get(), value, value - std::min(value, behind));
+      manager.Record(list.Get(), value, value - std::min(value, behind), input.value);
       manager.TestTraced(value);
     }
   };
@@ -2068,6 +2126,7 @@ void Random(Game* game, uint32_t seed, bool full) {
     writer.test_game_bytes_ = (seed >= 100 || frame / 64 % 2 != 0) ? NO_MEMORY_LEFT : 1;  // memory short: always, or every other 64 frames
     writer.Write(game->context.Get());
     game->context->Flush();
+    bridge_api::bridge.value += 2;
     writer.Fill();
     uint32_t parts = 1 + (random() % 3);
     const bool lost_now = busy && chance(full ? 10 : 3);
@@ -2148,7 +2207,7 @@ void Random(Game* game, uint32_t seed, bool full) {
       const uint32_t taken = manager->taken_;
       const uint32_t session = manager->session_;
       const bool reset_before = manager->rows_reset_;
-      manager->Record(list.Get(), value, marks.completed);
+      manager->Record(list.Get(), value, marks.completed, block->to_helper.value);
       manager->TestWorkerIdle();
       {
         const std::scoped_lock lock(manager->worker_mutex_);
@@ -2332,8 +2391,8 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
-                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
     return 0;
@@ -2350,6 +2409,8 @@ int main(int count, char** arguments) {
     if (fault == "alias" && cell != "restart") End("this fault only with lists that are never run");
     game->test->fault = known->second;
     game->writer.test_no_wait_ = known->second == FAULT_NO_WAIT;
+    game->writer.test_any_order_ = known->second == FAULT_ANY_ORDER;
+    game->writer.test_unwaited_set_ = known->second == FAULT_UNWAITED_SET;
   }
   if (cell == "short") {
     game->test->fault = static_cast<uint32_t>(Fault::NO_MEMORY_AT_FIRST);

@@ -1,11 +1,11 @@
 # twattila/rt_core.hpp's scene_draw hosts' masked draws (tests.cpp): SceneCoverage with Host::leaf_cutoff and
-# Host::mask_uv_scales, ClassifyCoverage, Tales' rt_vertices and rt_atlas, on the graphics card with the real rt_core.
+# Host::mask_uv_scales, ClassifyCoverage, Tales' rt_vertices, on the graphics card with the real rt_core.
 # -Include: the folder with the built shader headers of renodx-talesofarise.addon64 (default build\talesofarise.include).
 # -DumpFolder / -Table: Tales' dumped masked prepass shaders and the scanner's table (part 6). -Cards: a list of game pixel
-# shaders to draw as cards (part 7, alone). -OutDir: where the exe goes. -CompileOnly / -RunOnly: one of the two steps (compile
+# shaders to draw as cards (part 7, alone). -Samplers: a folder of dumped pixel shaders (part 9, alone). -OutDir: where the exe goes. -CompileOnly / -RunOnly: one of the two steps (compile
 # inside the build queue, run outside it). The run holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock:
 # the caller already holds it.
-param([string]$Include = '', [string]$DumpFolder = '', [string]$Table = '', [string]$Cards = '', [string]$OutDir = '', [switch]$CompileOnly,
+param([string]$Include = '', [string]$DumpFolder = '', [string]$Table = '', [string]$Cards = '', [string]$Samplers = '', [string]$OutDir = '', [switch]$CompileOnly,
   [switch]$RunOnly, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -25,5 +25,6 @@ if ($CompileOnly) { return }
 $arguments = @($root)
 if ($DumpFolder -ne '') { $arguments += @($DumpFolder, $Table) }
 if ($Cards -ne '') { $arguments += @('--cards', $Cards) }
+if ($Samplers -ne '') { $arguments += @('--samplers', $Samplers) }
 Invoke-OnCard -Exe (Join-Path $build 'scene_coverage.exe') -Arguments $arguments -Minutes $(if ($Cards -ne '') { 4 } else { 1 }) -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'Scene coverage test failed' }

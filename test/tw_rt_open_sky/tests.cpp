@@ -549,6 +549,10 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
+            if (bind.Type == D3D_SIT_STRUCTURED && resource != nullptr) {
+              view.Format = DXGI_FORMAT_UNKNOWN;
+              view.Buffer = {.NumElements = static_cast<UINT>(resource->GetDesc().Width / bind.NumSamples), .StructureByteStride = bind.NumSamples};  // its stride
+            }
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
@@ -2126,16 +2130,20 @@ int main(int argc, char** argv) {
       shapes[SHEET].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
       shapes[SHEET_TWICE].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
       const Scene opaque_scene = build_shapes(shapes);
-      // No atlas is bound: every alpha is 0, so a cut-off of 0 passes and one of 2 never does.
+      // The masked kinds' texture is on the card (`strip_masks`, HitTextureEntry) and reads 0 everywhere (its view is a null one): at the
+      // cut-off 0 all of it is kept, at 1 it is all hole.
+      constexpr uint32_t CUT_OFF_ONE = 0x3F800000u;
+      constexpr std::array<uint32_t, 4> strip_masks = {0u, 0u, 1u, 1u | (1u << 16)};
       const std::array<std::array<uint32_t, 4>, KINDS> strip_records = {{{0u, 0u, 0u, 0u},
                                                                          {0u, 0u, RECORD_THIN << 16, 0u},
                                                                          {0u, 0u, (RECORD_THIN | RECORD_THIN_TWICE) << 16, 0u},
-                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(0.f)},
-                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(2.f)}}};
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, 0u},
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, CUT_OFF_ONE}}};
       std::vector<std::array<float, 4>> overhead_sun(16, {0.f, 0.f, 0.f, 0.f});
       overhead_sun[0] = {0.f, 1.f, 0.f, 1.f};
       overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
       ComPtr<ID3D12Resource> records_buffer = upload(strip_records.data(), sizeof(strip_records));
+      ComPtr<ID3D12Resource> masks_buffer = upload(strip_masks.data(), sizeof(strip_masks));
       ComPtr<ID3D12Resource> strip_positions_texture = texture(across, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> overhead_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> strip_rays_texture = texture(across, ROWS, DXGI_FORMAT_R32G32_FLOAT);
@@ -2161,6 +2169,7 @@ int main(int argc, char** argv) {
                            {"positions", strip_positions_texture.Get()},
                            {"sun", overhead_sun_texture.Get()},
                            {"records", records_buffer.Get()},
+                           {"hit_texture_table", masks_buffer.Get()},
                            {"visibility", strip_light_texture.Get()},
                            {"sun_rays", strip_rays_texture.Get()}});
         set_uint(pass, "Settings", "frame", 1);
@@ -2846,7 +2855,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<uint32_t, 4>> ground_records;
     uint32_t first_triangle = 0;
     for (const Shape& shape : shapes) {
-      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED, solid at any alpha
+      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED: solid, no mask is bound
       first_triangle += static_cast<uint32_t>(shape.triangles.size() / 3);
     }
     ComPtr<ID3D12Resource> ground_records_buffer = upload(ground_records.data(), ground_records.size() * sizeof(ground_records[0]));

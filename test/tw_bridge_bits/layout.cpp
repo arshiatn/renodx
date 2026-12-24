@@ -25,6 +25,8 @@ static_assert(SharedBytes(72) == 965184);
 static_assert(offsetof(Shared, rt_late_depth) == 965080 && offsetof(Shared, rt_late_unproject) == 965112 && offsetof(Shared, rt_late_layer) == 965176);
 static_assert(SharedBytes(73) == 1100384);
 static_assert(offsetof(Shared, rt_bodies_texture) == 965184 && offsetof(Shared, rt_placement_bodies) == 965212);
+static_assert(SharedBytes(74) == 1170016);
+static_assert(offsetof(Shared, rt_capture_cutoffs) == 1100384 && offsetof(Shared, rt_compact_cutoffs) == 1104480);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);
 static_assert(offsetof(Shared, rt_smoke_map) == 965024 && offsetof(Shared, rt_smoke_views) == 965032);
 static_assert(offsetof(Shared, rt_eye) == 964936 && sizeof(Shared::rt_eye) == 16);

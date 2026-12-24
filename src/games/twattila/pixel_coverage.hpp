@@ -12,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -90,7 +91,7 @@ struct MaskTransform : MaskSteps {
 struct MaskLimit : MaskSteps {
   uint8_t factor = 0;  // the steps that give them
   uint8_t offset = 0;
-  uint16_t key = 0;  // rt_core AtlasKey's part of it, worked out once
+  uint16_t key = 0;  // rt_core MaskKey's part of it, worked out once
   bool operator==(const MaskLimit&) const = default;
 };
 inline uint16_t LimitKey(const MaskLimit& limit) {
@@ -113,6 +114,72 @@ inline MaskLimit LimitAt(float cutoff) {
   return limit;
 }
 
+// Where a mask is kept: at `cutoff` or above it, or at or below it.
+struct CutOff {
+  float cutoff = 0.5f;
+  bool kept_below = false;
+};
+// `limit`'s, with its registers' values: rt_steps.hlsli TakeSteps' steps on the CPU. None: not known, or one that would drop
+// everything (a constant not set yet).
+inline std::optional<CutOff> CutOffOf(const MaskLimit& limit, std::span<const std::array<float, 4>> registers) {
+  std::array<float, MaskSteps::MAX_STEPS> values = {};
+  for (size_t index = 0; index < std::min(limit.steps.size(), values.size()); ++index) {
+    const MaskSteps::Step& step = limit.steps[index];
+    const auto value_at = [&values](uint8_t earlier) { return values[std::min<size_t>(earlier, values.size() - 1)]; };
+    const float left = value_at(step.left);
+    const float right = value_at(step.right);
+    float& value = values[index];
+    switch (step.operation) {
+      case MaskSteps::Operation::NUMBER:     value = std::bit_cast<float>(step.number); break;
+      case MaskSteps::Operation::CONSTANT:   value = (step.left / 4u < registers.size() ? registers[step.left / 4u][step.left % 4u] : 0.f); break;
+      case MaskSteps::Operation::ADD:        value = left + right; break;
+      case MaskSteps::Operation::MULTIPLY:   value = left * right; break;
+      case MaskSteps::Operation::DIVIDE:     value = left / right; break;
+      case MaskSteps::Operation::MINIMUM:    value = std::fmin(left, right); break;
+      case MaskSteps::Operation::MAXIMUM:    value = std::fmax(left, right); break;
+      case MaskSteps::Operation::FRACTION:   value = left - std::floor(left); break;
+      case MaskSteps::Operation::ROUND_EVEN: value = std::nearbyint(left); break;
+      case MaskSteps::Operation::ROUND_DOWN: value = std::floor(left); break;
+      case MaskSteps::Operation::SINE:       value = std::sin(left); break;
+      case MaskSteps::Operation::COSINE:     value = std::cos(left); break;
+    }
+  }
+  const float factor = values[std::min<size_t>(limit.factor, values.size() - 1)];
+  const CutOff cut = {.cutoff = -values[std::min<size_t>(limit.offset, values.size() - 1)] / factor, .kept_below = factor < 0.f};
+  if (factor == 0.f || !std::isfinite(cut.cutoff) || (cut.kept_below ? cut.cutoff < 0.f : cut.cutoff > 1.f)) return {};
+  return cut;
+}
+
+// Each texture slot a pixel shader samples and the sampler slot it reads it with, at its first sample of it.
+inline std::vector<std::array<uint8_t, 2>> SamplersOf(std::span<const uint8_t> code) {
+  constexpr uint32_t OPERAND_SAMPLER = 6, OPERAND_RESOURCE = 7;
+  const dxbc::Program program = dxbc::Read(code);
+  const auto& tokens = program.tokens;
+  std::vector<std::array<uint8_t, 2>> samplers;
+  for (size_t at = 2; at < tokens.size();) {
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return samplers;
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode >= dxbc::OP_SAMPLE && opcode <= dxbc::OP_SAMPLE_B) {
+      size_t next = at + 1;
+      for (size_t extended = at; (tokens[extended] >> 31) != 0 && next < at + length; ++extended) ++next;
+      std::optional<uint8_t> texture;
+      std::optional<uint8_t> sampler;
+      while (next < at + length) {
+        dxbc::Operand operand;
+        const size_t operand_length = dxbc::ParseOperand(tokens, next, at + length, &operand);
+        if (operand_length == 0) return samplers;
+        if (operand.type == OPERAND_RESOURCE) texture = static_cast<uint8_t>(operand.index[0]);
+        if (operand.type == OPERAND_SAMPLER) sampler = static_cast<uint8_t>(operand.index[0]);
+        next += operand_length;
+      }
+      if (texture && sampler && std::ranges::none_of(samplers, [&](const auto& known) { return known[0] == *texture; })) samplers.push_back({*texture, *sampler});
+    }
+    at += length;
+  }
+  return samplers;
+}
+
 namespace internal {
 
 enum class Coverage : uint8_t {
@@ -124,6 +191,7 @@ struct PixelCoverage {
   Coverage coverage = Coverage::SOLID;
   // MASKED: the texture, its channel, and the input its UV is made of (from `uv_component` on: that one and the next).
   UINT mask_slot = 0;
+  UINT mask_sampler = 0;
   UINT mask_channel = 3;
   std::string uv_semantic;
   UINT uv_index = 0;
@@ -133,7 +201,7 @@ struct PixelCoverage {
 };
 
 inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
-  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8,
+  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_SAMPLER = 6, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8,
                      OPERAND_NULL = 13;
   constexpr uint32_t VALUE_POSITION = 1;
   constexpr uint32_t TEXTURE_2D = 3, TEXTURE_2D_ARRAY = 8;
@@ -159,7 +227,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   // Most shaders have no discard: nothing to follow.
   bool discards = false;
   std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat;     // the slots of 2D textures: no other is a mask
-  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> layered;  // and of their arrays: masks the atlas can't take, left out
+  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> layered;  // and of their arrays: masks a mesh's one id can't name, left out
   uint64_t position_register = 0;
   uint64_t place_registers = 0;  // the inputs that say where the pixel is, not where on the surface: its position, what a triangle has once
   for (size_t at = 2; at < tokens.size() && !discards;) {
@@ -258,6 +326,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   // A texture channel read at one instruction.
   struct Read {
     uint32_t slot = 0;
+    uint32_t sampler = 0;
     uint32_t channel = 0;
     std::array<Value, 2> uv;
   };
@@ -700,7 +769,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             const auto [place, added] = read_places.try_emplace({at, channel}, reads.size());
             if (added) {
               if (reads.size() == MAX_READS) return {.coverage = Coverage::LEFT_OUT};
-              reads.push_back({.slot = resource->index[0], .channel = channel, .uv = uv});
+              const auto sampler = std::ranges::find(sources, OPERAND_SAMPLER, &dxbc::Operand::type);
+              reads.push_back({.slot = resource->index[0], .sampler = (sampler != sources.end() ? sampler->index[0] : 0u), .channel = channel, .uv = uv});
             } else {
               Read& known = reads[place->second];
               known.uv = {join(known.uv[0], uv[0]), join(known.uv[1], uv[1])};
@@ -974,6 +1044,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     PixelCoverage found = {
         .coverage = Coverage::MASKED,
         .mask_slot = mask->slot,
+        .mask_sampler = mask->sampler,
         .mask_channel = mask->channel,
         .uv_semantic = std::string(element.name),
         .uv_index = element.index,

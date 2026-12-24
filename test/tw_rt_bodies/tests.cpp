@@ -179,7 +179,7 @@ class Scene {
       const auto first_soldier = static_cast<uint32_t>(now.soldier_records.size());
       draws.push_back({clusters, static_cast<uint32_t>(vertices.size()), set_offsets_[unit.set], set.clusters, set.clusters * 3, set.clusters, 0, 0xFFFFFFFF,
                        0, static_cast<uint32_t>(draws.size()), 2u | (unit.bodies ? UNIT : 0u), 0,
-                       0xFFFFFFFF, unit.bodies ? first_soldier + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE, set.number, list});
+                       0xFFFFFFFF, 0, unit.bodies ? first_soldier + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE, set.number});
       if (!unit.bodies) now.cloth = clusters;
       for (const Soldier& soldier : unit.soldiers) {
         for (uint32_t vertex = 0; vertex < set.clusters * 3; ++vertex) {
@@ -277,7 +277,7 @@ class Scene {
         {"body_map_out", MapView()},
         {"body_answers", {.resource = answers_.Get(), .format = DXGI_FORMAT_R32_UINT}},
     };
-    const std::array<uint32_t, 8> compact_dispatch = {static_cast<uint32_t>(draws.size()), clusters, FIRST_RECORD};
+    const std::array<uint32_t, 8> compact_dispatch = {static_cast<uint32_t>(draws.size()), clusters, FIRST_RECORD, list};
     if (!gpu_->Run(kernels_->compact, bound, {{"Dispatch", Bytes(compact_dispatch)}, {"Templates", Bytes(Templates{})}}, {clusters, 1, 1})) return {};
     if (fault_ != Fault::PAIRS_AFTER_PLACE) copy_pairs();
 

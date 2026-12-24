@@ -82,7 +82,8 @@ struct TraceRequest {
   uint32_t width = 0;  // the render size (the textures' top-left)
   uint32_t height = 0;
   std::span<const RtCapture> captures;
-  std::span<const uint32_t> slices;  // as the captures
+  std::span<const uint32_t> slices;  // as the captures: each one's mask (RT_MASK_*)
+  std::span<const float> cutoffs;    // and its alpha cut-off
   std::span<const uint64_t> drawn;
   // v9, with RT_LOCAL_LIGHTS: the local lights (world position, reach in metres; RT_MAX_LIGHTS at most).
   std::span<const std::array<float, 4>> lights;
@@ -96,6 +97,7 @@ struct TraceRequest {
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
   std::span<const RtCompactDraw> compact;
+  std::span<const float> compact_cutoffs;  // as `compact`
   std::span<const RtClusterSet> new_sets;
   std::span<const std::span<const uint8_t>> new_set_data;
   float light_size = 0.f;     // v18: the local lights' radius (metres) for soft shadows under Ray Reconstruction
@@ -105,7 +107,6 @@ struct TraceRequest {
   float grass_range = 0.f;  // Shared::rt_grass_range: grass (placed or drawn) farther (metres) out of the scene (0: all of it in)
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
-  float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
   float middle_grey = 0.f;              // Shared::rt_middle_grey
@@ -413,10 +414,6 @@ struct Bridge {
   Texture fg_haze;
   PrepareOptions options;
   bool reflections = false;
-  // The leaves' opacity masks (an RT_ATLAS_SLICES texture array, made with the first ray tracing textures and kept
-  // across sizes: shared with the helper again with every set; `rt_atlas_generation` counts the arrays made).
-  Texture rt_atlas;
-  uint32_t rt_atlas_generation = 0;
   bool ray_tracing = false;
   bool details = false;  // Log Details (RT_DETAILS)
   // Frame generation's (made when it is on): the presented frame and the HUD-less frame, in fg_format (the swap chain's;
@@ -513,6 +510,9 @@ inline bool AmbientDenoisedElsewhere() {
 // (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
 using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
+// Inside a trace request's fill (the helper's last answer is in, its next read not yet asked for): the masks' and hit materials'
+// list and the helper's answer to it (hit_texture_pages.hpp Fill).
+static std::atomic<void (*)()> fill_trace = nullptr;
 
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
 inline std::atomic<uint32_t> gpu_vendor = 0;
@@ -1060,7 +1060,6 @@ struct SharedSet {
   uint64_t rt_sun = 0;
   uint64_t rt_visibility = 0;
   uint64_t rt_ambient = 0;
-  uint64_t rt_atlas = 0;
   uint64_t rt_light = 0;
   uint64_t rt_bounce = 0;
   uint64_t rt_light_mask = 0;
@@ -1130,7 +1129,6 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_sun = set.rt_sun;
   shared.rt_visibility = set.rt_visibility;
   shared.rt_ambient = set.rt_ambient;
-  shared.rt_atlas = set.rt_atlas;
   shared.rt_light = set.rt_light;
   shared.rt_bounce = set.rt_bounce;
   shared.rt_light_mask = set.rt_light_mask;
@@ -1337,7 +1335,6 @@ inline void Release(bool tell_helper = false) {
   }
   if (!tell_helper) {
     bridge.shot = {};
-    bridge.rt_atlas = {};
     bridge.device.Reset();
   }
 }
@@ -1526,7 +1523,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.reconstruction_answered = false;
   };
   release_prepared();
-  if (bridge.device != device) bridge.rt_atlas = {};
   bridge.device = device;
   bridge.width = 0;
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
@@ -1605,36 +1601,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     *shared_handle = transfer(handle);
     return *shared_handle != 0;
   };
-  // The leaves' opacity masks: made once, shared again with every set.
-  const auto share_atlas = [&]() {
-    if (!bridge.rt_atlas.texture) {
-      const D3D11_TEXTURE2D_DESC desc = {
-          .Width = RT_ATLAS_SIZE,
-          .Height = RT_ATLAS_SIZE,
-          .MipLevels = 1,
-          .ArraySize = RT_ATLAS_SLICES,
-          .Format = DXGI_FORMAT_R8_UNORM,
-          .SampleDesc = {.Count = 1},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-          .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED,
-      };
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, bridge.rt_atlas.texture.GetAddressOf()))
-          || FAILED(device->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, bridge.rt_atlas.uav.GetAddressOf()))) {
-        bridge.rt_atlas = {};
-        return false;
-      }
-      ++bridge.rt_atlas_generation;
-    }
-    ComPtr<IDXGIResource1> resource;
-    HANDLE handle = nullptr;
-    if (FAILED(bridge.rt_atlas.texture.As(&resource))
-        || FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
-      return false;
-    }
-    shared.rt_atlas = transfer(handle);
-    return shared.rt_atlas != 0;
-  };
   const auto make_extra = [&] {
     static constexpr std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                                          DXGI_FORMAT_R16_FLOAT};
@@ -1691,8 +1657,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height))
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (width + 3) / 4, (height + 3) / 4)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (width + 3) / 4, (height + 3) / 4)
-                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)
-                            && share_atlas()))
+                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
                             && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
@@ -1963,6 +1928,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.render_sizes_request = 0;
   fill(&shared);
   if (traces) {
+    if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
+      fill_pages();
+    }
     // Of this request, whichever trace it is: the scene flags stay from the last scene request, which may be a frame's ago.
     shared.rt_scene_flags = (shared.rt_scene_flags & ~RT_SCENE_TRACE_MOTION) | (trace_motion ? RT_SCENE_TRACE_MOTION : 0u);
   }
@@ -2054,7 +2022,6 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
-    shared->rt_leaf_cutoff = request.leaf_cutoff;
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
@@ -2063,6 +2030,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.captures.begin(), shared->rt_capture_count, shared->rt_captures);
     std::fill_n(shared->rt_capture_slices, shared->rt_capture_count, 0u);
     std::copy_n(request.slices.begin(), std::min<size_t>(request.slices.size(), shared->rt_capture_count), shared->rt_capture_slices);
+    std::fill_n(shared->rt_capture_cutoffs, shared->rt_capture_count, 0.f);
+    std::copy_n(request.cutoffs.begin(), std::min<size_t>(request.cutoffs.size(), shared->rt_capture_count), shared->rt_capture_cutoffs);
     shared->rt_drawn_count = static_cast<uint32_t>(std::min<size_t>(request.drawn.size(), RT_DRAWN));
     std::copy_n(request.drawn.begin(), shared->rt_drawn_count, shared->rt_drawn);
     shared->rt_light_count = static_cast<uint32_t>(std::min<size_t>(request.lights.size(), RT_ALL_LIGHTS));
@@ -2090,6 +2059,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
+    std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
+    std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {

@@ -1328,7 +1328,7 @@ int main(int argc, char** argv) {
         {"with the paths' torches", "                 | (((runtime.settings.reflections && internal::TorchReal()) || (shares_cache && runtime.settings.path_torch_light)) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)\n",
          "                 | ((runtime.settings.reflections && internal::TorchReal()) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)\n"},
         {"one it saw waits for a trace", "  if (cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
-        {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
+        {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
         {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
          "    }\n    internal::Trace(native, depth.Get(), camera.Get());\n"},
         {"the reflections run their build that reads it", "            if (twin->state) return twin->state.Get();\n",

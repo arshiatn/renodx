@@ -5,8 +5,8 @@
 
 // The Total War ray tracing's scene data (dlaa_helper/rt_d3d12.hpp), after the request's vertices reach D3D12: per
 // captured triangle its normal and a leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first triangle's
-// thread): where its UVs and normals are, its opacity mask's atlas slice and flags, the alpha threshold; a moving one's place of
-// its corners, a still one's corners. Captures
+// thread): where its UVs and normals are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
+// corners, a still one's corners. Captures
 // without a place (normal offset ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
 // and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
@@ -24,14 +24,14 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 // point is active and may become any other: a left-out one's three vertices go to one place.
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
-// Per capture: first vertex, vertex count, normal offset, UV offset; record, atlas slice | flags << 16, its first
-// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags.
+// Per capture, three each: first vertex, vertex count, normal offset, UV offset; record, its mask's id | flags << 16, its first
+// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
   uint capture_count;
   uint triangle_count;
-  float own_cutoff;  // CAPTURE_OWN_CUTOFF's alpha cut-off (dlaa_bridge.h rt_leaf_cutoff)
+  uint unused;
   float grass_range;  // Grass Ray Tracing Range (InViewRange; 0: any)
   float4 view_row3;   // the view-projection's row 3 (InViewRange)
 };
@@ -61,14 +61,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
     uint high = capture_count - 1u;
     while (low < high) {
       const uint middle = (low + high + 1u) / 2u;
-      if (capture_table[middle * 2u + 1u].z <= triangle_index) {
+      if (capture_table[middle * 3u + 1u].z <= triangle_index) {
         low = middle;
       } else {
         high = middle - 1u;
       }
     }
-    const uint4 capture = capture_table[low * 2u];
-    const uint4 placement = capture_table[low * 2u + 1u];
+    const uint4 capture = capture_table[low * 3u];
+    const uint4 placement = capture_table[low * 3u + 1u];
     const uint local = triangle_index - placement.z;
     if (capture.z != 0xFFFFFFFFu && local * 3u < capture.y) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
@@ -115,8 +115,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         }
       }
       if (local == 0u) {
-        const float cutoff = ((placement.w & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF;
-        records_written[placement.x] = uint4(capture.w, capture.z, placement.y, masked ? asuint(cutoff) : 0u);
+        records_written[placement.x] = uint4(capture.w, capture.z, placement.y, masked ? capture_table[low * 3u + 2u].x : 0u);
         if ((placement.w & CAPTURE_DYNAMIC) != 0u) {
           position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
         }

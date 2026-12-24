@@ -1,20 +1,21 @@
 # Path-Traced Torch Light's host half (tests.cpp): the light draws' callbacks, the asks and what is bound, frame by frame, amd64.
 # Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
 # -External: a checkout's external folder (a worktree's submodules can be empty). -BuildOnly: compile, do not run.
+# -OutDir: the program's folder (two runs beside each other); -Out: the same, its older name.
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_host_mutant names that mutant, so one program holds them all.
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device.
-param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [string]$Out = '')
+param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly, [Alias('Out')][string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
-# Test programs only in the maintainer's excluded folder, one a worktree; -Out: another folder there, so that two runs of one tree do not meet.
+# Test programs only in the maintainer's excluded folder, one a worktree; -OutDir: another folder there, so that two runs of one tree do not meet.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
-if ($Out -ne '') { $testBuild = $Out }
+if ($OutDir -ne '') { $testBuild = $OutDir }
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
@@ -32,8 +33,8 @@ $mutants = @(
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
      Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
-  @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
-     Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
+  @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
+     Edit = 'runtime.di_frame = (((counts || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
      Anchor = 'const bool given_back = runtime.lights_back_frame == runtime.frame;'
      Edit = 'const bool given_back = runtime.lights_back_frame == runtime.frame && tw_host_mutant != 7;' },

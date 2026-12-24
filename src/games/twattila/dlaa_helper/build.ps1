@@ -472,7 +472,7 @@ foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE'))))
 }
 Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE -Fh "$out\rt_late_soft.h" -Vn RT_LATE_SOFT "$PSScriptRoot\rt_soft.cs_6_5.hlsl"
 foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
-                      @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
+                      @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
@@ -720,9 +720,10 @@ $cxx = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS'
   "-imsvc$root\external\Streamline\include") + $nvapi_include + $omm_include + $aftermath_include + $fsr_include + $xess_include + $nrd_include + $nrd_defines + $neeat_include + $recorder_include + $control_defines
 Push-Location $root
 try {
-  # RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
-  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @regir_cpp "/Fo$out/"
-  if ($LASTEXITCODE -ne 0) { throw "RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
+  # RTX Remix's and RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
+  $others_cpp = @("$("$PSScriptRoot".Substring("$root".Length + 1))\remix\rtx_texture_streaming.cpp") + $regir_cpp
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @others_cpp "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "RTX Remix's or RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
   # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
   # finds in kernels\, before $out, headers of the same names that only declare them, so a C++ change reads none of the
   # bytes' 180 MB of text. Each is a span without its size, so a changed shader leaves main.cpp's text, and its cached
@@ -775,7 +776,7 @@ public static class ShaderHeaders {
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "main.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
-  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($others_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
     "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
     $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
     delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll /DELAYLOAD:dbghelp.dll `
