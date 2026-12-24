@@ -103,8 +103,8 @@ constexpr uint32_t CAMPAIGN_TREE_VERTEX_SHADER = 0xBBB96766;
 // two apart), 36 shadow draws and 52K corners in the campaign trace.
 constexpr uint32_t BANNER_VERTEX_SHADER = 0x40E181C2;
 // The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255). In view each material has its
-// own (SceneShader::mask_limit, read from its pixel shader) [NV: RTXPT's material alphaCutoff]; this one is for the leaves and the
-// campaign's trees (C50046F7: 64 / 255) in the shadow passes [OURS: one value for the two, the bridge carries one a game]. The others
+// own (SceneShader::mask_limit, read from its pixel shader); this one is for the leaves and the campaign's trees (C50046F7: 64 / 255) in
+// the shadow passes [NV: RTXPT's material alphaCutoff; OURS: one value for the two, the bridge carries one a game]. The others
 // (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5, and so does grass: it is dithered (8A716BD4, 4DAAA691:
 // alpha x dither >= 0.25), half of it shown at alpha 0.5.
 constexpr float LEAF_CUTOFF = 50.f / 255.f;
