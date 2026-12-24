@@ -1755,6 +1755,7 @@ int main(int argc, char** argv) {
   // Each fails the other's values: the sheet pick is shown to run.
   // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
   // leaf and a solid block. CONTROL: cloth built opaque.
+  // SC3: rt_soft's penumbra: the shadow of a thing thinner than a pixel, several rays a pixel. CONTROL CONTROL_SOFT_MOSTLY_BLOCKED.
   // SC2: cloth together with grass, a far tree's card or smoke on one ray (each met by a ray of its own): the shares multiply, the
   // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
   // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
@@ -2391,6 +2392,64 @@ int main(int argc, char** argv) {
                   blade_seen ? "fails its row alone" : "is NOT seen as it must", share_seen ? "fails its rows alone" : "is NOT seen as it must",
                   smoke_seen ? "fails its row alone" : "is NOT seen as it must");
       if (!holds || !blade_seen || !share_seen || !smoke_seen) ++failures;
+    }
+    // SC3: flat ground, two columns where 40 % of the rays met something 2 m up, the sun's radius 4 pixels there: the light taken stays the
+    // same (0.8 of a pixel a row) and reaches 4 pixels to each side, 10 columns.
+    {
+      constexpr uint32_t ACROSS = 64;
+      constexpr uint32_t DOWN = 32;
+      constexpr uint32_t LINE = 32;    // and the column after it: rt_soft looks at every second one
+      constexpr float PIXEL = 0.02f;   // metres
+      constexpr float RADIUS = 4.f;    // pixels
+      constexpr float BLOCKER = 2.f;   // metres
+      std::vector<std::array<float, 4>> ground(size_t{ACROSS} * DOWN);
+      std::vector<std::array<float, 2>> rays(ground.size());
+      for (uint32_t y = 0; y < DOWN; ++y) {
+        for (uint32_t x = 0; x < ACROSS; ++x) {
+          ground[size_t{y} * ACROSS + x] = {(x - (ACROSS - 1) * 0.5f) * PIXEL, 0.f, (y - (DOWN - 1) * 0.5f) * PIXEL, 10.f};
+          rays[size_t{y} * ACROSS + x] = (x == LINE || x == LINE + 1) ? std::array<float, 2>{0.6f, BLOCKER} : std::array<float, 2>{1.f, 0.f};
+        }
+      }
+      std::vector<std::array<float, 4>> overhead(16, {0.f, 0.f, 0.f, 0.f});
+      overhead[0] = {0.f, 1.f, 0.f, 1.f};
+      overhead[1] = {0.f, 10.f, 0.f, 1.f};
+      ComPtr<ID3D12Resource> ground_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> rays_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R32G32_FLOAT);
+      ComPtr<ID3D12Resource> overhead_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> light_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R16_UNORM);
+      fill(ground_texture.Get(), ground.data(), 16);
+      fill(rays_texture.Get(), rays.data(), 8);
+      fill(overhead_texture.Get(), overhead.data(), 16);
+      CHECK(execute());
+      constexpr float FOCAL = 2.f * 10.f / (DOWN * PIXEL);
+      const std::array<std::array<float, 4>, 4> down = {{{FOCAL * DOWN / ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      const auto soft_holds = [&](const std::vector<std::wstring>& defines) {
+        Pass soft;
+        CHECK(make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft));
+        bind_pass(&soft, {{"positions", ground_texture.Get()}, {"sun", overhead_texture.Get()}, {"sun_rays", rays_texture.Get()}, {"visibility", light_texture.Get()}});
+        set_uint(&soft, "Settings", "width", ACROSS);
+        set_uint(&soft, "Settings", "height", DOWN);
+        set_float(&soft, "Settings", "sun_cone", RADIUS * PIXEL / BLOCKER);
+        set_constant(&soft, "Paths", "view_projection", down.data(), sizeof(down));
+        CHECK(dispatch(&soft, ACROSS, DOWN));
+        const std::vector<uint8_t> texels = read(light_texture.Get(), 2);
+        double taken = 0.0;
+        uint32_t columns = 0;
+        for (uint32_t x = 0; x < ACROSS; ++x) {
+          uint16_t stored = 0;
+          std::memcpy(&stored, texels.data() + (size_t{DOWN / 2} * ACROSS + x) * 2, 2);
+          taken += 1.0 - stored / 65535.0;
+          columns += (stored < 65535 - 16) ? 1 : 0;
+        }
+        const bool right = std::abs(taken - 0.8) < 0.005 && columns == 10;
+        std::printf("SC3 a thin thing's shadow%s: %.4f of a pixel's light taken (0.8), over %u columns (10)\n", defines.empty() ? "" : ", CONTROL", taken, columns);
+        return right;
+      };
+      const bool right = soft_holds({});
+      const bool seen = !soft_holds({L"CONTROL_SOFT_MOSTLY_BLOCKED"});
+      std::printf("%s 5 SC3 the penumbra of a thing thinner than half a pixel %s; CONTROL the mostly dark pixels alone %s\n", (right && seen) ? "PASS" : "FAIL",
+                  right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
+      if (!right || !seen) ++failures;
     }
   }
 

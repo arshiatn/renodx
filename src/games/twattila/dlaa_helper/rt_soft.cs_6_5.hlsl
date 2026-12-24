@@ -47,11 +47,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (int x = -SEARCH_RADIUS; x <= SEARCH_RADIUS; x += 2) {
       const float2 ray = sun_rays[clamp(pixel + int2(x, y), 0, last)];
-      // A share without a distance came through smoke alone: no blocker (rt_sun_pixel.hlsli).
-      if (ray.x < 0.5f && ray.y > 0.f) {
-        blocker_distance += ray.y;
-        blockers += 1.f;
-      }
+      // Every blocker found counts [Fernando 2005], a pixel's mean of several rays by the share of light they took: a thing thinner
+      // than half a pixel dims no pixel past a half. A share without a distance came through smoke alone: no blocker (rt_sun_pixel.hlsli).
+#if defined(CONTROL_SOFT_MOSTLY_BLOCKED)  // tests only: the pixels mostly in shadow alone, each once
+      const float share = (ray.x < 0.5f && ray.y > 0.f) ? 1.f : 0.f;
+#else
+      const float share = (ray.y > 0.f) ? 1.f - ray.x : 0.f;
+#endif
+      blocker_distance += ray.y * share;
+      blockers += share;
     }
   }
   if (blockers == 0.f) {
