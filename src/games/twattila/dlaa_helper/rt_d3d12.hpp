@@ -1110,7 +1110,7 @@ class RtScene12 {
     // RTX Mega Geometry: the driver's cluster operations, enabled for the pipelines made after this (they trace the
     // units' cluster BLAS).
     NvU32 cluster_caps = 0;
-    clusters_ = GetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", nullptr, 0) == 0 && NvAPI_Initialize() == NVAPI_OK
+    clusters_ = !ClustersOff().load() && GetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", nullptr, 0) == 0 && NvAPI_Initialize() == NVAPI_OK
                 && NvAPI_D3D12_GetRaytracingCaps(device_.Get(), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &cluster_caps,
                                                  sizeof(cluster_caps)) == NVAPI_OK
                 && (cluster_caps & NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD) != 0;
@@ -2643,6 +2643,8 @@ class RtScene12 {
       if (TemplatesOff()) {
         slow_report_ += ((TestTemplatesRefused().from == 0) ? ", templates off (the test switch)" : ", templates off (refused earlier this session)");
       }
+    } else if (ClustersOff()) {
+      slow_report_ += ", Mega Geometry off (refused earlier this session)";
     }
 #endif
     slow_report_ += (tiled_pools_ ? "; pools and the Mega Geometry room reserved, mapped by use."
@@ -2651,7 +2653,7 @@ class RtScene12 {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_POOL_HEAPS ignored (not <first>[,<most>] in decimal, first <= 24, most <= 64).";
     }
     if (const TemplatesRefusedTest& refused_test = TestTemplatesRefused(); refused_test.from != UINT32_MAX) {
-      slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATES_REFUSED={}{}", (refused_test.sizes ? "sizes:" : (refused_test.once ? "once:" : "")),
+      slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATES_REFUSED={}{}", (refused_test.sizes ? "sizes:" : (refused_test.once ? "once:" : (refused_test.blas ? "blas:" : ""))),
                                   refused_test.from);
     }
     if (TestNoSetMicromaps()) {
@@ -13566,17 +13568,19 @@ class RtScene12 {
     uint32_t from = UINT32_MAX;  // the first request treated as refused (0: templates off from the start)
     bool once = false;           // once:<n>: only the process's first template call from request n
     bool sizes = false;          // sizes:<n>: the question for the instances' sizes alone, from request n
+    bool blas = false;           // blas:<n>: the cluster BLASes' builds alone, from request n (ClustersOff)
   };
-  // RENODX_TW_TEST_TEMPLATES_REFUSED=<n> | once:<n> | sizes:<n> (GPU harness, R-058): NvAPI's template build and instantiate treated as
-  // refused, NvAPI not called. [OURS: no driver refuses on demand; as RENODX_TW_TEST_NRD_REFUSED]
+  // RENODX_TW_TEST_TEMPLATES_REFUSED=<n> | once:<n> | sizes:<n> | blas:<n> (GPU harness, R-058): NvAPI's template build and instantiate
+  // treated as refused, NvAPI not called. [OURS: no driver refuses on demand; as RENODX_TW_TEST_NRD_REFUSED]
   static const TemplatesRefusedTest& TestTemplatesRefused() {
     static const TemplatesRefusedTest test = [] {
       std::array<wchar_t, 16> value = {};
       if (GetEnvironmentVariableW(L"RENODX_TW_TEST_TEMPLATES_REFUSED", value.data(), static_cast<DWORD>(value.size())) == 0) return TemplatesRefusedTest{};
       const bool once = std::wcsncmp(value.data(), L"once:", 5) == 0;
       const bool sizes = std::wcsncmp(value.data(), L"sizes:", 6) == 0;
-      const wchar_t* number = value.data() + (once ? 5 : (sizes ? 6 : 0));
-      return TemplatesRefusedTest{.from = static_cast<uint32_t>(_wtoi(number)), .once = once, .sizes = sizes};
+      const bool blas = std::wcsncmp(value.data(), L"blas:", 5) == 0;
+      const wchar_t* number = value.data() + ((once || blas) ? 5 : (sizes ? 6 : 0));
+      return TemplatesRefusedTest{.from = static_cast<uint32_t>(_wtoi(number)), .once = once, .sizes = sizes, .blas = blas};
     }();
     return test;
   }
@@ -13597,7 +13601,14 @@ class RtScene12 {
   // instantiated CLAS = a built one but positions; NV: RTX Remix rtx_dlfg.cpp:67-73, :1436-1449: one failure, off until the
   // user changes the setting; here to the end of the process, as cluster_blases_apart_]
   static std::atomic<bool>& TemplatesOff() {
-    static std::atomic<bool> off = (TestTemplatesRefused().from == 0 && !TestTemplatesRefused().sizes);
+    static std::atomic<bool> off = (TestTemplatesRefused().from == 0 && !TestTemplatesRefused().sizes && !TestTemplatesRefused().blas);
+    return off;
+  }
+  // The same for Mega Geometry itself: NvAPI refused the CLAS build from triangles or a cluster BLAS built alone, so no scene of this
+  // process takes compact draws again (CompactState 0: the addon sends units and grass as triangles) [OURS OP-268: its reason holds
+  // for these calls too].
+  static std::atomic<bool>& ClustersOff() {
+    static std::atomic<bool> off = false;
     return off;
   }
 
@@ -17042,7 +17053,7 @@ class RtScene12 {
     // template call from request n, not at a request without one: w1_r058k MUST A).
     const auto test_refuses = [&] {
       const TemplatesRefusedTest& refused_test = TestTemplatesRefused();
-      if (refused_test.sizes || own_value_ + 1 < refused_test.from) return false;
+      if (refused_test.sizes || refused_test.blas || own_value_ + 1 < refused_test.from) return false;
       if (!refused_test.once) return true;
       static std::atomic<bool> once_spent = false;  // process-wide, as Trace's RENODX_TW_TEST_REMOVAL count
       return !once_spent.exchange(true);
@@ -18425,6 +18436,7 @@ class RtScene12 {
         Mark(list, L"clusters");
         Stamp(list, slot_index * STAMPS + 4);
         bool clas_built = !templates_refused;
+        bool clusters_refused = false;  // for good: no template's call, and no other form of it left to try
         if (clas_built && templated_clusters != 0) {
           const bool refused_by_test = test_refuses();
           NvAPI_Status instantiated = NVAPI_INVALID_ARGUMENT;
@@ -18445,6 +18457,7 @@ class RtScene12 {
           list->ResourceBarrier(1, &uav_barrier);
           clas_built = (clas_status == NVAPI_OK);
           if (!clas_built) {
+            clusters_refused = true;
             say_refused(4, std::format("the CLAS build was refused (NvAPI {}; {} clusters, {} from templates): units and grass not traced this frame.",
                                        static_cast<int>(clas_status), cluster_count, templated_clusters));
           }
@@ -18469,7 +18482,9 @@ class RtScene12 {
         // The cluster BLASes in one call, an argument each: one call a BLAS with a barrier after each made a battle's grass
         // and units wait for each other (4K harness, units + a grass field: clusters 2.55 -> 2.33 ms). If a driver refuses
         // the batch, one call an argument from then on (once in the log). An empty run's BLAS is never instanced.
+        const bool blases_refused_by_test = TestTemplatesRefused().blas && own_value_ + 1 >= TestTemplatesRefused().from;
         const auto build_blases = [&](uint32_t first_arg, uint32_t args) {
+          if (blases_refused_by_test) return NVAPI_INVALID_ARGUMENT;
           NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC run_desc = blas_desc;
           if (args == 1) {
             run_desc.inputs.maxArgCount = 1;
@@ -18497,6 +18512,8 @@ class RtScene12 {
             const NvAPI_Status blas_status = build_blases(arg, 1);
             cluster_built[arg_blases[arg]] = (blas_status == NVAPI_OK);
             if (blas_status != NVAPI_OK) {
+              const auto& [first, end] = blas_runs[arg_blases[arg]];
+              clusters_refused = clusters_refused || end != first;
               say_refused(8, std::format("a cluster BLAS's build was refused (NvAPI {}; cluster BLAS {} of {}): its units or grass not traced.",
                                          static_cast<int>(blas_status), arg_blases[arg], CLUSTER_BLASES));
             }
@@ -18509,6 +18526,11 @@ class RtScene12 {
             need_.missing[kind] += need_.clustered[blas][kind];
             need_.why[NEED_REFUSED] += need_.clustered[blas][kind];
           }
+        }
+        // A removed device refuses every call: that says nothing about the driver.
+        if (clusters_refused && !Removed()) {
+          ClustersOff().store(true);
+          return skip("Ray tracing: the driver refused Mega Geometry, the scene starts again without it");
         }
         list->ResourceBarrier(1, &uav_barrier);
         for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
