@@ -1,7 +1,7 @@
 {
  "commit": "1ff8fa39ba3686db72c6c4884858241ce45f0a2f",
  "epoch": 1798151298,
- "asked": 1798152526,
+ "asked": 1798152589,
  "jobs": [
   {
    "target": "tests",
@@ -9,7 +9,7 @@
   }
  ],
  "rows": [
-  "campaign_ranges"
+  "bounce_rr"
  ],
  "plants": []
 }
