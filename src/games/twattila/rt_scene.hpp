@@ -383,7 +383,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
   // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.

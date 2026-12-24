@@ -139,11 +139,13 @@ inline nrd::ReblurSettings NrdResampledSettings(float fps, float units_per_metre
   };
 }
 
-// SIGMA's (main :1783-1785, :3729-3731); its history is not held back after a reset. `toward_sun`: world space.
-inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun) {
+// SIGMA's (main :1783-1785, :3729-3731); its history is not held back after a reset. `toward_sun`: world space. `history` off: none
+// [NV: NRD README.md:950; NRDSettings.h SigmaSettings, "0 - disables the stabilization pass"; Sigma.cpp:57, :70, :78].
+inline nrd::SigmaSettings NrdShadowSettings(float fps, const std::array<float, 3>& toward_sun, bool history = true) {
   return {
       .lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},
-      .maxStabilizedFrameNum = std::min(nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, fps), nrd::SIGMA_MAX_HISTORY_FRAME_NUM),
+      .maxStabilizedFrameNum =
+          (history ? std::min(nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, fps), nrd::SIGMA_MAX_HISTORY_FRAME_NUM) : 0u),
   };
 }
 

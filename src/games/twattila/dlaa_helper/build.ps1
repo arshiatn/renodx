@@ -464,14 +464,13 @@ if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
   Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Late light (R-2409): rt_trace's sun part from the surfaces the game draws over its finished sun light, in the two builds the ground's
-# sun has, and their soft-shadow filter.
+# sun has.
 foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE')))) {
   $own = $build[1]
   Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE @own -Fh "$out\rt_late_sun$($build[0]).h" -Vn "RT_LATE_SUN$($build[0].ToUpper())" "$PSScriptRoot\rt_late_sun.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D LATE_SURFACE -D OPACITY_MICROMAPS @own -Fh "$out\rt_late_sun$($build[0])_omm.h" -Vn "RT_LATE_SUN$($build[0].ToUpper())_OMM" "$PSScriptRoot\rt_late_sun.hlsl"
 }
-Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE -Fh "$out\rt_late_soft.h" -Vn RT_LATE_SOFT "$PSScriptRoot\rt_soft.cs_6_5.hlsl"
-foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
+foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }

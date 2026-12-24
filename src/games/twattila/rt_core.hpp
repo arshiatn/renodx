@@ -1981,6 +1981,12 @@ inline bool ReconstructionExpected(const Settings& settings) {
 // asks no NRD, the addon's own filters take that frame.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
+// The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
+// `reconstructed`: Ray Reconstruction denoises the frame.
+inline bool BuiltInSoftSun(const Settings& settings, bool reconstructed) {
+  return !settings.nrd && !reconstructed && settings.sun_shadows && settings.sun_softness > 0.01f;
+}
+
 // The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
 // SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
 inline bool UnifiedAsked() {
@@ -2002,9 +2008,9 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
 // Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
-// for the AO, the sun and the path-traced Light Bounce's SH mode.
-inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
-  return (settings.ambient_occlusion && settings.ambient_half)
+// for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
+inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
+  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && settings.path_tracing)));
 }
 
@@ -5771,7 +5777,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // This frame's guides before the request, at every anti-aliasing method (d_r1994 4.2 step 0).
   const bool nrd = NrdAsked(runtime.settings);
-  if (TraceTakesGuides(runtime.settings, nrd) && host.trace_guides != nullptr && depth != nullptr) {
+  const bool reconstructed = ReconstructionExpected(runtime.settings);
+  const bool built_in_soft_sun = BuiltInSoftSun(runtime.settings, reconstructed);
+  if (TraceTakesGuides(runtime.settings, nrd, reconstructed) && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
   }
   if (host.record_surface != nullptr && depth != nullptr) {
@@ -5889,7 +5897,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || ((nrd || built_in_soft_sun) && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)

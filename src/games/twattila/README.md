@@ -3,6 +3,9 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
+  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. Grass Shadow Fix works there
+  too. (Not run in game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.

@@ -222,12 +222,10 @@
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
-#include "rt_late_soft.h"         // dxc -Fh (build.ps1)
 #include "rt_late_sun.h"          // dxc -Fh (build.ps1)
 #include "rt_late_sun_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest_omm.h"  // dxc -Fh (build.ps1)
-#include "rt_soft.h"              // dxc -Fh (build.ps1)
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
@@ -559,7 +557,7 @@
 // refits the frame's units into one BLAS (rebuilt when their draws change, or every UNITS_REBUILD_FRAMES), builds the
 // TLAS of the meshes the frame drew (and, but for the terrain, those drawn within RECENT_FRAMES: casters behind the
 // camera) with it, and traces rt_trace.cs_6_5.hlsl into the shared visibility textures (soft shadows through
-// rt_soft.cs_6_5.hlsl). Placed meshes (bridge v14: rigid objects and trees, keyed by their geometry) have a BLAS from their
+// NRD's SIGMA). Placed meshes (bridge v14: rigid objects and trees, keyed by their geometry) have a BLAS from their
 // first instance, placed on the GPU (rt_place.cs_6_5.hlsl) where each frame's draws put their instances, each instance
 // kept a while after its last draw (off-screen casters). Leaves are alpha-tested against the game's own textures
 // (rt_hit_textures.hpp, v74), their mip 0 at every distance: each geometry has a
@@ -758,6 +756,20 @@ inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared, bool ray_reg
 }
 
 // Nrd12::Run's `drawn_jitter` for a ray tracing request (0 from an add-on or recording that does not say it).
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+// Tests: a planted fault of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>), one build for them all.
+inline bool SigmaFault(std::wstring_view name) {
+  static const std::wstring planted = [] {
+    std::array<wchar_t, 64> value = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", value.data(), static_cast<DWORD>(value.size()));
+    return std::wstring(value.data());
+  }();
+  return planted == name;
+}
+#else
+constexpr bool SigmaFault(std::wstring_view) { return false; }
+#endif
+
 inline std::array<float, 2> DrawnJitterOf(const dlaa_bridge::Shared& shared) {
   if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) == 0) return {};
   return {shared.jitter_x / static_cast<float>(std::max(shared.rt_width, 1u)), shared.jitter_y / static_cast<float>(std::max(shared.rt_height, 1u))};
@@ -1770,7 +1782,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SOFT, RT_LATE_SOFT, RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -1932,8 +1944,7 @@ class RtScene12 {
 #endif
     if ((!trace_pipeline_ && !MakePso(std::data(RT_TRACE), std::size(RT_TRACE), &trace_pipeline_))
         || (!trace_ao_hit_pipeline_ && !MakePso(std::data(RT_TRACE_AO_HIT), std::size(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
-        || (!bounce_pipeline_ && !MakePso(std::data(RT_BOUNCE), std::size(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(std::data(RT_SOFT), std::size(RT_SOFT), &soft_pipeline_)
-        || !MakePso(std::data(RT_LATE_SOFT), std::size(RT_LATE_SOFT), &late_soft_pipeline_)
+        || (!bounce_pipeline_ && !MakePso(std::data(RT_BOUNCE), std::size(RT_BOUNCE), &bounce_pipeline_))
         || !(dxr12_ ? MakePso(std::data(RT_LATE_SUN_OMM), std::size(RT_LATE_SUN_OMM), &late_sun_pipelines_[0])
                     : MakePso(std::data(RT_LATE_SUN), std::size(RT_LATE_SUN), &late_sun_pipelines_[0]))
         || !(dxr12_ ? MakePso(std::data(RT_LATE_SUN_NEAREST_OMM), std::size(RT_LATE_SUN_NEAREST_OMM), &late_sun_pipelines_[1])
@@ -5972,13 +5983,13 @@ class RtScene12 {
   // compact and place run only when a request has their work: BurnRuns counts the passes that burnt. False: `why` says why
   // (another pass, no pipeline).
   bool SetBurn(std::string_view pass, uint32_t loops, std::string* why) {
-    static constexpr std::array<std::string_view, 13> BURNABLE = {"trace", "local lights", "fog", "soft", "bounce", "radiance cache", "path tracing",
+    static constexpr std::array<std::string_view, 12> BURNABLE = {"trace", "local lights", "fog", "bounce", "radiance cache", "path tracing",
                                                                   "reuse", "reflection reservoirs", "reflections", "scene data", "compact", "place"};
     burn_loops_ = 0;
     burn_runs_ = 0;
     if (loops == 0) return true;
     if (std::ranges::find(BURNABLE, pass) == BURNABLE.end()) {
-      *why = std::format("the burn cannot run in pass \"{}\" (only: trace, local lights, fog, soft, bounce, radiance cache, path tracing, reuse, "
+      *why = std::format("the burn cannot run in pass \"{}\" (only: trace, local lights, fog, bounce, radiance cache, path tracing, reuse, "
                          "reflection reservoirs, reflections, scene data, compact, place)",
                          pass);
       return false;
@@ -5997,14 +6008,14 @@ class RtScene12 {
 
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
   // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_reflect_reservoir, rt_fog, rt_lights,
-  // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_soft, rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
+  // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
   // SwapStem's stems and their pipelines (the first nine: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
   // control the first eight: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
   // CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or read the ray starts at
   // u58 while the others use u86-u87; the DXIL does not say its defines, so none is refused here).
   using StemPipeline = std::pair<std::string_view, ComPtr<ID3D12PipelineState> RtScene12::*>;
   static constexpr size_t OMM_STEMS = (QUERY_TWINS ? 9 : 8);
-  static constexpr std::array<StemPipeline, 13> SwapStems() {
+  static constexpr std::array<StemPipeline, 12> SwapStems() {
     return {{
         {"rt_trace", &RtScene12::trace_pipeline_},
         {"rt_bounce", &RtScene12::bounce_pipeline_},
@@ -6015,7 +6026,6 @@ class RtScene12 {
         {"rt_fog", &RtScene12::fog_pipeline_},
         {"rt_lights", &RtScene12::lights_pipeline_},
         {"rt_cache_fill", &RtScene12::cache_fill_pipeline_},
-        {"rt_soft", &RtScene12::soft_pipeline_},
         {"rt_scene_data", &RtScene12::scene_data_pipeline_},
         {"rt_place", &RtScene12::place_pipeline_},
         {"rt_cache_resolve", &RtScene12::cache_resolve_pipeline_},
@@ -10363,7 +10373,11 @@ class RtScene12 {
       Stamp(list, first_stamp);
       Mark(list, L"late light");
       // The trace's constants, then the rows the add-on's own positions pass takes this frame (rt_camera.hlsli late_unproject).
-      std::memcpy(recorded->constants_data, &traced.constants, sizeof(traced.constants));
+      PathConstants constants = traced.constants;
+      // The add-on writes the water into the guides for the NRD row alone (its .trace): here they hold the bed under it, so the front
+      // takes the water's own triangle's normal, as the ropes' (rt_nrd_front.hlsl).
+      if (!traced.history && !SigmaFault(L"late_bed_normal")) constants.flags &= ~PATH_GUIDES;
+      std::memcpy(recorded->constants_data, &constants, sizeof(constants));
       std::memcpy(recorded->constants_data + sizeof(PathConstants), shared.rt_late_unproject, sizeof(shared.rt_late_unproject));
       std::memcpy(recorded->constants_data + sizeof(PathConstants) + sizeof(shared.rt_late_unproject), &layer, sizeof(layer));
       std::array<uint32_t, 12> settings = traced.settings;
@@ -10387,7 +10401,7 @@ class RtScene12 {
       }
       bool denoised = false;
 #if defined(RENODX_NRD)
-      if (filtered && traced.by_nrd) {
+      if (filtered) {
         // A layer's own SIGMA [NV: RTXPT Sample.cpp:3598-3633], as the ground's (nrd_sun_).
         static constexpr auto TEXTURES = [] {
           std::array<std::array<NrdTexture, 5>, dlaa_bridge::RT_LATE_LAYERS> textures = {};
@@ -10410,7 +10424,11 @@ class RtScene12 {
                              traced.frame);
       }
 #endif
-      // SIGMA's rays (its masks, its hit distances) or the built-in filter's.
+      if (!denoised) {
+        filtered = false;
+        settings[6] = 0;  // sun_cone: hard shadows
+      }
+      // SIGMA's rays (its masks, its hit distances) or hard shadows'.
       settings[1] = (settings[1] & ~(TRACE_PART_AMBIENT | dlaa_bridge::RT_NRD)) | TRACE_PART_SUN | (denoised ? dlaa_bridge::RT_NRD : 0u);
       ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
       list->SetDescriptorHeaps(1, heaps);
@@ -10427,7 +10445,7 @@ class RtScene12 {
       textures.emplace_back(late_visibility_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       textures.emplace_back(late_tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 #if defined(RENODX_NRD)
-      ID3D12Resource* const motion = (denoised ? NrdMotion(shared) : nullptr);
+      ID3D12Resource* const motion = ((denoised && traced.history) ? NrdMotion(shared) : nullptr);  // the history pass's alone [NV: NRDDescs.h:169]
       if (motion != nullptr) textures.emplace_back(motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 #endif
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
@@ -10444,17 +10462,21 @@ class RtScene12 {
         list->SetPipelineState(signal.front.Get());
         list->Dispatch(groups[0], groups[1], 1);
         list->ResourceBarrier(1, &uav_barrier);
-        const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]});
-        denoised = signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
+        const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]}, traced.history);
+        denoised = !SigmaFault(L"run_refused") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
                                         traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
         if (denoised) {
           signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
         }
       }
 #endif
-      if (filtered && !denoised) {
-        Mark(list, L"late light soft");
-        list->SetPipelineState(late_soft_pipeline_.Get());
+      if (filtered && !denoised && !SigmaFault(L"no_hard_sun")) {
+        // SIGMA refused behind its rays: this layer's sun again, one ray toward its middle, over whatever the textures held.
+        Mark(list, L"late light hard sun");
+        settings[1] &= ~dlaa_bridge::RT_NRD;
+        settings[6] = 0;
+        list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+        list->SetPipelineState(late_sun_pipelines_[traced.nearest ? 1 : 0].Get());
         list->Dispatch(groups[0], groups[1], 1);
       }
       barriers = {uav_barrier};
@@ -10895,6 +10917,9 @@ class RtScene12 {
   static_assert(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR);
   static constexpr uint32_t TRACE_GRASS_BLOCKER_FIRST = 1u << 27;
   static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
+  // rt_scene.hlsli SUN_NOISE_STILL: a bit masked out of the trace's flags too (no trace shader reads RT_GPU_MICROMAPS).
+  static constexpr uint32_t TRACE_SUN_NOISE_STILL = 1u << 11;
+  static_assert(TRACE_SUN_NOISE_STILL == dlaa_bridge::RT_GPU_MICROMAPS);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
@@ -15680,7 +15705,7 @@ class RtScene12 {
     return asked;
   }
 #endif
-  // The soft shadows' rays (rt_trace writes them, rt_soft and NRD SIGMA read them), the textures' size, with their view;
+  // The soft shadows' rays (rt_trace writes them, NRD SIGMA reads them), the textures' size, with their view;
   // `frame` their last use (ExpireHistory). Made at their first use: a trace that filters soft shadows, a recording's load.
   bool EnsureSunRays(uint32_t frame) {
     sun_rays_used_ = frame;
@@ -18997,7 +19022,9 @@ class RtScene12 {
     const bool guides_sent = guide_normals_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_GUIDES) != 0;
     const bool ao_guides = ao_half && guides_sent;
     const bool nrd_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == dlaa_bridge::RT_NRD;
-    if (ao_guides || nrd_guides) {
+    // The sun's SIGMA at Built-in reads the normal too (rt_nrd_front.hlsl, rt_sun_pixel.hlsli); the built-in AO keeps the depth's.
+    const bool sun_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == 0 && !SigmaFault(L"guides_dropped");
+    if (ao_guides || nrd_guides || sun_guides) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
@@ -19047,7 +19074,8 @@ class RtScene12 {
       sun_rays_refused_ = true;
       slow_report_ += std::format("{}[TW ray tracing] No memory for the soft shadows' rays: hard shadows until the next set.", slow_report_.empty() ? "" : "\n");
     }
-    const bool soft = soft_asked && (reconstructed || sun_rays_);
+    // Its denoiser takes a rigid camera alone (Nrd12::Run), so that is asked before the rays go over the sun's disk.
+    bool soft = soft_asked && (reconstructed || (sun_rays_ && RigidView(shared.rt_view_projection)));
     // PKG-F F2: the pools' tiles this request's lists may touch, mapped before they run (ours, pkgf_design F2: by the
     // request's own counts): the vertex copy's rows, the static parts up to their allocators' high-water marks (first fit:
     // every range handed out lies under them; a set's word past its end too: SET_POOL_BYTES) and this slot's dynamic share.
@@ -19115,15 +19143,16 @@ class RtScene12 {
       }
     }
     const bool ambient_by_nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
-    // A camera NRD refuses (Nrd12::Run's RigidView) is said once: the built-in filters stand in for it, so nothing else shows it. All zeros: no camera yet.
-    if (const float* forward = shared.rt_view_projection + 12; ambient_by_nrd && !nrd_camera_said_ && !RigidView(shared.rt_view_projection)
+    // A camera NRD refuses (Nrd12::Run's RigidView) is said once: hard shadows and the built-in ambient stand in for it, so nothing else shows it. All zeros: no camera yet.
+    if (const float* forward = shared.rt_view_projection + 12; (ambient_by_nrd || (soft_asked && !reconstructed)) && !nrd_camera_said_ && !RigidView(shared.rt_view_projection)
         && std::hypot(forward[0], forward[1], forward[2]) > 0.f) {
       nrd_camera_said_ = true;
       slow_report_ += std::format("{}[TW ray tracing] NRD does not run: row 3 of frame {}'s view-projection has length {}, not 1 (clip w must be the view depth in "
-                                  "the positions' unit). The built-in denoisers take its place (said once).",
+                                  "the positions' unit). Hard sun shadows and the built-in AO take its place (said once).",
                                   slow_report_.empty() ? "" : "\n", frame, std::hypot(forward[0], forward[1], forward[2]));
     }
-    // The Denoiser setting at NRD: SIGMA in place of the soft-shadow filter, REBLUR in place of the ambient's history. Any
+    // The sun's soft shadows: SIGMA, at the Denoiser setting's Built-in without its history [NV: NRD README.md:950] (OP-066).
+    // The setting at NRD: SIGMA's history, and REBLUR in place of the ambient's history. Any
     // signal unused for a while gives its memory back.
     bool nrd_sun = false;
     bool nrd_ambient = false;
@@ -19247,7 +19276,7 @@ class RtScene12 {
                 && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
                              {std::data(RT_NRD_FRONT_SUN), std::size(RT_NRD_FRONT_SUN)}, sun_finish, nrd_width, nrd_height, SUN_TEXTURES,
                              frame);
-      nrd_ambient = (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !ao_half && !nrd_ao_off
+      nrd_ambient = ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !ao_half && !nrd_ao_off
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {std::data(RT_NRD_FRONT_AMBIENT), std::size(RT_NRD_FRONT_AMBIENT)},
                                  ambient_finish, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
       if (nrd_one_front && nrd_sun && nrd_ambient && !nrd_front_both_ && !nrd_front_both_failed_) {
@@ -19264,13 +19293,21 @@ class RtScene12 {
 #endif
       }
     };
-    if (ambient_by_nrd && !rrg_shows) {
+    if (!rrg_shows) {
       make_nrd();
     }
 #endif
     // What the rays are traced for: a denoiser of the frame, NRD or AMD's.
     const bool denoised_sun = nrd_sun || (rrg_runs && (rrg_signals & RRG_SIGNAL_DOMINANT_LIGHT) != 0);
     const bool denoised_ambient = nrd_ambient || (rrg_runs && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0);
+    // No denoiser for it (no memory, or a build without NRD): hard shadows, one ray toward the sun's middle.
+    if (!reconstructed && !denoised_sun) soft = false;
+    // SIGMA without history. Where the frame is drawn with a jitter something averages the frames behind SIGMA (DLSS, FSR, XeSS, TAA): the
+    // noise's 4 frames in turn [NV: NRD-Sample TraceOpaque.cs.hlsl:484, its TAA / DLSS after it]; else one for every frame [NV: NRD
+    // README.md:948 "or it is static on the screen"]. [OURS OP-362: which of NVIDIA's two forms, by the drawn jitter; own model
+    // N\sigr\check_sigma.txt: what is left after such an average at a half width of 1 / 2 / 4 pixels 11.6 / 6.1 / 3.6 % in turn, 24.6 /
+    // 9.0 / 4.8 % still; without one a pixel changes by 52 / 14 / 8 % a frame in turn, 0 / 3 / 3 % still.]
+    const bool still_noise = nrd_sun && !ambient_by_nrd && DrawnJitterOf(shared) == std::array<float, 2>{} && !SigmaFault(L"noise_turns");
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
     // (only after a bounce that carried them), or with RT_LIGHT_RATIO (Torch and Fire Shadows from the Light Bounce) writes
     // the last bounce's shadow ratio (whenever asked: the game's light shaders read the words as ratios; 1 until one is kept).
@@ -19300,13 +19337,13 @@ class RtScene12 {
     const std::array<uint32_t, 12> settings = {
         frame,
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE | dlaa_bridge::RT_GPU_MICROMAPS
                              | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | grass_blocker_cap
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
-            | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
+            | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u) | (still_noise ? TRACE_SUN_NOISE_STILL : 0u)
             | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(ao_nrd_range ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
@@ -19664,7 +19701,7 @@ class RtScene12 {
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
-                                          | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
+                                          | (((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) || (sun_guides && nrd_sun)) ? PATH_GUIDES : 0u)
 #if defined(CONTROL_NRD_FLAT_REACH)
                                           | (ao_nrd_range ? PATH_AO_NRD_PARAMETERS : 0u)
 #else
@@ -19838,7 +19875,7 @@ class RtScene12 {
                      .filtered = soft && !reconstructed,
                      // Also while AMD FSR Ray Regeneration draws the ground's: it cleans signals, not the finished picture, and has none
                      // of these.
-                     .by_nrd = ambient_by_nrd,
+                     .history = ambient_by_nrd,
                      .nearest = ao_hit_distance,
                      .units_per_metre = units_per_metre};
     }
@@ -20059,7 +20096,7 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_NRD)
-    // NRD's inputs on this list's bindings; SIGMA and REBLUR take theirs (before the built-in filter only when one failed
+    // NRD's inputs on this list's bindings; SIGMA and REBLUR take theirs (before the hard sun or the built-in ambient only when one failed
     // before touching the list: a camera it cannot take apart, no such frame known).
     if (nrd_sun || nrd_ambient) {
       list->ResourceBarrier(1, &uav_barrier);
@@ -20108,11 +20145,11 @@ class RtScene12 {
     }
     if (nrd_sun) {
       Mark(list, L"NRD SIGMA");
-      const nrd::SigmaSettings sigma = NrdShadowSettings(nrd_sun_.denoiser->Fps(nrd_clock_), {sun_toward_[0], sun_toward_[1], sun_toward_[2]});
+      const nrd::SigmaSettings sigma = NrdShadowSettings(nrd_sun_.denoiser->Fps(nrd_clock_), {sun_toward_[0], sun_toward_[1], sun_toward_[2]}, ambient_by_nrd);
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
+      nrd_denoised = !SigmaFault(L"run_refused") && nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
@@ -20120,12 +20157,17 @@ class RtScene12 {
       }
     }
 #endif
-    if (soft && !reconstructed && !nrd_denoised) {
-      // Soft shadows: the rays' penumbras.
+    if (soft && !reconstructed && !nrd_denoised && !SigmaFault(L"no_hard_sun")) {
+      // A denoiser refused behind its rays: the sun again, one ray toward its middle, so no picture of last frame stays.
       list->ResourceBarrier(1, &uav_barrier);
-      Mark(list, L"soft");
-      list->SetPipelineState(soft_pipeline_.Get());
+      Mark(list, L"hard sun");
+      std::array<uint32_t, 12> hard = settings;
+      hard[1] = (hard[1] & ~dlaa_bridge::RT_NRD) | TRACE_PART_SUN;
+      hard[6] = 0;  // sun_cone
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(hard.size()), hard.data(), 0);
+      list->SetPipelineState(trace_pipeline_.Get());
       list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
     }
     bool nrd_ambient_ran = rrg_shows && (rrg_signals & RRG_SIGNAL_AMBIENT_OCCLUSION) != 0;
 #if defined(RENODX_NRD)
@@ -20344,7 +20386,7 @@ class RtScene12 {
     if (!details_) return true;
     std::string denoisers;
 #if defined(RENODX_NRD)
-    denoisers = std::format("{}{}{}{}", nrd_denoised ? (rrg_shows ? ", AMD FSR Ray Regeneration sun" : ", NRD SIGMA") : "", nrd_ambient_ran ? (rrg_shows ? ", AMD FSR Ray Regeneration AO" : ", NRD AO") : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
+    denoisers = std::format("{}{}{}{}", nrd_denoised ? (rrg_shows ? ", AMD FSR Ray Regeneration sun" : (ambient_by_nrd ? ", NRD SIGMA" : ", NRD SIGMA without history")) : "", nrd_ambient_ran ? (rrg_shows ? ", AMD FSR Ray Regeneration AO" : ", NRD AO") : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
                             nrd_specular_occlusion_.denoiser ? (nrd_reflections_.denoiser ? ", NRD reflections and their occlusion" : ", NRD specular occlusion")
                                                              : (nrd_reflections_.denoiser ? ", NRD reflections" : ""));
 #endif
@@ -24330,9 +24372,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> trace_ao_hit_white_pipeline_;  // rt_trace_ao_hit_white
   ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
 #endif
-  ComPtr<ID3D12PipelineState> soft_pipeline_;
   std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
-  ComPtr<ID3D12PipelineState> late_soft_pipeline_;
 #if defined(RENODX_NRD)
   // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
   // with that denoiser and finishing pass.
@@ -24895,8 +24935,8 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;  // the shared textures' states in its passes
     std::array<float, 2> drawn_jitter = {};
     std::array<float, 3> sun_toward = {};
-    bool filtered = false;  // soft shadows with a filter after them
-    bool by_nrd = false;    // which is SIGMA then
+    bool filtered = false;  // soft shadows with a denoiser after them
+    bool history = false;   // SIGMA's (Ray Tracing Denoiser NRD)
     bool nearest = false;   // by rt_trace_ao_hit's build
     float units_per_metre = 1.f;
   };

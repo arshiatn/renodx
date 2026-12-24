@@ -1821,7 +1821,8 @@ void ConfigureAddon() {
       .label = "Ray Tracing Denoiser (Experimental)",
       .section = RAYS_SECTION,
       .tooltip = "Cleans the ray-traced shadows, ambient occlusion, light bounce and reflections.\n"
-                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
+                 "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                 "NRD: NVIDIA's denoisers for everything, steadier, uses more memory.",
       .labels = {"Built-in", "NRD"},
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });

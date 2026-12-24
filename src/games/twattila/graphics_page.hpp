@@ -1466,10 +1466,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Grass Shadow Fix (Experimental)",
         .section = section,
-        .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
-                   "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
+        .tooltip = "Faster grass shadows, their soft edges less exact.\n"
+                   "Needs Softness above 0 and Ray Reconstruction off.",
         .labels = {"Off", "On"},
-        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_enabled = [b] { return b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
         .is_visible = more_rays,
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
@@ -1780,9 +1780,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Ray Tracing Denoiser",
         .section = section,
         .tooltip = (b.has_reflections ? "Cleans the ray-traced shadows, AO, Light Bounce and reflections when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."
+                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."
                                       : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
+                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
     });

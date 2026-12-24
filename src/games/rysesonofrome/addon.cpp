@@ -1628,7 +1628,8 @@ void BuildRuntimeData() {
       },
       ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Light Bounce and reflections (with an AA mode on, without Ray Reconstruction).\n"
-                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
+                 "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                 "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  [] {
