@@ -1166,7 +1166,7 @@ class RtScene12 {
     }
 #endif
     for (Slot& slot : slots_) {
-      slot.instances = Buffer(uint64_t{MAX_INSTANCES} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
+      slot.instances = Buffer(uint64_t{CPU_INSTANCES} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
                               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       slot.table = Buffer(uint64_t{dlaa_bridge::RT_CAPTURES} * sizeof(CaptureEntry), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                           D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -10924,7 +10924,7 @@ class RtScene12 {
   static constexpr uint32_t AO_FORM_GUIDES = 4;
   static constexpr uint32_t AO_FORM_MOTION = 8;
   static constexpr uint32_t AO_FORM_TRUTH = 16;
-  // The CPU's instances at most, and the placed ones' room at first (32 MB of descs; grass past its share is placed, a
+  // The placed instances' room at first, and the units' places past it (32 MB of descs; grass past its share is placed, a
   // patch an instance: ATN's second profile placed up to 126 K; 524,288 since 262,144 ran out in ATN's 2026-11-01 stress
   // battle: 70-184 K placed a frame, the kept ones past the limit left out, others each frame: shadows flickering).
   static constexpr UINT MAX_INSTANCES = 524288;
@@ -11185,6 +11185,9 @@ class RtScene12 {
   // records' BLAS addresses in its upload buffer; the dedupe table's keys.
   static constexpr UINT PLACE_JOBS = dlaa_bridge::RT_CAPTURES + dlaa_bridge::RT_PLACEMENTS;
   static constexpr uint64_t PLACE_TABLE_BYTES = uint64_t{STATIC_RECORDS} * 8;
+  // The CPU's own instances a request, at most: one of these records' each mesh that is not placed, three cluster BLASes' or the
+  // units', the drawn grass's and the smoke's two (rt_place writes the placed ones into its own buffer).
+  static constexpr UINT CPU_INSTANCES = STATIC_RECORDS + 8;
   static constexpr UINT CLUSTER_RECORDS = STATIC_RECORDS + SLOTS * dlaa_bridge::RT_CAPTURES;
   static constexpr UINT RECORD_COUNT = CLUSTER_RECORDS + SLOTS * MAX_CLUSTERS;
 #if defined(RENODX_RTXDI_DI)
@@ -18726,7 +18729,7 @@ class RtScene12 {
     for (auto& [key, mesh] : meshes_) {
       bytes += mesh.bytes;
       separate_bytes += (mesh.bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
-      if (mesh.placed || instance_count == MAX_INSTANCES) continue;
+      if (mesh.placed || instance_count == CPU_INSTANCES) continue;
       const bool current = mesh.drawn_frame == scene_frame;
       // Not at a new scene (kept frames 1): this trace's end lets those go with its own value (ReleaseMesh), and the requests after it
       // still trace this TLAS.
@@ -18738,7 +18741,7 @@ class RtScene12 {
       if (mesh.transforms.empty()) {
         AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, nullptr, mesh.record, InstanceMask(mesh));
       } else {
-        for (uint32_t instance = 0; instance < mesh.transforms.size() && instance_count < MAX_INSTANCES; ++instance) {
+        for (uint32_t instance = 0; instance < mesh.transforms.size() && instance_count < CPU_INSTANCES; ++instance) {
           AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, &mesh.transforms[instance], mesh.first_instance + instance,
                       InstanceMask(mesh));
         }
@@ -18765,12 +18768,12 @@ class RtScene12 {
     if (units_clustered) {
       // The rest's cluster BLASes (solid but for swaying leaves) and the grass's.
       for (const size_t blas : {size_t{0}, size_t{1}, size_t{2}}) {
-        if (!cluster_built[blas] || instance_count >= MAX_INSTANCES) continue;
+        if (!cluster_built[blas] || instance_count >= CPU_INSTANCES) continue;
         AddInstance(slot, &instance_count, cluster_blases_[blas]->GetGPUVirtualAddress(), units_record_, blas == 1 || units_masked_, nullptr,
                     MAX_INSTANCES + static_cast<uint32_t>(blas), (blas == 1) ? GRASS_SWAY_INSTANCE : SOLID_INSTANCE);
       }
       triangles += units_triangles;
-    } else if (units_built && instance_count < MAX_INSTANCES) {
+    } else if (units_built && instance_count < CPU_INSTANCES) {
       AddInstance(slot, &instance_count, units_.blas->GetGPUVirtualAddress(), units_record_, units_masked_, nullptr, MAX_INSTANCES, SOLID_INSTANCE);
       triangles += units_triangles;
     }
@@ -18778,7 +18781,7 @@ class RtScene12 {
     // Geometry the swaying grass's group, as the same grass's compact draws (no contact shade on either: no shade that
     // comes and goes as its cluster set gets ready); without it GRASS_INSTANCE, the bridge's RT_GRASS contract]. Its
     // partitioned TLAS place is the smoke's (SMOKE_PLACE), free there: the smoke is in a TLAS of its own (below).
-    if (drawn_grass_version != nullptr && instance_count < MAX_INSTANCES) {
+    if (drawn_grass_version != nullptr && instance_count < CPU_INSTANCES) {
       AddInstance(slot, &instance_count, drawn_grass_version->blas->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
       triangles += drawn_grass_triangles;
@@ -18789,10 +18792,10 @@ class RtScene12 {
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
     // so its place (SMOKE_PLACE) never enters the partitioned TLAS.
     const bool smoke_there = smoke_built || smoke_clustered;
-    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
+    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < CPU_INSTANCES - 2;
     const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
     if (smoke_scene) {
-      UINT smoke_desc = MAX_INSTANCES - smoke_instances;
+      UINT smoke_desc = CPU_INSTANCES - smoke_instances;
       // Mega Geometry's cluster BLAS (smoke_clustered) holds both: its records start at the cards'.
       if (sun_cards_built) {
         AddInstance(slot, &smoke_desc, sun_cards_blas_->GetGPUVirtualAddress(), smoke_record, true, nullptr, SMOKE_PLACE, SUN_CARDS_INSTANCE);
@@ -18802,7 +18805,7 @@ class RtScene12 {
                     smoke_record + (smoke_clustered ? 0u : sun_cards_count), true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
       }
       // Their triangles are at their places in the world: from the eye by their rows.
-      for (UINT index = MAX_INSTANCES - smoke_instances; eye_[3] != 0.f && index < MAX_INSTANCES; ++index) {
+      for (UINT index = CPU_INSTANCES - smoke_instances; eye_[3] != 0.f && index < CPU_INSTANCES; ++index) {
         for (size_t axis = 0; axis < 3; ++axis) slot->instance_data[index].Transform[axis][3] = -eye_[axis];
       }
     }
@@ -19268,7 +19271,7 @@ class RtScene12 {
                      .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
                      .NumDescs = smoke_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                     .InstanceDescs = slot->instances->GetGPUVirtualAddress() + (uint64_t{MAX_INSTANCES - smoke_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))},
+                     .InstanceDescs = slot->instances->GetGPUVirtualAddress() + (uint64_t{CPU_INSTANCES - smoke_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))},
           .ScratchAccelerationStructureData = smoke_tlas_scratch_->GetGPUVirtualAddress(),
       };
       Mark(list, L"smoke TLAS");
@@ -24487,7 +24490,7 @@ class RtScene12 {
     if (request == 1) {
       const Slot& slot = slots_[recorded_scene_.slot];
       descs.assign(slot.instance_data, slot.instance_data + recorded_scene_.cpu_instances);
-      descs.insert(descs.end(), slot.instance_data + MAX_INSTANCES - recorded_scene_.smoke_instances, slot.instance_data + MAX_INSTANCES);
+      descs.insert(descs.end(), slot.instance_data + CPU_INSTANCES - recorded_scene_.smoke_instances, slot.instance_data + CPU_INSTANCES);
       if (recorded_scene_.placed && recorded_scene_.tlas_instances > recorded_scene_.cpu_instances) {
         CopyToReadback(list, "placed", placed_instances_[placed_last_].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, digest_reads.get(),
                        uint64_t{recorded_scene_.cpu_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC),
