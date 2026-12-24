@@ -413,6 +413,9 @@ struct SmokePixelShader {
   uint32_t hash = 0;
   UINT view_shift = 0;
   UINT sampler_shift = 0;
+  // Where it binds the particles' pictures (g_tex_diffuse) and its emitters' constants (SmokeVertexShader::cards).
+  UINT diffuse = 4;
+  UINT constants = 6;
 };
 
 // A particle vertex shader (InstallSmokeShadows) and how its draws stream their particles out: one a vertex, as it writes
@@ -430,6 +433,9 @@ struct SmokeVertexShader {
   // BEA3F2D4 scripted_effect_info_constants_VS, Warhammer I / II cb0-cb2), so the behaviours stay zero and the test sees
   // neither slice.
   bool behaviours_at_cb3 = false;
+  // What the game's geometry shader makes a particle's card and picture of is streamed too (ParticleCards): particle_vfx_main's
+  // outputs alone, without a quad shader.
+  bool cards = false;
 };
 
 struct SceneShader {
@@ -847,6 +853,21 @@ constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 4> ROWS_OUTPUT = {{
 }};
 constexpr UINT ROWS_STRIDE = 64;
 
+// The rest of what the game draws the streamed particles with (SmokeVertexShader::cards; smoke_card.hlsli reads it): three more
+// float4 a particle (its picture's cell and size; its turn, the next cell; the cells' mix, its velocity), and of the frame's first
+// lit draw, for all of the frame, as ParticleStream::behaviours: the emitters' constants and the pictures.
+struct ParticleCards {
+  ComPtr<ID3D11Buffer> particles;
+  ComPtr<ID3D11ShaderResourceView> srv;  // null: not streamed
+  ComPtr<ID3D11Buffer> translation;  // the geometry shader's vs_translation_params
+  ComPtr<ID3D11Buffer> legacy;       // the pixel shader's ps_lighting_legacy_params
+  ComPtr<ID3D11Buffer> lighting;     // its ps_lighting_params
+  ComPtr<ID3D11ShaderResourceView> pictures;  // the game's own; let go once no pass reads it (Update)
+  bool ready = false;  // this frame's constants copied, its pictures bound
+  bool buffers_told = false;
+  bool pictures_told = false;
+};
+
 // The lit particles' stream output, made at the first draw from the particle vertex shader's own code, apart from ray
 // tracing's objects (smoke_map.hpp reads it with RT off). Three float4 a particle: centre and age, colour and opacity, size
 // and scale and emitter; behaviours: their cb_vfx_emitter_constants_common at the frame's first draw.
@@ -858,6 +879,7 @@ struct ParticleStream {
   std::vector<ComPtr<ID3D11GeometryShader>> outputs;  // as smoke_vertex_shaders (null: none)
   ComPtr<ID3D11Buffer> behaviours;
   ComPtr<ID3D11Buffer> empty;  // INDIRECT_PARTICLES empty records (where a vertex shader is indirect)
+  ParticleCards cards;
 };
 
 // The trace's passes on the game's context before its request, each stamped after it while the cost is timed (Log Details,
@@ -4877,12 +4899,17 @@ void CaptureParticles(Context& command) {
     const D3D11_BUFFER_DESC behaviours_desc = {.ByteWidth = 8192, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const std::array<uint32_t, 2048> no_behaviours = {};
     const D3D11_SUBRESOURCE_DATA behaviours_data = {.pSysMem = no_behaviours.data()};
-    // TEXCOORD3's w is always 0: the emitter takes its place, the stride and rt_smoke stay.
-    const std::array<D3D11_SO_DECLARATION_ENTRY, 4> entries = {{
+    // TEXCOORD3's w is always 0: the emitter takes its place, the stride and rt_smoke stay. Then the cards' own buffer.
+    constexpr UINT PARTICLE_ENTRIES = 4;
+    const std::array<D3D11_SO_DECLARATION_ENTRY, 8> entries = {{
         {.SemanticName = "SV_POSITION", .SemanticIndex = 0, .ComponentCount = 4},
         {.SemanticName = "COLOR", .SemanticIndex = 0, .ComponentCount = 4},
         {.SemanticName = "TEXCOORD", .SemanticIndex = 3, .ComponentCount = 3},
         {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 1},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 2, .ComponentCount = 4, .OutputSlot = 1},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 4, .ComponentCount = 2, .OutputSlot = 1},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 6, .ComponentCount = 3, .OutputSlot = 1},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 1, .ComponentCount = 3, .OutputSlot = 1},
     }};
     constexpr UINT STRIDE = 48;
     const bool buffers = SUCCEEDED(device->CreateBuffer(&particles_desc, nullptr, stream.particles.GetAddressOf()))
@@ -4895,30 +4922,59 @@ void CaptureParticles(Context& command) {
       const D3D11_SUBRESOURCE_DATA empty_data = {.pSysMem = empty_records.data()};
       device->CreateBuffer(&empty_desc, &empty_data, stream.empty.GetAddressOf());
     }
-    for (size_t index = 0; index < smoke_vertex_shaders.size(); ++index) {
-      const SmokeVertexShader& shader = smoke_vertex_shaders[index];
-      std::span<const uint8_t> output_code = shader.quad_shader;
-      std::vector<uint8_t> vertex_code;
-      if (output_code.empty()) {
-        // Its bytes copied under the lock (OnInitPipeline writes game_code on the threads that make shaders); not held over
-        // the D3D11 calls (the deferred destroy_pipeline they may fire takes it).
-        const std::shared_lock lock(runtime.mutex);
-        if (const auto code = game_code.find(shader.hash); code != game_code.end()) {
-          vertex_code.assign(code->second.begin(), code->second.end());
-          output_code = vertex_code;
-        }
-      }
-      if (!buffers || output_code.empty()
-          || FAILED(device->CreateGeometryShaderWithStreamOutput(output_code.data(), output_code.size(), entries.data(),
-                                                                  static_cast<UINT>(entries.size()), &STRIDE, 1, D3D11_SO_NO_RASTERIZED_STREAM,
-                                                                  nullptr, stream.outputs[index].GetAddressOf()))) {
-        renodx::utils::log::w(std::format("[Total War] Ray tracing: no stream output for the particles' vertex shader {:08X} (Smoke Shadows).",
-                                          shader.hash));
-      } else if (!shader.quad_shader.empty()) {
-        renodx::utils::log::i(std::format("[Total War] Ray tracing: Smoke Shadows: one particle a quad of vertex shader {:08X} (room for {}).",
-                                          shader.hash, capacity));
+    if (buffers && std::ranges::any_of(smoke_vertex_shaders, &SmokeVertexShader::cards)) {
+      auto& cards = stream.cards;
+      if (FAILED(device->CreateBuffer(&particles_desc, nullptr, cards.particles.GetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(cards.particles.Get(), &particles_view, cards.srv.GetAddressOf()))
+          || FAILED(device->CreateBuffer(&behaviours_desc, &behaviours_data, cards.translation.GetAddressOf()))
+          || FAILED(device->CreateBuffer(&behaviours_desc, &behaviours_data, cards.legacy.GetAddressOf()))
+          || FAILED(device->CreateBuffer(&behaviours_desc, &behaviours_data, cards.lighting.GetAddressOf()))) {
+        cards = {};
+        renodx::utils::log::w("[Total War] Smoke shadows: no memory for the particles' cards: round puffs.");
       }
     }
+    // False: a stream into two buffers was refused (a vertex shader the game has not made says nothing about that).
+    const auto make_outputs = [&] {
+      for (size_t index = 0; index < smoke_vertex_shaders.size(); ++index) {
+        const SmokeVertexShader& shader = smoke_vertex_shaders[index];
+        std::span<const uint8_t> output_code = shader.quad_shader;
+        std::vector<uint8_t> vertex_code;
+        if (output_code.empty()) {
+          // Its bytes copied under the lock (OnInitPipeline writes game_code on the threads that make shaders); not held over
+          // the D3D11 calls (the deferred destroy_pipeline they may fire takes it).
+          const std::shared_lock lock(runtime.mutex);
+          if (const auto code = game_code.find(shader.hash); code != game_code.end()) {
+            vertex_code.assign(code->second.begin(), code->second.end());
+            output_code = vertex_code;
+          }
+        }
+        const bool with_cards = shader.cards && stream.cards.srv;
+        constexpr std::array<UINT, 2> STRIDES = {STRIDE, STRIDE};
+        if (!buffers || output_code.empty()
+            || FAILED(device->CreateGeometryShaderWithStreamOutput(output_code.data(), output_code.size(), entries.data(),
+                                                                   (with_cards ? static_cast<UINT>(entries.size()) : PARTICLE_ENTRIES), STRIDES.data(),
+                                                                   (with_cards ? 2 : 1), D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
+                                                                   stream.outputs[index].ReleaseAndGetAddressOf()))) {
+          if (with_cards && !output_code.empty()) return false;
+          renodx::utils::log::w(std::format("[Total War] Ray tracing: no stream output for the particles' vertex shader {:08X} (Smoke Shadows).",
+                                            shader.hash));
+        } else if (!shader.quad_shader.empty()) {
+          renodx::utils::log::i(std::format("[Total War] Ray tracing: Smoke Shadows: one particle a quad of vertex shader {:08X} (room for {}).",
+                                            shader.hash, capacity));
+        }
+      }
+      return true;
+    };
+    if (!make_outputs()) {
+      // All of them again: one made for two buffers writes into neither while the second is not bound [D3D11.3 14.6].
+      stream.cards = {};
+      renodx::utils::log::w("[Total War] Smoke shadows: the particles' cards could not be streamed: round puffs.");
+      make_outputs();
+    }
+  }
+  if (first_draw) {
+    stream.cards.ready = false;
+    stream.cards.pictures.Reset();
   }
   ID3D11GeometryShader* particle_output = stream.outputs[vertex_shader - smoke_vertex_shaders.begin()].Get();
   const UINT count = std::min(particle_count, capacity - runtime.particles);
@@ -4938,21 +4994,69 @@ void CaptureParticles(Context& command) {
       native->CopySubresourceRegion(stream.behaviours.Get(), 0, 0, 0, 0, behaviours.Get(), 0, &box);
     }
   }
+  const bool with_cards = vertex_shader->cards && stream.cards.srv;
+  if (with_cards) {
+    auto& cards = stream.cards;
+    ComPtr<ID3D11ShaderResourceView> pictures;
+    native->PSGetShaderResources(lit_shader->diffuse, 1, pictures.GetAddressOf());
+    if (first_draw && pictures) {
+      // cb_vfx_gs_translation, and of the pixel shader's emitter constants the rows from 1536 and from 2048 on.
+      constexpr UINT TABLE = 8192;
+      constexpr UINT LEGACY = 1536 * 16;
+      constexpr UINT LIGHTING = 2048 * 16;
+      ComPtr<ID3D11Buffer> translation;
+      ComPtr<ID3D11Buffer> emitters;
+      native->GSGetConstantBuffers(2, 1, translation.GetAddressOf());
+      native->PSGetConstantBuffers(lit_shader->constants, 1, emitters.GetAddressOf());
+      D3D11_BUFFER_DESC translation_bound = {};
+      D3D11_BUFFER_DESC emitters_bound = {};
+      if (translation) translation->GetDesc(&translation_bound);
+      if (emitters) emitters->GetDesc(&emitters_bound);
+      if (translation_bound.ByteWidth >= TABLE && emitters_bound.ByteWidth >= LIGHTING + TABLE) {
+        const auto copy = [&](ID3D11Buffer* target, ID3D11Buffer* source, UINT first) {
+          const D3D11_BOX box = {.left = first, .top = 0, .front = 0, .right = first + TABLE, .bottom = 1, .back = 1};
+          native->CopySubresourceRegion(target, 0, 0, 0, 0, source, 0, &box);
+        };
+        copy(cards.translation.Get(), translation.Get(), 0);
+        copy(cards.legacy.Get(), emitters.Get(), LEGACY);
+        copy(cards.lighting.Get(), emitters.Get(), LIGHTING);
+        cards.pictures = pictures;
+        cards.ready = true;
+      } else if (!cards.buffers_told) {
+        cards.buffers_told = true;
+        renodx::utils::log::w(std::format("[Total War] Smoke shadows: the particles' constants are {} and {} bytes (ps {:08X}): round puffs.",
+                                          translation_bound.ByteWidth, emitters_bound.ByteWidth, pixel_shader));
+      }
+    } else if (cards.ready && cards.pictures != pictures) {
+      ComPtr<ID3D11Resource> first_pictures;
+      ComPtr<ID3D11Resource> own_pictures;
+      cards.pictures->GetResource(first_pictures.GetAddressOf());
+      if (pictures) pictures->GetResource(own_pictures.GetAddressOf());
+      if (first_pictures != own_pictures) {
+        if (!cards.pictures_told) {
+          cards.pictures_told = true;
+          renodx::utils::log::w(std::format("[Total War] Smoke shadows: a lit particle draw with other pictures (ps {:08X}): no shadow from it.", pixel_shader));
+        }
+        return;
+      }
+    }
+  }
   ComPtr<ID3D11GeometryShader> game_geometry_shader;
   ComPtr<ID3D11PixelShader> game_pixel_shader;
   ComPtr<ID3D11Buffer> game_output;
   native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
   native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
   native->SOGetTargets(1, game_output.GetAddressOf());
-  ID3D11Buffer* target = stream.particles.Get();
+  const std::array<ID3D11Buffer*, 2> targets = {stream.particles.Get(), stream.cards.particles.Get()};
   const UINT offset = runtime.particles * 48;
+  const std::array<UINT, 2> offsets = {offset, offset};
   if constexpr (INDIRECT) {
     const D3D11_BOX room = {.left = 0, .top = 0, .front = 0, .right = count * 48, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(target, 0, offset, 0, 0, stream.empty.Get(), 0, &room);
+    native->CopySubresourceRegion(targets[0], 0, offset, 0, 0, stream.empty.Get(), 0, &room);
   }
   native->GSSetShader(particle_output, nullptr, 0);
   native->PSSetShader(nullptr, nullptr, 0);
-  native->SOSetTargets(1, &target, &offset);
+  native->SOSetTargets((with_cards ? 2 : 1), targets.data(), offsets.data());
   if constexpr (INDEXED) {
     // The quad shader's inputs at the slots the draw's own shaders have them, the pixel shader's shifted as listed (the
     // game's geometry stage's put back).
@@ -5127,6 +5231,7 @@ inline void NotTraced(const std::string& reason) {
 struct FogSmokeFrame {
   ID3D11ShaderResourceView* particles = nullptr;  // the streamed ones
   ID3D11Buffer* behaviours = nullptr;
+  const ParticleCards* cards = nullptr;  // theirs (null: round puffs)
   UINT count = 0;  // 0: no smoke
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 4> camera = {};
@@ -5492,6 +5597,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     if (fog_smoke != nullptr && dlaa_bridge::bridge.rt_smoke_map.texture) {
       fog_smoke(native, {.particles = runtime.particle_stream.srv.Get(),
                          .behaviours = runtime.particle_stream.behaviours.Get(),
+                         .cards = (runtime.particle_stream.cards.ready ? std::addressof(runtime.particle_stream.cards) : nullptr),
                          .count = smoke_particles,
                          .inverse_view_projection = camera.inverse_view_projection,
                          .camera = runtime.positions.camera,
@@ -6784,6 +6890,10 @@ inline void Update(const Settings& settings) {
   if (!settings.smoke_shadows && !settings.stream_particles) {
     runtime.particle_stream = {};
     runtime.particles = 0;
+  } else if (runtime.particles_frame + 1 < runtime.frame) {
+    // No smoke since the frame before last: the game's pictures don't live on through its next map.
+    runtime.particle_stream.cards.ready = false;
+    runtime.particle_stream.cards.pictures.Reset();
   }
   dlaa_bridge::bridge.details = settings.debug_log;
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,

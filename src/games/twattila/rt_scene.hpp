@@ -2362,10 +2362,13 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
 constexpr std::array<uint32_t, 2> PARTICLE_VERTEX_SHADER_HASHES = {0xA7F257B5, 0xA3966664};
 constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0], .behaviours_at_cb3 = true},
                                                                        {.hash = PARTICLE_VERTEX_SHADER_HASHES[1], .behaviours_at_cb3 = true}}};
+// Without the game's shadow map their pictures and constants stand one slot lower (t4 is the normal map there).
 constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
-    {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B}, {.hash = 0xF9D9D3FB}, {.hash = 0xF5379F78},
-     {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D}, {.hash = 0xEA5AB372}, {.hash = 0x2CA01137},
-     {.hash = 0x6DCB7DA0}}};
+    {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B},
+     {.hash = 0xF9D9D3FB, .diffuse = 3, .constants = 5}, {.hash = 0xF5379F78, .diffuse = 3, .constants = 5},
+     {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D},
+     {.hash = 0xEA5AB372, .diffuse = 3, .constants = 5}, {.hash = 0x2CA01137, .diffuse = 3, .constants = 5},
+     {.hash = 0x6DCB7DA0, .diffuse = 3, .constants = 5}}};
 constexpr auto LIT_PARTICLE_PIXEL_SHADER_HASHES = [] {
   std::array<uint32_t, LIT_PARTICLE_PIXEL_SHADERS.size()> hashes = {};
   std::ranges::transform(LIT_PARTICLE_PIXEL_SHADERS, hashes.begin(), &SmokePixelShader::hash);
