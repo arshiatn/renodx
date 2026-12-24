@@ -1,17 +1,15 @@
 {
- "commit": "54331ce48f35081202b7eb4272d0bcf4807dd5cf",
- "epoch": 1798155671,
- "asked": 1798155757,
+ "commit": "ba7911488507cdeaecc1c4361e7a258e52d565a7",
+ "epoch": 1798155866,
+ "asked": 1798155906,
  "jobs": [
   {
-   "target": "twattila",
-   "arch": "x64"
-  },
-  {
-   "target": "talesofarise",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "dlss_rows"
+ ],
  "plants": []
 }
