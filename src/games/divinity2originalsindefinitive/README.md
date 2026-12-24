@@ -253,6 +253,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   fine detail. Frame generation's HUD-less image is CombineUI_HDR's input.
   A camera that jumps (a portrait click, a fast travel) starts the upscaler's,
   frame generation's and the bounce's history again: no ghost of the old view.
+  The outline around a hovered character or item is drawn after the upscaler:
+  its mask (outlines03, 0xA26714D6) without the jitter, so it stands still.
+  Its edge stays hard (no SMAA over it). Not run in game yet.
 - **Texture LOD Bias** (Sharper by default, with an upscaler on): the materials'
   textures one level sharper, NVIDIA's advice at DLAA (DLSS Programming Guide 3.5:
   log2(render / display) - 1); XeSS as sharp as the game's, Intel's advice. Only

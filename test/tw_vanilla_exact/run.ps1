@@ -229,8 +229,10 @@ $table = [ordered]@{
                      Settings = 'bloom=1,vignette=1,depth_of_field=1' }
   # Divinity 2: PPApplyLUT, bloom, the UI and the sight / outline passes (Off keeps the game's levels; the modded modes'
   # UI-relative ones are its own), the fog and the vignette at their rows' 1 (the game's).
-  'Divinity2'   = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^(t01|bloom00|ui00|outlines0[0-2]|fog0[01]|vignette0[01])_'
-                     Settings = 'vignette=1,fog_strength=1' }
+  # outlines03: its view z of 30 lies before some of the scene's depths and behind others.
+  'Divinity2'   = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^(t01|bloom00|ui00|outlines0[0-3]|fog0[01]|vignette0[01])_'
+                     Settings = 'vignette=1,fog_strength=1'
+                     Inputs = @{ '^outlines03_' = 'TEXCOORD1=30,30,30,30' }; Registers = @{ '^outlines03_' = 'PerView[13]=100,1,3840,2160' } }
   # Its auto exposure's first downsample (autoexposure00, Modded Auto Exposure off) on the scene ramp with one +infinity
   # texel (t0~scene_inf): "Base" gives a 0 - 1 mask, which never reaches the game's log2 above 2, and the control's swap
   # lands on the non-finite guard (any infinity or NaN <-> a NaN in rgb), which only an infinity tells apart.

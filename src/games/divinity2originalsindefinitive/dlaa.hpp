@@ -160,6 +160,10 @@ struct Objects {
   ComPtr<ID3D11UnorderedAccessView> result_uav;
   // PPApplyLUT's own input while the result is bound in its place (OnApplyLutDrawn binds it back).
   ComPtr<ID3D11ShaderResourceView> game_input;
+  // The outline mask's own depth state and viewport while it is drawn with ours (OnOutlineMaskDrawn sets them back).
+  ComPtr<ID3D11DepthStencilState> outline_depth_state;
+  UINT outline_stencil_reference = 0;
+  D3D11_VIEWPORT outline_viewport = {};
 };
 static Objects objects;
 
@@ -805,6 +809,71 @@ inline bool SkipFxaa(reshade::api::command_list* cmd_list) {
   if (target == source) return false;
   native->CopyResource(target.Get(), source.Get());
   return true;
+}
+
+// What outlines03 is told of its draw (shared.h outline_jitter_x / y, outline_visible_only).
+struct OutlineMask {
+  std::array<float, 2> jitter = {};
+  bool visible_only = false;
+};
+
+// The outline mask of a hovered object (outlines03, before each of its draws). The game draws it after PPApplyLUT with the
+// jittered camera: its hard edge would tremble by up to half a pixel over the upscaled, steady picture. The viewport
+// moved back by the jitter takes it out exactly (the jitter moves clip x / y by a share of w). The scene's depth keeps the
+// jitter, so the game's EQUAL test on it would fail nearly everywhere: off, the shader tests instead [NV: vk_gltf_renderer
+// gizmo_overlay.slang:248 draws after DLSS with the unmoved camera and tests in the shader; RTXPT ShaderDebug.hlsl:784-788
+// takes the farthest of 2 x 2 depth texels; DLSS guide 8.1 3a's place, in DLSS's input, is not possible: the game draws the
+// mask after the upscaler]. Only over a picture the upscaler made this frame.
+inline OutlineMask OnOutlineMask(reshade::api::command_list* cmd_list) {
+  using internal::objects;
+  if (sliders.method == 0.f) return {};
+  ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
+  internal::Camera camera;
+  if (native == nullptr || !MainCamera(&camera) || (camera.jitter[0] == 0.f && camera.jitter[1] == 0.f)) return {};
+  ComPtr<ID3D11RenderTargetView> target_view;
+  native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  const D3D11_TEXTURE2D_DESC target_desc = internal::TextureOf(target_view.Get());
+  if (!Evaluated(target_desc.Width, target_desc.Height)) return {};
+  UINT viewport_count = 1;
+  D3D11_VIEWPORT viewport = {};
+  native->RSGetViewports(&viewport_count, &viewport);
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  UINT stencil_reference = 0;
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
+  if (viewport_count == 0 || !depth_state) return {};
+  D3D11_DEPTH_STENCIL_DESC depth_desc = {};
+  depth_state->GetDesc(&depth_desc);
+  // Any other test than the two the game has here (EQUAL, and none under its X-ray): its own draw.
+  const bool visible_only = depth_desc.DepthEnable != FALSE;
+  if (visible_only && depth_desc.DepthFunc != D3D11_COMPARISON_EQUAL) return {};
+  if (visible_only) {
+    depth_desc.DepthEnable = FALSE;
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    // D3D11 hands the same state object back for the same description.
+    ComPtr<ID3D11DepthStencilState> no_depth_test;
+    if (FAILED(device->CreateDepthStencilState(&depth_desc, no_depth_test.GetAddressOf()))) return {};
+    native->OMSetDepthStencilState(no_depth_test.Get(), stencil_reference);
+  }
+  objects.outline_depth_state = depth_state;
+  objects.outline_stencil_reference = stencil_reference;
+  objects.outline_viewport = viewport;
+  // The camera's jitter is y up, the viewport and the texels y down.
+  viewport.TopLeftX -= camera.jitter[0];
+  viewport.TopLeftY += camera.jitter[1];
+  native->RSSetViewports(1, &viewport);
+  return {.jitter = {camera.jitter[0], -camera.jitter[1]}, .visible_only = visible_only};
+}
+
+// The outline mask (after its draw): the game's viewport and depth state again.
+inline void OnOutlineMaskDrawn(reshade::api::command_list* cmd_list) {
+  using internal::objects;
+  if (!objects.outline_depth_state) return;
+  ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  native->RSSetViewports(1, &objects.outline_viewport);
+  native->OMSetDepthStencilState(objects.outline_depth_state.Get(), objects.outline_stencil_reference);
+  objects.outline_depth_state.Reset();
 }
 
 inline void Install() {

@@ -716,6 +716,7 @@ constexpr uint32_t BLOOM_ADD_HASH = 0xB2119AB1;    // bloom00, PPBloomUpsampleAn
 constexpr std::array<uint32_t, 2> DEFERRED_FOG_HASHES = {0xBEB56048, 0xB857D5B4};
 constexpr uint32_t SIGHT_HASH = 0xA3A4EC44;        // outlines00, EoCSight_HDR: binds PerView b12
 constexpr uint32_t ORTHO_SIGHT_HASH = 0x5C4137E2;  // outlines02, the orthographic camera's EoCSight_HDR
+constexpr uint32_t OUTLINE_MASK_HASH = 0xA26714D6;  // outlines03, the mask of a hovered object's outline (dlaa.hpp)
 // The game's own bytes (no code), level A in R1 / R1b (EngineShaders.pak names): LinearizeDepth reads the scene's depth at
 // t0 (dlaa.hpp keeps it), SMAABlendingWeightCalculation (the scene's; its light volumes' is A2CA49F6) and PPFXAA (level B:
 // not in a trace, AntiAliasing 2 in both runs) give way to DLAA.
@@ -1015,6 +1016,11 @@ void ConfigureAddon() {
         divinity2::dlaa::KeepPicture(cmd_list);
       } else if (hash == BLOOM_ADD_HASH) {
         shader_injection.bloom_onto_scene = (divinity2::bloom::OntoScene(cmd_list) ? 1.f : 0.f);
+      } else if (hash == OUTLINE_MASK_HASH) {
+        const auto mask = divinity2::dlaa::OnOutlineMask(cmd_list);
+        shader_injection.outline_jitter_x = mask.jitter[0];
+        shader_injection.outline_jitter_y = mask.jitter[1];
+        shader_injection.outline_visible_only = (mask.visible_only ? 1.f : 0.f);
       } else if (std::ranges::find(divinity2::ray_tracing::internal::SUN_MASK_SHADERS, hash)
                      != divinity2::ray_tracing::internal::SUN_MASK_SHADERS.end()
                  && divinity2::ray_tracing::ReplaceSunMask(cmd_list)) {
@@ -1063,6 +1069,7 @@ void ConfigureAddon() {
     divinity2::dlaa::OnApplyLutDrawn(cmd_list);
     if (divinity2::dlaa::rays) twattila::rt_scene::OnTonemapDrawn(cmd_list);
   };
+  custom_shaders[OUTLINE_MASK_HASH].on_drawn = divinity2::dlaa::OnOutlineMaskDrawn;
   custom_shaders[LINEARIZE_DEPTH_HASH] = {
       .crc32 = LINEARIZE_DEPTH_HASH,
       .on_draw = [](reshade::api::command_list* cmd_list) {
