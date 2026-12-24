@@ -895,6 +895,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     constexpr const char* TOO_OLD = "Ray tracing needs a newer version of this game's add-on";
     const bool too_old = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
     if (too_old) Check(has(TOO_OLD), "an older addon's block: ray tracing needs a newer add-on, said");
+    const bool rays_made = start.ray_tracing && !too_old;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
                                 "Stopped", "Ray tracing needs", "failed"}) {
       if (too_old && std::strcmp(failure, "Ray tracing needs") == 0) continue;
@@ -979,7 +980,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       } else {
         Check(has(warm_line), "the warm at the helper's start");
         Check(has("start): Ray Reconstruction not asked") != reconstruction_wanted, "Ray Reconstruction warmed as asked");
-        Check(has(start.ray_tracing ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
+        Check(has(rays_made ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
       }
       Check(made_side_by_side("Opened side by side (a new set): ") == start.upgrade, "a new set made side by side only when the last one had neither");
       Check(made_side_by_side("Opened side by side (after 10 s idle): ") == start.idle_trace,
@@ -987,12 +988,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     }
     if (start.request && !start.replayable) {
       Check(has("Ray Reconstruction opened in") == reconstruction_wanted, "Ray Reconstruction opened by the first request");
-      Check(has("Ray tracing opened in") == start.ray_tracing, "ray tracing opened by the first request");
-      Check(!start.ray_tracing || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
+      Check(has("Ray tracing opened in") == rays_made, "ray tracing opened by the first request");
+      Check(!rays_made || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
       Check(has("first request answered in"), "the first request's line");
       // PKG-F F0: the memory lines at the opens and the first answer.
       Check(has("Memory at Ray Reconstruction opened: ") == reconstruction_wanted, "the memory line at Ray Reconstruction's open (F0)");
-      Check(has("Memory at ray tracing opened: ") == start.ray_tracing, "the memory line at ray tracing's open (F0)");
+      Check(has("Memory at ray tracing opened: ") == rays_made, "the memory line at ray tracing's open (F0)");
       Check(has("Memory at the set's first request answered: "), "the memory line at the first answer (F0)");
     }
     // PKG-F F0: a memory line at the helper's start, at each idle release, and only at events (never one a frame).
@@ -1021,7 +1022,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const long reconstruction_ms = number_after(log, "start): Ray Reconstruction ");  // 0: not asked
     // 0: not asked. The game's warm-ahead only starts the rays: their time comes on a later line.
     const long scene_ms = number_after(log, (start.first_answer_ms == 0 && start.ray_tracing) ? "made on their own thread in " : ", ray tracing ");
-    const bool warmed_both = reconstruction_wanted && start.ray_tracing && !start.replayable && !start.upgrade;
+    const bool warmed_both = reconstruction_wanted && rays_made && !start.replayable && !start.upgrade;
     if (start.request && start.lead_ms == 0 && !start.second_set && !start.idle_trace && warmed_both && start.quiet_ms == 0
         && start.first_answer_ms != 0 && start.warm_delay_ms == 0) {
       cold_blocks.push_back(block_ms);
