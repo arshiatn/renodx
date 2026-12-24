@@ -9,7 +9,8 @@
 //          3. Flat patches of 600 nits and of (900, 300, 40) nits at a 1000 nit peak: within 1 % (the game's own: 203 at most).
 //          4. A flat wide-gamut red (negative green and blue) keeps its three numbers within 1 %. What the display can not show counts
 //             as what the proxy cuts it to: an edge from a color above the peak and outside Rec.2020 gives the picture of the cut
-//             color's edge within 0.1 % of the peak.
+//             color's edge within 0.1 % of the peak. (Blue is the one below 0, not green: a flat patch whose green is 0 gets no
+//             ring and one a rounding above 0 the full ring, and AMD's fast reciprocal is .4 % apart between the two.)
 //          5. Known answers at 1000 nits, UI 203, worked out from ffx_cas.h apart from this code: within 1 nit, both shaders at a render
 //             pixel's center, where the scaling one is the other.
 //          (An edge between two reds that must not be sharpened guarded our old form in BT.709: AMD's rule does sharpen it.)
@@ -314,8 +315,8 @@ int JudgeUpscaler(const Shader& game, const Shader& ours, bool is_scaled, bool i
     failed += Row(is_printed, is_right, Text("  %d flat (%g, %g, %g) nits: ours (%.1f, %.1f, %.1f), the game's (%.1f, %.1f, %.1f)", nits[1] < 0.f ? 4 : 3, nits[0], nits[1], nits[2],
                                              shown[0], shown[1], shown[2], shown[3], shown[4], shown[5]));
   }
-  const Color beyond = Multiply(BT2020_TO_BT709, {3000.f, -100.f, 500.f});
-  const Color shown = Multiply(BT2020_TO_BT709, {1000.f, 0.f, 500.f});
+  const Color beyond = Multiply(BT2020_TO_BT709, {3000.f, 500.f, -100.f});
+  const Color shown = Multiply(BT2020_TO_BT709, {1000.f, 500.f, 0.f});
   const Color sky = {100.f, 100.f, 100.f};
   const Picture beyond_edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, encode(beyond), encode(sky)), display);
   const Picture shown_edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, encode(shown), encode(sky)), display);
