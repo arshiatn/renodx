@@ -128,6 +128,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -177,6 +178,9 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
 
       // Active experimental controls
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 1.f},
+      {"VfxParticleSmoothing", 0.f},
       {"distortion", 1.f},
       {"filmgrain", 1.f},
       {"auto_exposure_meter_fix", 1.f},
@@ -604,7 +608,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -1673,6 +1677,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twtroy::vfx_brightness::Update(vfx_brightness_row);
   twattila::rt_scene::Update(rt_settings);
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
+  aa_settings.camera_cut = true;  // the AO and Light Bounce histories start again on a camera cut under every method
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
