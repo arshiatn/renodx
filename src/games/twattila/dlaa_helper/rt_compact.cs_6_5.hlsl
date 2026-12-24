@@ -8,7 +8,8 @@
 // thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's), its record and the place of its
 // corners (rt_corner_places.h), a thread per triangle its normal and a leaf's UVs (rt_scene_data.hlsli). The first
 // `templated_clusters` clusters (draws' whose set has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
-// arguments each); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
+// arguments each), at places of their own (8 bytes each, behind all the arguments that run has room for: its draw's address and its
+// set's blocks and offsets, R-2514); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
 // `built_arguments` bytes). A swaying placed draw's instance SwayTraced turns down (rt_sway.hlsli), grass's past
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
@@ -17,6 +18,7 @@
 // frame's scene (rt_body_map.h).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_compact.h -Vn RT_COMPACT.
 #define SCENE_GROUP 128
+#include "./rt_compact_draws.h"
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
 #if defined(BODIES)
@@ -26,13 +28,17 @@
 // The cluster sets: each its clusters (first vertex in the block, vertices, first triangle, triangles), then its
 // triangles (three bytes each: vertices of their cluster).
 ByteAddressBuffer sets : register(t0);
-// Four per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
+// RT_DRAW_ROWS per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
 // its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's mask's
 // id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
 // draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
-// add-on's (BODY_NONE: none) and its set's number.
+// add-on's (BODY_NONE: none) and its set's number; RT_DRAW_PLACE; behind them all RT_DRAW_HEAD.
 StructuredBuffer<uint4> draws : register(t8);
-// NVAPI's INSTANTIATE_TEMPLATE_ARGS (32 bytes each), then from `built_arguments` its TRIANGLE_CLUSTER_ARGS (64 bytes each).
+// Each template's cluster's first block in an instance of its set. In rt_scene.hlsli's position_pool's slot, which this pass writes
+// (u0, space1) and never reads.
+ByteAddressBuffer template_offsets : register(t18);
+// rt_cluster_places.hpp ArgumentsLayout: NVAPI's INSTANTIATE_TEMPLATE_ARGS (32 bytes each), their places, then from `built_arguments` its
+// TRIANGLE_CLUSTER_ARGS (64 bytes each).
 RWByteAddressBuffer cluster_args : register(u8);
 
 cbuffer Dispatch : register(b1) {
@@ -88,16 +94,17 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   uint high = draw_count - 1u;
   while (low < high) {
     const uint middle = (low + high + 1u) / 2u;
-    if (draws[middle * 4u].x <= cluster) {
+    if (draws[middle * RT_DRAW_ROWS].x <= cluster) {
       low = middle;
     } else {
       high = middle - 1u;
     }
   }
-  const uint4 draw = draws[low * 4u];
-  const uint4 block = draws[low * 4u + 1u];
-  const uint4 kind = draws[low * 4u + 2u];
-  const uint2 rows_cutoff = draws[low * 4u + 3u].xy;
+  const uint draw_row = low * RT_DRAW_ROWS;
+  const uint4 draw = draws[draw_row];
+  const uint4 block = draws[draw_row + 1u];
+  const uint4 kind = draws[draw_row + 2u];
+  const uint2 rows_cutoff = draws[draw_row + 3u].xy;
   const uint rows = rows_cutoff.x;
   const uint local = cluster - draw.x;
   const uint instance = local / draw.w;
@@ -135,6 +142,12 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
       const uint arguments = cluster * 32u;
       cluster_args.Store4(arguments, uint4(cluster, cluster, Address(templates_address, (kind.w + local - instance * draw.w) * template_bytes)));
       cluster_args.Store4(arguments + 16u, uint4(Address(vertices_address, first_vertex * 16u), 16u, left_out ? 1u : 0u));
+      const uint3 place = draws[draw_row + RT_DRAW_PLACE].xyz;
+      const uint instance_blocks = instance * place.z;
+      const uint blocks = instance_blocks + template_offsets.Load((kind.w + local - instance * draw.w) * 4u);
+      uint2 address = Address(place.xy, blocks << 7u);
+      address.y += blocks >> 25u;
+      cluster_args.Store2(draws[RT_DRAW_HEAD].x * 32u + cluster * 8u, address);
     } else {
       const uint arguments = built_arguments + (cluster - templated_clusters) * 64u;
       cluster_args.Store4(arguments, uint4(cluster, 0u, desc.w | (desc.y << 9) | (INDEX_FORMAT_8BIT << 24),
@@ -153,7 +166,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 #if defined(BODIES)
     // His cluster with this number last frame, where he was in the rays with the same set. One left out is in no list and has no
     // past: a light kept on him then would be lit where nothing stands.
-    const uint2 body = draws[low * 4u + 3u].zw;
+    const uint2 body = draws[draw_row + 3u].zw;
     if (body.x != BODY_NONE) {
       const uint number = BODY_CLUSTER | cluster;
       const uint record = body.x + instance;

@@ -206,6 +206,8 @@ enum class Fault : uint8_t {
   NONE,
   SIZES_HALVED,            // M1
   OLD_SIZES_KEPT,          // M2
+  OFFSETS_ONLY_WITH_DRAWS,  // the offsets' copy inside the compact pass's condition: a request without draws loses its answers
+  OFFSETS_TAKEN_EARLY,      // their words taken where the set is noted, before its answer in the same request
   BUILT_NOT_BEHIND,        // M6
   GROWTH_BY_COUNTS,        // M7
   DRAWS_PAST_BUDGET,       // M8
@@ -401,6 +403,7 @@ class Model {
 
     // The sets that take templates in this request.
     std::vector<uint64_t> new_sets;
+    std::map<uint64_t, std::vector<uint32_t>> early_words;  // OFFSETS_TAKEN_EARLY
     uint32_t template_builds = 0;
     bool pool_cut = false;
     for (const auto& [key, instances] : frame.draws) {
@@ -418,6 +421,7 @@ class Model {
         template_builds += set.clusters;
         new_sets.push_back(key);
         offsets_to_copy.insert(key);
+        early_words.emplace(key, set.places.first_blocks);
       } else if (!pool_cut) {
         pool_cut = true;
         ++coverage.pool_cuts;
@@ -555,6 +559,7 @@ class Model {
     }
 
     if (!own_list) build_and_ask();
+    if (fault_ == Fault::OFFSETS_ONLY_WITH_DRAWS && templated_clusters + built_compact == 0) offsets_to_copy.clear();
     if (!offsets_to_copy.empty()) {
       if (fault_ != Fault::NO_WAIT_BEFORE_OFFSETS) Wait("template_offsets");
       for (const uint64_t key : offsets_to_copy) {
@@ -562,7 +567,8 @@ class Model {
         if (found == sets.end() || found->second.template_first == UINT32_MAX) continue;
         const Set& set = found->second;
         Take(StepKind::COPY, "template_offsets", set.template_first * 4, set.clusters * 4, Named(set.places.asked ? "sized" : "worst", set.template_request));
-        std::ranges::copy(set.places.first_blocks, template_offsets_.begin() + set.template_first);
+        const bool early = fault_ == Fault::OFFSETS_TAKEN_EARLY && early_words.contains(key);
+        std::ranges::copy(early ? early_words.at(key) : set.places.first_blocks, template_offsets_.begin() + set.template_first);
       }
       Wait("template_offsets");
     }
@@ -959,6 +965,26 @@ const std::vector<Planted> PLANTED = {
           Repeat(model, 4, {.draws = {{1, 4}}});
           model->Rebake(1);
           Repeat(model, 5, {.draws = {{1, 4}}});
+        },
+    },
+    {
+        .name = "offsets copied only by a request that draws",
+        .fault = Fault::OFFSETS_ONLY_WITH_DRAWS,
+        .rule = Rule::WRITER,
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 3, {.draws = {{1, 4}}});
+          Repeat(model, 1, {});
+          Repeat(model, 2, {.draws = {{1, 4}}});
+        },
+    },
+    {
+        .name = "offsets' words taken before the answer of the same request",
+        .fault = Fault::OFFSETS_TAKEN_EARLY,
+        .rule = Rule::OVERLAP,
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 2, {.draws = {{1, 4}}, .opening = true, .ask_and_wait = true});
         },
     },
     {

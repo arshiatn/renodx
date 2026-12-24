@@ -59,6 +59,7 @@
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_device.hpp"
 
@@ -69,6 +70,9 @@ namespace {
 namespace dlaa_bridge = twattila::dlaa_bridge;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
 using twattila::dlaa_helper::CORNERS_IN_ORDER;
+using twattila::dlaa_helper::RT_DRAW_HEAD;
+using twattila::dlaa_helper::RT_DRAW_HEAD_ROWS;
+using twattila::dlaa_helper::RT_DRAW_ROWS;
 
 using Uint4 = std::array<uint32_t, 4>;
 
@@ -94,7 +98,8 @@ bool IsNaN(uint32_t bits) {
 struct Scene {
   bool compact = false;
   std::vector<Uint4> vertices;
-  std::vector<Uint4> table;             // the captures' (3 a capture) or the compact draws' (4 a draw)
+  std::vector<Uint4> table;             // the captures' (3 a capture) or the compact draws' (rt_compact_draws.h)
+  std::vector<uint32_t> template_offsets = {0};  // each template's cluster's first block in an instance
   std::vector<uint32_t> sets;           // the clusters and their triangles' bytes
   std::array<uint32_t, 8> dispatch = {};   // b1
   std::array<uint32_t, 20> templates = {};  // b2
@@ -435,6 +440,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   constexpr uint64_t VERTICES_ADDRESS = 0x1FFFF0000ull;  // near a carry into the high word
   constexpr uint64_t SETS_ADDRESS = 0x2FFFFFF00ull;
   constexpr uint64_t TEMPLATES_ADDRESS = 0x3FFFFF000ull;
+  constexpr uint64_t PLACES_ADDRESS = 0x2FFFFF000ull;  // crosses 4 GB after 4 KB
   constexpr uint32_t TEMPLATE_BYTES = 4096;
   struct Cluster {
     Uint4 desc = {};
@@ -543,7 +549,11 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     clusters += static_cast<uint32_t>(draws[index].clusters.size()) * draws[index].instances;
     if (index == draws.size() / 2) templated = clusters;
   }
-  const uint32_t built_arguments = (templated + 2) * 32;
+  const uint32_t templated_room = templated + 2;
+  const uint32_t built_arguments = templated_room * 40;
+  scene.table.resize(size_t{RT_DRAW_HEAD} + RT_DRAW_HEAD_ROWS);
+  scene.table[RT_DRAW_HEAD] = {templated_room, 0, 0, 0};
+  uint64_t next_place = PLACES_ADDRESS;
   Reserve(&scene, slots + 3, uvs, FIRST_RECORD + clusters, built_arguments + ((clusters - templated) * 64));
   scene.groups = clusters;
   scene.dispatch = {draw_count, clusters, FIRST_RECORD, 0u, static_cast<uint32_t>(VERTICES_ADDRESS),
@@ -557,10 +567,21 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     const Made& made = draws[index];
     const bool masked = made.uv != NONE;
     const uint32_t mask = made.slice | (made.kind.record_flags << 16);
-    scene.table.push_back({cluster_index, made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())});
-    scene.table.push_back({made.vertices, made.triangles, made.slot, made.uv});
-    scene.table.push_back({mask, 1000 + index, made.kind.flags, made.template_first});
-    scene.table.push_back({made.rows, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0});
+    const uint64_t draw_place = next_place;
+    const auto instance_blocks = static_cast<uint32_t>((made.clusters.size() * 9) + 5);
+    const std::array<Uint4, RT_DRAW_ROWS> rows = {{
+        {cluster_index, made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())},
+        {made.vertices, made.triangles, made.slot, made.uv},
+        {mask, 1000 + index, made.kind.flags, made.template_first},
+        {made.rows, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0},
+        {static_cast<uint32_t>(draw_place), static_cast<uint32_t>(draw_place >> 32), instance_blocks, 0},
+    }};
+    std::ranges::copy(rows, scene.table.begin() + (size_t{index} * RT_DRAW_ROWS));
+    if (cluster_index < templated) {
+      next_place += uint64_t{instance_blocks} * made.instances * 128;
+      scene.template_offsets.resize(std::max(scene.template_offsets.size(), made.template_first + made.clusters.size()));
+      for (uint32_t place = 0; place < scene.template_offsets.size(); ++place) scene.template_offsets[place] = place * 5;
+    }
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       for (uint32_t local = 0; local < made.clusters.size(); ++local, ++cluster_index) {
         const Cluster& cluster = made.clusters[local];
@@ -574,6 +595,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
           const std::array<uint32_t, 8> arguments = {cluster_index, cluster_index, static_cast<uint32_t>(template_at), static_cast<uint32_t>(template_at >> 32),
                                                      static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 16, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (cluster_index * 8));
+          const uint64_t place = draw_place + (((uint64_t{instance} * instance_blocks) + scene.template_offsets[made.template_first + local]) * 128);
+          scene.arguments[(size_t{templated_room} * 8) + (size_t{cluster_index} * 2)] = static_cast<uint32_t>(place);
+          scene.arguments[(size_t{templated_room} * 8) + (size_t{cluster_index} * 2) + 1] = static_cast<uint32_t>(place >> 32);
         } else {
           const std::array<uint32_t, 16> arguments = {cluster_index, 0, cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24), cluster_index | (masked ? 1u << 30 : 1u << 31),
                                                       1u | (16u << 16), 0, static_cast<uint32_t>(corners_at), static_cast<uint32_t>(corners_at >> 32),
@@ -643,7 +667,7 @@ int main(int argc, char** argv) {
   // The tables' layout: how the scenes above write them, in the words of the kernels that read them.
   for (const std::string& folder : {helper, other_helper}) {
     if (folder.empty()) continue;
-    for (const auto& [file, reads] : {std::pair{"rt_scene_data.cs_6_5.hlsl", "capture_table[low * 3u + 2u].x"}, std::pair{"rt_compact.cs_6_5.hlsl", "draws[low * 4u + 3u].xy"}}) {
+    for (const auto& [file, reads] : {std::pair{"rt_scene_data.cs_6_5.hlsl", "capture_table[low * 3u + 2u].x"}, std::pair{"rt_compact.cs_6_5.hlsl", "draws[draw_row + 3u].xy"}}) {
       std::ifstream source(folder + "\\" + file, std::ios::binary);
       if (std::string(std::istreambuf_iterator<char>(source), {}).find(reads) != std::string::npos) continue;
       std::printf("REFUSED, nothing run: %s\\%s does not read this test's table (%s)\n", folder.c_str(), file, reads);
@@ -694,7 +718,8 @@ int main(int argc, char** argv) {
   // position pool) and a table of the typed u3..u5 (records, UVs, normals).
   ComPtr<ID3D12RootSignature> root_signature;
   {
-    std::array<D3D12_ROOT_PARAMETER, 9> parameters = {};
+    std::array<D3D12_ROOT_PARAMETER, 10> parameters = {};
+    parameters[9] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 18}};
     parameters[0] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 1, .Num32BitValues = 8}};
     parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 2, .Num32BitValues = 20}};
     parameters[2] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}};
@@ -797,7 +822,8 @@ int main(int argc, char** argv) {
     };
     const ComPtr<ID3D12Resource> table = read_only(scene.table.data(), scene.table.size() * 16);
     const ComPtr<ID3D12Resource> sets = read_only(scene.sets.data(), scene.sets.size() * 4);
-    if (!table || !sets) return false;
+    const ComPtr<ID3D12Resource> template_offsets = read_only(scene.template_offsets.data(), scene.template_offsets.size() * 4);
+    if (!table || !sets || !template_offsets) return false;
     const auto barriers = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
       std::array<D3D12_RESOURCE_BARRIER, PLACES> all = {};
       for (size_t index = 0; index < all.size(); ++index) {
@@ -821,6 +847,7 @@ int main(int argc, char** argv) {
     list->SetComputeRoot32BitConstants(1, 20, scene.templates.data(), 0);
     list->SetComputeRootShaderResourceView(2, sets->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(3, table->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(9, template_offsets->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(4, written[VERTICES]->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(5, written[LEFT_OUT]->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(6, written[ARGUMENTS]->GetGPUVirtualAddress());
