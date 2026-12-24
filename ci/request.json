@@ -6,12 +6,20 @@
   {
    "target": "tests",
    "arch": "x64"
-  },
-  {
-   "target": "tests",
-   "arch": "x86"
   }
  ],
- "rows": [],
- "plants": []
+ "rows": [
+  "bridge_bits",
+  "bridge_layout",
+  "bridge_old_block",
+  "dxbc_tokens",
+  "dlss_rows"
+ ],
+ "plants": [
+  {
+   "file": "src/games/twattila/dlaa_bridge.h",
+   "old": "if (version >= 75) return sizeof(Shared);",
+   "new": ""
+  }
+ ]
 }
