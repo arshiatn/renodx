@@ -828,6 +828,30 @@ int main() {
     bind(vertices.Get());
     capture(rows, full_key(rows.hash, vertices.Get(), true));
     const bool placed_keyed = last_key() == full_key(rows.hash, vertices.Get(), true);
+    // The same with a row that makes it a sheet (SceneShader::thin_row, Light Through All Banners): switched, the draw is another mesh, so
+    // it's captured again with its new flags; switched back, the first one. A sheet is asked of a draw with a colour target alone.
+    static float banners = 0.f;
+    const core::SceneShader banner = {.hash = 0x5EED0005, .rows_shader = ROWS, .thin_row = &banners};
+    const D3D11_TEXTURE2D_DESC colour_desc = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> colour;
+    ComPtr<ID3D11RenderTargetView> colour_target;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, colour.GetAddressOf()))
+          && SUCCEEDED(device->CreateRenderTargetView(colour.Get(), nullptr, colour_target.GetAddressOf())));
+    immediate->OMSetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
+    std::array<uint64_t, 3> banner_keys = {};
+    for (size_t turn = 0; turn < banner_keys.size(); ++turn) {
+      banners = (turn == 1) ? 1.f : 0.f;
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.last_key = 0;
+      }
+      core::internal::Capture(command, banner);
+      banner_keys[turn] = last_key();
+    }
+    immediate->OMSetRenderTargets(0, nullptr, nullptr);
+    std::printf("5 a banner's row switched on: another mesh %d, back: the first one %d\n", banner_keys[1] != banner_keys[0], banner_keys[2] == banner_keys[0]);
+    CHECK(std::ranges::find(banner_keys, 0u) == banner_keys.end() && banner_keys[1] != banner_keys[0] && banner_keys[2] == banner_keys[0]);
     // Meshes with a cut-out version and their mask at t0: a static one's key takes the mask only where the game's shadow
     // pass alpha-tests its texture (looked up in the scene's lock), first not, then so; a placed one known, its texture
     // read once for that lookup and its atlas slice's (the state check reads it again each time).

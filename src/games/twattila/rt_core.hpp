@@ -3429,6 +3429,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     mix_short(reinterpret_cast<uintptr_t>(input.index_buffer));
     mix_short((uint64_t{static_cast<uint32_t>(input.index_format)} << 32) | input.index_offset);
+    if (shader.thin_row != nullptr) {
+      mix_short(thin ? 1u : 0u);
+    }
     const std::unique_lock lock(runtime.mutex);
     runtime.scene_frame = runtime.frame;
     ForgetGoneBuffers();
@@ -3572,6 +3575,10 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   mix(reinterpret_cast<uintptr_t>(index_buffer));
   mix((uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset);
+  // Its row switched, it's another mesh: the helper keeps a capture's flags (RT_THIN).
+  if (shader.thin_row != nullptr) {
+    mix(thin ? 1u : 0u);
+  }
   // A dynamic indexed draw can be compact (v16; the terrain's too: a vertex a texel, not three a triangle), so can a placed
   // draw of leaves (its trees sway: their leaves where drawn also captured every frame, in the wind) or trunks (a trunk whose facts are not
   // read yet too: made later, its set would want its corners captured twice): its mesh's key (its index buffer and range) and that buffer.
