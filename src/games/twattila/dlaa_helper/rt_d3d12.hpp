@@ -13485,7 +13485,7 @@ class RtScene12 {
   }
 
   // How long a request of the set's opening waits for its new templates' sizes. [NV: RTX Remix rtx_dlfg.cpp:1096, :1299 waits for its
-  // card with a limit, 1 s; OURS: 100 ms, as the frame of a battle's start waits with it, and the answer still counts when it is late.]
+  // card with a limit, 1 s; OURS OP-370: 100 ms, as the frame of a battle's start waits with it, and the answer still counts when it is late.]
   // A play waits as long as for any request: the same places every time.
   static constexpr DWORD OPENING_WAIT_MS = 100;
   // RENODX_TW_TEST_SIZES_LATER=1 (GPU harness): it does not wait, as when no answer comes in time.
