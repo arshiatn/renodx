@@ -7788,6 +7788,8 @@ int wmain(int argc, wchar_t** argv) {
         if (row_in && (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(row))) == 0) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], (row_in ? L"1" : L"0"), ini_path.c_str());
       }
+      // The soldier identity row's two rigid part stubs are in by this test key alone; near_use counts them with the row.
+      WritePrivateProfileStringW(INI_SECTION, INI_SOLDIER_ID_RIGID, L"1", ini_path.c_str());
       if (value_key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, value_key, value_text, ini_path.c_str());
       }
