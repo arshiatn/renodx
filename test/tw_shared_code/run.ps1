@@ -46,7 +46,7 @@ foreach ($plant in $plants) {
     $output
     if ($code -ne 0) { $failed += "as shipped (exit $code)" }
   } elseif ($code -eq 1 -and @($red | Where-Object { $_.StartsWith("FAIL $($plant.Part)") }).Count -gt 0) {
-    "PASS fault $($plant.Name): caught ($($red[0]))"
+    "PASS fault $($plant.Name): caught ($($red -join ' | '))"
   } else {
     $output
     $failed += "fault $($plant.Name): exit $code, not caught by '$($plant.Part)'"

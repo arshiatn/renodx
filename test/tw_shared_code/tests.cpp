@@ -10,8 +10,9 @@
 //    S1 the main window's chain after it is upgraded, its back buffer cloned. S2 the excluded chain's present draws no
 //    proxy pass. S3 a chain that ends after its device's record leaves its window free for the next one.
 // V  utils/settings.hpp: V1 a slider's typed value is held to its range (the flag every float row hands to ImGui).
-// D  (64-bit) Dead Unit Detail's hook goes in and out while another thread holds the heap's lock most of the time: a hang
-//    is a failure after 20 s. The code is each game's pattern alone, never run.
+// D  (64-bit) Dead Unit Detail's hook in each game's own pattern (never run):
+//    D1 it stops no thread. D2 it goes in and out while another thread holds the heap's lock half of the time: a hang is a
+//    failure after 20 s.
 #include <windows.h>
 
 #include <algorithm>
@@ -40,13 +41,16 @@
 #include "src/games/twwarhammer3/dead_units.hpp"
 #endif
 
+extern "C" __declspec(dllexport) const char* const NAME = "tw_shared_code";
+static std::vector<std::string> logged;
 extern "C" {
-__declspec(dllexport) const char* const NAME = "tw_shared_code";
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { logged.emplace_back(message); }
 __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
 __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, reshade::addon_event, void*) {}
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 }
@@ -188,6 +192,25 @@ struct Swapchain : mock::Swapchain {
   reshade::api::resource get_back_buffer(uint32_t) override { return {back_buffer}; }
 };
 
+// Only for the proxy pass of the planted fault, which asks it for its command list.
+struct Queue : reshade::api::command_queue {
+  Device* owner = nullptr;
+  uint64_t get_native() const override { return 0u; }
+  reshade::api::device* get_device() override { return owner; }
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0u; }
+  void set_private_data(const uint8_t[16], const uint64_t) override {}
+  reshade::api::command_queue_type get_type() const override { return reshade::api::command_queue_type::graphics; }
+  void wait_idle() const override {}
+  void flush_immediate_command_list() const override {}
+  reshade::api::command_list* get_immediate_command_list() override { return nullptr; }
+  void begin_debug_event(const char*, const float[4] = nullptr) override {}
+  void end_debug_event() override {}
+  void insert_debug_marker(const char*, const float[4] = nullptr) override {}
+  bool wait(reshade::api::fence, uint64_t) override { return false; }
+  bool signal(reshade::api::fence, uint64_t) override { return false; }
+  uint64_t get_timestamp_frequency() const override { return 0u; }
+};
+
 HWND Window(const wchar_t* class_name) {
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = class_name};
   if (RegisterClassW(&window_class) == 0) throw std::runtime_error("window class");
@@ -196,6 +219,7 @@ HWND Window(const wchar_t* class_name) {
 
 void Run() {
   static constexpr std::array<uint8_t, 4> SHADER = {};
+  resource::Use(DLL_PROCESS_ATTACH);
   swapchain::use_resource_cloning = true;
   swapchain::swap_chain_proxy_vertex_shader = SHADER;
   swapchain::swap_chain_proxy_pixel_shader = SHADER;
@@ -235,13 +259,12 @@ void Run() {
   const HWND game_window = Window(L"tw_shared_code_game");
   Check(!make(&tool, Window(L"tw_shared_code_Dummy"), 0x1000u) && !has_clone_target(0x1000u), "S1 CONTROL the excluded window's chain is left alone");
   Check(make(&game, game_window, 0x2000u) && swapchain::IsUpgraded(&game) && has_clone_target(0x2000u), "S1 the main window's chain after it is upgraded");
-  try {
-    swapchain::OnPresent(nullptr, &tool, nullptr, nullptr, 0u, nullptr);
-    const auto* data = renodx::utils::data::Get<swapchain::DeviceData>(&device);
-    Check(data != nullptr && data->swapchain_proxy_passes.empty(), "S2 the excluded chain's present: no proxy pass");
-  } catch (const std::exception& error) {
-    Check(false, std::string("S2 the excluded chain's present: no proxy pass (") + error.what() + ")");
-  }
+  Queue queue;
+  queue.owner = &device;
+  logged.clear();
+  swapchain::OnPresent(&queue, &tool, nullptr, nullptr, 0u, nullptr);
+  Check(renodx::utils::data::Get<swapchain::DeviceData>(&device) != nullptr && logged.empty(),
+        "S2 the excluded chain's present draws no proxy pass" + (logged.empty() ? "" : ": " + logged.front()));
   swapchain::OnDestroySwapchain(&tool, false);
   swapchain::OnDestroyDevice(&device);
   swapchain::OnDestroySwapchain(&game, false);
@@ -328,10 +351,15 @@ void Game(const char* name, std::string_view pattern, const Install& install, co
     uninstall();
     works = works && std::memcmp(code, before.data(), CODE_SIZE) == 0;
   }
-  Check(works, std::string("D1 ") + name + ": 20 times in and out beside a thread in the heap's lock");
+  Check(works, std::string("D2 ") + name + ": 20 times in and out beside a thread in the heap's lock");
 }
 
 void Run() {
+  using renodx::utils::detour::ThreadPolicy;
+  Check(twpharaohdynasties::dead_units::internal::Hook()[0].thread_policy == ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE
+            && twwarhammer2::dead_units::internal::Hook()[0].thread_policy == ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE
+            && twwarhammer3::dead_units::internal::Hook()[0].thread_policy == ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE,
+        "D1 the hook stops no thread");
   std::atomic_bool done = false;
   std::thread holder([&done] {
     const HANDLE heap = GetProcessHeap();
@@ -346,14 +374,18 @@ void Run() {
         QueryPerformanceCounter(&now);
       } while ((now.QuadPart - start.QuadPart) * 10000 < frequency.QuadPart);  // 0.1 ms
       HeapUnlock(heap);
-      SwitchToThread();
+      // As long without it: a lock taken again at once would keep the other thread out.
+      QueryPerformanceCounter(&start);
+      do {
+        QueryPerformanceCounter(&now);
+      } while ((now.QuadPart - start.QuadPart) * 10000 < frequency.QuadPart);
     }
   });
   std::thread watchdog([&done] {
     for (int tenths = 0; tenths < 200 && !done; ++tenths) Sleep(100);
     if (done) return;
     // No allocation and no printf lock: the hung thread may hold either.
-    static constexpr std::string_view LINE = "FAIL D1 hung: the hook waits for a lock of a thread it stopped\r\n";
+    static constexpr std::string_view LINE = "FAIL D2 hung: the hook waits for a lock of a thread it stopped\r\n";
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), LINE.data(), static_cast<DWORD>(LINE.size()), &written, nullptr);
     TerminateProcess(GetCurrentProcess(), 1);

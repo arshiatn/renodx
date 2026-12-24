@@ -45,9 +45,9 @@ FAULTS = {
     "keeps_surfaces": (
         "references == 1u", "card", "utils/device_proxy.hpp",
         "      src_surface->Release();\n", "", "      dst_surface->Release();\n", ""),
-    "stops_threads_pharaoh": ("D1 hung", "x64", "games/twpharaohdynasties/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
-    "stops_threads_warhammer": ("D1 hung", "x64", "games/twwarhammer2/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
-    "stops_threads_warhammer_3": ("D1 hung", "x64", "games/twwarhammer3/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
+    "stops_threads_pharaoh": ("D1", "x64", "games/twpharaohdynasties/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
+    "stops_threads_warhammer": ("D1", "x64", "games/twwarhammer2/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
+    "stops_threads_warhammer_3": ("D1", "x64", "games/twwarhammer3/dead_units.hpp", POLICY, "static_cast<void*>(stub))};"),
 }
 
 if len(sys.argv) == 1:
