@@ -35,12 +35,15 @@
 // 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target, the traced sun into its shadow mask, for their other readers)
 //     (TestAmbientIntoGame).
 // 23. rt_guides (TestGuides).
-// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21 or 22: that part
+// 24. The glow's passes (glowbright00, glowblur00 / 01, hdrflare00) and waterrefraction00 against the game's (TestGlow; the csos' folder
+//     third).
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21, 22 or 24: that part
 // alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -54,6 +57,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <span>
 #include <string>
@@ -3892,6 +3896,396 @@ static void TestAmbientIntoGame(const std::string& games) {
               (RENDER_WIDTH - 1) * RENDER_HEIGHT);
 }
 
+// 24. The glow in HDR pictures: glowbright00, the game's own quarter-size downsample (0x6A1DA5E3), glowblur00, glowblur01 and
+//     hdrflare00 one after the other as in the game (3840 x 2160 -> 1920 x 1080 -> 960 x 540, RGBA16F), beside the game's chain on
+//     the same scenes; and waterrefraction00 against the game's 0xA205FC84.
+//     SDR (Rendering Mode SDR, and every HDR mode with Output SDR): each shader the game's, bit for bit, on noise from -1 to 20.
+//     HDR: where no cut acts the game's chain, bit for bit; an even white of 1 and of 4 come out 4 times apart (the game's the same);
+//     an orange keeps its channels' ratios within 1 %, past the bright pass' limit too (NVIDIA's: a luminance over 4 scaled to 4,
+//     checked on the bright pass alone, lone bright pixels too); on discs (fires) and skies no texel's luminance is under the game's; the ghosts alone
+//     (g_bloom_amount 0) the game's on even pictures, their gap on discs printed; infinities and NaNs in the scene give a finite glow.
+//     The water's copy in HDR: the light above 1 as it came, the depth and the normal the game's.
+struct GlowPass {
+  ComPtr<ID3D11PixelShader> bright;
+  ComPtr<ID3D11PixelShader> blur_down;
+  ComPtr<ID3D11PixelShader> blur_across;
+  ComPtr<ID3D11PixelShader> flare;
+  ComPtr<ID3D11PixelShader> refraction;
+};
+
+// The game's glow passes and ours (`games`' shaders), their constants and textures at the game's sizes.
+class Glow {
+ public:
+  static constexpr UINT WIDTH = 3840, HEIGHT = 2160;
+
+  Glow(const std::string& games, const std::string& folder) : games_(games.begin(), games.end()), folder_(folder) {
+    constexpr char VERTEX_SOURCE[] =
+        "struct Out { float4 position : SV_Position; float4 colour : COLOR0; float2 uv : TEXCOORD0; };"
+        "Out main(uint id : SV_VertexID) {"
+        "  Out o; const float2 p = float2((id << 1) & 2, id & 2);"
+        "  o.position = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.colour = 1; o.uv = p; return o; }";
+    ComPtr<ID3DBlob> code;
+    D3DCompile(VERTEX_SOURCE, sizeof(VERTEX_SOURCE) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr);
+    device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, vertex_.GetAddressOf());
+    const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                     .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    device->CreateSamplerState(&desc, sampler_.GetAddressOf());
+    std::array<float, 44 * 4> camera = {};
+    camera[(37 * 4) + 0] = WIDTH;  // screen_size
+    camera[(37 * 4) + 1] = HEIGHT;
+    camera_ = Constants(camera.data(), sizeof(camera));
+    downsample_ = Game("6A1DA5E3");
+    game = {.bright = Game("03308978"), .blur_down = Game("783CFCC4"), .blur_across = Game("EEFABE09"), .flare = Game("3208750E"),
+            .refraction = Game("A205FC84")};
+  }
+
+  GlowPass Ours() const {
+    return {.bright = Compiled(L"glowbright00_0x03308978"), .blur_down = Compiled(L"glowblur00_0x783CFCC4"),
+            .blur_across = Compiled(L"glowblur01_0xEEFABE09"), .flare = Compiled(L"hdrflare00_0x3208750E"),
+            .refraction = Compiled(L"waterrefraction00_0xA205FC84")};
+  }
+
+  static ComPtr<ID3D11Buffer> Injection(const ShaderInjectData& data) {
+    std::array<float, ((sizeof(ShaderInjectData) + 15) / 16) * 4> registers = {};
+    std::memcpy(registers.data(), &data, sizeof(data));
+    return Constants(registers.data(), sizeof(registers));
+  }
+
+  // One full-target draw into RGBA16F targets, `targets` of them.
+  std::vector<ComPtr<ID3D11Texture2D>> Draw(ID3D11PixelShader* shader, const std::vector<ID3D11ShaderResourceView*>& views,
+                                            const std::vector<ID3D11Buffer*>& buffers, ID3D11Buffer* injection, UINT width, UINT height,
+                                            UINT targets = 1) const {
+    std::vector<ComPtr<ID3D11Texture2D>> textures;
+    std::vector<ComPtr<ID3D11RenderTargetView>> target_views(targets);
+    std::vector<ID3D11RenderTargetView*> bound;
+    for (UINT index = 0; index < targets; ++index) {
+      textures.push_back(Texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE));
+      device->CreateRenderTargetView(textures.back().Get(), nullptr, target_views[index].GetAddressOf());
+      bound.push_back(target_views[index].Get());
+    }
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertex_.Get(), nullptr, 0);
+    context->PSSetShader(shader, nullptr, 0);
+    context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+    context->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context->PSSetConstantBuffers(13, 1, &injection);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(targets, bound.data(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+    return textures;
+  }
+
+  // The bright pass' and the downsample's 16 taps: a texel apart in their source.
+  static ComPtr<ID3D11Buffer> Taps(UINT source_width, UINT source_height) {
+    std::array<float, 17 * 4> values = {};
+    for (int tap = 0; tap < 16; ++tap) {
+      values[(static_cast<size_t>(tap + 1) * 4) + 0] = (static_cast<float>(tap % 4) - 1.5f) * 0.5f / static_cast<float>(source_width);
+      values[(static_cast<size_t>(tap + 1) * 4) + 1] = (static_cast<float>(tap / 4) - 1.5f) * 0.5f / static_cast<float>(source_height);
+    }
+    return Constants(values.data(), sizeof(values));
+  }
+
+  ComPtr<ID3D11Texture2D> Bright(const GlowPass& pass, ID3D11ShaderResourceView* scene, ID3D11Buffer* injection) const {
+    return Draw(pass.bright.Get(), {scene}, {camera_.Get(), Taps(WIDTH, HEIGHT).Get()}, injection, WIDTH / 2, HEIGHT / 2)[0];
+  }
+
+  ComPtr<ID3D11Texture2D> Blur(ID3D11PixelShader* shader, ID3D11ShaderResourceView* source, ID3D11Buffer* injection) const {
+    const std::array<float, 4> texel = {4.f / WIDTH, 4.f / HEIGHT, 0.f, 0.f};
+    return Draw(shader, {source}, {camera_.Get(), Constants(texel.data(), sizeof(texel)).Get()}, injection, WIDTH / 4, HEIGHT / 4)[0];
+  }
+
+  ComPtr<ID3D11Texture2D> Flare(const GlowPass& pass, ID3D11ShaderResourceView* glow, ID3D11Buffer* injection, float bloom_amount) const {
+    const std::array<float, 4> amounts = {0.f, 0.f, bloom_amount, 0.03f};
+    return Draw(pass.flare.Get(), {glow}, {Constants(amounts.data(), sizeof(amounts)).Get()}, injection, WIDTH / 4, HEIGHT / 4)[0];
+  }
+
+  // The whole chain: what the tone mapper adds to the scene (bloom_amount 0.1 in most battles).
+  ComPtr<ID3D11Texture2D> Chain(const GlowPass& pass, ID3D11ShaderResourceView* scene, ID3D11Buffer* injection, float bloom_amount = 0.1f) const {
+    const auto bright = Bright(pass, scene, injection);
+    const auto small = Draw(downsample_.Get(), {Srv(bright.Get()).Get()}, {camera_.Get(), Taps(WIDTH / 2, HEIGHT / 2).Get()}, nullptr, WIDTH / 4,
+                            HEIGHT / 4)[0];
+    const auto down = Blur(pass.blur_down.Get(), Srv(small.Get()).Get(), injection);
+    const auto across = Blur(pass.blur_across.Get(), Srv(down.Get()).Get(), injection);
+    return Flare(pass, Srv(across.Get()).Get(), injection, bloom_amount);
+  }
+
+  // The water's copy: o0 (the light and the water's depth) and o1 (the normal).
+  std::vector<ComPtr<ID3D11Texture2D>> Refraction(const GlowPass& pass, ID3D11ShaderResourceView* lit, ID3D11ShaderResourceView* normals,
+                                                  ID3D11Buffer* injection) const {
+    return Draw(pass.refraction.Get(), {lit, normals, normals}, {camera_.Get()}, injection, WIDTH, HEIGHT, 2);
+  }
+
+  GlowPass game;
+
+ private:
+  ComPtr<ID3D11PixelShader> Game(const char* hash) const {
+    std::ifstream file(folder_ + "/0x" + hash + ".ps_5_0.cso", std::ios::binary);
+    const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    ComPtr<ID3D11PixelShader> shader;
+    if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
+      std::printf("missing the game's 0x%s\n", hash);
+      std::exit(2);
+    }
+    return shader;
+  }
+
+  ComPtr<ID3D11PixelShader> Compiled(const wchar_t* name) const {
+    const std::filesystem::path folder = games_ + L"/twshogun2completeedition/shaders";
+    FolderInclude include(folder);
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    ComPtr<ID3D11PixelShader> shader;
+    if (FAILED(D3DCompileFromFile((folder / (std::wstring(name) + L".ps_5_0.hlsl")).c_str(), nullptr, &include, "main", "ps_5_0",
+                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()))) {
+      std::printf("%ls: %s\n", name, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "not made");
+      std::exit(2);
+    }
+    return shader;
+  }
+
+  std::wstring games_;
+  std::string folder_;
+  ComPtr<ID3D11VertexShader> vertex_;
+  ComPtr<ID3D11SamplerState> sampler_;
+  ComPtr<ID3D11Buffer> camera_;
+  ComPtr<ID3D11PixelShader> downsample_;
+};
+
+// RGBA16F texels of `texel(x, y)`, read by the shaders.
+template <typename Texel>
+static ComPtr<ID3D11ShaderResourceView> HalfPicture(UINT width, UINT height, const Texel& texel) {
+  std::vector<std::array<uint16_t, 4>> texels(static_cast<size_t>(width) * height);
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const std::array<float, 4> value = texel(x, y);
+      for (size_t channel = 0; channel < 4; ++channel) {
+        texels[(static_cast<size_t>(y) * width) + x][channel] = DirectX::PackedVector::XMConvertFloatToHalf(value[channel]);
+      }
+    }
+  }
+  return Srv(Texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, texels.data(), width * 8, D3D11_BIND_SHADER_RESOURCE).Get());
+}
+
+static void TestGlow(const std::string& games, const std::string& folder) {
+  const Glow glow(games, folder);
+  const GlowPass ours = glow.Ours();
+  constexpr UINT WIDTH = Glow::WIDTH, HEIGHT = Glow::HEIGHT;
+  using Colour = std::array<float, 3>;
+  // Rendering Mode (0 SDR to 3 PsychoV35), Output SDR.
+  const auto settings = [](float hdr, bool sdr_output = false) {
+    ShaderInjectData data = {};
+    data.peak_white_nits = 1000.f;
+    data.diffuse_white_nits = 203.f;
+    data.graphics_white_nits = 203.f;
+    data.swap_chain_encoding = sdr_output ? 2.f : 0.f;
+    data.hdr = hdr;
+    data.bloom = 1.f;
+    data.lens_flare = 1.f;
+    return Glow::Injection(data);
+  };
+  const auto values = [](const ComPtr<ID3D11Texture2D>& texture) {
+    const auto bytes = Read(texture.Get(), 8);
+    std::vector<std::array<float, 4>> texels(bytes.size() / 8);
+    for (size_t index = 0; index < texels.size(); ++index) {
+      std::array<uint16_t, 4> halves = {};
+      std::memcpy(halves.data(), bytes.data() + (index * 8), 8);
+      for (size_t channel = 0; channel < 4; ++channel) texels[index][channel] = Half(halves[channel]);
+    }
+    return texels;
+  };
+  const auto differing = [](const ComPtr<ID3D11Texture2D>& a, const ComPtr<ID3D11Texture2D>& b) {
+    const auto first = Read(a.Get(), 8);
+    const auto second = Read(b.Get(), 8);
+    size_t texels = 0;
+    for (size_t at = 0; at < first.size(); at += 8) texels += (std::memcmp(first.data() + at, second.data() + at, 8) != 0) ? 1 : 0;
+    return texels;
+  };
+  const auto luminance = [](const std::array<float, 4>& colour) {
+    return (0.2126f * colour[0]) + (0.7152f * colour[1]) + (0.0722f * colour[2]);
+  };
+  const auto noise = [](UINT width, UINT height, float low, float high, unsigned seed) {
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> value(low, high);
+    return HalfPicture(width, height, [&](UINT, UINT) { return std::array<float, 4>{value(random), value(random), value(random), value(random)}; });
+  };
+  const auto even = [](const Colour& colour) {
+    return HalfPicture(WIDTH, HEIGHT, [&](UINT, UINT) { return std::array<float, 4>{colour[0], colour[1], colour[2], 1.f}; });
+  };
+  const size_t middle = (static_cast<size_t>(HEIGHT / 8) * (WIDTH / 4)) + (WIDTH / 8);
+
+  // SDR, each shader on its own noise.
+  const auto big_noise = noise(WIDTH, HEIGHT, -1.f, 20.f, 24);
+  const auto small_noise = noise(WIDTH / 4, HEIGHT / 4, -1.f, 20.f, 25);
+  const auto normals = noise(WIDTH, HEIGHT, 0.f, 1.f, 26);
+  const auto each = [&](const GlowPass& pass, ID3D11Buffer* injection) {
+    std::vector<ComPtr<ID3D11Texture2D>> outputs = {
+        glow.Bright(pass, big_noise.Get(), injection), glow.Blur(pass.blur_down.Get(), small_noise.Get(), injection),
+        glow.Blur(pass.blur_across.Get(), small_noise.Get(), injection), glow.Flare(pass, small_noise.Get(), injection, 0.1f)};
+    std::ranges::move(glow.Refraction(pass, big_noise.Get(), normals.Get(), injection), std::back_inserter(outputs));
+    return outputs;
+  };
+  const std::array<const char*, 6> names = {"glowbright00", "glowblur00", "glowblur01", "hdrflare00", "waterrefraction00", "waterrefraction00 (normal)"};
+  const auto game_each = each(glow.game, nullptr);
+  for (const auto& [mode, sdr_output] : std::array<std::pair<float, bool>, 4>{{{0.f, false}, {1.f, true}, {2.f, true}, {3.f, true}}}) {
+    const auto our_each = each(ours, settings(mode, sdr_output).Get());
+    for (size_t index = 0; index < names.size(); ++index) {
+      const size_t off = differing(our_each[index], game_each[index]);
+      CHECK(off == 0, "glow, SDR: %s, Rendering Mode %.0f%s: %zu texels are not the game's", names[index], mode, sdr_output ? " with Output SDR" : "", off);
+    }
+  }
+  std::printf("glow, SDR: %zu shaders' outputs on noise -1 to 20 against the game's, 4 settings\n", names.size());
+
+  const auto hdr = settings(1.f);
+  const auto no_cut = noise(WIDTH, HEIGHT, 0.f, 0.5f, 27);
+  const size_t no_cut_off = differing(glow.Chain(ours, no_cut.Get(), hdr.Get()), glow.Chain(glow.game, no_cut.Get(), nullptr));
+  CHECK(no_cut_off == 0, "glow, HDR: %zu texels are not the game's where no cut acts (noise 0 to 0.5)", no_cut_off);
+  const auto grey = even({0.3f, 0.3f, 0.3f});
+  const size_t grey_off = differing(glow.Chain(ours, grey.Get(), hdr.Get()), glow.Chain(glow.game, grey.Get(), nullptr));
+  CHECK(grey_off == 0, "glow, HDR: %zu texels are not the game's on an even 0.3", grey_off);
+
+  // The ghosts are off where the glow alone is judged.
+  ShaderInjectData glow_alone_data = {};
+  glow_alone_data.hdr = 1.f;
+  glow_alone_data.bloom = 1.f;
+  const auto glow_alone = Glow::Injection(glow_alone_data);
+  const auto even_glow = [&](const GlowPass& pass, const Colour& colour, ID3D11Buffer* injection) {
+    return values(glow.Chain(pass, even(colour).Get(), injection))[middle];
+  };
+  const auto one = even_glow(ours, {1.f, 1.f, 1.f}, glow_alone.Get());
+  const auto four = even_glow(ours, {4.f, 4.f, 4.f}, glow_alone.Get());
+  std::printf("glow, HDR: an even white of 1 gives %.4f, of 4 %.4f\n", one[1], four[1]);
+  CHECK(Near(four[1], 4.f * one[1], 0.002f) && Near(one[1], 0.2f, 0.002f), "glow, HDR: the whites 1 and 4 are not 4 times apart");
+  for (const auto& colour : std::array<Colour, 3>{{{4.f, 1.4f, 0.3f}, {15.f, 5.2f, 1.2f}, {60.f, 20.f, 3.f}}}) {
+    const auto out = even_glow(ours, colour, glow_alone.Get());
+    std::printf("glow, HDR: orange (%.1f, %.1f, %.1f) gives (%.4f, %.4f, %.4f)\n", colour[0], colour[1], colour[2], out[0], out[1], out[2]);
+    CHECK(Near(out[1] / out[0], colour[1] / colour[0], 0.01f) && Near(out[2] / out[0], colour[2] / colour[0], 0.01f),
+          "glow, HDR: orange (%.1f, %.1f, %.1f) does not keep its hue", colour[0], colour[1], colour[2]);
+  }
+
+  // The bright pass alone: what one even colour gives, over its weight (its mean's luminance, at most 1) and 0.5.
+  for (const auto& [colour, limited] : std::array<std::pair<Colour, Colour>, 4>{
+           {{{12.f, 12.f, 12.f}, {4.f, 4.f, 4.f}}, {{15.f, 5.2f, 1.2f}, {8.579f, 2.974f, 0.6863f}}, {{6.f, 2.2f, 0.4f}, {6.f, 2.2f, 0.4f}},
+            {{0.f, 0.f, 90.f}, {0.f, 0.f, 55.4f}}}}) {
+    const auto texels = values(glow.Bright(ours, even(colour).Get(), hdr.Get()));
+    const auto out = texels[(static_cast<size_t>(HEIGHT / 4) * (WIDTH / 2)) + (WIDTH / 4)];
+    std::printf("glowbright00, HDR: (%.1f, %.1f, %.1f) taken as (%.3f, %.3f, %.3f)\n", colour[0], colour[1], colour[2], 2.f * out[0], 2.f * out[1], 2.f * out[2]);
+    CHECK(Near(2.f * out[0], limited[0], 0.002f) && Near(2.f * out[1], limited[1], 0.002f) && Near(2.f * out[2], limited[2], 0.002f),
+          "glowbright00, HDR: (%.1f, %.1f, %.1f) is not limited to (%.3f, %.3f, %.3f)", colour[0], colour[1], colour[2], limited[0], limited[1], limited[2]);
+  }
+
+  // Lone white pixels of 1000: each limited before the mean, as the game's cut.
+  const auto fireflies = HalfPicture(WIDTH, HEIGHT, [](UINT x, UINT y) {
+    const float value = (x % 13 == 0 && y % 11 == 0) ? 1000.f : 0.05f;
+    return std::array<float, 4>{value, value, value, 1.f};
+  });
+  const auto game_fireflies = values(glow.Bright(glow.game, fireflies.Get(), nullptr));
+  const auto our_fireflies = values(glow.Bright(ours, fireflies.Get(), hdr.Get()));
+  size_t firefly_off = 0;
+  for (size_t index = 0; index < our_fireflies.size(); ++index) firefly_off += Near(our_fireflies[index][1], game_fireflies[index][1], 0.002f) ? 0 : 1;
+  CHECK(firefly_off == 0, "glowbright00, HDR: %zu texels off the game's beside lone bright pixels", firefly_off);
+
+  // The ghosts alone: the game's bloom amount 0, and ours.
+  struct Scene {
+    const char* name;
+    ComPtr<ID3D11ShaderResourceView> view;
+  };
+  const auto disc = [](const Colour& light, float radius) {
+    return HalfPicture(WIDTH, HEIGHT, [&](UINT x, UINT y) {
+      const float dx = static_cast<float>(x) - (WIDTH * 0.4f);
+      const float dy = static_cast<float>(y) - (HEIGHT * 0.45f);
+      return (dx * dx) + (dy * dy) < radius * radius ? std::array<float, 4>{light[0], light[1], light[2], 1.f}
+                                                     : std::array<float, 4>{0.01f, 0.011f, 0.014f, 1.f};
+    });
+  };
+  const auto sky = [](const Colour& light) {
+    return HalfPicture(WIDTH, HEIGHT, [&](UINT, UINT y) {
+      return y < HEIGHT / 2 ? std::array<float, 4>{light[0], light[1], light[2], 1.f} : std::array<float, 4>{0.05f, 0.05f, 0.05f, 1.f};
+    });
+  };
+  for (const auto& colour : std::array<Colour, 3>{{{1.f, 1.f, 1.f}, {4.f, 1.4f, 0.3f}, {0.7f, 0.9f, 1.2f}}}) {
+    const auto scene = even(colour);
+    const auto game_ghosts = glow.Chain(glow.game, scene.Get(), nullptr, 0.f);
+    CHECK(values(game_ghosts)[middle][2] > 0.01f, "CONTROL: no ghosts to compare on (%.1f, %.1f, %.1f)", colour[0], colour[1], colour[2]);
+    const size_t off = differing(glow.Chain(ours, scene.Get(), hdr.Get(), 0.f), game_ghosts);
+    CHECK(off == 0, "glow, HDR: %zu texels of the ghosts are not the game's on an even (%.1f, %.1f, %.1f)", off, colour[0], colour[1], colour[2]);
+  }
+  const std::vector<Scene> scenes = {{"a burning house", disc({6.f, 2.2f, 0.4f}, 150.f)}, {"a campfire at 15", disc({15.f, 5.2f, 1.2f}, 20.f)},
+                                     {"a campfire at 1", disc({1.f, 0.35f, 0.08f}, 20.f)}, {"a torch at 5", disc({5.f, 1.8f, 0.4f}, 8.f)},
+                                     {"an evening sky", sky({1.6f, 1.1f, 0.7f})}, {"a day sky", sky({0.7f, 0.9f, 1.2f})}};
+  for (const auto& [name, view] : scenes) {
+    const auto game_values = values(glow.Chain(glow.game, view.Get(), nullptr));
+    const auto game_ghosts = values(glow.Chain(glow.game, view.Get(), nullptr, 0.f));
+    for (const float mode : {1.f, 2.f, 3.f}) {
+      const auto our_values = values(glow.Chain(ours, view.Get(), settings(mode).Get()));
+      size_t darker = 0;
+      float brightest = 0.f, brightest_game = 0.f;
+      for (size_t index = 0; index < our_values.size(); ++index) {
+        // Half floats: up to an 11-bit step in each channel of both.
+        darker += (luminance(our_values[index]) >= (luminance(game_values[index]) * 0.998f) - 1e-6f) ? 0 : 1;
+        brightest = std::max(brightest, luminance(our_values[index]));
+        brightest_game = std::max(brightest_game, luminance(game_values[index]));
+      }
+      CHECK(darker == 0, "glow, HDR: %s, Rendering Mode %.0f: %zu texels darker than the game's", name, mode, darker);
+      if (mode == 1.f) std::printf("glow, HDR: %s: the brightest glow %.4f, the game's %.4f\n", name, brightest, brightest_game);
+    }
+    const auto our_ghosts = values(glow.Chain(ours, view.Get(), hdr.Get(), 0.f));
+    float largest = 0.f, largest_gap = 0.f;
+    for (size_t index = 0; index < our_ghosts.size(); ++index) {
+      for (size_t channel = 0; channel < 3; ++channel) {
+        largest = std::max(largest, game_ghosts[index][channel]);
+        largest_gap = std::max(largest_gap, std::fabs(our_ghosts[index][channel] - game_ghosts[index][channel]));
+      }
+    }
+    std::printf("glow, HDR: %s: the ghosts' largest gap from the game's %.4f (the game's brightest %.4f)\n", name, largest_gap, largest);
+  }
+
+  // The scene's infinities, NaNs and negatives.
+  const float infinity = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const auto broken = HalfPicture(WIDTH, HEIGHT, [&](UINT x, UINT y) {
+    if (x % 97 != 0 || y % 89 != 0) return std::array<float, 4>{0.4f, 0.3f, 0.2f, 1.f};
+    const std::array<std::array<float, 4>, 6> texels = {{{infinity, 1.f, 1.f, 1.f}, {nan, nan, nan, 1.f}, {nan, 9.f, 1.f, 1.f},
+                                                         {infinity, infinity, infinity, 1.f}, {9.f, -8.f, -3.f, 1.f}, {-5.f, -5.f, -5.f, 1.f}}};
+    return texels[(x + y) % 6];
+  });
+  for (const float mode : {1.f, 2.f, 3.f}) {
+    size_t bad = 0;
+    for (const auto& texel : values(glow.Chain(ours, broken.Get(), settings(mode).Get()))) {
+      bad += (std::ranges::all_of(texel, [](float value) { return std::isfinite(value) && value >= 0.f; }) && luminance(texel) < 1.f) ? 0 : 1;
+    }
+    CHECK(bad == 0, "glow, HDR: Rendering Mode %.0f: %zu texels negative, infinite or NaN from a scene with such texels", mode, bad);
+  }
+
+  // The water's copy.
+  const auto lit = noise(WIDTH, HEIGHT, -0.5f, 3.f, 28);
+  const auto lit_values = values([&] {
+    ComPtr<ID3D11Resource> resource;
+    lit->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> texture;
+    resource.As(&texture);
+    return texture;
+  }());
+  const auto game_water = glow.Refraction(glow.game, lit.Get(), normals.Get(), nullptr);
+  const auto our_water = glow.Refraction(ours, lit.Get(), normals.Get(), hdr.Get());
+  const auto game_copy = values(game_water[0]);
+  const auto our_copy = values(our_water[0]);
+  size_t wrong = 0, above = 0;
+  for (size_t index = 0; index < our_copy.size(); ++index) {
+    for (size_t channel = 0; channel < 3; ++channel) {
+      wrong += (our_copy[index][channel] == std::max(lit_values[index][channel], 0.f)) ? 0 : 1;
+      above += (our_copy[index][channel] > 1.f && game_copy[index][channel] == 1.f) ? 1 : 0;
+    }
+    wrong += (our_copy[index][3] == game_copy[index][3]) ? 0 : 1;
+  }
+  const size_t normal_off = differing(our_water[1], game_water[1]);
+  std::printf("water's copy, HDR: %zu values above 1 kept that the game cuts\n", above);
+  CHECK(wrong == 0 && normal_off == 0 && above > 0, "water's copy, HDR: %zu values wrong, %zu normals not the game's, %zu above 1", wrong, normal_off, above);
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("tests <repo root> <capture folder or none>\n");
@@ -3916,8 +4310,10 @@ int main(int argc, char** argv) {
       TestResolve(games, argv[3]);
     } else if (part == "22") {
       TestAmbientIntoGame(games);
+    } else if (part == "24") {
+      TestGlow(games, argv[3]);
     } else {
-      std::printf("no part %s by itself (11, 13, 17, 19, 21, 22)\n", part.c_str());
+      std::printf("no part %s by itself (11, 13, 17, 19, 21, 22, 24)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);
@@ -3962,6 +4358,7 @@ int main(int argc, char** argv) {
     TestPatches(games, argv[3]);
     TestBannerReplay(games, argv[3]);
     TestResolve(games, argv[3]);
+    TestGlow(games, argv[3]);
   }
   TestSunTint(games);
   TestParticleQuads(games);

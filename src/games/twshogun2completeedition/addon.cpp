@@ -751,6 +751,10 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xBEDBEFD8),  // tonemap01 (hdr_to_screen, distortion)
       CustomShaderEntry(0x3D56DB58),  // uiresolve00 (ui_resolve)
       CustomShaderEntry(0x3208750E),  // hdrflare00 (hdr_lenseflare: bloom + flare ghosts)
+      CustomShaderEntry(0x03308978),  // glowbright00 (high_pass: the glow's bright pass)
+      CustomShaderEntry(0x783CFCC4),  // glowblur00 (blur: the glow, down)
+      CustomShaderEntry(0xEEFABE09),  // glowblur01 (blur: the glow, across)
+      CustomShaderEntry(0xA205FC84),  // waterrefraction00 (the lit scene the waters show)
       CustomShaderEntry(0xD6708726),  // flare00 (lenseflare flare_0)
       CustomShaderEntry(0x5C6F73D3),  // flare01
       CustomShaderEntry(0x7645BCB0),  // flare02

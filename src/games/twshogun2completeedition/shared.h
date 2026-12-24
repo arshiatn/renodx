@@ -166,6 +166,9 @@ struct ShaderInjectData {
 // SDR output (displays without HDR): the display's white is the game's and the UI's.
 #define SHOGUN_SDR_OUTPUT (SI.swap_chain_encoding == 2.f)
 
+// An HDR Rendering Mode on an HDR display: the passes before the tone mapper keep light above 1 where the game cuts it.
+#define SHOGUN_HDR_PICTURE (HDR >= 1.f && !SHOGUN_SDR_OUTPUT)
+
 // Peak relative to Paper White.
 #define SHOGUN_PEAK \
   (SHOGUN_SDR_OUTPUT ? 1.f : (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 1.f)))

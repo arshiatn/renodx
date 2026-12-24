@@ -12,6 +12,8 @@ HDR and tone mapping
   [RENODX_LICENSE.txt]
 - Custom PsychoV31 and PsychoV35: Musa Haji, MIT License. [PSYCHOV_LICENSE.txt]
 - Oklab color space: Bjorn Ottosson.
+- The limit of a single pixel's glow (Total War: SHOGUN 2): after NVIDIA's dx12_forest_ray_tracing, Copyright (c)
+  2025-2026 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 
 
 Ambient occlusion, light bounce, shadows and reflections on the screen

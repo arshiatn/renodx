@@ -1,6 +1,8 @@
 // hdr_lenseflare.hlsl ps30_main_lense_flare: the bloom target x g_bloom_amount plus lens flare ghosts from it (7
 // scaled, mirrored copies, tinted); the tonemap adds it to the scene. HDR: the bloom x Bloom, the ghosts x Lens
 // Flares (v24: Bloom scaled the whole target in the tonemap, ghosts too).
+// An HDR picture's glow arrives uncut (glowblur.hlsli); the ghosts read it cut at 1 as in the game (a big fire's red ghost
+// was up to 13 times stronger without).
 #include "../shared.h"
 
 cbuffer lense_flare_PS : register(b0)
@@ -23,7 +25,8 @@ float3 FlareFalloff(float2 tc, float scale)
 {
   float2 texcoord = 0.5f + (tc - 0.5f) * scale * 0.6f;
   float d = 1.f - saturate(distance(texcoord, 0.5f) * 2.f);
-  float3 res = d * SampleBloom(texcoord);
+  const float3 glow = SampleBloom(texcoord);
+  float3 res = d * (SHOGUN_HDR_PICTURE ? saturate(glow) : glow);
   return res * saturate(log(dot(res, float3(1.f, 1.f, 1.f)) * 0.8f));
 }
 

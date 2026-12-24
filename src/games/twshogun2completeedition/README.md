@@ -14,6 +14,11 @@
   sails and ropes too while DLSS or FSR runs. Thin moving things keep no old shadow. (Tested on an RTX 5090, not run in game.)
 - Fixed: with ray tracing, the shadows and reflections of **sails** wave with them; they stood still. **Cloth banners** and the campaign
   map's **flags** in view now have theirs; they were missing. (Tested on an RTX 5090, not run in game.)
+- Changed (HDR): the **glow** around fires, torches and bright skies keeps its strength and its colour. The game cut it at white
+  in each colour, so the glow of a big fire was weak and yellow to white; now it is orange as the fire. **Bloom** still scales it.
+  The lens flares' ghosts stay as they were. (Tested on an RTX 5090, not run in game.)
+- Fixed (HDR): very bright sand under clear, shallow water is no longer flat: the water shows the ground's light above white too.
+  (Tested on an RTX 5090, not run in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
@@ -281,6 +286,8 @@ without gamma or Brightness: mid gray about 26 nits. Paper White about 300 match
 | `tonemap01_0xBEDBEFD8` | The same with ENABLE_DISTORTION (distortion offsets, radial blur: its 10 taps read the same pixel, a game bug, kept). |
 | `uiresolve00_0x3D56DB58` | ui_resolve ps40_copy: always the SDR copy. |
 | `hdrflare00_0x3208750E` | hdr_lenseflare ps30_main_lense_flare: bloom x g_bloom_amount + 7 flare ghosts (its mip = texcoord.y, a game bug, kept). |
+| `glowbright00_0x03308978`, `glowblur00_0x783CFCC4`, `glowblur01_0xEEFABE09` | high_pass ps30_main, blur ps30_main_blur_y / _x: the glow's bright pass and its two blurs, HDR without their cuts per colour (the bright pass limited by luminance, NVIDIA's way). `glowblur.hlsli`. |
+| `waterrefraction00_0xA205FC84` | waterrefraction ps30_main_4_channel: the lit scene the waters show, HDR without its cut at 1. |
 | `flare00`-`flare03` (`0xD6708726`, `0x5C6F73D3`, `0x7645BCB0`, `0xE23F06FF`) | lenseflare ps30_flare_0-3: the sun's flare sprites. `flare.hlsli`. |
 | `vignette00_0x658E9237` | lenseflare ps30_vignette. |
 | `doffocus00_0x77F0657A` | depthoffield.hlsl cs_compute_focal_depth (render scale: focus points in the viewport). |
