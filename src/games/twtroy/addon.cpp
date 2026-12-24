@@ -2189,12 +2189,13 @@ bool AttachAddon() {
   // The rays replace the atlas's sun shadow: after the screen-space shadows' (t49) and before the Light Bounce's. Skip the
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1) goes on the campaign map while the
-  // rays hold what it holds: the far trees' cards (the whole map's, every frame), and the casters and hills out of view from the sun
-  // map, whose last square covers the baked map's whole range there. The game leaves small trees and props out of that square, so one
-  // just outside the picture can miss its shadow at the edge. Only the highest in-game Shadows reaches that far (its last split 35
-  // units, the setting below it 24), told by its own size: Shadow Map Size gives both settings one size. A battle keeps the map: no
-  // trace shows what the game draws into it.
-  twattila::sun_replace_maps::baked_held = [] { return twattila::rt_scene::CampaignFarShadowsHeld(6144, 6144); };
+  // rays hold what it holds: the far trees' cards (those the game draws for this camera), and the casters and hills out of view from the
+  // sun map. The game leaves small trees and props out of its last square and may leave out cards beside the picture, so a tree just
+  // outside it can miss its shadow at the edge. The two highest in-game Shadows (4096 and 6144, or any Shadow Map Size: it changes these
+  // two alone) have four squares: the highest's last one (split 35 units) covers the baked map's whole range (75 units), the other's (24)
+  // 96 to 98 % of the far ground, where a hill outside the picture can miss its shadow on at most 0.8 % (14 unit hills everywhere, 8
+  // traces). A battle keeps the map: no trace shows what the game draws into it.
+  twattila::sun_replace_maps::baked_held = [] { return twattila::rt_scene::CampaignFarShadowsHeld(4096, 16384); };
   twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();
   // The frame trace (the data run): renodx_trace_now next to the exe traces the next frame, and FrameTrace's frame also at

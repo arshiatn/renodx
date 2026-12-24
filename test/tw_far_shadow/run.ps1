@@ -17,7 +17,7 @@ $faults = @(
   # Every square's ground taken every frame, as before.
   @{ Name = 'every_square'; Parts = '2'; File = 'rt_core.hpp'; From = 'if (square < runtime.last_ground_square) return;'; To = '' },
   @{ Name = 'any_square'; Parts = '3'; File = 'rt_core.hpp'; From = 'runtime.ground_square == 4'; To = 'runtime.ground_square != 0' },
-  @{ Name = 'any_width'; Parts = '3'; File = 'rt_core.hpp'; From = "`n         && runtime.ground_map_width <= largest_map;"; To = ';' },
+  @{ Name = 'any_width'; Parts = '3'; File = 'rt_core.hpp'; From = 'runtime.ground_square == 4 && runtime.ground_map_width >= smallest_map'; To = 'runtime.ground_square == 4' },
   @{ Name = 'no_far_trees'; Parts = '3'; File = 'rt_core.hpp'; From = 'campaign_frames.load(std::memory_order_relaxed) != 0 && runtime.settings.far_tree_shadows'; To = 'campaign_frames.load(std::memory_order_relaxed) != 0' }
 )
 if (-not $NoCompile) {
@@ -46,6 +46,6 @@ if ($CompileOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 foreach ($fault in $faults) {
   if ($fault.Parts) { "PLANTED FAULT $($fault.Name) (part $($fault.Parts) must fail):" }
-  Invoke-OnCard -Exe (Join-Path $out "$($fault.Name).exe") -Arguments @($fault.Parts | Where-Object { $_ }) -Minutes 2 -VramGb 1 -RamGb 1 -NoLock:$NoLock
+  Invoke-OnCard -Exe (Join-Path $out "$($fault.Name).exe") -Arguments @($fault.Parts | Where-Object { $_ }) -Minutes 2 -VramGb 3 -RamGb 2 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw "Far shadow test failed ($($fault.Name))" }
 }

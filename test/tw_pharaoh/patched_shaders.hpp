@@ -583,7 +583,7 @@ static void TestShadowsOff(const std::string& game_folder) {
   }
 }
 
-// 16: the sun shaders of in-game Shadows 1 (the kept baked map alone) and Troy's 12 with the per-frame atlas (compared through s2, ALWAYS
+// 16: the sun shaders of in-game Shadows 1 (the kept baked map alone) and each game's 12 with the per-frame atlas (compared through s2, ALWAYS
 // before too): under the rays an ALWAYS sampler at s1 (sun_replace_maps.hpp) takes the baked shadow away, so the rays' is the only one.
 // CONTROL: the game's sampler (the add-on before) shadows twice.
 static void TestBakedOnly(const std::string& game_folder) {
@@ -599,6 +599,9 @@ static void TestBakedOnly(const std::string& game_folder) {
     bool atlas = false;
   };
   for (const auto& [hash, troy, atlas] : {Build{"5FF8081D"}, Build{"6C317272"}, Build{"8213B16B"}, Build{"C69A7EEB"}, Build{"0F955270"}, Build{"64FD79C8"},
+                                   Build{"F883F5B2", false, true}, Build{"FA856110", false, true}, Build{"1549C88A", false, true}, Build{"E238D4C7", false, true},
+                                   Build{"24FD1318", false, true}, Build{"6AFC2ACA", false, true}, Build{"C701CDD0", false, true}, Build{"E5A6A379", false, true},
+                                   Build{"3323BDCC", false, true}, Build{"47DDD6EE", false, true}, Build{"955658C3", false, true}, Build{"F4E19A48", false, true},
                                    Build{"3120FEA6", true}, Build{"76E178F0", true}, Build{"32FC67C6", true}, Build{"3E215AAC", true}, Build{"A8D1CDD2", true},
                                    Build{"E616A792", true}, Build{"049C3CFB", true, true}, Build{"66D6229E", true, true}, Build{"5B17424A", true, true},
                                    Build{"6D3D2B69", true, true}, Build{"E1707311", true, true}, Build{"5835F96C", true, true}, Build{"2599D799", true, true},

@@ -31,8 +31,9 @@
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
 - Changed: **the game's far shadow map is back under ray-traced shadows where the rays do not hold all it shows**: in battles, and
   on the campaign map unless **Far Tree Shadows**, **Shadow Casters Out of View** and **Hills Out of View** (Experimental, off
-  by default) are on at one of the two highest in-game Shadows settings with four shadow cascades. There ours stand alone; elsewhere
-  far ground (from about 100 to 200 m on) is darkened by both.
+  by default) are on at one of the two highest in-game Shadows settings with four shadow cascades. There ours stand alone (on the
+  very farthest ground a hill outside the picture can miss its shadow: the shadow maps the rays take such hills from end earlier
+  than the far map). Elsewhere far ground (from about 100 to 200 m on) is darkened by both.
 - Changed: **Hills Out of View** takes the ground outside the picture once a frame, not up to four times: less work for the rays.
 - New: **feathered helmets, horse armour and chariots** cast ray-traced shadows, their feathers cut out; so do the **campaign's
   mountains** and the **dynamic standards** on poles.
@@ -61,7 +62,9 @@ brightness changes); god rays and glow against a bright sky in HDR (Extended) an
 constants kept"); HDR (Extended) against Rendering Mode SDR below white; Smoke Shadows with Shadows off and with MSAA; a
 large city with ray-traced shadows: every wall casts one; feather-helmeted units and feathered horses close: their shadow shows
 the feathers' gaps; the campaign's mountains at a low sun: a shadow on the land beside them; standards and campaign palms
-with DLSS: no smear.
+with DLSS: no smear. Campaign map, zoomed out, Far Tree Shadows, Shadow Casters Out of View and Hills Out of View on: hills just
+outside the picture still throw their shadow into it, at its top edge too; so do forests and small trees just outside it; the
+ground past the middle distance is no darker than near the camera.
 
 ## Next release: notes draft
 

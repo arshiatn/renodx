@@ -6811,7 +6811,9 @@ inline bool SunShadowsTraced() {
 
 // Whether the rays hold what a campaign map's baked far shadow map holds (sun_replace_maps.hpp baked_held): the far trees' cards, and the
 // casters and the ground out of the view from all four squares of this frame's sun map. Its width tells the in-game Shadows setting, so how
-// far the last square reaches: `smallest_map` to `largest_map` are the widths of the settings where that is the baked map's whole range.
+// far the last square reaches: `smallest_map` to `largest_map` are the widths of the settings where that is far enough (each game's
+// AttachAddon says how far that is). [OURS OP-354: NVIDIA's own renderers never keep a game's shadow map beside the rays, so they have no
+// rule for when to drop one.]
 inline bool CampaignFarShadowsHeld(UINT smallest_map, UINT largest_map) {
   auto& runtime = internal::runtime;
   const std::shared_lock lock(runtime.mutex);

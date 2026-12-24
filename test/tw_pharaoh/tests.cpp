@@ -47,8 +47,8 @@
 //    movement (or the height map) they're elsewhere.
 // 15. In-game Shadows Off (Pharaoh's 6 sun shaders without a shadow map, Troy's 6): the rays' and Bend's shadow at t49 takes the sun's
 //    light, unshadowed the game's picture. CONTROL: without the mark no patch (the add-ons before).
-// 16. The baked map's sampler replaced: in-game Shadows 1 (the baked map alone, 6 shaders of each game) and Troy's 12 with the per-frame
-//    atlas, each as the campaign compares the map (g_vBakedShadowmapParams.x below 0: 5 places through the directions' map) and as a
+// 16. The baked map's sampler replaced: in-game Shadows 1 (the baked map alone, 6 shaders of each game) and each game's 12 with the
+//    per-frame atlas, each as the campaign compares the map (g_vBakedShadowmapParams.x below 0: 5 places through the directions' map) and as a
 //    battle does (5 others): under the rays the baked shadow is gone. CONTROL: the game's sampler. PLANTED FAULT: the campaign's 5 left
 //    at the game's sampler: seen as the campaign draws it, not as a battle does.
 // 17. Every made vertex shader of both games (made_shaders.py's list: the motion versions, the rays' captures, as the add-ons wire them)

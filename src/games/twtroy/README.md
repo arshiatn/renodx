@@ -42,10 +42,10 @@
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
 - Fixed: **the campaign's far shadows were darkened twice with ray-traced shadows**: past the middle distance the game's own
   far shadow map lay on top of ours. With **Far Tree Shadows**, **Shadow Casters Out of View** and **Hills Out of View** on,
-  ours stand alone there, at the highest in-game Shadows setting and with **Shadow Map Size** at Game's.
+  ours stand alone there, at the two highest in-game Shadows settings with any **Shadow Map Size** (at the second highest a hill
+  outside the picture can miss its shadow on the very farthest ground).
 - Not yet: battles keep the game's far shadow map on top of ours (from about 100 to 200 m on). So does the campaign with one of
-  the three rows off, a lower Shadows setting or another Shadow Map Size: the rays would miss shadows of far forests or of
-  hills outside the picture.
+  the three rows off or a lower Shadows setting: the rays would miss shadows of far forests or of hills outside the picture.
 - Changed: **Hills Out of View** takes the ground outside the picture once a frame, not up to four times: less work for the rays.
 - Fixed: **some soldiers' ray-traced shadows** (26A41B7D, the models with four bones a vertex) had parts metres away: the rays now
   see them as the game draws them.
@@ -54,7 +54,8 @@ To check in game: god rays and glow against a bright sky in HDR (Extended) and P
 against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
 Size 16384 at the second highest Shadows setting (log: "shadow map size found"). Campaign map, zoomed out, a low sun, the three
 rows on: hills just outside the picture still throw their shadow into it, small trees just outside the picture's edge too, far
-forests have shadows, and the ground past the middle distance is no darker than near the camera.
+forests have shadows, also those just outside the picture, and the ground past the middle distance is no darker than near the
+camera; the same at the second highest Shadows setting.
 
 ## Next release: notes draft
 

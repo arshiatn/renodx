@@ -3394,9 +3394,11 @@ bool AttachAddon() {
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map too (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1; ATN #30, "ours
   // replaces the game's"), by Troy's rule: on the campaign map, while the far trees' cards and the casters and hills out of view are in
-  // the rays (a battle keeps it: no trace shows what the game draws into it). The two highest in-game Shadows, 6144 and 8192 or any
-  // Shadow Map Size, reach equally far there (the last split 40 units); the setting below them (4096) only 30, and Three Shadow Cascades
-  // Under Rays leaves the last square out.
+  // the rays (a battle keeps it: no trace shows what the game draws into it).
+  // The two highest in-game Shadows (6144 and 8192, or any Shadow Map Size: it changes these two alone) have the same squares, the last
+  // split 40 units; the setting below them (4096) has 30, and Three Shadow Cascades Under Rays leaves the last square out. Unlike at
+  // Troy's highest the last square ends before the baked map does (87 to 96 units from the camera at the nearest, the map counts to 150):
+  // farther out a hill outside the picture can miss its shadow, on at most 1.3 % of the far ground with 14 unit hills everywhere (14 traces).
   twattila::sun_replace_maps::baked_held = [] { return twattila::rt_scene::CampaignFarShadowsHeld(6144, 16384); };
   twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();

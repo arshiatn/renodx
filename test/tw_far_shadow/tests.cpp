@@ -6,7 +6,7 @@
 // 2. The ground of the sun map's four squares (SceneShader::cascade_farthest): the first frame takes every square, each later one the
 //    farthest alone, three squares the same from their second frame on, four again likewise; blended hills and props: every square.
 // 3. CampaignFarShadowsHeld from what a frame's captures took, for Troy's range of map widths and Pharaoh's: only with far trees, casters
-//    and hills out of view on, on the campaign map, from all four squares of a map of the highest setting's size.
+//    and hills out of view on, on the campaign map, from all four squares of a map of the two highest settings' sizes.
 // far_shadow.exe [the parts that must fail: run.ps1's PLANTED FAULTS, a changed header each; no other may]
 #include <windows.h>
 #include <d3d11_4.h>
@@ -176,9 +176,9 @@ static bool DrawSquare(size_t shader, UINT square, UINT width, UINT height) {
   auto& runtime = core::internal::runtime;
   const auto count = [&] {
     const std::unique_lock lock(runtime.mutex);
-    return runtime.captures.size();
+    return runtime.captured_vertices;  // not the captures: those with the same flags behind each other are one
   };
-  const size_t before = count();
+  const uint32_t before = count();
   core::internal::Capture(command, SCENE[shader]);
   return count() != before;
 }
@@ -228,15 +228,16 @@ static void TestHeld() {
     settings.*row = false;
     return settings;
   };
-  const std::array<Case, 12> cases = {{
+  const std::array<Case, 13> cases = {{
       {.name = "all on", .troy = true, .pharaoh = true},
       {.name = "Far Tree Shadows off", .settings = with(&core::Settings::far_tree_shadows)},
       {.name = "Shadow Casters Out of View off", .settings = with(&core::Settings::casters_out_of_view)},
       {.name = "Hills Out of View off", .settings = with(&core::Settings::terrain_outside_view)},
       {.name = "a battle", .campaign = false},
       {.name = "no map of squares", .width = 4096, .height = 2048},
-      {.name = "the setting below the highest", .width = 4096, .height = 4096},
-      {.name = "Shadow Map Size 8192", .pharaoh = true, .width = 8192, .height = 8192},
+      {.name = "a map of 4096", .troy = true, .width = 4096, .height = 4096},
+      {.name = "a map of 2048", .width = 2048, .height = 2048},
+      {.name = "Shadow Map Size 8192", .troy = true, .pharaoh = true, .width = 8192, .height = 8192},
       {.name = "three squares", .squares = 3},
       {.name = "no draw into the map", .squares = 0},
       {.name = "no ground in the last square", .shader = BLENDED},
@@ -248,7 +249,7 @@ static void TestHeld() {
     twattila::frame_history::campaign_frames.store(test.campaign ? 1u : 0u);
     NextFrame(test.settings);
     for (UINT square = 0; square < test.squares; ++square) DrawSquare(test.shader, square, test.width, test.height);
-    const bool troy = core::CampaignFarShadowsHeld(6144, 6144);
+    const bool troy = core::CampaignFarShadowsHeld(4096, 16384);
     const bool pharaoh = core::CampaignFarShadowsHeld(6144, 16384);
     CHECK(3, troy == test.troy && pharaoh == test.pharaoh, "%s: Troy %d, Pharaoh %d", test.name, troy, pharaoh);
     std::printf("3 %s: the rays hold the baked map's casters: Troy %d, Pharaoh %d\n", test.name, troy, pharaoh);
@@ -291,6 +292,7 @@ int main(int argc, char** argv) {
     immediate->VSSetShader(vertex_shader.Get(), nullptr, 0);
   };
   // As the games install them.
+  twattila::dlaa_bridge::bridge.ray_tracing = true;
   core::internal::scene_shaders = SCENE;
   core::internal::host = {.cascade_world = true,
                           .cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) { return desc.Width == desc.Height; }};
