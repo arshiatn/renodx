@@ -1,0 +1,809 @@
+// Far Water From Waves (water_builds.hpp, water_effects.hpp PatchWaterWidths, water_moments, water_lobe_clean, aa_rr_guides) on the graphics card, with
+// the game's own water shaders. The rays drawn from what is written here: tw_rt_open_sky, part 17. Bars, written before any number of the code:
+// B2 a river far away: the river's map on the plane, eye 4, 30, 90 m up, 300 and 1000 m away, 300 pixels each. The light (a bank of .2 up to 5
+//    degrees, a sky of 1) by the card's five numbers: its mean within .02 of the same form in double with the same filter and within .05 of the
+//    facets' truth, its spread at most .06 over the truth's. Eye 2 and 4 m, 20, 50 and 100 m away: within .02 of the form; the truth a report.
+// B4 close by (a texel over a pixel): the spread at its floor within one code; the mean within 1 / 255 of the shader's own normal. Five shaders.
+// B5 the game's bits: row off: not taken, nothing bound or written; row on: >= 99.9 % of the pixels have in all four targets the bits of one of two own
+//    drawings, and every binding stands after it. Five shaders.
+// B8 a hull and a sea (2BD86A89) drawn over the river after it: no lobe there, Ray Reconstruction's guides there and off the water byte for byte what they
+//    are without the lobe (with <parent's guides>: what the parent's shader writes); the river's have the mean's normal and the waves' width.
+// B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples.
+// B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
+// (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
+// Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
+// (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone (B8) | P9 Softer Water alone asked (B9).
+// tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
+#include "../tw_water_light/scene.hpp"
+
+#include <atomic>
+#include <thread>
+
+#include "src/games/twattila/water_builds.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "Far water test";
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+
+namespace {
+
+namespace builds = twattila::water_builds;
+namespace bridge_ns = twattila::dlaa_bridge;
+namespace rt = twattila::rt_scene;
+constexpr uint32_t SEA = 0x2BD86A89;
+constexpr double TIME = 270.5;  // LookFrom's
+
+using Words = std::array<uint32_t, 2>;
+using Vec = std::array<double, 3>;
+using Slopes = std::array<double, 2>;
+
+fs::path source_folder;
+builds::Frame frame;
+ComPtr<ID3D11Texture2D> lobe_texture;
+ComPtr<ID3D11RenderTargetView> lobe_target;
+ComPtr<ID3D11ShaderResourceView> lobe_view;
+ComPtr<ID3D11UnorderedAccessView> lobe_writes;
+
+double Dot(const Vec& a, const Vec& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
+
+struct Lobe {
+  Slopes mean = {};   // tilts
+  Vec spread = {};    // the root of the slopes' covariance: x, z by x's number, z by its own
+};
+
+// water_lobe.hlsli's UnpackWaterLobe.
+Lobe Unpack(const Words& words) {
+  const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.) / 32767.;
+  const double z = (static_cast<double>(words[0] >> 16) - 32768.) / 32767.;
+  const double y = std::sqrt(std::max(1. - (x * x) - (z * z), 1e-12));
+  return {.mean = {x / y, z / y},
+          .spread = {(words[1] & 0x7FFu) / 4094., (static_cast<double>((words[1] >> 11) & 0x7FFu) - 1024.) / 2046., (words[1] >> 22) / 2046.}};
+}
+
+// The river's targets, shown as the G-buffer.
+struct GBuffer {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+};
+GBuffer gbuffer;
+
+void MakeTargets() {
+  for (size_t index = 0; index < 4; ++index) {
+    const auto texture = Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    Must(device->CreateRenderTargetView(texture.Get(), nullptr, scene.targets[index].ReleaseAndGetAddressOf()), "a target");
+    gbuffer.views[index] = ViewOf(texture.Get());
+  }
+  lobe_texture = Texture(W, H, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  Must(device->CreateRenderTargetView(lobe_texture.Get(), nullptr, lobe_target.GetAddressOf()), "the lobe's target");
+  Must(device->CreateUnorderedAccessView(lobe_texture.Get(), nullptr, lobe_writes.GetAddressOf()), "the lobe's view for writing");
+  lobe_view = ViewOf(lobe_texture.Get());
+  frame = {.number = 1, .lobe_target = lobe_target.Get(), .lobe = lobe_view.Get(), .lobe_writes = lobe_writes.Get(), .width = W, .height = H};
+  builds::host = {.frame = [] { return frame; }, .before_shared_writes = [](ID3D11DeviceContext*) {}};
+}
+
+void NextFrame() {
+  builds::OnPresent();
+  ++frame.number;
+}
+
+void ClearTargets(float value = 0.f) {
+  const std::array<float, 4> all = {value, value, value, value};
+  for (const auto& target : scene.targets) context->ClearRenderTargetView(target.Get(), all.data());
+}
+
+// What a taken draw changes.
+struct Bound {
+  ComPtr<ID3D11PixelShader> shader;
+  ComPtr<ID3D11SamplerState> sampler;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+  std::array<ComPtr<ID3D11RenderTargetView>, 8> targets;
+  ComPtr<ID3D11DepthStencilView> depth;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> writes;
+  bool operator==(const Bound&) const = default;
+};
+Bound NowBound() {
+  Bound now;
+  context->PSGetShader(now.shader.GetAddressOf(), nullptr, nullptr);
+  context->PSGetSamplers(water::WATER_SAMPLER_SLOT, 1, now.sampler.GetAddressOf());
+  context->PSGetShaderResources(water::WATER_SLOPES_SLOT, 2, now.views[0].GetAddressOf());
+  context->OMGetRenderTargets(8, now.targets[0].GetAddressOf(), now.depth.GetAddressOf());
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 4, 4, now.writes[0].GetAddressOf());
+  return now;
+}
+
+// The river drawn as the add-on's callback does; false: not taken (then the game's own draw).
+bool DrawRiver(uint32_t hash) {
+  Bind(hash);
+  const bool taken = builds::internal::TakeDraw(context.Get(), hash);
+  context->Draw(6, 0);
+  if (taken) builds::internal::PutBack(context.Get());
+  return taken;
+}
+
+ComPtr<ID3D11ComputeShader> ComputeShader(const void* code, size_t bytes) {
+  ComPtr<ID3D11ComputeShader> shader;
+  Must(device->CreateComputeShader(code, bytes, nullptr, shader.GetAddressOf()), "a compute shader");
+  return shader;
+}
+
+// Where the water is at the pixel's (`x`, `y`) place, from the eye, in metres; none above the horizon.
+struct WaterPlaces {
+  std::array<double, 16> inverse = *twattila::frame_history::Inverse(twattila::frame_history::RowsFromEye(scene.seen.view_projection, scene.seen.position));
+
+  [[nodiscard]] std::optional<Vec> At(double x, double y) const {
+    const std::array<double, 2> ndc = {(x / W * 2.) - 1., 1. - (y / H * 2.)};
+    Vec ray;
+    for (int axis = 0; axis < 3; ++axis) ray[axis] = (inverse[axis * 4] * ndc[0]) + (inverse[(axis * 4) + 1] * ndc[1]) + inverse[(axis * 4) + 3] + inverse[(axis * 4) + 2];
+    if (ray[1] >= -1e-9) return std::nullopt;
+    const double by = (SURFACE - scene.seen.position[1]) / ray[1];
+    return Vec{by * ray[0], by * ray[1], by * ray[2]};
+  }
+};
+
+// The river's map as the game reads it: x, z, x x, z z, x z; every level the box of the one above it.
+struct Moments {
+  using Texel = std::array<double, 5>;
+  std::vector<std::vector<Texel>> levels;
+  int side = 0;
+
+  explicit Moments(ID3D11ShaderResourceView* map) {
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    map->GetResource(resource.GetAddressOf());
+    resource.As(&texture);
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    side = static_cast<int>(desc.Width);
+    const auto wide = Texture(desc.Width, desc.Width, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+    ComPtr<ID3D11UnorderedAccessView> writes;
+    Must(device->CreateUnorderedAccessView(wide.Get(), nullptr, writes.GetAddressOf()), "a view for writing");
+    const auto copy = Compile("Texture2D<float4> from : register(t0); RWTexture2D<float4> to : register(u0);"
+                              "[numthreads(8, 8, 1)] void main(uint2 id : SV_DispatchThreadID) { to[id] = from.Load(uint3(id, 0)); }", "cs_5_0");
+    const auto shader = ComputeShader(copy->GetBufferPointer(), copy->GetBufferSize());
+    context->ClearState();
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, &map);
+    context->CSSetUnorderedAccessViews(0, 1, writes.GetAddressOf(), nullptr);
+    context->Dispatch(desc.Width / 8, desc.Width / 8, 1);
+    context->ClearState();
+    const auto texels = Read<std::array<float, 4>>(writes.Get());
+    levels.emplace_back(texels.size());
+    std::ranges::transform(texels, levels[0].begin(), [](const auto& texel) {
+      const double x = ((texel[3] + 0.5 / 255.) * 2.) - 1.;
+      const double z = ((texel[1] + 0.5 / 255.) * 2.) - 1.;
+      return Texel{x, z, x * x, z * z, x * z};
+    });
+    for (int size = side / 2; size >= 1; size /= 2) {
+      const auto& above = levels.back();
+      std::vector<Texel> level(size_t(size) * size);
+      for (int at = 0; at < size * size; ++at) {
+        for (int corner = 0; corner < 4; ++corner) {
+          const auto& texel = above[(size_t(((at / size) * 2) + (corner / 2)) * size * 2) + ((at % size) * 2) + (corner % 2)];
+          for (size_t part = 0; part < 5; ++part) level[at][part] += texel[part] / 4.;
+        }
+      }
+      levels.push_back(std::move(level));
+    }
+  }
+
+  [[nodiscard]] Texel Bilinear(size_t level, double u, double v) const {
+    const int size = side >> level;
+    const double x = (u * size) - 0.5;
+    const double y = (v * size) - 0.5;
+    const auto wrap = [&](double value) { return static_cast<size_t>(((static_cast<long long>(value) % size) + size) % size); };
+    Texel sum = {};
+    for (int corner = 0; corner < 4; ++corner) {
+      const double at_x = std::floor(x) + (corner % 2);
+      const double at_y = std::floor(y) + (corner / 2);
+      const double weight = (1. - std::abs(x - at_x)) * (1. - std::abs(y - at_y));
+      const auto& texel = levels[level][(wrap(at_y) * size) + wrap(at_x)];
+      for (size_t part = 0; part < 5; ++part) sum[part] += weight * texel[part];
+    }
+    return sum;
+  }
+
+  // 8 x anisotropic: up to 8 trilinear taps along the pixel's longer side (`along`, `across`: its sides in texture coordinates).
+  [[nodiscard]] Texel Anisotropic(double u, double v, Slopes along, double longer, double shorter) const {
+    const int taps = static_cast<int>(std::clamp(std::ceil(longer / shorter), 1., 8.));
+    const double level = std::clamp(std::log2(std::max(shorter, longer / taps) * side), 0., static_cast<double>(levels.size() - 1));
+    const auto upper = std::min(static_cast<size_t>(level), levels.size() - 2);
+    Texel sum = {};
+    for (int tap = 0; tap < taps; ++tap) {
+      const double at = ((tap + 0.5) / taps) - 0.5;
+      const auto fine = Bilinear(upper, u + (at * along[0]), v + (at * along[1]));
+      const auto coarse = Bilinear(upper + 1, u + (at * along[0]), v + (at * along[1]));
+      for (size_t part = 0; part < 5; ++part) sum[part] += (fine[part] + ((coarse[part] - fine[part]) * (level - static_cast<double>(upper)))) / taps;
+    }
+    return sum;
+  }
+};
+
+// The plane's three layers over the world (scene.hpp's vertex shader, C9FBACCB's own scales).
+constexpr std::array<double, 3> WEIGHTS = {1., 1., 0.3};
+constexpr std::array<double, 3> SCALES = {0.015, 0.02, 0.04};
+std::array<Slopes, 3> LayersAt(double x, double z) {
+  return {{{1.5 * ((x * 0.01) + 0.4), 1.5 * ((z * 0.01) - (0.00375 * TIME) + 0.4)},
+           {2. * ((x * 0.01) + 0.4), 2. * ((z * 0.01) + (0.0075 * TIME) + 0.4)},
+           {4. * ((x * 0.01) + (0.00375 * TIME)), 4. * z * 0.01}}};
+}
+
+double SkyLight(double up) { return std::abs(up) < std::sin(5. * std::numbers::pi / 180.) ? 0.2 : 1.; }
+
+// The light a facet of slopes `tilt` sends to `view`, and the facet's seen area.
+std::array<double, 2> Facet(const Vec& view, const Slopes& tilt) {
+  const double seen = view[1] + (view[0] * tilt[0]) + (view[2] * tilt[1]);
+  const double squared = 1. + (tilt[0] * tilt[0]) + (tilt[1] * tilt[1]);
+  return {SkyLight((2. * seen / squared) - view[1]), seen};
+}
+
+// Numbers of deviation 1 in pairs and their weights.
+struct Pair {
+  double first, second, weight;
+};
+std::vector<Pair> NormalPairs() {
+  std::vector<Pair> pairs;
+  for (int at = 0; at < 121 * 121; ++at) {
+    const double first = ((at % 121) - 60) / 12.;
+    const double second = ((at / 121) - 60) / 12.;
+    pairs.push_back({first, second, std::exp(-0.5 * ((first * first) + (second * second)))});
+  }
+  return pairs;
+}
+
+double LobeLight(const Vec& view, const Lobe& lobe, const std::vector<Pair>& pairs) {
+  double light_sum = 0.;
+  double seen_sum = 0.;
+  for (const auto& [first, second, weight] : pairs) {
+    const auto [light_of, seen] = Facet(view, {lobe.mean[0] + (lobe.spread[0] * first), lobe.mean[1] + (lobe.spread[1] * first) + (lobe.spread[2] * second)});
+    const double counts = weight * std::max(seen, 0.001);
+    light_sum += counts * light_of;
+    seen_sum += counts;
+  }
+  return light_sum / seen_sum;
+}
+
+std::array<double, 2> MeanAndSpread(const std::vector<double>& values) {
+  double sum = 0.;
+  double squares = 0.;
+  for (const double value : values) {
+    sum += value;
+    squares += value * value;
+  }
+  const double mean = sum / static_cast<double>(values.size());
+  return {mean, std::sqrt(std::max((squares / static_cast<double>(values.size())) - (mean * mean), 0.))};
+}
+
+void FarTests() {
+  const Moments map(scene.waves.Get());
+  const auto normal = NormalPairs();
+  std::vector<Pair> ggx;  // P1: slopes of GGX with Beckmann's alpha
+  for (int at = 0; at < 120 * 120; ++at) {
+    const double u = ((at % 120) + 0.5) / 120.;
+    const double turn = ((at / 120) + 0.5) / 120. * 2. * std::numbers::pi;
+    const double radius = std::sqrt(2. * u / (1. - u));
+    ggx.push_back({radius * std::cos(turn), radius * std::sin(turn), 1.});
+  }
+  scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
+  struct Case {
+    double eye, away;
+    bool far_away;
+  };
+  std::array<double, 3> fault_offs = {};  // P1, P2, P4: the largest
+  for (const Case& each : {Case{4., 300., true}, {4., 1000., true}, {30., 300., true}, {30., 1000., true}, {90., 300., true}, {90., 1000., true},
+                           {2., 20., false}, {2., 50., false}, {2., 100., false}, {4., 20., false}, {4., 50., false}, {4., 100., false}}) {
+    LookFrom({EYE[0], SURFACE + each.eye, EYE[2]}, {each.away * 0.8, -each.eye, each.away * 0.6}, SURFACE - 1.5);
+    const WaterPlaces places;
+    const auto drawn = [&](bool map_itself) {
+      NextFrame();
+      if (map_itself) {
+        for (auto& [resource, kept] : builds::internal::runtime.moments) kept.views = {scene.waves, scene.waves};
+      }
+      ClearTargets();
+      const bool taken = DrawRiver(PLANE);
+      if (!taken) Bar(false, "B2: the plane's draw is not taken");
+      if (map_itself) builds::internal::runtime.moments.clear();
+      return Read<Words>(lobe_view.Get());
+    };
+    const auto words = drawn(false);
+    const auto words_of_map = drawn(true);
+    std::vector<double> truth, form, card, card_ggx, card_narrow, card_map;
+    for (int pixel = 0; pixel < 300; ++pixel) {
+      const int x = 200 + (pixel * (W - 400) / 300);
+      const int y = (H / 2) - 2 + (pixel % 5);
+      const auto place = places.At(x + 0.5, y + 0.5);
+      const auto right = places.At(x + 1.5, y + 0.5);
+      const auto down = places.At(x + 0.5, y + 1.5);
+      if (!place || !right || !down) continue;
+      const double distance = std::sqrt(Dot(*place, *place));
+      const Vec view = {-(*place)[0] / distance, -(*place)[1] / distance, -(*place)[2] / distance};
+      const std::array<Slopes, 2> sides = {{{(*right)[0] - (*place)[0], (*right)[2] - (*place)[2]}, {(*down)[0] - (*place)[0], (*down)[2] - (*place)[2]}}};
+      const std::array<double, 2> lengths = {std::hypot(sides[0][0], sides[0][1]), std::hypot(sides[1][0], sides[1][1])};
+      const size_t longer = lengths[1] > lengths[0] ? 1 : 0;
+
+      // The facets in the pixel: 400 by 5 places.
+      double light_sum = 0.;
+      double seen_sum = 0.;
+      for (int part = 0; part < 2000; ++part) {
+        const auto at = places.At(x + ((part % 5) + 0.5) / 5., y + ((part / 5) + 0.5) / 400.);
+        if (!at) continue;
+        const auto layers = LayersAt((*at)[0] + scene.seen.position[0], (*at)[2] + scene.seen.position[2]);
+        Vec sum = {0., 1., 0.};
+        for (size_t layer = 0; layer < 3; ++layer) {
+          const auto texel = map.Bilinear(0, layers[layer][0], layers[layer][1]);
+          sum[0] += WEIGHTS[layer] * texel[0];
+          sum[1] += WEIGHTS[layer] * std::sqrt(std::max(1. - (texel[0] * texel[0]) - (texel[1] * texel[1]), 0.));
+          sum[2] += WEIGHTS[layer] * texel[1];
+        }
+        const auto [light_of, seen] = Facet(view, {sum[0] / sum[1], sum[2] / sum[1]});
+        light_sum += std::max(seen, 0.) * light_of;
+        seen_sum += std::max(seen, 0.);
+      }
+      if (seen_sum <= 0.) continue;
+
+      // The form in double, WaveWorks' lines with this filter.
+      const auto layers = LayersAt((*place)[0] + scene.seen.position[0], (*place)[2] + scene.seen.position[2]);
+      Vec mean = {0., 1., 0.};
+      Vec spread = {};
+      for (size_t layer = 0; layer < 3; ++layer) {
+        const double scale = SCALES[layer];
+        const Slopes along = {sides[longer][0] * scale, sides[longer][1] * scale};
+        const auto texel = map.Anisotropic(layers[layer][0], layers[layer][1], along, lengths[longer] * scale, lengths[1 - longer] * scale);
+        const double fade = std::clamp(0.25 * std::log2(lengths[longer] * scale * map.side), 0., 1.);
+        const double weight = WEIGHTS[layer];
+        mean[0] += weight * texel[0];
+        mean[1] += weight * std::sqrt(std::max(1. - (texel[0] * texel[0]) - (texel[1] * texel[1]), 0.));
+        mean[2] += weight * texel[1];
+        spread[0] += weight * weight * fade * (texel[2] - (texel[0] * texel[0]));
+        spread[1] += weight * weight * fade * (texel[3] - (texel[1] * texel[1]));
+        spread[2] += weight * weight * fade * (texel[4] - (texel[0] * texel[1]));
+      }
+      const double squared = mean[1] * mean[1];
+      const double deviation_x = std::sqrt(std::max(spread[0] / squared, 0.) + 1e-5);
+      const double deviation_z = std::sqrt(std::max(spread[1] / squared, 0.) + 1e-5);
+      const double turned = std::clamp(spread[2] / squared / (deviation_x * deviation_z), -0.999, 0.999);
+      const Lobe exact = {.mean = {mean[0] / mean[1], mean[2] / mean[1]},
+                          .spread = {deviation_x, turned * deviation_z, std::sqrt(1. - (turned * turned)) * deviation_z}};
+
+      const size_t texel = (size_t(y) * W) + x;
+      const Lobe read = Unpack(words[texel]);
+      Lobe narrow = read;
+      for (double& part : narrow.spread) part /= std::numbers::sqrt2;
+      truth.push_back(light_sum / seen_sum);
+      form.push_back(LobeLight(view, exact, normal));
+      card.push_back(LobeLight(view, read, normal));
+      card_ggx.push_back(LobeLight(view, read, ggx));
+      card_narrow.push_back(LobeLight(view, narrow, normal));
+      card_map.push_back(LobeLight(view, Unpack(words_of_map[texel]), normal));
+    }
+    const auto [truth_mean, truth_spread] = MeanAndSpread(truth);
+    const auto [form_mean, form_spread] = MeanAndSpread(form);
+    const auto [card_mean, card_spread] = MeanAndSpread(card);
+    const auto text = std::format("B2 eye {:.0f} m, {:.0f} m away, {} pixels: light {:.3f} (spread {:.3f}), the form in double {:.3f} ({:.3f}), the facets {:.3f} ({:.3f})",
+                                  each.eye, each.away, card.size(), card_mean, card_spread, form_mean, form_spread, truth_mean, truth_spread);
+    const bool as_form = card.size() == 300 && std::abs(card_mean - form_mean) <= 0.02;
+    Bar(as_form && (!each.far_away || (std::abs(card_mean - truth_mean) <= 0.05 && card_spread - truth_spread <= 0.06)), text);
+    if (!each.far_away) continue;
+    size_t fault = 0;
+    for (const auto* faulty : {&card_ggx, &card_narrow, &card_map}) {
+      const double off = std::abs(MeanAndSpread(*faulty)[0] - form_mean);
+      fault_offs[fault] = std::max(fault_offs[fault], off);
+      ++fault;
+    }
+  }
+  constexpr std::array<const char*, 3> FAULTS = {"P1 GGX's slopes", "P2 the root of 2 left out", "P4 the map itself as the moments"};
+  for (size_t fault = 0; fault < FAULTS.size(); ++fault) {
+    Bar(fault_offs[fault] > 0.02, std::format("B2 planted fault {}, must be red: up to {:.3f} off the form", FAULTS[fault], fault_offs[fault]));
+  }
+  scene.SetWater(EYE[0], EYE[2], SURFACE);
+}
+
+void NearTests() {
+  LookFrom({EYE[0], SURFACE + 0.5, EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
+  for (const uint32_t hash : builds::SHADERS) {
+    NextFrame();
+    ClearTargets();
+    const bool taken = DrawRiver(hash);
+    const auto words = Read<Words>(lobe_view.Get());
+    ClearTargets();
+    Bind(hash);
+    ComPtr<ID3D11PixelShader> own;
+    const auto& code = water::wave_map_shaders[hash];
+    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
+    context->PSSetShader(own.Get(), nullptr, 0);
+    context->Draw(6, 0);
+    const auto normals = Read<Half4>(scene.targets[0].Get());
+    size_t judged = 0, floor = 0, close = 0;
+    double off = 0.;
+    for (size_t at = 0; at < words.size(); at += 7) {
+      if (Half(normals[at][3]) != 1.f) continue;
+      ++judged;
+      const int x = static_cast<int>(words[at][1] & 0x7FFu);
+      const int across = static_cast<int>((words[at][1] >> 11) & 0x7FFu);
+      const int z = static_cast<int>(words[at][1] >> 22);
+      floor += (words[at][0] != 0 && std::abs(x - 13) <= 1 && std::abs(across - 1024) <= 1 && std::abs(z - 6) <= 1) ? 1 : 0;
+      const double here = std::max(std::abs(((static_cast<double>(words[at][0] & 0xFFFFu) - 32768.) / 32767.) - Half(normals[at][0])),
+                                   std::abs(((static_cast<double>(words[at][0] >> 16) - 32768.) / 32767.) - Half(normals[at][2])));
+      off = std::max(off, here);
+      close += here <= 1. / 255. ? 1 : 0;
+    }
+    Bar(taken && judged > 100000 && floor == judged && close == judged,
+        std::format("B4 {:08X}: of {} pixels {} have the least spread, {} the shader's normal (at most {:.5f} off)", hash, judged, floor, close, off));
+  }
+}
+
+void GameBitsTests() {
+  LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
+  const auto sentinels = [] {  // what the game might have there
+    context->PSSetShaderResources(water::WATER_SLOPES_SLOT, 1, scene.white.GetAddressOf());
+    context->PSSetShaderResources(water::WATER_SQUARES_SLOT, 1, scene.black.GetAddressOf());
+  };
+  for (const uint32_t hash : builds::SHADERS) {
+    const auto texels = [&](bool ours, bool* put_back) {
+      NextFrame();
+      Bind(hash);
+      sentinels();
+      ClearTargets(-1.f);
+      const Bound before = NowBound();
+      const bool taken = ours && builds::internal::TakeDraw(context.Get(), hash);
+      context->Draw(6, 0);
+      if (taken) builds::internal::PutBack(context.Get());
+      if (put_back != nullptr) *put_back = taken && NowBound() == before;
+      std::array<std::vector<Half4>, 4> read;
+      std::ranges::transform(scene.targets, read.begin(), [](const auto& target) { return Read<Half4>(target.Get()); });
+      return read;
+    };
+    const auto once = texels(false, nullptr);
+    const auto again = texels(false, nullptr);
+    bool put_back = false;
+    const auto ours = texels(true, &put_back);
+    const auto words = Read<Words>(lobe_view.Get());
+    size_t drawn = 0, same = 0, written = 0, outside = 0;
+    for (size_t at = 0; at < words.size(); ++at) {
+      if (once[3][at] == Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}) {
+        outside += words[at][0] != 0 ? 1 : 0;
+        continue;
+      }
+      ++drawn;
+      const auto equals = [&](const auto& picture) { return std::ranges::all_of(std::array{0, 1, 2, 3}, [&](int target) { return ours[target][at] == picture[target][at]; }); };
+      same += (equals(once) || equals(again)) ? 1 : 0;
+      written += words[at][0] != 0 ? 1 : 0;
+    }
+    const double share = 100. * static_cast<double>(same) / static_cast<double>(std::max<size_t>(drawn, 1));
+    Bar(drawn > 1000000 && share >= 99.9 && written == drawn && outside == 0 && put_back,
+        std::format("B5 {:08X}, on: {:.3f} % of {} pixels have the game's bits, {} a lobe, {} off the water; the bindings are {}", hash, share, drawn, written, outside,
+                    put_back ? "back" : "NOT back"));
+  }
+  // Off: no target.
+  NextFrame();
+  constexpr std::array<UINT, 4> MARK = {7, 7, 7, 7};
+  context->ClearState();
+  context->ClearUnorderedAccessViewUint(lobe_writes.Get(), MARK.data());
+  const auto kept = std::exchange(frame.lobe_target, nullptr);
+  Bind(PLANE);
+  const Bound before = NowBound();
+  const bool taken = builds::internal::TakeDraw(context.Get(), PLANE);
+  const bool untouched = NowBound() == before;
+  frame.lobe_target = kept;
+  const auto words = Read<Words>(lobe_view.Get());
+  Bar(!taken && untouched && std::ranges::all_of(words, [](const Words& each) { return each == Words{7, 7}; }) && !builds::Written(frame.number),
+      "B5 off: not taken, nothing bound, nothing written");
+}
+
+void NotTakenTests() {
+  LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
+  const auto blend_state = [](bool independent, bool first, bool last, UINT8 last_mask) {
+    D3D11_BLEND_DESC desc = {.IndependentBlendEnable = independent ? TRUE : FALSE};
+    for (auto& target : desc.RenderTarget) {
+      target = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+    }
+    desc.RenderTarget[0].BlendEnable = first ? TRUE : FALSE;
+    desc.RenderTarget[4].BlendEnable = last ? TRUE : FALSE;
+    desc.RenderTarget[4].RenderTargetWriteMask = last_mask;
+    ComPtr<ID3D11BlendState> state;
+    Must(device->CreateBlendState(&desc, state.GetAddressOf()), "a blend state");
+    return state;
+  };
+  const auto storage = Texture(W, H, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> writes;
+  Must(device->CreateUnorderedAccessView(storage.Get(), nullptr, writes.GetAddressOf()), "a view for writing");
+  struct Case {
+    const char* name;
+    ComPtr<ID3D11BlendState> blend;
+    bool writes;
+    bool taken;
+  };
+  for (const Case& each : {Case{"blending on", blend_state(false, true, false, D3D11_COLOR_WRITE_ENABLE_ALL), false, false},
+                           Case{"its own fifth target without green", blend_state(true, false, false, D3D11_COLOR_WRITE_ENABLE_RED), false, false},
+                           Case{"a view for writing bound", nullptr, true, false},
+                           Case{"blending on the first target alone", blend_state(true, true, false, D3D11_COLOR_WRITE_ENABLE_ALL), false, true}}) {
+    NextFrame();
+    Bind(PLANE);
+    if (each.blend) context->OMSetBlendState(each.blend.Get(), nullptr, UINT_MAX);
+    if (each.writes) {
+      context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 4, 1, writes.GetAddressOf(), nullptr);
+    }
+    const Bound before = NowBound();
+    const bool taken = builds::internal::TakeDraw(context.Get(), PLANE);
+    const bool untouched = NowBound() == before;
+    context->Draw(6, 0);
+    if (taken) builds::internal::PutBack(context.Get());
+    Bar(taken == each.taken && untouched != taken && NowBound() == before && builds::Written(frame.number) == taken,
+        std::format("B11 {}: {}, its bindings {} after it", each.name, taken ? "taken" : "not taken", NowBound() == before ? "stand" : "do NOT stand"));
+  }
+}
+
+bridge_ns::Texture Storage(DXGI_FORMAT format) {
+  bridge_ns::Texture storage;
+  storage.texture = Texture(W, H, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  storage.srv = ViewOf(storage.texture.Get());
+  Must(device->CreateUnorderedAccessView(storage.texture.Get(), nullptr, storage.uav.GetAddressOf()), "a view for writing");
+  return storage;
+}
+
+struct Guides {
+  std::vector<uint32_t> diffuse, specular;
+  std::vector<uint64_t> normals;
+  std::vector<uint8_t> roughness;
+};
+
+void GuidesTests(const fs::path& parents_guides) {
+  auto& bridge = bridge_ns::bridge;
+  bridge.width = W;
+  bridge.height = H;
+  bridge.guides = true;
+  bridge.diffuse_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.normals = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.roughness = Storage(DXGI_FORMAT_R8_UNORM);
+  auto& runtime = aa::internal::runtime;
+  runtime.objects.device = device;
+  const aa::internal::GuidesCamera no_camera;
+  runtime.objects.guides_camera = Constants(&no_camera, sizeof(no_camera));
+  const auto now_guides = ComputeShader(__aa_rr_guides_models.data(), __aa_rr_guides_models.size());
+  auto before_guides = now_guides;
+  if (!parents_guides.empty()) {
+    const auto code = Load<uint8_t>(parents_guides);
+    before_guides = ComputeShader(code.data(), code.size());
+  }
+  runtime.render_width = runtime.display_width = W;
+  runtime.render_height = runtime.display_height = H;
+  runtime.settings.water_guide = aa::WATER_GUIDE_NVIDIA;
+  runtime.frame = 5;
+  runtime.objects.guides_frame = 5;
+
+  LookFrom({EYE[0], SURFACE + 30., EYE[2]}, {240., -30., 180.}, SURFACE - 1.5);
+  scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
+  std::copy_n(scene.camera.begin() + (21 * 4), 16, runtime.camera.inverse_view_projection.begin());
+  runtime.camera.position = scene.seen.position;
+  const auto hull_code = Compile("struct Targets { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; float4 d : SV_Target3; };"
+                                 "Targets main() { Targets o; o.a = float4(0.5, 1, 0.5, 0.3); o.b = float4(0.4, 0.3, 0.2, 0.04); o.c = float4(0.1, 0.1, 0.1, 0); o.d = 0; return o; }",
+                                 "ps_5_0");
+  ComPtr<ID3D11PixelShader> hull;
+  Must(device->CreatePixelShader(hull_code->GetBufferPointer(), hull_code->GetBufferSize(), nullptr, hull.GetAddressOf()), "the hull");
+  constexpr D3D11_RASTERIZER_DESC CUT = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE, .ScissorEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> cut;
+  Must(device->CreateRasterizerState(&CUT, cut.GetAddressOf()), "a state");
+  constexpr D3D11_RECT HULL = {500, 1200, 1300, 1900};
+  constexpr D3D11_RECT SEA_RECT = {2000, 1300, 3200, 2000};
+  const auto inside = [](const D3D11_RECT& rect, size_t at) {
+    const auto x = static_cast<LONG>(at % W);
+    const auto y = static_cast<LONG>(at / W);
+    return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+  };
+  const auto draw = [&] {
+    NextFrame();
+    ClearTargets();
+    if (!DrawRiver(0x2E9F5935)) Bar(false, "B8: the river's draw is not taken");
+    Bind(PLANE);
+    context->PSSetShader(hull.Get(), nullptr, 0);
+    context->RSSetState(cut.Get());
+    context->RSSetScissorRects(1, &HULL);
+    context->Draw(6, 0);
+    Bind(SEA);
+    context->RSSetState(cut.Get());
+    context->RSSetScissorRects(1, &SEA_RECT);
+    context->Draw(6, 0);
+    context->ClearState();
+  };
+  const auto guides = [&](const ComPtr<ID3D11ComputeShader>& shader) {
+    runtime.objects.rr_guides = shader;
+    for (const auto* texture : {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness}) {
+      constexpr std::array<float, 4> NONE = {0.25f, 0.25f, 0.25f, 0.25f};
+      context->ClearUnorderedAccessViewFloat(texture->uav.Get(), NONE.data());
+    }
+    aa::RewriteGuidesFrom(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr);
+    return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.uav.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.uav.Get()),
+                  .normals = Read<uint64_t>(bridge.normals.uav.Get()), .roughness = Read<uint8_t>(bridge.roughness.uav.Get())};
+  };
+  draw();
+  aa::internal::water_lobe = nullptr;
+  aa::internal::clean_water_lobe = nullptr;
+  const Guides before = guides(before_guides);
+  const Guides unbound = guides(now_guides);
+  Bar(before.diffuse == unbound.diffuse && before.specular == unbound.specular && before.normals == unbound.normals && before.roughness == unbound.roughness,
+      std::format("B5 no lobe: the guides are {}'s, every byte", parents_guides.empty() ? "this shader (NO PARENT GIVEN)" : "the parent"));
+
+  const auto judge = [&] {
+    draw();
+    const Guides now = guides(now_guides);
+    const auto words = Read<Words>(lobe_view.Get());
+    size_t river = 0, changed = 0, left = 0, other = 0, moved = 0, sea = 0, hulls = 0;
+    double off = 0.;
+    double width_off = 0.;
+    for (size_t at = 0; at < words.size(); ++at) {
+      const bool in_hull = inside(HULL, at);
+      const bool in_sea = inside(SEA_RECT, at);
+      const bool same = now.diffuse[at] == before.diffuse[at] && now.specular[at] == before.specular[at] && now.normals[at] == before.normals[at]
+                        && now.roughness[at] == before.roughness[at];
+      hulls += in_hull ? 1 : 0;
+      sea += in_sea ? 1 : 0;
+      if (in_hull || in_sea || words[at][0] == 0) {
+        ++other;
+        left += (words[at][0] != 0) ? 1 : 0;
+        moved += same ? 0 : 1;
+        continue;
+      }
+      ++river;
+      changed += same ? 0 : 1;
+      if (at % 97 != 0) continue;
+      const Lobe lobe = Unpack(words[at]);
+      const double wide = std::pow(2. * std::max(lobe.spread[0] * lobe.spread[0], (lobe.spread[1] * lobe.spread[1]) + (lobe.spread[2] * lobe.spread[2])), 0.25);
+      width_off = std::max(width_off, std::abs((now.roughness[at] / 255.) - wide));
+      // The half vector of the view and the mean's mirrored ray, folded up: at a level enough mean the mean itself.
+      const auto parts = std::bit_cast<Half4>(now.normals[at]);
+      const WaterPlaces places;
+      const auto place = *places.At((at % W) + 0.5, static_cast<double>(at / W) + 0.5);
+      const double distance = std::sqrt(Dot(place, place));
+      const Vec view = {-place[0] / distance, -place[1] / distance, -place[2] / distance};
+      const double steep = 1. / std::sqrt(1. + (lobe.mean[0] * lobe.mean[0]) + (lobe.mean[1] * lobe.mean[1]));
+      const Vec mean = {lobe.mean[0] * steep, steep, lobe.mean[1] * steep};
+      const double seen = Dot(view, mean);
+      Vec half = {(2. * seen * mean[0]) - view[0] + view[0], std::abs((2. * seen * mean[1]) - view[1]) + view[1], (2. * seen * mean[2]) - view[2] + view[2]};
+      const double length = std::sqrt(Dot(half, half));
+      for (size_t axis = 0; axis < 3; ++axis) off = std::max(off, std::abs((half[axis] / length) - Half(parts[axis])));
+    }
+    return std::pair{left == 0 && moved == 0 && hulls > 100000 && sea > 100000 && river > 1000000 && changed * 100 >= river * 99 && off <= 0.002 && width_off <= 1.01 / 255.,
+                     std::format("{} pixels of hull, sea and sky: {} with a lobe, {} with other guides; {} of the river, {} changed: normal at most {:.5f} off, width {:.4f}", other,
+                                 left, moved, river, changed, off, width_off)};
+  };
+  aa::internal::water_lobe = &builds::Lobe;
+  aa::internal::clean_water_lobe = &builds::Clean;
+  const auto [right, text] = judge();
+  Bar(right, "B8 " + text);
+  aa::internal::clean_water_lobe = nullptr;
+  const auto [uncleaned, uncleaned_text] = judge();
+  Bar(!uncleaned, "B8 planted fault P8 the clean dispatch left out, must be red: " + uncleaned_text);
+  aa::internal::clean_water_lobe = &builds::Clean;
+  const fs::path clean_path = source_folder / "water_lobe_clean.cs_5_0.hlsl";
+  const auto clean_text = Load<char>(clean_path);
+  std::string source(clean_text.begin(), clean_text.end());
+  const std::string asked = " || gbuffer_colour.Load(place).a <= RIVER_REFLECTANCE";
+  const size_t at = source.find(asked);
+  if (at == std::string::npos) {
+    Bar(false, "B8 P13's text is not there");
+    return;
+  }
+  source.erase(at, asked.size());
+  const auto flag_alone = Compile(source, "cs_5_0", clean_path.string().c_str());
+  const auto kept = std::exchange(builds::internal::runtime.clean, ComputeShader(flag_alone->GetBufferPointer(), flag_alone->GetBufferSize()));
+  const auto [sea_kept, sea_text] = judge();
+  Bar(!sea_kept, "B8 planted fault P13 the water's flag alone asked, must be red: " + sea_text);
+  builds::internal::runtime.clean = kept;
+}
+
+// The reflections' request behind a river's draw, to a helper that answers at once.
+void RequestTests() {
+  auto& bridge = bridge_ns::bridge;
+  static bridge_ns::Shared shared = {};
+  shared.ready = 1;
+  bridge.shared = &shared;
+  bridge.started = true;
+  bridge.ray_tracing = true;
+  bridge.reconstructing = false;
+  Must(device.As(&bridge.device), "ID3D11Device5");
+  bridge.rt_reflection = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  Must(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf())), "the fence");
+  std::atomic<bool> stop = false;
+  std::thread helper([&] {
+    while (!stop.load()) {
+      if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+      shared.evaluated = 1;
+      shared.done_value = shared.value;
+      SetEvent(bridge.done);
+    }
+  });
+  auto& runtime = rt::internal::runtime;
+  const auto nothing = Compile("[numthreads(1, 1, 1)] void main() {}", "cs_5_0");
+  runtime.objects.positions_shader = ComputeShader(nothing->GetBufferPointer(), nothing->GetBufferSize());
+  constexpr std::array<float, 24> NONE = {};
+  runtime.objects.constants = Constants(NONE.data(), sizeof(NONE));
+  rt::internal::host.rewrite_guides = [](ID3D11DeviceContext* native) {
+    aa::RewriteGuidesFrom(native, {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr);
+  };
+  rt::internal::host.guides_written = [] { return true; };
+  rt::internal::water_lobe_written = &builds::Written;
+  constexpr uint32_t SAMPLES = 3;
+  const auto ask = [&](bool far_water, bool river) {
+    NextFrame();
+    frame.lobe_target = far_water ? lobe_target.Get() : nullptr;
+    ClearTargets();
+    if (river) DrawRiver(PLANE);
+    context->ClearState();
+    runtime.frame = frame.number;
+    runtime.traced_frame = frame.number;
+    runtime.traced_size = {W, H};
+    runtime.settings.reflections = true;
+    runtime.settings.water_reflections = true;
+    runtime.settings.water_soft = false;
+    runtime.settings.far_water = far_water;
+    runtime.settings.reflection_samples = SAMPLES;
+    shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_path_samples = 0;
+    rt::internal::Reflections(context.Get(), scene.bed_depth.Get());
+    frame.lobe_target = lobe_target.Get();
+    const bool positions = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_WATER_POSITIONS) != 0;
+    const bool lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0;
+    return std::tuple{positions, lobe, shared.rt_path_samples,
+                      std::format("the water's positions {}, its lobe {}, {} samples", positions ? "asked" : "not asked", lobe ? "asked" : "not asked", shared.rt_path_samples)};
+  };
+  const auto [positions, lobe, samples, text] = ask(true, true);
+  Bar(positions && lobe && samples == SAMPLES, "B9 row on, Softer Water off: " + text);
+  const auto [dry_positions, dry_lobe, dry_samples, dry_text] = ask(true, false);
+  Bar(dry_positions && !dry_lobe && dry_samples == SAMPLES, "B9 row on, no river in the frame: " + dry_text);
+  const auto [off_positions, off_lobe, off_samples, off_text] = ask(false, true);
+  Bar(!off_positions && !off_lobe, "B9 row off (and planted fault P9, Softer Water alone asked: these flags with the row on): " + off_text);
+  stop = true;
+  helper.join();
+  bridge.shared = nullptr;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 5) {
+    std::printf("FAIL setup: tests.exe <src\\games\\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's guides .cso>]\n");
+    return 1;
+  }
+  source_folder = argv[1];
+  const fs::path game_shaders = argv[2];
+  out = argv[4];
+  fs::create_directories(out);
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                               context.GetAddressOf()))) {
+    std::printf("FAIL setup: no D3D11 device\n");
+    return 1;
+  }
+  water::water_shaders = WATERS;
+  MakeScene(game_shaders, argv[3]);
+  MakeTargets();
+  for (const uint32_t hash : builds::SHADERS) builds::internal::codes[hash] = GameCode(game_shaders, hash);
+  scene.refraction = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
+  scene.SetWater(EYE[0], EYE[2], SURFACE);
+  scene.SetSun(45., 40.);
+  FarTests();
+  NearTests();
+  GameBitsTests();
+  NotTakenTests();
+  GuidesTests(argc > 5 ? fs::path(argv[5]) : fs::path{});
+  RequestTests();
+
+  ComPtr<ID3D11InfoQueue> messages;
+  size_t errors = 0;
+  if (SUCCEEDED(device.As(&messages))) {
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      messages->GetMessage(index, nullptr, &bytes);
+      std::vector<std::byte> room(bytes);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(room.data());
+      messages->GetMessage(index, message, &bytes);
+      // The maps' shaders keep the game's other outputs, into nothing: "This is OK" (D3D11).
+      if (message->Severity > D3D11_MESSAGE_SEVERITY_WARNING || message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET) continue;
+      if (++errors <= 12) std::printf("  debug: %s\n", message->pDescription);
+    }
+  }
+  Bar(messages && errors == 0, std::format("B11 the debug layer: {} errors and warnings", errors));
+  std::printf("FAR WATER: %s (%d), peak private %.2f GB\n", failures == 0 ? "ALL PASSED" : "FAILED", failures, tw_test::PrivateGb(true));
+  return failures;
+}

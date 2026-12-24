@@ -122,6 +122,15 @@
 - Fixed: with Importance-Sampled Torch Shadows, a passing soldier's shadow or light no longer stays on edges of walls, roofs and leaves.
 - Changed: Path-Traced Torch Light shares light between pixels along the picture's edges in NVIDIA's way too.
 
+## Dev, far water from its waves (2026-12-24; 64-bit; built and tested on the graphics card, not run in game, off)
+
+- New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
+  rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
+  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
+  About 66 MB of video memory at 4K while it is on.
+- Seas and lakes keep their look.
+- Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
+
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game, off)
 
 - New: **Water Caustics** can be the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
