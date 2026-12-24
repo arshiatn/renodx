@@ -8158,7 +8158,7 @@ class RtScene12 {
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
-                                | ((whole_outputs && lobes_frame_ == frame && specular_f0_) ? LIGHTS_SHINE_IN_PATHS : 0u)
+                                | ((whole_outputs && !denoised_light && lobes_frame_ == frame && specular_f0_) ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)

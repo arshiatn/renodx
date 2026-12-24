@@ -600,7 +600,9 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     const RAB_Material material = PtUnpackMaterial(words);
     surface.albedo = material.diffuse_albedo;
     surface.roughness = material.roughness;
+#if !defined(MUTANT_LAST_F0_LOST)
     if (PT_SHINE_ON) surface.specular_f0 = material.specular_f0;
+#endif
 #endif
   } else {
     position = positions[at];

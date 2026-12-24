@@ -59,7 +59,8 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 // The forms of path reuse that tests play against each other (RENODX_TW_TEST_PT_REUSE; R-2549, R-2560, R-2562): RTXDI's own
 // neighbours by their number, no reuse as NVIDIA's RTXPT under Ray Reconstruction, and the 2026 paper's neighbours in pairs
 // (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); c: the pixel shows
-// the light of all the paths it weighed. "": the shipped passes as they are.
+// the light of all the paths it weighed. "": the shipped passes as they are. No pairs with the shine (PT_LOBES): their passes never
+// write a moved path's hit distance, and `colour` puts the shine into the matte light as well.
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -194,10 +195,10 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
     spatial.enableSpatialHeuristicMode = (frame.matched ? 1 : 0);
   }
-  // With the first surface's sky in the reservoirs its shade is asked every frame, as in each NVIDIA form that shows it: Falcor's
-  // shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
+  // With the first surface's sky in the reservoirs, the shine's alone too, its shade is asked every frame, as in each NVIDIA form
+  // that shows it: Falcor's shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
   // of the direct light (spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:95).
-  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first) ? 1 : 0);
+  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first || frame.lobes) ? 1 : 0);
 
   decorrelation.decorrelationFactor = frame.decorrelation_factor;
   switch (frame.arm) {

@@ -502,7 +502,9 @@ constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // The unified mode's reflections stream (helpers from U1 on; helpers read it behind v33), and that stream alone back to the
 // hybrid. In a bounce request RT_REFLECTION_UNIFIED asks ReSTIR PT for the surfaces' shine too (v76; with `specular_f0` and the
-// environment's fields filled): it goes into `rt_reflection`, and its reflections request then draws the water alone. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
+// environment's fields filled): it goes into `rt_reflection`, and its reflections request then draws the water alone. Its roughness guide
+// must be the traced lobe's (RT_REFLECTION_LOBE_GUIDE's unit): the paths take its square as the lobe's width.
+// 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides

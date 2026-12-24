@@ -273,6 +273,14 @@ void CheckPresets() {
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
   }
+  // The shine's sky alone in the paths (PT_LOBES without PT_SKY_FIRST): its shade is asked over time too.
+  {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .lobes = true};
+    SetPtQuality(PtQuality::MEDIUM, 1, &frame);
+    const PtConstants constants = MakePtConstants(frame);
+    Check(constants.flags == PT_LOBES && constants.restirPT.temporalResampling.enableVisibilityBeforeCombine == 1,
+          std::format("S1: the shine's sky alone: flags {}, shadow check {}", constants.flags, constants.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+  }
   for (const Preset& preset : PRESETS) {
     for (const uint32_t row : {1u, 2u}) {
       PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};

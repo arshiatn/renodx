@@ -9,12 +9,14 @@
 // by 30 degrees, a dark one. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
-// its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground.
+// its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
+// the hit distance of a pixel's own draw told for the path it took.
 
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +59,8 @@ class ShineTest {
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
     NothingMet();
     MatteTakesNoShine();
+    KeepsItsHistory();
+    TellsItsDistance();
     OntoItself();
   }
 
@@ -412,6 +416,77 @@ class ShineTest {
       }
       const std::string text = std::format("Shine, the shine's sky alone: {} of {} pixels of the matte ground and {} of the tiles have matte light; {} of the tiles' shine", lit, ground, tiles, shining);
       Check(mutant.empty() ? (ground >= 10000 && shining >= 10000 && lit == 0 && tiles == 0) : lit >= 100, mutant + (mutant.empty() ? "" : " is seen: ") + text);
+    }
+  }
+
+  // Every tile finds its own path of the frame before, seen from the same place (T-1's count: 2 in the second frame). Without last frame's
+  // F0 a metal is no longer like itself (RAB_AreMaterialsSimilar: 0.25), so it starts again every frame: no light goes missing, only noise.
+  void KeepsItsHistory() const {
+    for (const std::string mutant : {"", "MUTANT_LAST_F0_LOST"}) {
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "last frame's F0", .mutant = mutant};
+      if (!Fill(&picture, at)) return Check(false, "Shine, last frame's F0: the scene");
+      Chain chain(&picture);  // the temporal pass is its only reuse
+      chain.frame.lobes = true;
+      chain.frame.shine_whole = true;
+      chain.frame.sky_first = true;
+      chain.Restart(500'000);
+      if (!chain.Frame(CameraAt(0)) || !chain.Frame(CameraAt(0))) return Check(false, "Shine, last frame's F0: the passes");
+      const std::vector<Row4> positions = picture.Positions();
+      const std::vector<Stored> stored = picture.Reservoirs(chain.Slot());
+      std::array<size_t, TILES> pixels = {};
+      std::array<size_t, TILES> kept = {};
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        const size_t region = RegionOf(positions[pixel]);
+        if (region >= TILES) continue;
+        ++pixels[region];
+        kept[region] += (stored[pixel].M() == 2.f) ? 1 : 0;
+      }
+      size_t right = 0;
+      size_t lost = 0;  // of the four with F0 1
+      std::string text;
+      for (size_t region = 0; region < TILES; ++region) {
+        right += (pixels[region] >= 100 && kept[region] * 100 >= pixels[region] * 99) ? 1 : 0;
+        lost += (region >= MIRROR && region < TILES - 1 && pixels[region] >= 100 && kept[region] * 100 <= pixels[region]) ? 1 : 0;
+        text += std::format(" {}/{}", kept[region], pixels[region]);
+      }
+      if (mutant.empty()) {
+        Check(right == TILES, std::format("Shine, last frame's F0: {} of {} tiles keep their paths (pixels with one:{})", right, TILES, text));
+      } else {
+        Check(lost == 4, std::format("{} is seen in {} of 4 places: Shine, last frame's F0 (pixels with a kept path:{})", mutant, lost, text));
+      }
+    }
+  }
+
+  // Ray Reconstruction's distance is the shown path's, not the pixel's own draw's: where that path joins at its first hit, as far as the
+  // hit lies from the surface. In the room, where every length differs; its shown path is the stored one, for nothing is decorrelated.
+  void TellsItsDistance() const {
+    for (const std::string mutant : {"", "MUTANT_DISTANCE_OF_THE_DRAW"}) {
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "the distance told", .room = true, .mutant = mutant};
+      if (!Fill(&picture, at)) return Check(false, "Shine, the distance told: the scene");
+      size_t paths = 0;
+      size_t wrong = 0;
+      for (uint32_t seed = 0; seed < 4; ++seed) {
+        Chain chain(&picture);
+        Set(at, &chain);
+        chain.Restart(500'000 + (seed * 8));
+        for (uint32_t number = 0; number < FRAMES; ++number) {
+          if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the distance told: the passes");
+        }
+        const std::vector<Row4> positions = picture.Positions();
+        const std::vector<float> distances = picture.HitDistance();
+        const std::vector<Stored> shown = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex);
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (RegionOf(positions[pixel]) >= TILES || !(shown[pixel].Weight() > 0.f) || shown[pixel].ReconnectionLength() != 2) continue;
+          Vector way;
+          for (size_t axis = 0; axis < 3; ++axis) way[axis] = double{std::bit_cast<float>(shown[pixel].words[axis])} - positions[pixel][axis];
+          ++paths;
+          wrong += (std::abs((distances[pixel] / std::sqrt(Dot(way, way))) - 1.) <= 0.01) ? 0 : 1;
+        }
+      }
+      const std::string text = std::format("Shine, the distance told: {} of {} paths more than 1 % off their first hit's", wrong, paths);
+      Check(paths >= 10000 && (mutant.empty() ? wrong * 1000 <= paths : wrong * 10 >= paths), mutant + (mutant.empty() ? "" : " is seen: ") + text);
     }
   }
 
