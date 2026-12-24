@@ -102,7 +102,11 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
                   "Best with in-game SSAO on: water and effects use it too.\n"
                   "Needs an upscaler. Restart the game after turning it on.",
+    .gi_tooltip_start = "Sunlit ground, walls and characters bounce their light and colour into nearby shadows.\n",
     .gi_tooltip_end = "\nRestart the game after turning it on.",
+    .units_range_label = "Characters Ray Tracing Range (Experimental)",
+    .units_range_tooltip = "Characters farther than this are left out of the ray tracing (their shadows there are a few pixels).\n"
+                           "0 m: all characters.",
 };
 // The page's anti-aliasing: the game's, DLSS, FSR, XeSS.
 constexpr std::array<int, 4> AA_METHODS = {0, 5, 6, 7};
@@ -187,6 +191,7 @@ void ApplyLook(float rendering_mode, float bloom = 1.f) {
                               {"vignette", 1.f},
                               {"depth_of_field", 1.f},
                               {"sun_shadow_softness", 1.f},
+                              {"GameScreenSpaceReflections", 0.f},
                               {"ui_off", 0.f},
                           });
   for (const auto& row : VFX_ROWS) rows.emplace_back(row.key, 1.f);
@@ -402,7 +407,6 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "On: the picture as a gamma 2.2 display shows it, which the game is made for.\n"
                    "Off: gamma 2.0, brighter shadows.",
         .labels = {"Off (Gamma 2.0)", "On (Gamma 2.2)"},
-        .is_visible = IsHdrOutput,
     },
     Button("Reset to default", "preset-line-1", "HDR (Extended), every image setting at its default.\nPeak, Paper White, UI and Output are kept.",
            &ApplyDefaultPreset),
@@ -582,6 +586,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
+  // The upscaler is off and frame generation's window hidden: the shared textures and the helper's DLSS back, as Attila's
+  // (each present until the set is gone: Release waits for a warm-up's end); made again when it comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; !upscaling && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
+      && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // The game's device is going away: the upscaler's, the rays', frame generation's and Reflex's objects on it with it, the
@@ -696,7 +706,7 @@ void ConfigureAddon() {
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
-          .label = twattila::credits::Methods({.psycho_v30 = false, .bend = true, .smaa = true, .cmaa2 = true}),
+          .label = twattila::credits::Methods({.psycho_v30 = false, .bend = true, .smaa = true, .cmaa2 = true, .detours = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -750,6 +760,12 @@ void ConfigureAddon() {
     delete row;
     return true;
   });
+  // 1 is each level's own fit here (tone_mapper.hlsli ToneMapPsychoV35).
+  for (auto* row : v35_rows) {
+    constexpr std::string_view OWN = "1 = PsychoV35's own.";
+    const size_t at = row->tooltip.find(OWN);
+    if (at != std::string::npos && row->key.ends_with("contrast")) row->tooltip.replace(at, OWN.size(), "1 = fitted to the game's look.");
+  }
   twattila::psycho35::InsertBefore(&settings, "Extra", v35_rows);
   std::vector<renodx::utils::settings::Setting*> vfx_rows;
   for (const auto& row : VFX_ROWS) {
@@ -841,6 +857,14 @@ void ConfigureAddon() {
                                              .rays_tested = false,
                                              .has_fog_shadows = false,
                                              .every_row = false});
+  for (auto* setting : settings) {
+    // No draw of this game is marked as grass for the rays, and its picture is always drawn at the display's size.
+    if (setting->key == "RayTracedGrassShadowFix") setting->is_visible = [] { return false; };
+    if (setting->key == "RayTracingOutputResolution") {
+      setting->tooltip = "More rays for every pixel, each from its own spot of it: less noise, finer shadow edges.\n"
+                         "The cost grows with the rays. Match Output is 1 ray here.";
+    }
+  }
   // Under the page's DLSS Preset row (AppendAa's), whose presets it is for; the presets' buttons leave it, as that section.
   const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
   settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
