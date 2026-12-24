@@ -23,7 +23,7 @@ TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes
     (rf'{TOP} = (?:std::move|Buffer)\(', MESH, 10, 0),
     (r'\bmesh = \{\.blas = ', MESH, 10, 0),
     (rf'for \(auto\* \w+ : \{{std::addressof\([^()]*{THING}\)', HOLD, 0, 1),
-    (r'\b(?:idle|scene_sets_\[\w+\]) = \{\};', HOLD, 3, 0),
+    (r'\b(?:idle|second|scene_sets_\[\w+\]) = \{\};', HOLD, 3, 0),
     (r'\bmeshes_\.(?:erase|clear)\(', r'\bReleaseMesh\(', 4, 0),
     (r'\bsets_\.(?:erase|clear)\(', r'\bfree_set\(', 4, 0),
     (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 7),
