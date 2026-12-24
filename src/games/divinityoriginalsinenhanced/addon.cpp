@@ -52,6 +52,7 @@
 #include "./ray_tracing.hpp"
 #include "./shared.h"
 #include "./upscaling.hpp"
+#include "./vfx_draws.hpp"
 
 const std::string build_date = __DATE__;
 const std::string build_time = __TIME__;
@@ -127,6 +128,24 @@ bool ShowPeak() {
 constexpr float HUE_CLIP_DEFAULT = 90.f;
 constexpr float HIGHLIGHT_SATURATION_DEFAULT = 0.5f;
 
+// VFX Brightness (vfx_draws.hpp), "Extra (Experimental)" on the page.
+struct VfxRow {
+  const char* key = "";
+  const char* label = "";
+  divinity::vfx_rows::Row row = {};
+  float min = 0.01f;
+  float max = 30.f;
+};
+constexpr std::array<VfxRow, divinity::vfx_rows::ROW_COUNT> VFX_ROWS = {{
+    {.key = "vfx_fire", .label = "VFX Brightness: Fire & Torches", .row = divinity::vfx_rows::Row::FIRE, .min = 1.f},
+    {.key = "vfx_glow", .label = "VFX Brightness: Glow, Sparks & Lightning", .row = divinity::vfx_rows::Row::GLOW},
+    {.key = "vfx_spells", .label = "VFX Brightness: Spells & Status Effects", .row = divinity::vfx_rows::Row::SPELLS},
+    {.key = "vfx_smoke", .label = "VFX Brightness: Smoke, Dust, Clouds, Fog & Snow", .row = divinity::vfx_rows::Row::SMOKE},
+    {.key = "vfx_blood", .label = "VFX Brightness: Blood, Splashes, Oil & Poison", .row = divinity::vfx_rows::Row::BLOOD},
+    {.key = "vfx_sky", .label = "VFX Brightness: Sky, Sun Beams & Light Shafts", .row = divinity::vfx_rows::Row::SKY},
+    {.key = "marker_brightness", .label = "Marker & Target Circle Brightness", .row = divinity::vfx_rows::Row::MARKERS, .min = 0.f, .max = 2.f},
+}};
+
 // Every look row at its default, in `rendering_mode`. Peak, Paper White, UI, Gamma Correction and Output are the player's.
 void ApplyLook(float rendering_mode) {
   auto rows = twattila::psycho35::Defaults(HUE_CLIP_DEFAULT);
@@ -140,6 +159,7 @@ void ApplyLook(float rendering_mode) {
                               {"depth_of_field", 1.f},
                               {"sun_shadow_softness", 1.f},
                           });
+  for (const auto& row : VFX_ROWS) rows.emplace_back(row.key, 1.f);
   renodx::utils::settings::UpdateSettings(rows);
 }
 
@@ -443,6 +463,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (aa_sliders.method == 5.f && twattila::dlaa_bridge::gpu_vendor != 0 && !twattila::dlaa_bridge::OnNvidia()) {
     renodx::utils::settings::UpdateSettings({{"AntiAliasing", (twattila::dlaa_bridge::gpu_vendor == 0x8086 ? 7.f : 6.f)}});
   }
+  divinity::vfx_draws::Update(IsHdrMode());
   const auto aa = twattila::feature_settings::AaSettings(aa_sliders);
   const bool upscaling = twattila::feature_settings::Upscaling(aa_sliders) && twattila::dlaa_bridge::HelperInstalled();
   auto rays = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, divinity::ray_tracing::light_bounce_strength);
@@ -663,6 +684,25 @@ void ConfigureAddon() {
     return true;
   });
   twattila::psycho35::InsertBefore(&settings, "Extra", v35_rows);
+  std::vector<renodx::utils::settings::Setting*> vfx_rows;
+  for (const auto& row : VFX_ROWS) {
+    const bool marker = row.row == divinity::vfx_rows::Row::MARKERS;
+    vfx_rows.push_back(new renodx::utils::settings::Setting{
+        .key = row.key,
+        .binding = &divinity::vfx_draws::gains[static_cast<size_t>(row.row)],
+        .default_value = 1.f,
+        .label = row.label,
+        .section = "Extra (Experimental)",
+        .tooltip = (marker ? "Brightness of target circles, range previews and chosen bodies. 1 = the game's own."
+                           : "1 = the game's own. Brighter effects also add bloom, and in some levels the game then darkens\n"
+                             "the picture a little."),
+        .min = row.min,
+        .max = row.max,
+        .format = "%.1f",
+        .is_visible = (marker ? std::function<bool()>(IsHdrMode) : nullptr),
+    });
+  }
+  twattila::psycho35::InsertBefore(&settings, "Game's Graphics", vfx_rows);
 
   // Graphics: the helper's upscalers at 100% (the game has no render scale of its own), Ray Reconstruction, frame
   // generation and Reflex; not the shader anti-aliasing (TW's) or object motion (the camera's alone here). Then the rays'
@@ -818,6 +858,7 @@ bool AttachAddon() {
   // the game's presents.
   divinity::upscaling::Install();
   if (ray_tracing_installed) divinity::ray_tracing::Install();
+  divinity::vfx_draws::Install();
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
                                       sizeof(shader_injection), __fg_hdr10, 10);
   twattila::reflex::Install();
@@ -834,6 +875,7 @@ void DetachAddon() {
   twattila::reflex::Uninstall();
   twattila::frame_generation::Uninstall();
   if (ray_tracing_installed) divinity::ray_tracing::Uninstall();
+  divinity::vfx_draws::Uninstall();
   divinity::upscaling::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
