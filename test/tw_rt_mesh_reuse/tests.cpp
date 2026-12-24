@@ -19,7 +19,7 @@
 // - M1 to M8 a cut-out's mask on its way to the helper (hit_texture_pages.hpp MasksOnTheirWay; the helper's half of the block played here):
 //   M1 frames without a used picture before a helper that never opens the block, M2 a mesh drawn after such a trace stays out, M3 one drawn
 //   before it is known, M4 every request from the second to the first used one tells the reset, the next does not; after the helper's scene
-//   went: M5 the picture is used at the request after the list that brought the mask, M6 the ambient of a frame before is not used
+//   went: M5 the picture is used at the request after the list that brought the last of more masks than one list takes, M6 the ambient of a frame before is not used
 //   with it, M7 the reset told as in M4, M8 the pages were open (the route's probes answered) before.
 // - R19 two objects of one mesh, their constants at b3 (the short key they share stands for neither): the end of one's
 //   constants captures that one alone. R20 a tree's answers go with its buffer.
@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <memory>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -272,10 +273,27 @@ int main() {
     size_t used_at = 0;
     size_t stood = 0;
     size_t probed_at = 0;
+    std::vector<ComPtr<ID3D11ShaderResourceView>> masks = {mask};
+    const D3D11_TEXTURE2D_DESC tiny = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
+                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    while (masks.size() < hit::MAX_DEFINES + 8) {
+      const std::array<uint32_t, 4> texels = {static_cast<uint32_t>(masks.size())};  // each its own bytes: none merged with another
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = 4};
+      ComPtr<ID3D11Texture2D> one;
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&tiny, &data, &one)) && SUCCEEDED(device->CreateShaderResourceView(one.Get(), nullptr, &masks.emplace_back())));
+    }
+    std::unordered_set<uint32_t> missing;
+    size_t first_at = 0;
     untold = 0;
     for (size_t request = 1; used_at == 0 && request < 100; ++request) {
       ambient_present();
-      id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
+      for (const auto& one : masks) {
+        id = hit::pages.Use(one.Get(), hit::DEFINE_KEEP_TOP);
+        REQUIRE(id != HIT_TEXTURE_NONE);
+        if (request == 1) {
+          missing.insert(id);
+        }
+      }
       draw(leaf, leaf_indices);
       const bool used = trace();
       untold += (reset_told() || (!used && request == 1)) ? 0u : 1u;
@@ -288,8 +306,9 @@ int main() {
       hit::ToAddon& answer = block->to_addon;
       if (list.session == 9) {
         for (uint32_t run = 0; run < list.run_count; ++run) {
-          if (list.runs[run].id == id && brought_at == 0) {
-            brought_at = request;
+          if (missing.erase(list.runs[run].id) != 0) {
+            first_at = (first_at == 0 ? request : first_at);
+            brought_at = (missing.empty() ? request : 0);
           }
           if (list.runs[run].id < hit::FIRST_ID) {
             answer.probe_done |= 1u << (list.runs[run].id - 1);
@@ -302,12 +321,14 @@ int main() {
       answer.session = 9;
       answer.looked = list.serial;
     }
-    std::printf("the pages' probes with request %zu, the mask with request %zu, the first used picture with request %zu\n", probed_at, brought_at, used_at);
+    std::printf("the pages' probes with request %zu, %zu masks with requests %zu to %zu, the first used picture with request %zu\n", probed_at, masks.size(), first_at, brought_at,
+                used_at);
     REQUIRE(used_at != 0);
-    Judge("M5", brought_at != 0 ? used_at - brought_at : 0, 1, "(requests) from the mask's list to the first used picture");
+    REQUIRE(brought_at == 0 || brought_at > first_at);  // one list did not take them all
+    Judge("M5", brought_at != 0 ? used_at - brought_at : 0, 1, "(requests) from the last mask's list to the first used picture");
     Judge("M6", stood, 0, "(frames) with the ambient of a picture that is not used");
     Judge("M7", untold, 0, "(requests) without the reset from the second to the first used one");
-    Judge("M8", (probed_at != 0 && brought_at > probed_at) ? 1 : 0, 1, "(answers) of the probes before the mask's list");
+    Judge("M8", (probed_at != 0 && first_at > probed_at) ? 1 : 0, 1, "(answers) of the probes before the first mask's list");
     UnmapViewOfFile(block);
     CloseHandle(mapping);
     hit::pages.ReleaseAll();
