@@ -5711,7 +5711,9 @@ class RtScene12 {
         if (green > 0.f) ++lit;
       }
       *report += std::format("; torch light for smoke, frame {}: {} of {} cells lit, green {:.6g} a cell, oldest cell {} frames, bytes {:016X} {:016X}", smoke_light_frame_, lit,
-                             age.size(), sum / static_cast<double>(age.size()), *std::ranges::max_element(age), HashBytes(std::as_bytes(light)), HashBytes(std::as_bytes(age)));
+                             age.size(), sum / static_cast<double>(age.size()),
+                             std::lround(*std::ranges::max_element(age) * 128. / 255.),  // rt_smoke_light.hlsli SMOKE_HISTORY_FRAMES
+                             HashBytes(std::as_bytes(light)), HashBytes(std::as_bytes(age)));
     }
 #endif
     PlayStamp("finished");

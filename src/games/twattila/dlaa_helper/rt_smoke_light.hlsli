@@ -10,10 +10,13 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 
-// The two sets as read: rgb the torches' light on a white wall that faces them, a the sun's share; the cells' age in frames / 255.
+// The two sets as read: rgb the torches' light on a white wall that faces them, a the sun's share; the cells' age as a share of
+// SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
 Texture2DArray<float4> smoke_light_read[2] : register(t0, space4);
 Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
 SamplerState smoke_light_linear : register(s1);  // linear, clamp
+
+static const uint SMOKE_HISTORY_FRAMES = 128u;  // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
 
 // The place of the store's camera at `uvz` (across the picture, down it, and the slice's share of all) for the camera at `camera`
 // with rows 0, 1 and 3 of its view-projection: on the line where clip x and y stand to w as the picture's place asks.
@@ -38,7 +41,7 @@ float4 SmokeLightOf(uint set, float3 uvz, float slices, out float age) {
   const float3 lower = float3(uvz.xy, floor(slice));
   const float3 upper = float3(uvz.xy, min(lower.z + 1.f, slices - 1.f));
   const float share = slice - lower.z;
-  age = 255.f * lerp(smoke_age_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_age_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
+  age = (float)SMOKE_HISTORY_FRAMES * lerp(smoke_age_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_age_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
   return lerp(smoke_light_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_light_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
 }
 
