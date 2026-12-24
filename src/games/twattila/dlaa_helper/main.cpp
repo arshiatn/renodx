@@ -987,9 +987,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Their end (their queue's wait, AMD's or Intel's own threads, the window's) on a thread of its own, so that no request the game
   // waits for holds it. The object is that thread's alone from here on [AMD: FidelityFX 2.4.0 frame-interpolation-api.md, Thread
   // safety: a context's calls "must be externally synchronized"]. The process's end does not wait for it.
-  const auto end_beside = [](auto owner) { std::thread([owner = std::move(owner)]() mutable { owner.reset(); }).detach(); };
+  const auto end_beside = [](const char* what, auto owner) {
+    std::thread([what, owner = std::move(owner)]() mutable {
+      const auto started = std::chrono::steady_clock::now();
+      owner.reset();
+      LogWithTime(std::format("[TW DLAA helper] {} let go beside the requests in {} ms.", what,
+                              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count())
+                      .c_str());
+    }).detach();
+  };
+  constexpr const char* PROXY_GENERATION = "FSR's / XeSS's frame generation";
   const auto free_parked = [&] {
-    const auto free = [&](auto* parked) {
+    const auto free = [&](const char* what, auto* parked) {
       for (auto object = parked->begin(); object != parked->end();) {
         const bool lost = (*object)->Lost();
         if (!lost && (*object)->Making()) {
@@ -997,13 +1006,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           continue;
         }
         if (!lost) {
-          end_beside(std::move(*object));
+          end_beside(what, std::move(*object));
         }
         object = parked->erase(object);
       }
     };
-    free(&parked_upscalers);
-    free(&parked_generations);
+    free("FSR / XeSS upscaling", &parked_upscalers);
+    free(PROXY_GENERATION, &parked_generations);
   };
   const auto new_upscaler = [&] {
     if (upscaler->Making() && !upscaler->Lost()) {
@@ -1724,7 +1733,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         } else if (proxy_generation->Making() || proxy_generation->Lost()) {
           new_proxy_generation();
         } else {
-          end_beside(std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
+          end_beside(PROXY_GENERATION, std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
         }
       }
       generation_backend = backend;

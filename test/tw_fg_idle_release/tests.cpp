@@ -24,6 +24,8 @@
 // W5 DLSS after its release with the same Reflex limit of 5 frames a second as before it: the limit holds again (the release
 //    turned Reflex off, and no setting changed that would send it again).
 // W6 the first release's second step after that limit takes under 500 ms (its five presents, paced, take 1000).
+// W7 W3's switches let XeSS's chain, then FSR's go beside the requests, not in the one that starts the next (R-866): a line each.
+//    Must fail it: a helper of before.
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
@@ -302,12 +304,19 @@ int Child(bool switch_part) {
     }
     // A second switch (a new set) while DLSS's release waits for its second step.
     if (alone[bridge_api::FG_BACKEND_XESS] >= 0) {
+      constexpr const char* BESIDE = "frame generation let go beside the requests";
       const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const size_t beside_before = Numbers(ReadLog(), BESIDE, " in ").size();
       const bool started = stretch(bridge_api::FG_BACKEND_DLSS, 2000) && stretch(bridge_api::FG_BACKEND_FSR, 3000)
                            && stretch(bridge_api::FG_BACKEND_XESS, 14000);
       const long over = helper_memory() - alone[bridge_api::FG_BACKEND_XESS];
       check(started && over <= 144, std::format("W3 DLSS, FSR for 3 s, then XeSS: {} MB more than XeSS alone (at most 144)", over));
       check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
+      const std::vector<long> beside = Numbers(ReadLog(), BESIDE, " in ");
+      const std::vector<long> starts = Numbers(ReadLog(), "Frame generation (XeSS) started", " in ");
+      check(beside.size() == beside_before + 2,
+            std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} ms; XeSS's start took its request {} ms)", (beside.empty() ? -1 : beside.back()),
+                        (starts.empty() ? -1 : starts.back())));
     }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
     const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
