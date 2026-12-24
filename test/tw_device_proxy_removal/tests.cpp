@@ -9,6 +9,8 @@
 //   test    - Present TEST (pending after a reset, flags ALLOW_TEARING). Control: a live TEST and tearing present pass.
 //             Without tearing support the proxy's present flags are 0 and it never TESTs: this mode exits 3 (not run).
 //   present - Present (flags 0: no TEST). Control: a live present passes.
+//   d3d9    - as present, the game's device a real D3D9 one (R.U.S.E.): the handoff copy between two render target
+//             textures leaves each with its maker's one reference, so that a Reset frees them.
 // Then in every mode:
 // 1. The removal: one error line naming the site, the proxy stops (off, no retries, teardown pending).
 // 2. The next present tears it down: the game's back buffer's clone off and destroyed, the shared pair destroyed on both
@@ -20,6 +22,7 @@
 // 5. The removed device let go of (a D3D12 device is one an adapter and process, a held removed one refuses the next): a
 //    new D3D12 device in this process, alive.
 #include <windows.h>
+#include <d3d9.h>
 #include <d3d11.h>
 #include <d3d11on12.h>
 #include <d3d12.h>
@@ -78,8 +81,12 @@ constexpr uint64_t PROXY_RESOURCE = 0x500u;
 // handoff copy is the command list's copy_resource) and the proxy's ReShade device.
 struct Device : device {
   std::vector<uint64_t> destroyed;
-  uint64_t get_native() const override { UNEXPECTED("get_native") }
-  device_api get_api() const override { return device_api::d3d11; }
+  ComPtr<IDirect3DDevice9> native9;  // mode d3d9: the game's
+  uint64_t get_native() const override {
+    if (native9 == nullptr) UNEXPECTED("get_native")
+    return reinterpret_cast<uintptr_t>(native9.Get());
+  }
+  device_api get_api() const override { return (native9 == nullptr ? device_api::d3d11 : device_api::d3d9); }
   void get_private_data(const uint8_t guid[16], uint64_t* data) const override { UNEXPECTED("get_private_data") }
   void set_private_data(const uint8_t guid[16], const uint64_t data) override { UNEXPECTED("set_private_data") }
   bool check_capability(device_caps capability) const override { UNEXPECTED("check_capability") }
@@ -228,8 +235,8 @@ struct Swapchain : swapchain {
 }  // namespace mock
 
 static int Run(const std::string& mode) {
-  if (mode != "resize" && mode != "test" && mode != "present") {
-    std::printf("usage: device_proxy_removal resize|test|present\n");
+  if (mode != "resize" && mode != "test" && mode != "present" && mode != "d3d9") {
+    std::printf("usage: device_proxy_removal resize|test|present|d3d9\n");
     return 2;
   }
   HWND window = CreateWindowExW(0, L"STATIC", L"tw_device_proxy_removal", WS_OVERLAPPEDWINDOW, 0, 0, mock::SIZE, mock::SIZE,
@@ -307,10 +314,36 @@ static int Run(const std::string& mode) {
   proxy::proxy_swap_chain = chain.Detach();
   proxy::proxy_present_flags = (tearing != FALSE) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
   proxy::proxy_device_reshade = &proxy_reshade;
-  const auto make_proxy_resources = [] {
+  uint64_t clone = mock::CLONE;
+  uint64_t host_shared = mock::HOST_SHARED;
+  ComPtr<IDirect3DTexture9> clone9;
+  ComPtr<IDirect3DTexture9> host_shared9;
+  if (mode == "d3d9") {
+    ComPtr<IDirect3D9Ex> direct3d9;
+    CHECK(SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, &direct3d9)));
+    D3DPRESENT_PARAMETERS parameters = {
+        .BackBufferWidth = mock::SIZE,
+        .BackBufferHeight = mock::SIZE,
+        .BackBufferFormat = D3DFMT_X8R8G8B8,
+        .SwapEffect = D3DSWAPEFFECT_DISCARD,
+        .hDeviceWindow = window,
+        .Windowed = TRUE,
+    };
+    ComPtr<IDirect3DDevice9Ex> device9;
+    CHECK(SUCCEEDED(direct3d9->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                              D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE, &parameters, nullptr, &device9)));
+    for (auto* texture : {&clone9, &host_shared9}) {
+      CHECK(SUCCEEDED(device9->CreateTexture(mock::SIZE, mock::SIZE, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT,
+                                             texture->GetAddressOf(), nullptr)));
+    }
+    clone = reinterpret_cast<uintptr_t>(clone9.Get());
+    host_shared = reinterpret_cast<uintptr_t>(host_shared9.Get());
+    host.native9 = device9;
+  }
+  const auto make_proxy_resources = [clone, host_shared] {
     proxy::proxy_device_resource = {mock::PROXY_RESOURCE};
-    proxy::proxy_shared_resources_by_clone[mock::CLONE] = {
-        .host_shared_resource = {mock::HOST_SHARED},
+    proxy::proxy_shared_resources_by_clone[clone] = {
+        .host_shared_resource = {host_shared},
         .proxy_shared_resource = {mock::PROXY_SHARED},
     };
   };
@@ -318,7 +351,7 @@ static int Run(const std::string& mode) {
   CHECK(renodx::utils::resource::UpsertResourceInfo({mock::BACK_BUFFER}, [&](renodx::utils::resource::ResourceInfo* info, bool) {
     info->device = &host;
     info->desc = host.get_resource_desc({mock::BACK_BUFFER});
-    info->clone = {mock::CLONE};
+    info->clone = {clone};
     info->clone_enabled = true;
     info->clone_can_deactivate = true;
     info->clone_target = &proxy::proxy_clone_target;
@@ -341,11 +374,24 @@ static int Run(const std::string& mode) {
   } else {
     proxy::proxy_present_flags = (mode == "test") ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     present(&host_queue);
-    CHECK(host_commands.copies.size() == 1u);
-    CHECK(host_commands.copies[0] == std::make_pair(mock::CLONE, mock::HOST_SHARED));
+    if (mode == "d3d9") {
+      present(&host_queue);
+      present(&host_queue);
+      CHECK(host_commands.copies.empty());
+      CHECK(Logged("StretchRect failed") == 0u);
+      for (auto* texture : {clone9.Get(), host_shared9.Get()}) {
+        texture->AddRef();
+        const ULONG references = texture->Release();
+        std::printf("   U2 references of a texture after 3 presents: %lu\n", references);
+        CHECK(references == 1u);
+      }
+    } else {
+      CHECK(host_commands.copies.size() == 1u);
+      CHECK(host_commands.copies[0] == std::make_pair(clone, host_shared));
+    }
     CHECK(proxy::last_device_proxy_shared_resource.handle == mock::PROXY_SHARED);
     CHECK(Logged("Proxy Present") == 0u);
-    CHECK(proxy::proxy_present_test_pending.load() == (mode == "present"));  // flags 0: no TEST ran
+    CHECK(proxy::proxy_present_test_pending.load() == (mode != "test"));  // flags 0: no TEST ran
     proxy::proxy_present_test_pending = true;  // as after a reset: the next present TESTs first (flags 0: skipped)
   }
   CHECK(proxy::proxied_device_reshade == &host);
@@ -384,7 +430,7 @@ static int Run(const std::string& mode) {
   CHECK(proxy::proxy_swap_chain == nullptr);
   CHECK(!proxy::shared.data->remove_device_proxy);
   CHECK(!proxy::UseProxyRequested() && proxy::device_proxy_creation_failed);
-  CHECK((host.destroyed == std::vector<uint64_t>{mock::HOST_SHARED, mock::CLONE}));
+  CHECK((host.destroyed == std::vector<uint64_t>{host_shared, clone}));
   CHECK((proxy_reshade.destroyed == std::vector<uint64_t>{mock::PROXY_SHARED, mock::PROXY_RESOURCE}));
   CHECK(proxy::proxy_shared_resources_by_clone.empty() && proxy::proxy_device_resource.handle == 0u);
   bool clone_left = true;

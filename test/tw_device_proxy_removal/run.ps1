@@ -1,6 +1,7 @@
 # utils/device_proxy.hpp's removed-device path on the graphics card (tests.cpp: a D3D11On12 proxy device over the test's own
 # D3D12 device, removed by ID3D12Device5::RemoveDevice: no GPU work, no hang, no driver reset), attached through
-# mods::swapchain v2. One process per removal site (resize, test, present; test not run without tearing support,
+# mods::swapchain v2. One process per removal site (resize, test, present; d3d9: present with the game on Direct3D 9, its
+# handoff copy's references counted; test not run without tearing support,
 # RENODX_TW_TEST_NO_TEARING=1 runs as such a PC), one after another, each ended after a minute at most (seconds normally).
 # No game build. Run as x86 and amd64.
 # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one half
@@ -27,7 +28,7 @@ if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $record = Enter-CardTicket 'tw_device_proxy_removal: its own device removed, no GPU work' 1 1 -NoLock:$NoLock
 try {
-  foreach ($mode in 'resize', 'test', 'present') {
+  foreach ($mode in 'resize', 'test', 'present', 'd3d9') {
     Write-Output "== $mode"
     Invoke-OnCard (Join-Path $testBuild 'device_proxy_removal.exe') $mode -Minutes 1 -NoLock
     # 3: test not run (no tearing support: the proxy never TESTs there).
