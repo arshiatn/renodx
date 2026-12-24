@@ -56,6 +56,7 @@ constexpr uint32_t BLOCK_FROM = 8;
 constexpr uint32_t UNDRAWN_REQUESTS = 4000;
 constexpr uint32_t KEPT_FRAMES = 3600;
 constexpr uint32_t BAKE_REQUESTS = 12;
+constexpr uint32_t START_MS = 240000;  // the debug layer on a full PC took over a minute (12-24); no bar
 constexpr uint32_t WARM_UP = 60;  // before the block in `scene`: the leaves' picture is on the card by then
 
 int failures = 0;
@@ -162,8 +163,8 @@ struct Host {
     bridge_api::first_answer_ms = 60000;
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
     auto& bridge = bridge_api::bridge;
-    for (const ULONGLONG until = GetTickCount64() + 60000; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 60 s");
+    for (const ULONGLONG until = GetTickCount64() + START_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End(std::format("the helper was not ready in {} s", START_MS / 1000));
     }
 
     // The leaves: 64 x 64 of BC3, every second block of 4 x 4 a hole.

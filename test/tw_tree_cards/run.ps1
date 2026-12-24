@@ -8,12 +8,13 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 $sources = "$root\src\games\twattila\dlaa_helper"
-$exes = [ordered]@{ tree_cards = ''; gone_read = '/DTEST_TREE_CARDS_GONE_READ'; whole_once = '/DTEST_TREE_CARDS_WHOLE_ONCE'; box_as_it_is = '/DTEST_TREE_CARDS_BOX_AS_IT_IS'; upright_only = '/DRENODX_TW_TEST_TREE_UPRIGHT_ONLY' }
+$exes = [ordered]@{ tree_cards = ''; gone_read = '/DTEST_TREE_CARDS_GONE_READ'; whole_once = '/DTEST_TREE_CARDS_WHOLE_ONCE'; box_as_it_is = '/DTEST_TREE_CARDS_BOX_AS_IT_IS'; met_twice = '/DTEST_TREE_CARDS_MET_TWICE'; upright_only = '/DRENODX_TW_TEST_TREE_UPRIGHT_ONLY' }
 New-Item -ItemType Directory -Force -Path "$out\embed", "$out\D3D12", "$out\h" | Out-Null
 if ($Step -in 'syntax', 'build', 'all') {
   $ErrorActionPreference = 'Continue'
-  foreach ($kernel in @('bake', 'TREE_CARD_BAKE', ''), @('bake_solid', 'TREE_CARD_BAKE_SOLID', 'TEST_SOLID_LEAVES'), @('bake_flag', 'TREE_CARD_BAKE_FLAG', 'TEST_NO_MICROMAP_FLAG'), @('bake_shade', 'TREE_CARD_BAKE_SHADE', 'TEST_SOLID_OCCLUSION')) {
-    $define = @(if ($kernel[2]) { '-D', $kernel[2] })
+  foreach ($kernel in @('bake', 'TREE_CARD_BAKE', ''), @('bake_solid', 'TREE_CARD_BAKE_SOLID', 'TEST_SOLID_LEAVES'), @('bake_flag', 'TREE_CARD_BAKE_FLAG', 'TEST_NO_MICROMAP_FLAG'), @('bake_shade', 'TREE_CARD_BAKE_SHADE', 'TEST_SOLID_OCCLUSION'),
+      @('bake_open', 'TREE_CARD_BAKE_OPEN', 'TEST_SOLID_LEAVES TEST_SOLID_OCCLUSION')) {
+    $define = @(-split $kernel[2] | ForEach-Object { '-D', $_ })
     & "$root\bin\dxc.exe" -nologo -T cs_6_9 -E main -O3 -HV 2021 -enable-16bit-types @define -I "$sources\ommlod" -Fh "$out\embed\$($kernel[0]).h" -Vn $kernel[1] "$sources\tree_card_bake.hlsl"
     if ($LASTEXITCODE -ne 0) { throw "dxc failed: $($kernel[0])" }
   }
@@ -63,10 +64,10 @@ $cells = @()
 if ($Step -ne 'helper') {
   $cells += @(
     @('debug', 'tree_cards', @('life', '1'), 'pass'), @('stump', 'tree_cards', @('stump', '6'), 'pass'), @('bake', 'tree_cards', @('bake', '6'), 'pass'), @('life', 'tree_cards', @('life', '6'), 'pass'),
-    @('solid leaves', 'tree_cards', @('bake', '4', 'fault=solid'), 'fail', 'with the alpha test'), @('another picture', 'tree_cards', @('bake', '2', 'fault=picture'), 'fail', 'with the alpha test'),
-    @('leaves shade whole', 'tree_cards', @('bake', '2', 'fault=shade'), 'fail', 'with the alpha test'), @('READ for NONE', 'gone_read', @('life', '1'), 'fail', 'a card let go of: NONE at once'),
+    @('solid leaves', 'tree_cards', @('bake', '4', 'fault=solid'), 'fail', 'cards and records like'), @('another picture', 'tree_cards', @('bake', '2', 'fault=picture'), 'fail', 'cards and records like'),
+    @('leaves shade whole', 'tree_cards', @('bake', '2', 'fault=shade'), 'fail', ': light like'), @('READ for NONE', 'gone_read', @('life', '1'), 'fail', 'a card let go of: NONE at once'),
     @('leaves asked for once', 'whole_once', @('life', '1'), 'fail', 'leaves that go between the two passes'), @('the box unturned', 'box_as_it_is', @('bake', '1'), 'fail', 'card 0 stands square to y'),
-    @('upright places alone', 'upright_only', @('stump', '1'), 'fail', 'm high'), @('no micromap flag', 'tree_cards', @('bake', '2', 'fault=flag'), 'tell'))
+    @('triangles met twice', 'met_twice', @('bake', '2'), 'fail', 'cards and records like'), @('upright places alone', 'upright_only', @('stump', '1'), 'fail', 'leaf triangles have an area'), @('no micromap flag', 'tree_cards', @('bake', '2', 'fault=flag'), 'tell'))
 }
 if ($Helper) {
   Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" "$out\h"
@@ -84,7 +85,7 @@ foreach ($cell in $cells) {
   $arguments = $cell[2]
   if (-not $ours) { $arguments = @($cell[2] | Where-Object { $_ -notlike 'fault=*' }) + $Packs + @($cell[2] | Where-Object { $_ -like 'fault=*' }) }
   $global:LASTEXITCODE = 0
-  try { $lines = @(Invoke-OnCard -Exe "$out\$($cell[1]).exe" -Arguments $arguments -Minutes 3 -VramGb $(if ($ours) { 5 } else { 2 }) -RamGb 3) } catch { $lines = @("$_"); $global:LASTEXITCODE = 9 }
+  try { $lines = @(Invoke-OnCard -Exe "$out\$($cell[1]).exe" -Arguments $arguments -Minutes $(if ($ours) { 6 } else { 3 }) -VramGb $(if ($ours) { 5 } else { 2 }) -RamGb 3) } catch { $lines = @("$_"); $global:LASTEXITCODE = 9 }
   $code = $LASTEXITCODE
   $lines
   $right = ($cell[3] -eq 'pass' -and $code -eq 0) -or ($cell[3] -eq 'tell' -and $code -in 0, 1) -or ($cell[3] -eq 'fail' -and $code -eq 1 -and @($lines | Where-Object { $_ -like 'FAIL*' -and $_.Contains($cell[4]) }).Count -ne 0)

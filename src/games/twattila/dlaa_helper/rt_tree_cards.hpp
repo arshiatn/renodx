@@ -708,6 +708,10 @@ class TreeCards {
     Change(list, bake.work.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     const D3D12_RAYTRACING_GEOMETRY_DESC mesh = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+#ifndef TEST_TREE_CARDS_MET_TWICE  // tw_tree_cards' planted fault
+        // The kernel adds up the coverage of every triangle a ray meets; without this the card may report one more than once.
+        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+#endif
         .Triangles = {.IndexFormat = DXGI_FORMAT_R32_UINT,
                       .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
                       .IndexCount = head.indices,

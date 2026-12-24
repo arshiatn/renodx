@@ -11,16 +11,18 @@
 //           The picture's texel at a leaf record's UV or one of its 8 neighbours passes the alpha test: 99 % of the records.
 //           The mean crown value over the records: within 0.02 of the processor's.
 //           Triangle 0 lies at 3/4 of the box's height, 1 and 2 stand through its middle, square to x and to z (NVIDIA's plant, turned y up).
-//           Told: light let through by the cards against the mesh over 26 directions, records, requests.
+//           Told: light let through by the cards against the mesh over 26 directions, records, requests; and how far the processor's bake moves
+//           from itself when its light rays turn by 0.00001 (the leaves' holes make more of a ray's last bits than whole leaves do).
 //   life    A list that never ran: the tree is baked all the same. A new scene: every state is NONE at once and the add-on's rule (a tree goes
 //           only at NONE) brings each back. A tree with an index past its corners: refused, not baked; and refused it stays when an older tree
 //           under its number is still being baked. A leafy tree whose picture's finest mip goes between the two passes: no cards and no state
 //           but READ until it is whole again, then the cards of an undisturbed bake (as far apart as two of those, 0.1 % at least).
-//   stump   The trees' height against the game's own card: 0.8 of it at least.
+//   stump   The trees' height against the game's own card: 0.8 of it at least. 9 of 10 leaf triangles have an area (the upright places alone
+//           keep the height, but a mountain pine's leaves all fall into one point).
 // Planted faults (run.ps1, which looks for the line each must fail at; exit 2: a row before the fault's own was red): solid (change (a) left
 // out), picture (another tree's leaves), shade (change (b) left out: darker), flag (no micromap flag at the cards' ray: told only, undefined
-// behaviour), and as builds of their own Gone writing READ and the leaves asked for once (life), the upright places alone (stump) and the box
-// as it is, y up, for the library (bake).
+// behaviour), and as builds of their own Gone writing READ and the leaves asked for once (life), the upright places alone (stump), and the box
+// as it is, y up, for the library and triangles that a ray may meet twice (bake).
 // The helper's own half (rt_d3d12.hpp) is helper.cpp's.
 #include <d3d11.h>
 #include <d3d12.h>
@@ -53,6 +55,7 @@
 
 #include "embed/bake.h"
 #include "embed/bake_flag.h"
+#include "embed/bake_open.h"
 #include "embed/bake_shade.h"
 #include "embed/bake_solid.h"
 #include "src/games/twattila/dlaa_helper/rt_hit_textures.hpp"
@@ -316,6 +319,7 @@ struct Scene {
   Triangles cards;
   std::vector<MicroOrder> orders;  // of each card
   const Baked* cover = nullptr;    // the cards' opacity; none: closed
+  double turn = 0.0;               // of the light rays into the tree
 
   [[nodiscard]] bool Passes(uint32_t triangle, double b1, double b2) const {
     const trees::Tree& tree = subject->tree;
@@ -383,7 +387,8 @@ bool BakeOnProcessor(Scene* scene, ommlod_OmmResult* cards, Baked* baked) {
       .occluded = [](void* user, const float origin[3], const float dir[3], float, float end, uint32_t mask) -> int {
         const Scene& self = *static_cast<const Scene*>(user);
         if (mask == OMMLOD_BAKE_MASK_SOURCE) {
-          return self.mesh.Walk(ToPoint(origin), ToPoint(dir), end, [&](uint32_t triangle, double, double b1, double b2) { return self.Passes(triangle, b1, b2); }) ? 1 : 0;
+          const Point turned = {dir[0] + self.turn, dir[1] - self.turn, dir[2] + self.turn};
+          return self.mesh.Walk(ToPoint(origin), turned, end, [&](uint32_t triangle, double, double b1, double b2) { return self.Passes(triangle, b1, b2); }) ? 1 : 0;
         }
         return self.cards.Walk(ToPoint(origin), ToPoint(dir), end, [&](uint32_t card, double, double b1, double b2) { return self.CardCloses(card, b1, b2); }) ? 1 : 0;
       }};
@@ -862,12 +867,19 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     }
     Need(right, subjects[index].name + ": NVIDIA's bake on the processor");
     if (!right) return;
+    scene.cover = &reference.alpha;
+    scene.turn = 1e-5;
+    if (Baked turned; BakeOnProcessor(&scene, &reference.cards, &turned)) {
+      std::printf("     told: its light rays turned by 0.00001: %s\n", Text(Compare(turned, reference.alpha)).c_str());
+    }
+    scene.turn = 0.0;
+    scene.cover = nullptr;
   }
 
-  // First without the alpha test: the two bakes' own rounding.
+  // First without the alpha test, neither in the coverage nor in the crown's shade: the two bakes' own rounding.
   {
     Player solid = {.card = card, .subjects = &subjects};
-    if (!solid.Create({std::data(TREE_CARD_BAKE_SOLID), std::size(TREE_CARD_BAKE_SOLID)}) || !solid.Settle(400)) {
+    if (!solid.Create({std::data(TREE_CARD_BAKE_OPEN), std::size(TREE_CARD_BAKE_OPEN)}) || !solid.Settle(400)) {
       Need(false, "the bake without the alpha test ran");
       return;
     }
@@ -905,9 +917,14 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
       continue;
     }
     const Shares shares = Compare(baked, reference.alpha);
+    // Two rows, the same bars: the light of a record hangs on 64 rays past the leaves' holes, the rest on the coverage rays alone.
+    constexpr size_t LIGHT = 4;
+    const bool light_within = shares[LIGHT] <= reference.bar[LIGHT];
     bool within = true;
-    for (size_t number = 0; number < shares.size(); ++number) within = within && shares[number] <= reference.bar[number];
-    Check(within, std::format("{}: like NVIDIA's processor bake with the alpha test: {}", subject.name, Text(shares)));
+    for (size_t number = 0; number < shares.size(); ++number) within = within && (number == LIGHT || shares[number] <= reference.bar[number]);
+    Check(within, std::format("{}: cards and records like NVIDIA's processor bake with the alpha test: {}", subject.name, Text(shares)));
+    Check(light_within, std::format("{}: light like NVIDIA's processor bake with the alpha test: {:.3f} %", subject.name, shares[LIGHT] * 100.0));
+    within = within && light_within;
     const Means ours = Average(baked, subject);
     const Means theirs = Average(reference.alpha, subject);
     Check(ours.solid >= 0.99, std::format("{}: {:.2f} % of its leaf records lie on a solid texel (the processor's {:.2f} %)", subject.name, ours.solid * 100.0, theirs.solid * 100.0));
@@ -1032,6 +1049,16 @@ int main(int argc, char** argv) {
     for (const Subject& subject : subjects) {
       const float height = subject.tree.head.box_high[1] - subject.tree.head.box_low[1];
       Check(height >= 0.8f * subject.card_height, std::format("{}: {:.1f} m high, the game's card {:.1f} m", subject.name, height, subject.card_height));
+      const trees::Tree& tree = subject.tree;
+      if (tree.head.bands == 0) continue;
+      size_t with_area = 0;
+      for (size_t at = size_t{tree.head.trunk_triangles} * 3; at < tree.indices.size(); at += 3) {
+        const Point first = ToPoint(tree.places[tree.indices[at]].data());
+        const Point twice_area = Cross(Sub(ToPoint(tree.places[tree.indices[at + 1]].data()), first), Sub(ToPoint(tree.places[tree.indices[at + 2]].data()), first));
+        with_area += (Dot(twice_area, twice_area) > 1e-12) ? 1 : 0;
+      }
+      const size_t leaves = (tree.indices.size() / 3) - tree.head.trunk_triangles;
+      Check(with_area * 10 >= leaves * 9, std::format("{}: {} of {} leaf triangles have an area", subject.name, with_area, leaves));
     }
   } else {
     Card card;
