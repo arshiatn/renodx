@@ -1779,6 +1779,12 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
     internal::state.objects.display_copy_uav.Reset();
     internal::state.objects.display_copy.Reset();
   }
+  // Resolve lets them go with their rows; without an upscaler it never runs.
+  if (!twattila::anti_aliasing::Upscales(settings.method)) {
+    internal::state.objects.rr_particles = {};
+    internal::state.objects.rr_before_particles = {};
+    internal::state.objects.rr_before_dof = {};
+  }
   // Off, frame generation's window hidden: the shared set and the helper's upscaler back (their VRAM).
   if (auto& bridge = twattila::dlaa_bridge::bridge; !twattila::anti_aliasing::Upscales(settings.method) && bridge.width != 0
       && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
