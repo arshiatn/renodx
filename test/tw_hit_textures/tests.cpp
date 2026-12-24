@@ -981,12 +981,17 @@ void Flat(Game* game, std::string_view cell) {
   }
 }
 
-// Frames until the helper has nothing on its way for a while.
+// The new sets that must meet a list the helper has not read (Game::frames_a_set). The helper's worker reads a list a request later, so
+// that one goes out every second request: which sets meet one hangs on the requests before them, hence on the PC's speed.
+constexpr uint32_t UNREAD_SETS = 3;
+
+// Frames until the helper has nothing on its way for a while, and until enough new sets met an unread list.
 void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
   auto* test = game->test;
   for (uint32_t frame = 0, quiet = 0; quiet < frames; ++frame) {
     if (frame > 3000) {
-      std::printf("  route %u, %u ids there, %s, %u in flight freed\n", game->writer.Route(), test->resident, (test->settled != 0 ? "nothing on its way" : "a load on its way"), test->freed_in_flight);
+      std::printf("  route %u, %u ids there, %s, %u in flight freed, %u of %u new sets with an unread list\n", game->writer.Route(), test->resident,
+                  (test->settled != 0 ? "nothing on its way" : "a load on its way"), test->freed_in_flight, game->unread_at_set, game->sets);
       End("it did not settle");
     }
     std::vector<Expected> expected;
@@ -996,7 +1001,8 @@ void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
     }
     const bool last = quiet + 1 == frames;
     game->on_fill = [&] {
-      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE) ? quiet + 1 : 0;
+      const bool sets_met = game->frames_a_set == 0 || game->unread_at_set >= UNREAD_SETS;
+      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met) ? quiet + 1 : 0;
       test->first_id = hit::FIRST_ID;
       test->count = MAX_TEXTURES - hit::FIRST_ID;
       test->unit_level = -30.f;  // every texture at its mip 0
@@ -1063,7 +1069,7 @@ void Bytes(Game* game, std::string_view cell) {
   game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
   if (new_sets) {
     std::printf("  %u new sets, %u of them with a list the helper had not read: %u written over\n", game->sets, game->unread_at_set, game->written_over);
-    game->Bar("new sets with an unread list", game->unread_at_set >= 3);
+    game->Bar("new sets with an unread list", game->unread_at_set >= UNREAD_SETS);
     game->Bar("no unread list written over", game->written_over == 0);
   }
 }
