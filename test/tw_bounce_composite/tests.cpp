@@ -1903,7 +1903,8 @@ void Nrd() {
         Text("%s: %zu of the view's %zu pixels off NRD's resolved light x their colour x the strength, %zu have some",
              form == module::FORM_COMPOSITE ? "composite" : "per draw", off, view_pixels, with_light));
   }
-  {
+  Bar(18, objects.nrd != nullptr, "NRD is still there after the frame's other sun draws");
+  if (objects.nrd) {
     const auto guide = Read<Half4>(texture_of(objects.nrd->Guides()[2]).Get());
     const auto off = std::ranges::count_if(guide, [&](const Half4& texel) { return Un(texel[0]) != MOVED[0] / 2.f || Un(texel[1]) != MOVED[1] / 2.f; });
     Bar(18, off == 0, Text("%td of %zu texels off the motion of the game's own draws", static_cast<ptrdiff_t>(off), guide.size()));
