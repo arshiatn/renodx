@@ -162,12 +162,16 @@ Neighbours KeptNeighbours(int2 pixel) {
   return neighbours;
 }
 
-// This frame's surface normal at a pixel (rt_surface_normal.hlsli).
+// This frame's surface normal at a pixel: the drawn triangle's own, without one from the neighbours' places (rt_surface_normal.hlsli).
 float3 SurfaceNormalOf(int2 pixel, float4 position, Neighbours neighbours) {
+  float3 face;
+  if (FaceNormal(pixel, face)) return face;
   return SurfaceNormalBy(pixel, int2(width, height), position, neighbours, view_projection, sun[uint2(1, 0)].xyz);
 }
 
 float3 SurfaceNormal(int2 pixel, float4 position) {
+  float3 face;
+  if (FaceNormal(pixel, face)) return face;  // the neighbours are not loaded then
   return SurfaceNormalOf(pixel, position, LoadNeighbours(pixel));
 }
 

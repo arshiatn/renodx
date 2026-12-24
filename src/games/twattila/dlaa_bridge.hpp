@@ -225,6 +225,7 @@ struct PrepareOptions {
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  bool geo_normal = false;  // `bridge.rt_geo_normal` (Shared::rt_geo_normal), with ray tracing
   bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
@@ -360,6 +361,7 @@ struct Bridge {
   // Ray tracing's (made when it is on): the vertex texture, world positions, the sun in; the visibilities out.
   Texture rt_vertices;
   Texture rt_positions;
+  Texture rt_geo_normal;  // PrepareOptions::geo_normal's (none: refused, the rest of the set stays)
   Texture rt_sun;
   Texture rt_visibility;
   Texture rt_ambient;
@@ -1016,6 +1018,7 @@ struct SharedSet {
   std::array<uint64_t, RR_EXTRA_INPUTS> rr_extra = {};
   uint64_t rt_vertices = 0;
   uint64_t rt_positions = 0;
+  uint64_t rt_geo_normal = 0;
   uint64_t rt_sun = 0;
   uint64_t rt_visibility = 0;
   uint64_t rt_ambient = 0;
@@ -1085,6 +1088,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   std::ranges::copy(set.rr_extra, shared.rr_extra);
   shared.rt_vertices = set.rt_vertices;
   shared.rt_positions = set.rt_positions;
+  shared.rt_geo_normal = set.rt_geo_normal;
   shared.rt_sun = set.rt_sun;
   shared.rt_visibility = set.rt_visibility;
   shared.rt_ambient = set.rt_ambient;
@@ -1239,6 +1243,7 @@ inline void Release(bool tell_helper = false) {
   bridge.roughness = {};
   bridge.rt_vertices = {};
   bridge.rt_positions = {};
+  bridge.rt_geo_normal = {};
   bridge.rt_sun = {};
   bridge.rt_visibility = {};
   bridge.rt_ambient = {};
@@ -1369,6 +1374,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.geo_normal = options.geo_normal && ray_tracing;
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
@@ -1441,6 +1447,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.roughness = {};
     bridge.rt_vertices = {};
     bridge.rt_positions = {};
+    bridge.rt_geo_normal = {};
     bridge.rt_sun = {};
     bridge.rt_visibility = {};
     bridge.rt_ambient = {};
@@ -1729,6 +1736,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return false;
   };
   if (!made) return fail("DLAA: the shared textures could not be made.", true);
+  if (options.geo_normal && !make(DXGI_FORMAT_R32_UINT, &bridge.rt_geo_normal, &shared.rt_geo_normal)) {
+    renodx::utils::log::w("[Total War] DLAA: the drawn normals' texture could not be shared: the rays' normals come from the neighbouring pixels.");
+    bridge.rt_geo_normal = {};
+    shared.rt_geo_normal = 0;
+  }
   // Late light's, after all a set needs: without them the water keeps the game's light.
   if (options.late_light) {
     const size_t transferred_before = transferred_count;

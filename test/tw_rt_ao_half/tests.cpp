@@ -707,6 +707,14 @@ int main(int argc, char** argv) {
         staging.push_back(values);
         continue;
       }
+      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0.
+      if (std::string_view(bind.Name) == "geo_normals") {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+        device->CreateShaderResourceView(nullptr, &none, handle);
+        handle.ptr += step;
+        continue;
+      }
       const auto found = bound.find(bind.Name);
       if (found == bound.end() || found->second.size() != bind.BindCount) {
         std::printf("no texture for the pass's %s\n", bind.Name);

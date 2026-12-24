@@ -12,9 +12,13 @@
 Texture2D<float> depth : register(t0);
 #ifdef RT_PLACES_FROM_EYE
 Texture2D<float2> drawn : register(t1);  // object_motion.hpp's depth target: x the word of the draw that wrote it, y its view depth
+Texture2D<uint> drawn_face : register(t2);  // its triangle's normal (dxbc.hpp FACE_TARGET)
 #endif
 RWTexture2D<float4> positions : register(u0);
 RWTexture2D<float4> sun : register(u1);
+#ifdef RT_PLACES_FROM_EYE
+RWTexture2D<uint> faces : register(u2);  // the normal of the surface whose place this is, 0: none [NV: RTXDI FullSample o_geoNormal]
+#endif
 
 static const uint POSITIONS_GROUND_LIFTED = 1u;  // the ground is drawn off the captured one (dlaa_helper/rt_start_place.hlsli)
 static const uint POSITIONS_FROM_EYE = 2u;  // the rows give the offset from the camera, for 1 - depth (no host sets it now)
@@ -55,6 +59,9 @@ void main(uint3 id : SV_DispatchThreadID)
   const float z = depth[id.xy];
   if (z <= 0.f || z >= 1.f) {
     positions[id.xy] = 0.f;
+#ifdef RT_PLACES_FROM_EYE
+    faces[id.xy] = 0u;
+#endif
     return;
   }
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(size.xy) * float2(2.f, -2.f) + float2(-1.f, 1.f);
@@ -66,7 +73,14 @@ void main(uint3 id : SV_DispatchThreadID)
                               dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
   const float view_depth = DrawnViewDepth(id.xy, z);
   float3 position = along.xyz * (view_depth > 0.f ? view_depth : 1.f / along.w);  // the pixel's ray x its view depth [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]
-  if (size.z != 0u && position.y < -camera.y && camera.y > 0.f) position *= -camera.y / position.y;  // the campaign's sea at -E.y
+  uint face = (view_depth > 0.f) ? drawn_face[id.xy] : 0u;
+  if (size.z != 0u && position.y < -camera.y && camera.y > 0.f)  // the campaign's sea at -E.y, level
+  {
+    static const uint FACE_UP = 0xFFFE7FFFu;
+    position *= -camera.y / position.y;
+    face = FACE_UP;
+  }
+  faces[id.xy] = face;
   positions[id.xy] = float4(position, length(position));
 #else
   const bool from_eye = (size.w & POSITIONS_FROM_EYE) != 0u;

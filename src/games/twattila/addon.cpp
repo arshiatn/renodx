@@ -5276,8 +5276,9 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
-  host.drawn_depth = [](ID3D11DeviceContext* native) {
-    return twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed)).drawn_depth;
+  host.drawn_surface = [](ID3D11DeviceContext* native) {
+    const auto drawn = twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed));
+    return std::array{drawn.drawn_depth, drawn.drawn_face};
   };
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits

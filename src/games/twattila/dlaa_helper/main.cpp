@@ -2393,6 +2393,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
+      if (version >= 43) keep({shared->rt_geo_normal});
       if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
       if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
       if (version >= 69) {

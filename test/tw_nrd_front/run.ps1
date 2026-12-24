@@ -58,7 +58,14 @@ $mutants = @(
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, guide_texel.a)', '(normal, roughness, 0.f)'),  # no pixel says what it is
-  @('BOUNCE.normal', '  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)', '  const float3 normal = (dot(guide, guide) > 0.5f) ? NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz)'),  # turned to the camera
+  @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
+  # The drawn triangle's own normal (rt_scene.hlsli FaceNormal): each fault in what the pass makes of it, planted in the pass itself.
+  @('BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else {'),  # not asked
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!FaceNormal(pixel + int2(1, 0), normal)) {'),  # the next pixel's
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] != 0u)) {'),  # a card's mark taken for one
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(FaceNormal(pixel, normal) && geo_normals[pixel] < 0xFFFE0000u)) {'),  # the sea's taken for a mark
+  @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] == 0u)) {'),  # none taken for one
+  @('no flags SUN.tinted.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz), sun[uint2(1, 0)].xyz - position.xyz)'),  # the neighbours' alone
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),

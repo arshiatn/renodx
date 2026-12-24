@@ -23,8 +23,18 @@
 //   S4  no moving draw's pixel loses its motion: word, view depth and motion are those with the moving draws alone, but where what stands was
 //       drawn over it later at the same depth.
 //   S5  nothing of ours is bound after the frame's present.
+//   S6  the drawn triangle's normal (dxbc.hpp FACE_TARGET) is there on 99.99 % of the pixels with a view depth of their own, looks to the
+//       camera, a card's mark stands on cards alone, and where a pixel and its four neighbours lie on one plane it is that plane's: at most
+//       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so each kind's shaders are
+//       asked alone, in two ways. Where the four neighbours have the pixel's own normal within a quarter of a degree (a whole facet) that is
+//       the plane's: at most 5 % off (stairs whose steps are .8 to 1.25 pixels high are off with right normals). And where the diagonal
+//       neighbours lie on the plane too (nine pixels), whatever the normals say: at most a quarter off. Five pixels alone are no question to a
+//       shader: triangles of 1 to 3 pixels lie on one plane by chance, half of their right normals and more are off there. The shipped places'
+//       pass (rt_positions_eye) hands each on where the place is the draw's own, else 0 (99.99 %).
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
-//   frame has such a pass: --rounds 2 with a sea).
+//   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
+//   more than half of S6's planes; each kind's normals mirrored, all of them and every second pixel's, must fail its S6; places without the
+//   draws' words must hand on none.
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
 #undef main
@@ -111,7 +121,7 @@ static int PatchAll(std::span<const std::string> folders) {
   size_t wrong = 0;
   for (const auto& [hash, code] : codes) {
     ComPtr<ID3D11PixelShader> shader;
-    const auto patched = dxbc::AddSurfaceTargets(code, surface::Plant(hash));
+    const auto patched = dxbc::AddSurfaceTargets(code, surface::Plant(hash), surface::FaceMark(hash));
     if (patched.empty()) {
       refused += std::format(" {:08X}", hash);
       continue;
@@ -130,7 +140,8 @@ static int PatchAll(std::span<const std::string> folders) {
     const bool own = count("mov oDepth, r") == 1;
     own_depth += (own ? 1u : 0u);
     marked += (minus ? 1u : 0u);
-    wrong += (count("o7.y,") != 1 || count("o7.x,") != 1 || count("o5.x,") != 1 || minus != surface::Plant(hash) ? 1u : 0u);
+    wrong += (count("o7.y,") != 1 || count("o7.x,") != 1 || count("o5.x,") != 1 || minus != surface::Plant(hash)
+                      || count("CB11[3]") != (surface::FaceMark(hash) == 0 ? 1 : 0) ? 1u : 0u);
     // What a moving draw of it gets is made of the code as it came; one with a depth of its own is refused there, as before.
     if (dxbc::AddMotionTargets(code, 15, true, surface::Plant(hash)).empty() != own) moved_refused += std::format(" {:08X}", hash);
     if (!dxbc::AddMotionTargets(patched, 15, true).empty()) ++wrong;
@@ -184,6 +195,24 @@ static bool MakeView(ID3D11Buffer*, om::View* view) {
   return true;
 }
 
+// The rows the draws' places come from, as the add-on's host gives them (anti_aliasing.hpp DrawnRowsFromEye), turned by `rows_turned` about the
+// world's x (the planted fault: last frame's rows while the camera turns). Not about the height: level ground keeps its normal then, 1 to 2 %
+// of two recorded frames' flat pixels turn by more than half a degree; about x 86 % and more of each of the five.
+static double rows_turned = 0.0;
+
+static std::optional<std::array<double, 16>> DrawnRows(ID3D11Buffer*) {
+  if (!draw_rows || *draw_rows != main_rows) return std::nullopt;
+  const auto eye = Eye(main_rows);
+  auto rows = twattila::frame_history::RowsFromEye(main_rows, std::array<float, 3>{static_cast<float>(eye[0]), static_cast<float>(eye[1]), static_cast<float>(eye[2])});
+  for (size_t row = 0; row < 4; ++row) {
+    const double y = rows[(4 * row) + 1];
+    const double z = rows[(4 * row) + 2];
+    rows[(4 * row) + 1] = (y * std::cos(rows_turned)) - (z * std::sin(rows_turned));
+    rows[(4 * row) + 2] = (y * std::sin(rows_turned)) + (z * std::cos(rows_turned));
+  }
+  return rows;
+}
+
 static void StartHost() {
   om::Install({.shaders = MOTION_ROWS,
                .wind_pixel_shader = __motion_wind_past,
@@ -191,7 +220,8 @@ static void StartHost() {
                .unit_records_compute_shader = __motion_unit_records,
                .capture_pixel_shader = __motion_capture_past,
                .past_compute_shader = __motion_past,
-               .sea_pixels_shader = __motion_sea_pixels},
+               .sea_pixels_shader = __motion_sea_pixels,
+               .drawn_rows = DrawnRows},
               &MakeView);
   om::internal::active.store(true);
   om::internal::drawn_depth_format.store(DXGI_FORMAT_R32G32_FLOAT);
@@ -229,7 +259,7 @@ struct Bound {
   [[nodiscard]] bool Ours() const {
     return std::ranges::any_of(targets, [](const auto& target) {
       const auto view = reinterpret_cast<uint64_t>(target.Get());
-      return om::internal::DrawnTargetView(view, 0) || om::internal::DrawnTargetView(view, 1);
+      return std::ranges::any_of(om::internal::DRAWN_SLOTS, [&](uint32_t slot) { return om::internal::DrawnTargetView(view, slot); });
     });
   }
 };
@@ -301,9 +331,13 @@ static int Binding() {
   const auto ours_now = [&] {
     const Bound now = Now();
     Bound rest = now;
+    rest.targets[dxbc::FACE_TARGET].Reset();
     rest.targets[dxbc::MOTION_TARGET].Reset();
     rest.targets[dxbc::MOTION_DEPTH_TARGET].Reset();
-    return now.targets[dxbc::MOTION_TARGET] == objects.drawn_motion_rtv && now.targets[dxbc::MOTION_DEPTH_TARGET] == objects.drawn_depth_rtv && objects.drawn_depth_rtv
+    ComPtr<ID3D11Buffer> face_rows;
+    context->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, face_rows.GetAddressOf());
+    return now.targets[dxbc::FACE_TARGET] == objects.drawn_face_rtv && objects.drawn_face_rtv && face_rows && face_rows == objects.face_rows
+           && now.targets[dxbc::MOTION_TARGET] == objects.drawn_motion_rtv && now.targets[dxbc::MOTION_DEPTH_TARGET] == objects.drawn_depth_rtv && objects.drawn_depth_rtv
            && rest == game;
   };
   NextFrame();
@@ -319,7 +353,7 @@ static int Binding() {
   GameBinds(game);
   Check(Now() == game, "the game's bind alone: nothing bound before a listed draw");
   ListedDraw();
-  Check(ours_now(), "a listed draw: ours at 6 and 7, the game's as they were");
+  Check(ours_now(), "a listed draw: ours at 5 to 7 with the normals' rows, the game's as they were");
   const auto handed = om::Target(context.Get(), frame_number);
   Check(Now() == game && handed.drawn_depth, "a reader in the middle: ours off, the game's as they were");
   ListedDraw();
@@ -405,6 +439,37 @@ static int Binding() {
   ListedDraw();
   Check(ours_now(), "and bound in the next");
   {
+    // What a traced frame says of the normals' rows (CountFaceRows), the only sign in the game that they were not there.
+    constexpr D3D11_BUFFER_DESC CAMERA = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    constexpr D3D11_VIEWPORT VIEW = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+    ComPtr<ID3D11Buffer> camera;
+    device->CreateBuffer(&CAMERA, nullptr, camera.GetAddressOf());
+    context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    context->RSSetViewports(1, &VIEW);
+    main_rows = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -.1f, 0.f, 0.f, 1.f, 0.f};
+    auto& tracing = twattila::frame_trace::internal::state.tracing;
+    const auto asked_and_gone = [&](bool camera_known, bool slot_taken) {
+      om::ClearMotionTargets();
+      NextFrame();
+      draw_rows = (camera_known ? std::optional(main_rows) : std::nullopt);
+      om::internal::state.census = {};
+      tracing.store(true);
+      GameBinds(game);
+      ListedDraw();
+      if (slot_taken) context->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, camera.GetAddressOf());
+      GameBinds(game);
+      om::Target(context.Get(), frame_number);  // the targets are off already: not asked again
+      tracing.store(false);
+      return std::array{om::internal::state.census.face_rows_asked, om::internal::state.census.face_rows_gone};
+    };
+    Check(asked_and_gone(true, false) == std::array{1u, 0u}, "a traced frame: the normals' rows asked for once, where the targets come off, and there");
+    Check(asked_and_gone(true, true) == std::array{1u, 1u}, "PLANTED another buffer at the rows' slot must be found");
+    Check(asked_and_gone(false, false) == std::array{1u, 1u}, "PLANTED a frame without a known camera, its rows 0, must be found");
+    draw_rows.reset();
+    main_rows = {};
+    om::internal::state.census = {};
+  }
+  {
     ComPtr<ID3D11Texture2D> smaller_color;
     D3D11_TEXTURE2D_DESC desc = COLOR;
     desc.Width = SIZE / 2;
@@ -445,6 +510,7 @@ struct Pictures {
   std::vector<uint32_t> depth;                          // 24 bits and the stencil
   std::vector<std::array<float, 2>> words;
   std::vector<std::array<float, 2>> motion;
+  std::vector<uint32_t> faces;  // the triangles' normals
   std::vector<uint32_t> owners;  // the event + 1: the draw that changed the depth last; with ours the one that wrote the word last, 0 not known
   draws::Outcome outcome;
   size_t readers = 0;
@@ -602,8 +668,8 @@ static std::array<double, 16> InverseFromEye() {
   return twattila::frame_history::Inverse(from_eye).value();
 }
 
-// The shipped shader's places of `depth` and the draws' words.
-static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11ShaderResourceView* words) {
+// The shipped shader's places of `depth` and the draws' words; in `handed` the draws' normals as it hands them on with the places.
+static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11ShaderResourceView* words, ID3D11ShaderResourceView* normals, std::vector<uint32_t>* handed) {
   const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   struct {
     std::array<float, 16> inverse;
@@ -617,32 +683,40 @@ static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11Sh
   ComPtr<ID3D11ShaderResourceView> depth_view;
   ComPtr<ID3D11Texture2D> places;
   ComPtr<ID3D11Texture2D> sun;
-  std::array<ComPtr<ID3D11UnorderedAccessView>, 2> outputs;
+  ComPtr<ID3D11Texture2D> faces;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 3> outputs;
   D3D11_TEXTURE2D_DESC desc = {.Width = render_size[0], .Height = render_size[1], .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   device->CreateBuffer(&buffer_desc, &initial, buffer.GetAddressOf());
   device->CreateComputeShader(__rt_positions_eye.data(), __rt_positions_eye.size(), nullptr, shader.GetAddressOf());
   device->CreateShaderResourceView(depth, &view, depth_view.GetAddressOf());
   device->CreateTexture2D(&desc, nullptr, places.GetAddressOf());
+  desc.Format = DXGI_FORMAT_R32_UINT;
+  device->CreateTexture2D(&desc, nullptr, faces.GetAddressOf());
+  desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
   desc.Width = 8;
   desc.Height = 1;
   device->CreateTexture2D(&desc, nullptr, sun.GetAddressOf());
   device->CreateUnorderedAccessView(places.Get(), nullptr, outputs[0].GetAddressOf());
   device->CreateUnorderedAccessView(sun.Get(), nullptr, outputs[1].GetAddressOf());
+  device->CreateUnorderedAccessView(faces.Get(), nullptr, outputs[2].GetAddressOf());
   context->ClearState();
-  const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view.Get(), words};
-  const std::array<ID3D11UnorderedAccessView*, 2> out = {outputs[0].Get(), outputs[1].Get()};
+  const std::array<ID3D11ShaderResourceView*, 3> inputs = {depth_view.Get(), words, normals};
+  const std::array<ID3D11UnorderedAccessView*, 3> out = {outputs[0].Get(), outputs[1].Get(), outputs[2].Get()};
   context->CSSetShader(shader.Get(), nullptr, 0);
   context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-  context->CSSetShaderResources(0, 2, inputs.data());
-  context->CSSetUnorderedAccessViews(0, 2, out.data(), nullptr);
+  context->CSSetShaderResources(0, 3, inputs.data());
+  context->CSSetUnorderedAccessViews(0, 3, out.data(), nullptr);
   context->Dispatch((render_size[0] + 7) / 8, (render_size[1] + 7) / 8, 1);
   context->ClearState();
+  *handed = ReadTexels<uint32_t>(faces.Get());
   return ReadTexels<std::array<float, 4>>(places.Get());
 }
 
 static std::vector<std::array<float, 4>> places_drawn;   // with the draws' own view depth
 static std::vector<std::array<float, 4>> places_stored;  // from the depth alone
+static std::vector<uint32_t> faces_drawn;                // the normals handed on with the first
+static std::vector<uint32_t> faces_stored;               // and with the second: no place is a draw's own there
 
 static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool want_places) {
   const auto started = std::chrono::steady_clock::now();
@@ -700,6 +774,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
     ComPtr<ID3D11Texture2D> scene;
     std::optional<Bound> game_bound;  // the game's last bind
     Bound left;                       // and all that stood there after the draw
+    ComPtr<ID3D11Buffer> left_rows;   // the normals' rows too
     size_t scene_draws = 0;
     const auto take = [&](size_t point, draws::Outcome* outcome) {
       std::set<std::string> done;
@@ -732,6 +807,11 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             return;
           }
           if (event["name"] != "draw") return;
+          // The replay sets each draw's state from nothing (BindHost); in the game the rows stay where the add-on left them: its own calls never
+          // set this slot while it draws the scene.
+          ComPtr<ID3D11Buffer> game_rows;
+          context->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, game_rows.GetAddressOf());
+          if (!game_rows) context->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, left_rows.GetAddressOf());
           const Bound bound = Now();
           if (game_bound && *game_bound == bound) {
             Bind(left);  // no bind of the game's between the two
@@ -747,11 +827,11 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             }
             if (words_of != nullptr) context->CopyResource(writers.before.Get(), words_of);
           }
-          const uint32_t pixel_shader = ShaderHash(*frame, event["host"]["ps"]["shader"]);
-          if (om::internal::standing_due.load() && surface::Listed(pixel_shader)) om::internal::BindStandingTargets(context.Get());
           const auto* row = (of_scene ? facts->second.row : nullptr);
+          const bool due = om::internal::standing_due.load() && surface::Listed(ShaderHash(*frame, event["host"]["ps"]["shader"]));
+          if (due || row != nullptr) ReadDrawRows(*frame, event);  // this draw's camera, what stands too
+          if (due) om::internal::BindStandingTargets(context.Get());
           if (row == nullptr) return;
-          ReadDrawRows(*frame, event);
           const json& draw = event["host"]["draw"];
           if (draw["kind"] == "draw") {
             action::CommandContext<action::DrawArguments> command = {
@@ -778,6 +858,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             // The next draw's state is set from nothing: the game's bindings back at once.
             if (om::internal::targets_kept.load() || om::internal::bindings_kept.load()) om::internal::RestoreBindings(context.Get());
             left = Now();
+            context->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, left_rows.ReleaseAndGetAddressOf());
             if (of_scene && ++scene_draws % 300 == 0) {
               const auto pair = pass_of();
               om::Target(context.Get(), frame_number);
@@ -809,11 +890,12 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
               if (targets.drawn_depth) {
                 pictures.words = ReadTexels<std::array<float, 2>>(TextureOf(targets.drawn_depth.Get()).Get());
                 pictures.motion = ReadTexels<std::array<float, 2>>(TextureOf(targets.drawn_motion.Get()).Get());
+                if (targets.drawn_face) pictures.faces = ReadTexels<uint32_t>(TextureOf(targets.drawn_face.Get()).Get());
                 if (arm == Arm::OURS && words_of != nullptr) pictures.owners = ReadTexels<uint32_t>(writers.owners.Get());
               }
               if (arm == Arm::OURS && want_places) {
-                places_drawn = Places(scene.Get(), targets.drawn_depth.Get());
-                places_stored = Places(scene.Get(), nullptr);
+                places_drawn = Places(scene.Get(), targets.drawn_depth.Get(), targets.drawn_face.Get(), &faces_drawn);
+                places_stored = Places(scene.Get(), nullptr, targets.drawn_face.Get(), &faces_stored);
               }
             }
           }
@@ -926,6 +1008,148 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
   return judged;
 }
 
+// The draws' normals (S6), by the places of their own view depths.
+struct Faces {
+  size_t own = 0;         // pixels with a view depth of their own
+  size_t missing = 0;     // of them without a normal
+  size_t wrong_mark = 0;  // a card's mark on another shader's pixel, or missing on a card's
+  size_t away = 0;        // looks away from the camera
+  size_t flat = 0;        // the neighbours to the left, right, above and below lie on one plane with it
+  size_t off = 0;         // of them: more than half a degree from that plane's normal
+  double sum = 0.0;       // the flat ones' angles, radians
+  struct Shader {
+    size_t pixels = 0;  // with a normal
+    size_t flat = 0;
+    size_t off = 0;     // of the flat ones
+    size_t facets = 0;  // the flat ones whose four neighbours have the pixel's own normal within a quarter of a degree
+    size_t facets_off = 0;
+    size_t nine = 0;    // the flat ones whose four diagonal neighbours lie on the plane too
+    size_t nine_off = 0;
+
+    // Fewer are not judged.
+    [[nodiscard]] bool FacetsAsked() const { return facets >= 1000; }
+    [[nodiscard]] bool NineAsked() const { return nine >= 300; }
+    [[nodiscard]] bool Wrong() const { return (FacetsAsked() && facets_off * 20 > facets) || (NineAsked() && nine_off * 4 > nine); }
+  };
+  std::map<std::string, std::map<uint32_t, Shader>> kinds;  // by the kind of draw and its pixel shader
+
+  // The shaders of `kind` with wrong normals.
+  [[nodiscard]] std::string Wrong(const std::string& kind) const {
+    std::string wrong;
+    for (const auto& [hash, shader] : kinds.at(kind)) {
+      if (shader.Wrong()) wrong += std::format(" {:08X}", hash);
+    }
+    return wrong;
+  }
+};
+
+enum class Mirrored : uint8_t { NONE, ALL, EVERY_SECOND };
+
+// `mirrored`: which normals of the draws of `mirrored_kind` are read with x and y changed (the planted faults).
+static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures& arm, Mirrored mirrored = Mirrored::NONE, const std::string& mirrored_kind = {}) {
+  // object_motion.hpp MotionKind's order.
+  constexpr std::array<const char*, 9> KINDS = {"wind", "soldiers", "rigid", "deformed", "history", "sprites", "strips", "particles", "sea"};
+  constexpr double HALF_A_DEGREE = 0.5 / 57.29577951;
+  using Place = std::array<double, 3>;
+  Faces faces;
+  if (arm.faces.size() != plain.owners.size() || arm.words.size() != plain.owners.size()) return faces;
+  const auto inverse = InverseFromEye();
+  const auto dot = [](const Place& a, const Place& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+  const auto minus = [](const Place& a, const Place& b) { return Place{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+  const auto place_of = [&](size_t at) -> std::optional<Place> {
+    const double z = (arm.depth[at] & 0xFFFFFFu) / 16777215.0;
+    const double own = (z < 1.0 ? std::abs(OwnViewDepth(arm.words[at], z)) : 0.0);
+    if (own == 0.0) return std::nullopt;
+    const double x = (((static_cast<double>(at % render_size[0]) + 0.5) / render_size[0]) * 2.0) - 1.0;
+    const double y = 1.0 - (((static_cast<double>(at / render_size[0]) + 0.5) / render_size[1]) * 2.0);
+    // The pixel's way: the same for every depth but for what the rows are rounded by.
+    Place place = {};
+    for (size_t axis = 0; axis < 3; ++axis) place[axis] = own * ((inverse[4 * axis] * x) + (inverse[(4 * axis) + 1] * y) + (inverse[(4 * axis) + 2] * (z - 1.0)) + inverse[(4 * axis) + 3]);
+    return place;
+  };
+  // Donut utils.hlsli octToNdirUnorm32, of length 1.
+  const auto normal_of = [&](uint32_t packed) {
+    const double u = ((packed & 0xFFFFu) / 65534.0 * 2.0) - 1.0;
+    const double v = ((packed >> 16) / 65534.0 * 2.0) - 1.0;
+    Place normal = {u, v, 1.0 - std::abs(u) - std::abs(v)};
+    if (normal[2] < 0.0) {
+      normal[0] = (1.0 - std::abs(v)) * (u >= 0.0 ? 1.0 : -1.0);
+      normal[1] = (1.0 - std::abs(u)) * (v >= 0.0 ? 1.0 : -1.0);
+    }
+    const double length = std::sqrt(dot(normal, normal));
+    return Place{normal[0] / length, normal[1] / length, normal[2] / length};
+  };
+  const size_t width = render_size[0];
+  for (size_t at = width; at + width < arm.faces.size(); ++at) {
+    const auto place = place_of(at);
+    if (!place) continue;
+    ++faces.own;
+    const auto writer = (arm.owners.empty() || arm.owners[at] == 0 ? plain.owners[at] : arm.owners[at]);
+    const auto wrote = plan.draws.find(static_cast<int>(writer) - 1);
+    const uint32_t pixel_shader = (wrote != plan.draws.end() ? wrote->second.pixel_shader : 0);
+    const uint32_t mark = surface::FaceMark(pixel_shader);
+    const uint32_t packed = arm.faces[at];
+    if (mark != 0 || packed >= dxbc::FACE_MARKS) {
+      faces.wrong_mark += (packed != mark ? 1u : 0u);
+      continue;
+    }
+    if (packed == 0) {
+      ++faces.missing;
+      continue;
+    }
+    const std::string kind = (wrote != plan.draws.end() && wrote->second.row != nullptr ? KINDS.at(static_cast<size_t>(wrote->second.row->kind)) : "standing");
+    auto& shader = faces.kinds[kind][pixel_shader];
+    ++shader.pixels;
+    // A neighbour is read as if it were of this kind too.
+    const bool planted = mirrored != Mirrored::NONE && kind == mirrored_kind;
+    const auto read = [&](size_t pixel) {
+      const bool here = planted && (mirrored == Mirrored::ALL || ((pixel % width) + (pixel / width)) % 2 == 0);
+      return normal_of(here ? std::rotl(arm.faces[pixel], 16) : arm.faces[pixel]);
+    };
+    const Place normal = read(at);
+    faces.away += (dot(normal, *place) > 1e-3 * std::sqrt(dot(*place, *place)) ? 1u : 0u);
+    std::array<std::optional<Place>, 4> beside = {place_of(at - 1), place_of(at + 1), place_of(at - width), place_of(at + width)};
+    if (std::ranges::any_of(beside, [](const auto& one) { return !one.has_value(); })) continue;
+    std::array<Place, 2> along = {};
+    bool flat = true;
+    for (size_t axis = 0; axis < 2; ++axis) {
+      along[axis] = minus(*beside[(2 * axis) + 1], *beside[2 * axis]);
+      const Place bend = minus(minus(*beside[(2 * axis) + 1], *place), minus(*place, *beside[2 * axis]));
+      flat = flat && std::sqrt(dot(bend, bend)) < 2e-3 * std::sqrt(dot(along[axis], along[axis]));
+    }
+    if (!flat) continue;
+    const Place plane = {(along[1][1] * along[0][2]) - (along[1][2] * along[0][1]), (along[1][2] * along[0][0]) - (along[1][0] * along[0][2]),
+                         (along[1][0] * along[0][1]) - (along[1][1] * along[0][0])};
+    const double angle = std::acos(std::min(1.0, std::abs(dot(plane, normal)) / std::sqrt(dot(plane, plane))));
+    ++faces.flat;
+    faces.sum += angle;
+    const bool off = angle > HALF_A_DEGREE;
+    faces.off += (off ? 1u : 0u);
+    ++shader.flat;
+    shader.off += (off ? 1u : 0u);
+    const std::array<size_t, 4> around = {at - 1, at + 1, at - width, at + width};
+    if (std::ranges::all_of(around, [&](size_t one) {
+          return arm.faces[one] != 0 && arm.faces[one] < dxbc::FACE_MARKS && dot(read(one), normal) > std::cos(HALF_A_DEGREE / 2.0);
+        })) {
+      ++shader.facets;
+      shader.facets_off += (off ? 1u : 0u);
+    }
+    const size_t column = at % width;
+    if (column == 0 || column + 1 == width) continue;
+    const std::array<size_t, 4> corners = {at - width - 1, at - width + 1, at + width - 1, at + width + 1};
+    if (std::ranges::all_of(corners, [&](size_t one) {
+          const auto corner = place_of(one);
+          if (!corner) return false;
+          const Place away = minus(*corner, *place);
+          return std::abs(dot(plane, away)) < 2e-3 * std::sqrt(dot(plane, plane) * dot(away, away));
+        })) {
+      ++shader.nine;
+      shader.nine_off += (off ? 1u : 0u);
+    }
+  }
+  return faces;
+}
+
 static double Percent(size_t part, size_t whole) { return whole == 0 ? 0.0 : 100.0 * static_cast<double>(part) / static_cast<double>(whole); }
 
 // Where two arms' depth and stencil are not the same, by the shaders of the pixel's draw.
@@ -992,7 +1216,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
               static_cast<long long>(count([](const DrawFacts& draw) { return draw.row != nullptr; })), plan.gbuffer_end, plan.listed_end);
   const Pictures plain = Run(&frame, plan, Arm::PLAIN, 1, false);
   const Pictures moving = Run(&frame, plan, Arm::MOVING, rounds, false);
-  const Pictures ours = Run(&frame, plan, Arm::OURS, rounds, !places.empty());
+  const Pictures ours = Run(&frame, plan, Arm::OURS, rounds, true);
   for (const auto& note : ours.outcome.notes) {
     if (std::ranges::find(plain.outcome.notes, note) == plain.outcome.notes.end()) std::printf("  only with ours: %s\n", note.c_str());
   }
@@ -1052,6 +1276,59 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
     std::printf("    the depth is %08X's, the word %08X's (%s): %zu\n", shaders[0], shaders[1], (shaders[2] != 0 ? "drawn later" : "not later"), pixels);
   }
   Check(judged.own != 0 && Percent(judged.older, judged.own) <= 0.01, "S3 no word of a surface that is covered", std::format("{} pixels", judged.older));
+  const Faces faces = JudgeFaces(plan, plain, ours);
+  Check(faces.own != 0 && Percent(faces.missing, faces.own) <= 0.01, "S6 the drawn triangle's normal is there", std::format("{} of {} pixels without", faces.missing, faces.own));
+  Check(faces.own != 0 && faces.wrong_mark == 0, "S6 the cards' marks on the cards alone", std::format("{} pixels wrong", faces.wrong_mark));
+  Check(faces.own != 0 && Percent(faces.away, faces.own) <= 0.01, "S6 it looks to the camera", std::format("{} pixels away", faces.away));
+  Check(faces.flat != 0 && Percent(faces.off, faces.flat) <= 5.0, "S6 where five pixels lie on one plane it is that plane's",
+        std::format("{:.3f} % of {} more than half a degree off, {:.5f} rad in the mean", Percent(faces.off, faces.flat), faces.flat, faces.sum / std::max<size_t>(faces.flat, 1)));
+  for (const auto& [kind, shaders] : faces.kinds) {
+    bool facets_asked = false;
+    bool nine_asked = false;
+    for (const auto& [hash, shader] : shaders) {
+      facets_asked = facets_asked || shader.FacetsAsked();
+      nine_asked = nine_asked || shader.NineAsked();
+      if (shader.flat == 0) continue;
+      std::printf("    %s, %08X: %zu pixels, %zu flat (%.1f %%), %zu of them off (%.1f %%); %zu as a facet, %zu of them off%s; %zu of nine on the plane, %zu of them off%s\n", kind.c_str(), hash,
+                  shader.pixels, shader.flat, Percent(shader.flat, shader.pixels), shader.off, Percent(shader.off, shader.flat), shader.facets, shader.facets_off,
+                  (shader.FacetsAsked() ? "" : " NOT ASKED"), shader.nine, shader.nine_off, (shader.NineAsked() ? "" : " NOT ASKED"));
+    }
+    if (!facets_asked && !nine_asked) {
+      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 pixels of whole facets or 300 of nine on a plane)\n", kind.c_str());
+      continue;
+    }
+    const std::string wrong = faces.Wrong(kind);
+    Check(wrong.empty(), std::format("S6 no shader of {} has the wrong normals", kind), "wrong:" + wrong);
+    if (facets_asked) {
+      Check(!JudgeFaces(plan, plain, ours, Mirrored::ALL, kind).Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind));
+    }
+    if (nine_asked) {
+      Check(!JudgeFaces(plan, plain, ours, Mirrored::EVERY_SECOND, kind).Wrong(kind).empty(), std::format("PLANTED every second normal of {} mirrored must be found", kind));
+    }
+  }
+  // What the rays get: the pass that makes their places hands each normal on where the place is of the draw's own view depth, else 0
+  // (rt_positions.cs_5_0.hlsl `faces`). Not asked bit for bit: the shader compares the word in float32, OwnViewDepth in double, and the
+  // two part only where a word lies right at the limit.
+  const auto handed_wrong = [&](const std::vector<uint32_t>& handed) {
+    size_t wrong = 0;
+    for (size_t at = 0; at < ours.faces.size(); ++at) {
+      const uint32_t stored = ours.depth[at] & 0xFFFFFFu;
+      const bool own = stored != 0 && stored != 0xFFFFFFu && OwnViewDepth(ours.words[at], stored / 16777215.0) != 0.f;
+      wrong += (handed.size() != ours.faces.size() || handed[at] != (own ? ours.faces[at] : 0u) ? 1u : 0u);
+    }
+    return Percent(wrong, ours.faces.size());
+  };
+  const double drawn_wrong = handed_wrong(faces_drawn);
+  Check(!ours.faces.empty() && drawn_wrong <= 0.01, "S6 the rays' places bring the normal along, 0 where the place is not the draw's own",
+        std::format("{:.4f} % of the picture otherwise", drawn_wrong));
+  const double stored_wrong = handed_wrong(faces_stored);
+  Check(!faces_stored.empty() && std::ranges::all_of(faces_stored, [](uint32_t face) { return face == 0; }) && stored_wrong > 5.0,
+        "PLANTED places without the draws' words bring none, and that must be found", std::format("{:.3f} % of the picture otherwise", stored_wrong));
+  rows_turned = 1.0 / 57.29577951;
+  const Faces turned = JudgeFaces(plan, plain, Run(&frame, plan, Arm::OURS, rounds, false));
+  rows_turned = 0.0;
+  Check(turned.flat != 0 && Percent(turned.off, turned.flat) > 50.0, "PLANTED rows of a camera that has turned one degree must be found",
+        std::format("{:.3f} % of {} off, {:.5f} rad in the mean", Percent(turned.off, turned.flat), turned.flat, turned.sum / std::max<size_t>(turned.flat, 1)));
   Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}; {} more lie under what stands at the same depth, drawn later", judged.lost, judged.moving, judged.covered));
   // A few edge pixels (at most 0.0016 % of the first five frames'): more is a draw or a pass over what moves.
   Check(judged.covered * 10000 <= judged.moving, "S4 hardly a moving pixel lies under what stands", std::format("{} of {}", judged.covered, judged.moving));

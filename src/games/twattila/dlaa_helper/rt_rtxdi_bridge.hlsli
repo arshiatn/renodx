@@ -469,14 +469,18 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   if ((di_flags & DI_HISTORY_REMIX) == 0u) return parameters;
   const float3 eye = sun[uint2(1, 0)].xyz;
   const float3 view = normalize(surface.position - eye);
+  // The drawn triangle's own normal, as Remix's test has it (rtxdi_temporal_reuse.comp.slang:90). Without one:
   // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
   // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
   // light surface's normal, the nearest to Remix's triangle normal]
   const int2 at = int2(pixel);
-  const Neighbours neighbours = LoadNeighbours(at);
-  const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
-  const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
-  const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
+  float3 geometry_normal;
+  if (!FaceNormal(at, geometry_normal)) {
+    const Neighbours neighbours = LoadNeighbours(at);
+    const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
+    const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
+    geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
+  }
   parameters.depthThreshold /= max(abs(dot(view, geometry_normal)), 0.01f);
   if ((di_flags & DI_NO_TURNING) == 0u && any(di_last_eye != 0.f)) {
     const float now = sqrt(saturate(-dot(view, geometry_normal)));
