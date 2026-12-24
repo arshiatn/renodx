@@ -1,10 +1,22 @@
 {
- "commit": "0dbe2d743b5a82e644c7f32ca4fd3ed306351789",
- "epoch": 1798149925,
- "asked": 1798150011,
+ "commit": "ce6cdcd0d506acc648d162e0d2f094b45c3736ac",
+ "epoch": 1798150839,
+ "asked": 1798150869,
  "jobs": [
   {
-   "target": "talesofarise",
+   "target": "twpharaohdynasties",
+   "arch": "x64"
+  },
+  {
+   "target": "twrome2",
+   "arch": "x64"
+  },
+  {
+   "target": "twromeremastered",
+   "arch": "x64"
+  },
+  {
+   "target": "ruse",
    "arch": "x64"
   }
  ],
