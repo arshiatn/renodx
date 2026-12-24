@@ -256,7 +256,6 @@ constexpr uint64_t SCRATCH_BYTES = 1ull << 20;
 constexpr uint32_t MOST_BLOCKS = ClusterBlocks(MOST_BYTES);
 constexpr uint32_t TEMPLATE_BUILDS = 16384;
 constexpr uint32_t TEMPLATE_PLACES = 12288;  // few, so that the random requests cut the pool
-constexpr uint32_t CLUSTER_STEP = 8192;
 constexpr uint32_t CLUSTER_LIMIT = 1u << 20;
 constexpr size_t SLOTS = 3;
 
@@ -928,6 +927,25 @@ void TestNumbers() {
   Check(counts(ComparePlaces(std::vector<uint64_t>{0, 1024, 1920}, std::vector<uint32_t>{1000, 1000, 9088}, std::vector<uint32_t>{1000, 1000, 9088}, 1 << 20))
             == std::array{0u, 1u, 0u, 0u, 2u},
         "compare: the built run one block early");
+  // The rooms in clusters: a 12 GB card's limit is one for both runs, where sea1 wants 200,478 in one of them.
+  Check(GrownRooms({65536, 8192}, 200478, 6000, 131072) == ClusterRuns{122880, 8192}, "rooms: both stay within the card's limit");
+  Check(GrownRooms({65536, 8192}, 200478, 100000, 131072) == ClusterRuns{122880, 8192}, "rooms: the second run gets what is left");
+  Check(GrownRooms({8192, 8192}, 6144, 6145, CLUSTER_LIMIT) == ClusterRuns{8192, 16384}, "rooms: grown past three quarters only");
+  Check(GrownRooms({8192, 8192}, 100000, 0, CLUSTER_LIMIT) == ClusterRuns{139264, 8192}, "rooms: a third more than wanted");
+  // The count: each draw in its run, a set without sizes among those still waiting, drawn grass only once the UVs are too few.
+  RequestCount count;
+  const ClusterPlaces asked_places = {.first_blocks = {0, 10}, .blocks = 24, .asked = true};
+  count.AddDraw(asked_places, 6, 3, true, false);
+  count.AddDraw(asked_places, 4, 2, true, true);
+  count.AddDraw(WorstPlaces(2, MOST_BLOCKS), 2, 1, true, false);
+  count.AddDraw(asked_places, 8, 4, false, false);
+  Check(count.templated == 12 && count.built == 8 && count.placed.known == 72 && count.swaying.known == 48 && count.placed.waiting_clusters == 2
+            && count.swaying.waiting_clusters == 0,
+        "count: the draws' runs and blocks");
+  count.AddCapture(129, 128, false);
+  count.AddCapture(5, 2, true);
+  count.masked_triangles = 100;
+  Check(count.FromTriangles(300) == 10 && count.FromTriangles(299) == 13, "count: drawn grass is counted when the UVs are too few");
 }
 
 // ---- The planted faults ----

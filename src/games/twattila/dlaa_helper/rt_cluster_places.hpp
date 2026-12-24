@@ -113,6 +113,69 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
   }
 }
 
+// What a request asks for, counted before anything grows or is placed [NV: vk_animated_clusters 497b6d0
+// renderer_raytrace_clusters.cpp:836-851, :900-903, the sum of all sizes, then the room, then the addresses]. An upper bound:
+// what a full pool leaves out later is counted too.
+struct RequestCount {
+  struct Blocks {
+    uint64_t known = 0;
+    uint64_t waiting_clusters = 0;  // their size not back yet
+  };
+  uint64_t templated = 0;
+  uint64_t built = 0;     // the draws' from triangles
+  uint64_t captured = 0;  // the captures', from triangles too, but for `drawn_grass`
+  uint64_t drawn_grass = 0;
+  uint64_t masked_triangles = 0;  // of all alpha-tested draws and captures
+  Blocks placed = {};             // the templated draws' without a still copy
+  Blocks swaying = {};            // and those' with one
+
+  void AddDraw(const ClusterPlaces& places, uint64_t clusters, uint32_t instances, bool from_templates, bool still_copy) {
+    if (!from_templates) {
+      built += clusters;
+      return;
+    }
+    templated += clusters;
+    Blocks& blocks = (still_copy ? swaying : placed);
+    if (places.asked) {
+      blocks.known += uint64_t{places.blocks} * instances;
+    } else {
+      blocks.waiting_clusters += clusters;
+    }
+  }
+
+  // `drawn`: alpha-tested grass, in no cluster while its UVs find room.
+  void AddCapture(uint32_t triangles, uint32_t cluster_triangles, bool drawn) {
+    (drawn ? drawn_grass : captured) += (triangles + cluster_triangles - 1) / cluster_triangles;
+  }
+
+  // The clusters from triangles, in a slot with room for `uvs` UVs: grass captured as drawn that finds none there loses its alpha
+  // test and becomes clusters.
+  [[nodiscard]] constexpr uint64_t FromTriangles(uint64_t uvs) const {
+    return built + captured + ((masked_triangles * 3 <= uvs) ? 0 : drawn_grass);
+  }
+};
+
+// The rooms in clusters of the two runs.
+struct ClusterRuns {
+  uint32_t templated = 0;
+  uint32_t built = 0;
+
+  bool operator==(const ClusterRuns&) const = default;
+};
+inline constexpr uint32_t CLUSTER_STEP = 8192;
+
+// `rooms` for what was wanted: a run filled past 3/4 gets half again its room or a third more than it wanted, in steps of
+// CLUSTER_STEP. Both together stay within `limit`, and neither shrinks.
+inline constexpr ClusterRuns GrownRooms(const ClusterRuns& rooms, uint64_t templated_wanted, uint64_t built_wanted, uint32_t limit) {
+  const auto grown = [limit](uint32_t room, uint64_t wanted, uint32_t other) {
+    if (wanted * 4 <= uint64_t{room} * 3) return room;
+    const uint64_t step = std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3);
+    return static_cast<uint32_t>(std::min<uint64_t>((step + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit - other));
+  };
+  const uint32_t templated = grown(rooms.templated, templated_wanted, rooms.built);
+  return {.templated = templated, .built = grown(rooms.built, built_wanted, templated)};
+}
+
 // The CLASes' memory, in bytes: this frame's template instances from 0, then the clusters built from triangles.
 struct ClusterBudget {
   // [NV: vk_lod_clusters 5da505b scene_streaming_utils.hpp:24, :45-46 and docs/clas_allocation.md:15-24, a strictly growing
