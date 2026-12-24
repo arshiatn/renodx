@@ -902,6 +902,11 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     [[clang::musttail]] return state.game(self, context, flag, list, texture, cursor, end, written);
   }
   const bool result = state.game(self, context, flag, list, texture, cursor, part, written);
+  // A refused map: the frame's own loop would leave the refused page's parts in the window its views draw from, with
+  // whatever the page held. Empty, as a view's own loop leaves the window then, each view packs its own range.
+  if (!result && return_address == PREPARE_RETURN) {
+    *cursor = 0;
+  }
   const int64_t uploaded = (state.times_on ? Now() : 0);
   Close();
   state.key = ((!state.nested && return_address == PREPARE_RETURN) ? key : KeepKey{});

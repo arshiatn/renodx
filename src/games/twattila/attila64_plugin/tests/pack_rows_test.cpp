@@ -88,13 +88,17 @@ struct Upload {
   uint64_t nested_at = ~uint64_t{0};
   void (*nested)() = nullptr;
   void (*inside)() = nullptr;
+  bool in_nested = false;
+  bool refused = false;  // a map of the call outside
 };
 Upload upload;
 ATTILA64_GAME_CALL uint32_t TextureRows(uint8_t* texture) noexcept { return At<uint32_t>(texture, 8); }
 ATTILA64_GAME_CALL bool Map(void* /*texture*/, void* /*context*/, uint32_t, uint32_t, void** data, uint32_t* pitch) noexcept {
   *data = dead_page;
   *pitch = 4096;
-  return upload.count++ != upload.fail_at;
+  const bool refused = upload.count++ == upload.fail_at;
+  upload.refused = upload.refused || (refused && !upload.in_nested);
+  return !refused;
 }
 ATTILA64_GAME_CALL void Unmap(void* /*texture*/, void* /*context*/, uint32_t) noexcept {}
 std::array<void*, 32> texture_table = {};
@@ -332,14 +336,18 @@ std::atomic<uint64_t> run_started = 0;  // GetTickCount64 while a run of ours is
 std::atomic<bool> hung = false;
 const World* running = nullptr;
 bool take_memory_away = false;
+bool with_game = false;  // the game's own loops run, not their copies
+uint32_t refused_window = NONE;  // the window's end the last refused prepare left
 
 void NestedPack() {
+  upload.in_nested = true;
   uint32_t cursor = running->nested_first;
   uint32_t written = 0;
   reinterpret_cast<PackFn>(GAME_PACK)(running->nested_node + NODE_CACHE, nullptr, false, running->nested_node + NODE_LIST,
                                       running->nested_texture, &cursor, running->list_count, &written);
   // The game's own loops raise it behind every pack.
   ++At<uint32_t>(running->nested_node, NODE_CACHE + 0x30);
+  upload.in_nested = false;
 }
 
 Result Run(const World& world, Who who) {
@@ -356,11 +364,21 @@ Result Run(const World& world, Who who) {
     run_started.store(GetTickCount64());
   }
   Result result;
+  refused_window = NONE;
   std::mt19937 change(world.change_seed);
   _mm_setcsr(world.mxcsr);
   for (uint32_t frame = 0; frame < world.frames; ++frame) {
     At<uint8_t>(world.node, NODE_PREPARED) = 0;
+    upload.refused = false;
     reinterpret_cast<PrepareFn>(GAME_PREPARE)(world.node, nullptr, false);
+    // The one place where the row is not the game: after a refused map it empties the window, which the game leaves
+    // open. The referee gets the empty one; a checked call leaves the game's.
+    if (upload.refused && with_game) {
+      refused_window = At<uint32_t>(world.node, NODE_CURSOR);
+      if (who == WHO_GAME || pack_rows::state.check) {
+        At<uint32_t>(world.node, NODE_CURSOR) = 0;
+      }
+    }
     result.answers.push_back(At<uint32_t>(world.node, NODE_CURSOR));
     for (const View& view : world.views) {
       uint32_t cursor = view.first;
@@ -563,6 +581,43 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
   Expect(raised == 0, "random scenes: no pool thread keeps a lent priority");
   Expect(pool_pieces[pack_rows::PAUSE_GATHER].load() > rounds / 8 && pool_pieces[pack_rows::PAUSE_WRITE].load() > rounds / 16,
          "random scenes: the pool's threads gathered and wrote back");
+}
+
+// The first and the second map of a frame's own loop refused: the game leaves the refused page's parts in the window its
+// views draw from, the row an empty window; the frame after it is the game's again.
+void TestRefusedMap() {
+  std::mt19937 random(56);
+  constexpr Shape SHAPE = {.parts = 4000, .animations = 3000, .textures = 3, .rows = 60};
+  World world = MakeWorld(SHAPE, &random);
+  while (world.list_count < 6000) world = MakeWorld(SHAPE, &random);
+  world.views.clear();
+  world.uploads = true;
+  world.nested_at = ~uint64_t{0};
+  std::array<uint32_t, 2> game_windows = {};
+  uint32_t open = 0;
+  uint32_t wrong = 0;
+  for (const uint32_t map : {0u, 1u}) {
+    world.fail_at = map;
+    const Result game = Run(world, WHO_GAME);
+    game_windows[map] = refused_window;
+    for (const bool keep : {false, true}) {
+      Set({.keep = keep});
+      const Result ours = Run(world, WHO_OURS);
+      open += ((refused_window == 0) ? 0 : 1);
+      if (!(game == ours)) {
+        ++wrong;
+        Report(game, ours);
+      }
+    }
+    Set({.check = true});
+    ResetCheck();
+    const Result checked = Run(world, WHO_OURS);
+    wrong += ((Same(game, checked, true) && refused_window == game_windows[map] && !LineWith("differs")) ? 0 : 1);
+  }
+  Expect(game_windows[0] != 0 && game_windows[1] > game_windows[0] && game_windows[1] < world.list_count,
+         "refused map: the game's own loop leaves the refused page's parts to its views");
+  Expect(open == 0, "refused map: the row leaves its views an empty window");
+  Expect(wrong == 0, "refused map: every other byte is the game's, the next frame's too, and a checked call is the game's whole");
 }
 
 // More than the ring holds in one call, twice in a frame, with one slow write-back or gather.
@@ -1441,7 +1496,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("SKIPPED: the game's address range is taken (error %lu)\n", GetLastError());
     return EXIT_SKIPPED;
   }
-  const bool with_game = argc > 1;
+  with_game = argc > 1;
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   loader = &api;
   main_thread = GetCurrentThreadId();
@@ -1537,6 +1592,7 @@ int wmain(int argc, wchar_t** argv) {
   pack_rows::state.main_tid.store(0);
   pack_rows::state.pause = &Pause;
   if (with_game) TestViewsLine();
+  if (with_game) TestRefusedMap();
   TestStaysOut();
   TestBadPart();
   TestCheckMode();
