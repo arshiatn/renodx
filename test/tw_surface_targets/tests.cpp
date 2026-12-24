@@ -25,10 +25,13 @@
 //   S5  nothing of ours is bound after the frame's present.
 //   S6  the drawn triangle's normal (dxbc.hpp FACE_TARGET) is there on 99.99 % of the pixels with a view depth of their own, looks to the
 //       camera, a card's mark stands on cards alone, and where a pixel and its four neighbours lie on one plane it is that plane's: at most
-//       5 % more than half a degree off.
+//       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so of each kind's shaders
+//       with 1000 or more such pixels alone: at most a tenth (as S2) off where the neighbours' normals are the pixel's own, a whole facet,
+//       and at most half off at all. Triangles smaller than a pixel have no plane among the pixels: they are off without a fault, but one by
+//       one, never as a facet.
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
 //   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
-//   more than half of S6's planes.
+//   more than half of S6's planes; each kind's normals mirrored must fail its S6.
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
 #undef main
@@ -972,10 +975,23 @@ struct Faces {
   size_t flat = 0;        // the neighbours to the left, right, above and below lie on one plane with it
   size_t off = 0;         // of them: more than half a degree from that plane's normal
   double sum = 0.0;       // the flat ones' angles, radians
-  std::map<uint32_t, std::array<size_t, 2>> shaders;  // flat pixels, those off
+  std::map<std::string, std::map<uint32_t, std::array<size_t, 3>>> kinds;  // by the kind of draw and its pixel shader: flat pixels, those off, of these a whole facet
+
+  // The shaders of `kind` whose form is wrong.
+  [[nodiscard]] std::string Wrong(const std::string& kind) const {
+    std::string wrong;
+    for (const auto& [shader, pixels] : kinds.at(kind)) {
+      if (pixels[0] >= 1000 && (pixels[2] * 10 > pixels[0] || pixels[1] * 2 > pixels[0])) wrong += std::format(" {:08X} ({} of {}, {} as a facet)", shader, pixels[1], pixels[0], pixels[2]);
+    }
+    return wrong;
+  }
 };
 
-static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures& arm) {
+// `mirrored`: the kind of draw whose normals are read with x and y changed (the planted fault).
+static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures& arm, const std::string& mirrored = {}) {
+  // object_motion.hpp MotionKind's order.
+  constexpr std::array<const char*, 9> KINDS = {"wind", "soldiers", "rigid", "deformed", "history", "sprites", "strips", "particles", "sea"};
+  constexpr double HALF_A_DEGREE = 0.5 / 57.29577951;
   using Place = std::array<double, 3>;
   Faces faces;
   if (arm.faces.size() != plain.owners.size() || arm.words.size() != plain.owners.size()) return faces;
@@ -992,6 +1008,18 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
     Place place = {};
     for (size_t axis = 0; axis < 3; ++axis) place[axis] = own * ((inverse[4 * axis] * x) + (inverse[(4 * axis) + 1] * y) + (inverse[(4 * axis) + 2] * (z - 1.0)) + inverse[(4 * axis) + 3]);
     return place;
+  };
+  // Donut utils.hlsli octToNdirUnorm32, of length 1.
+  const auto normal_of = [&](uint32_t packed) {
+    const double u = ((packed & 0xFFFFu) / 65534.0 * 2.0) - 1.0;
+    const double v = ((packed >> 16) / 65534.0 * 2.0) - 1.0;
+    Place normal = {u, v, 1.0 - std::abs(u) - std::abs(v)};
+    if (normal[2] < 0.0) {
+      normal[0] = (1.0 - std::abs(v)) * (u >= 0.0 ? 1.0 : -1.0);
+      normal[1] = (1.0 - std::abs(u)) * (v >= 0.0 ? 1.0 : -1.0);
+    }
+    const double length = std::sqrt(dot(normal, normal));
+    return Place{normal[0] / length, normal[1] / length, normal[2] / length};
   };
   const size_t width = render_size[0];
   for (size_t at = width; at + width < arm.faces.size(); ++at) {
@@ -1011,16 +1039,9 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
       ++faces.missing;
       continue;
     }
-    // Donut utils.hlsli octToNdirUnorm32.
-    const double u = ((packed & 0xFFFFu) / 65534.0 * 2.0) - 1.0;
-    const double v = ((packed >> 16) / 65534.0 * 2.0) - 1.0;
-    Place normal = {u, v, 1.0 - std::abs(u) - std::abs(v)};
-    if (normal[2] < 0.0) {
-      normal[0] = (1.0 - std::abs(v)) * (u >= 0.0 ? 1.0 : -1.0);
-      normal[1] = (1.0 - std::abs(u)) * (v >= 0.0 ? 1.0 : -1.0);
-    }
-    const double length = std::sqrt(dot(normal, normal));
-    faces.away += (dot(normal, *place) > 1e-3 * length * std::sqrt(dot(*place, *place)) ? 1u : 0u);
+    const std::string kind = (wrote != plan.draws.end() && wrote->second.row != nullptr ? KINDS.at(static_cast<size_t>(wrote->second.row->kind)) : "standing");
+    const Place normal = normal_of(kind == mirrored ? std::rotl(packed, 16) : packed);
+    faces.away += (dot(normal, *place) > 1e-3 * std::sqrt(dot(*place, *place)) ? 1u : 0u);
     std::array<std::optional<Place>, 4> beside = {place_of(at - 1), place_of(at + 1), place_of(at - width), place_of(at + width)};
     if (std::ranges::any_of(beside, [](const auto& one) { return !one.has_value(); })) continue;
     std::array<Place, 2> along = {};
@@ -1033,14 +1054,21 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
     if (!flat) continue;
     const Place plane = {(along[1][1] * along[0][2]) - (along[1][2] * along[0][1]), (along[1][2] * along[0][0]) - (along[1][0] * along[0][2]),
                          (along[1][0] * along[0][1]) - (along[1][1] * along[0][0])};
-    const double angle = std::acos(std::min(1.0, std::abs(dot(plane, normal)) / (length * std::sqrt(dot(plane, plane)))));
+    const double angle = std::acos(std::min(1.0, std::abs(dot(plane, normal)) / std::sqrt(dot(plane, plane))));
     ++faces.flat;
     faces.sum += angle;
-    const bool off = angle > 0.5 / 57.29577951;
+    const bool off = angle > HALF_A_DEGREE;
     faces.off += (off ? 1u : 0u);
-    auto& shader = faces.shaders[pixel_shader];
+    auto& shader = faces.kinds[kind][pixel_shader];
     ++shader[0];
-    shader[1] += (off ? 1u : 0u);
+    if (!off) continue;
+    ++shader[1];
+    const Place own_normal = normal_of(packed);
+    const std::array<uint32_t, 4> packed_beside = {arm.faces[at - 1], arm.faces[at + 1], arm.faces[at - width], arm.faces[at + width]};
+    const bool facet = std::ranges::all_of(packed_beside, [&](uint32_t one) {
+      return one != 0 && one < dxbc::FACE_MARKS && dot(normal_of(one), own_normal) > std::cos(HALF_A_DEGREE);
+    });
+    shader[2] += (facet ? 1u : 0u);
   }
   return faces;
 }
@@ -1177,11 +1205,24 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   Check(faces.own != 0 && Percent(faces.away, faces.own) <= 0.01, "S6 it looks to the camera", std::format("{} pixels away", faces.away));
   Check(faces.flat != 0 && Percent(faces.off, faces.flat) <= 5.0, "S6 where five pixels lie on one plane it is that plane's",
         std::format("{:.3f} % of {} more than half a degree off, {:.5f} rad in the mean", Percent(faces.off, faces.flat), faces.flat, faces.sum / std::max<size_t>(faces.flat, 1)));
-  std::vector<std::pair<size_t, uint32_t>> most_off;
-  for (const auto& [shader, pixels] : faces.shaders) most_off.emplace_back(pixels[1], shader);
-  std::ranges::sort(most_off, std::greater());
-  for (size_t index = 0; index < std::min<size_t>(most_off.size(), 6); ++index) {
-    std::printf("    %08X: %zu of its %zu flat pixels off\n", most_off[index].second, most_off[index].first, faces.shaders.at(most_off[index].second)[0]);
+  for (const auto& [kind, shaders] : faces.kinds) {
+    std::array<size_t, 3> all = {};
+    size_t most = 0;  // flat pixels of one shader
+    for (const auto& [shader, pixels] : shaders) {
+      for (size_t index = 0; index < all.size(); ++index) all[index] += pixels[index];
+      most = std::max(most, pixels[0]);
+      if (pixels[1] != 0) std::printf("    %s, %08X: %zu of its %zu flat pixels off, %zu as a facet\n", kind.c_str(), shader, pixels[1], pixels[0], pixels[2]);
+    }
+    std::printf("  %s: %zu of %zu flat pixels off, %zu as a facet (%.3f %% of all the flat ones are theirs)\n", kind.c_str(), all[1], all[0], all[2], Percent(all[0], faces.flat));
+    if (most < 1000) {
+      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 flat pixels here)\n", kind.c_str());
+      continue;
+    }
+    const std::string wrong = faces.Wrong(kind);
+    Check(wrong.empty(), std::format("S6 no shader of {} has the wrong normals", kind), "wrong:" + wrong);
+    const Faces planted = JudgeFaces(plan, plain, ours, kind);
+    Check(!planted.Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind),
+          std::format("{:.3f} % of the whole picture's off", Percent(planted.off, planted.flat)));
   }
   rows_turned = 1.0 / 57.29577951;
   const Faces turned = JudgeFaces(plan, plain, Run(&frame, plan, Arm::OURS, rounds, false));
