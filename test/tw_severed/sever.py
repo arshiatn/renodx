@@ -61,7 +61,7 @@ def sever(folder, out):
                     stands = numpy.bincount(cluster, ~lost.any(axis=1) if masked else ~lost.all(axis=1), len(descs)) > 0
                     clusters_cut += int(some.sum())
                     clusters_gone += int((some & ~stands).sum())
-                bodies.append((draw, index, masked, fourth))
+                bodies.append((draw, index, masked, fourth, None))
     print(f"{len(bodies)} bodies, {sum(body[3] is not None for body in bodies)} of them cut: {clusters_cut} clusters ask, {clusters_gone} of them gone")
     return world, bodies
 
@@ -80,27 +80,31 @@ def meet(origins, directions, a, b, c):
     return t, x, y
 
 
-def shoot(world, bodies, rays_file, truth_file):
+def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None):
+    """`bodies`: draw, number in it, alpha-tested, fourth numbers (None: whole), its triangles' numbers in its capture (None: in their cluster).
+    `aims`: the bodies the rays go to, `stand`: those in the scene (None: all)."""
     random = numpy.random.default_rng(9392)
     count = len(bodies)
     middle, radius = numpy.empty((count, 3)), numpy.empty(count)
-    for number, (draw, index, _, _) in enumerate(bodies):
+    for number, (draw, index, _, _, _) in enumerate(bodies):
         places = world.man(draw, index)[1][:, :3].astype(float)
         middle[number] = (places.min(axis=0) + places.max(axis=0)) / 2
         radius[number] = numpy.linalg.norm(places - middle[number], axis=1).max()
     usable = numpy.isfinite(radius) & (radius < 5)
+    aimed = usable if aims is None else usable & aims
+    standing = usable if stand is None else usable & stand
     is_cut = numpy.array([body[3] is not None for body in bodies])
-    chosen = numpy.concatenate([random.choice(numpy.flatnonzero(usable & is_cut), BODIES * 3 // 5, False),
-                                random.choice(numpy.flatnonzero(usable & ~is_cut), BODIES * 2 // 5, False)])
+    chosen = numpy.concatenate([random.choice(numpy.flatnonzero(aimed & is_cut), BODIES * 3 // 5, False),
+                                random.choice(numpy.flatnonzero(aimed & ~is_cut), BODIES * 2 // 5, False)])
     each = RAYS // BODIES
     distance = numpy.full((RAYS, KEPT), numpy.inf, "<f8")
     value = numpy.zeros((RAYS, KEPT), "<f4")
     inside = numpy.zeros((RAYS, KEPT), "<f4")
-    kind = numpy.zeros((RAYS, KEPT), "<u1")  # 1: alpha-tested, 2: a mark at a corner
+    kind = numpy.zeros((RAYS, KEPT), "<u1")  # 1: alpha-tested, 2: a mark at a corner, 4: `triangle` is its number in a capture
     triangle = numpy.zeros((RAYS, KEPT), "<u4")
     with open(rays_file, "w", encoding="ascii", newline="\n") as lines:
         for turn, target in enumerate(chosen.tolist()):
-            draw, index, _, _ = bodies[target]
+            draw, index, _, _, _ = bodies[target]
             places = world.man(draw, index)[1][:, :3].astype(float)
             corners = places[world.sets[draw[0]][2]]
             normal = numpy.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
@@ -119,18 +123,18 @@ def shoot(world, bodies, rays_file, truth_file):
             first = turn * each
             for ray in range(each):
                 lines.write(f"r_{first + ray} " + " ".join(f"{number:.9g}" for number in (*origin[ray], *direction[ray], REACH)) + " 197\n")
-            near = numpy.flatnonzero(usable & (numpy.linalg.norm(middle - middle[target], axis=1) < radius + radius[target] + BACK + REACH))
+            near = numpy.flatnonzero(standing & (numpy.linalg.norm(middle - middle[target], axis=1) < radius + radius[target] + BACK + REACH))
             parts = [[], [], [], []]
             for other in near.tolist():
-                draw, index, masked, fourth = bodies[other]
+                draw, index, masked, fourth, numbers = bodies[other]
                 body = world.man(draw, index)[1]
                 _, _, triangles, _, local = world.sets[draw[0]]
                 values = numpy.ones(len(body), "<f4") if fourth is None or masked else fourth
                 marked = numpy.zeros(len(body), bool) if fourth is None or not masked else fourth.view("<u4") == MARK
                 parts[0].append(body[:, :3].astype(float)[triangles])
                 parts[1].append(values.astype(float)[triangles])
-                parts[2].append((1 if masked else 0) + 2 * marked[triangles].any(axis=1))
-                parts[3].append(local)
+                parts[2].append((1 if masked else 0) + 2 * marked[triangles].any(axis=1) + (0 if numbers is None else 4))
+                parts[3].append(local if numbers is None else numbers)
             shapes, values, kinds, locals_ = (numpy.concatenate(part) for part in parts)
             t, x, y = meet(origin, direction, shapes[:, 0], shapes[:, 1], shapes[:, 2])
             least = numpy.minimum(numpy.minimum(x, y), 1 - x - y)

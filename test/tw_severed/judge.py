@@ -16,6 +16,7 @@ import pathlib, re, sys
 import numpy
 
 NEAR, FAR, FEWEST_CUT = 1e-4, 1e-4, 20000
+CAPTURE_CLUSTER = 85  # dlaa_bridge.h RT_CAPTURE_CLUSTER_TRIANGLES: a capture's triangles by its clusters, or without them as they are
 
 
 def hits(path):
@@ -53,7 +54,9 @@ class Truth:
         """A hit on a soldier has the number of a triangle there."""
         with numpy.errstate(invalid="ignore"):
             near = self.there & (abs(self.distance - distance[:, None]) <= FAR)
-        return ~near.any(axis=1) | (near & (self.triangle == triangle[:, None])).any(axis=1)
+        number = triangle[:, None]
+        right = (self.triangle == number) | (((self.kind & 4) != 0) & (self.triangle % CAPTURE_CLUSTER == number))
+        return ~near.any(axis=1) | (near & right).any(axis=1)
 
 
 def report(holds, name, text):

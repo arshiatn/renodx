@@ -893,6 +893,7 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
       context->CopySubresourceRegion(captured.Get(), 0, DRAWS[copied].captured_first * 16, 0, 0, output.Get(), 0, &stretch);
       copied = next;
     }
+    if (written_first) context->UpdateSubresource(animation_textures[0].Get(), 0, nullptr, animation_texels[0].data(), ANIMATION_WIDTH * 16, 0);  // as it was, for V
     return read_back(captured.Get(), TEXELS * 16);
   };
   // Per draw: corners differing from a per-draw stream output's, and NaN (a quiet NaN's bits in all four).

@@ -39,8 +39,10 @@ class Scene:
         self.file = mapped(self.path)
         for kind, name, at, size in chunks(self.file):
             if kind == 1:
+                self.block_at = at
                 block = numpy.frombuffer(self.file, "u1", size, at)
             elif name == "vertices":
+                self.vertices_at = at
                 self.header = struct.unpack_from("<8I", self.file, at)
                 self.texels = at + 32
         # The draws' list in the block: the longest run of entries whose sets the state has, wherever this version keeps it.
@@ -53,7 +55,8 @@ class Scene:
             while start + count * 3 < len(known) and known[start + count * 3]:
                 count += 1
             best = max(best, (count, start))
-        self.draws = numpy.frombuffer(block, DRAW, best[0], best[1] * 8)
+        self.draws_at = best[1] * 8  # in the block
+        self.draws = numpy.frombuffer(block, DRAW, best[0], self.draws_at)
         self.sets = {}
         for key in set(self.draws["set"].tolist()):
             offset, vertices, clusters, triangles = heads[key]

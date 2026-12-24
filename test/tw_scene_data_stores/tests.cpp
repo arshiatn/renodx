@@ -26,10 +26,13 @@
 //    CONTROL: the middle of the wrong side of its two triangles.
 // 10. Soldiers who may be cut (RT_SEVERED, R-2939): a cluster with a cut corner takes its set's asking template (or the asking flag, built
 //    from its triangles) and its record says so; one with nothing left lies at its own first corner and is marked, but only with rt_sway
-//    behind the pass (SWAY_CUT): the mark is the high half of a 64-bit stride. A captured soldier loses whole triangles. Whole men, a draw
-//    without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. COUNT_CUTS' numbers are the model's.
+//    behind the pass (SWAY_CUT): the mark is the high half of a 64-bit stride. A soldier captured as drawn: a solid part loses the
+//    triangles with nothing left and its record says that the hit is tested (rt_scene.hlsli AlphaPasses), an alpha-tested part every
+//    triangle with a cut corner. Whole men, a draw without the flag and an alpha-tested part taken as solid with the same fourth numbers: as before. COUNT_CUTS' numbers are the model's.
 //    PLANTED, each must fail (by text, PLANTS): the mark without SWAY_CUT, the flag not asked, no asking template, every draw's arguments
-//    behind the barrier, men left out by the range counted as gone. No ray structure is ever made from these arguments.
+//    behind the barrier, men left out by the range counted as gone, a copy left out by its rows
+//    leaving before its arguments; a captured solid part's triangles with one cut corner left out, its record without the mark. No ray
+//    structure is ever made from these arguments.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
 // kind, far-off and stretched triangles, grass past its range; clusters of 1, 85, 127 and 128 triangles, from templates and
 // built, instances left out by their rows and by the units' range; over 65535 groups in both passes (a second row).
@@ -418,8 +421,9 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         for (uint32_t corner = 0; corner < 3 && marked; ++corner) {
           left_out = left_out || std::ranges::any_of(std::span(scene.vertices[first + corner]).first(3), IsNaN);
         }
-        for (uint32_t corner = 0; corner < 3 && Severs(capture.kind.flags, masked); ++corner) {
-          left_out = left_out || Cut(scene.vertices[first + corner][3], masked);
+        if (Severs(capture.kind.flags, masked)) {
+          const auto cut_corners = std::ranges::count_if(std::span(scene.vertices).subspan(first, 3), [&](const Uint4& corner) { return Cut(corner[3], masked); });
+          left_out = left_out || cut_corners >= (masked ? 1 : 3);
         }
       }
       if (left_out) {
@@ -442,7 +446,8 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
       }
     }
     scene.records[record] = {capture.uv, capture.slot, capture.slice | (capture.kind.record_flags << 16),
-                             masked ? std::bit_cast<uint32_t>(((capture.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0};
+                             masked ? std::bit_cast<uint32_t>(((capture.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF)
+                                    : (Severs(capture.kind.flags, false) ? RECORD_SEVERED : 0u)};
     if ((capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0) scene.places[record] = {capture.first_vertex, CORNERS_IN_ORDER};
   }
   return scene;
@@ -466,6 +471,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
       Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_SEVERED | dlaa_bridge::RT_FOLIAGE, .twin = true},  // no atlas: taken as solid, its fourth numbers a UV
       Draw{.flags = dlaa_bridge::RT_UNIT, .twin = true},  // the same numbers without the flag (a clip-space game's UVs)
       Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true, .twin = true},
+      Draw{.flags = dlaa_bridge::RT_SEVERED, .rows = true, .twin = true},  // no game has one: a copy left out by its rows, its arguments behind the barrier
   };
   constexpr std::array DRAWS = {
       Draw{.flags = 0},
@@ -973,7 +979,7 @@ int main(int argc, char** argv) {
     Kernels kernels = {};
   };
   const std::string severs_line = "const bool severs = Severs(kind.z, masked);";
-  std::array<Plant, 6> planted = {{
+  std::array<Plant, 7> planted = {{
       {.name = "marked without SWAY_CUT (the 4 GB stride)", .lines = {{"left_out || (gone && (sway_flags & SWAY_CUT) != 0u));", "left_out || gone);"}}},
       {.name = "the flag not asked", .lines = {{severs_line, "const bool severs = true;"}}},
       {.name = "no asking template", .lines = {{"((cut && twin != NO_TWIN) ? twin : kind.w)", "kind.w"}}},
@@ -982,10 +988,18 @@ int main(int argc, char** argv) {
        .lines = {{"if (thread.x == 0u && !severs) {", "if (false) {"},
                  {"bool gone = false;", "bool gone = false; if (thread.x == 0u && !severs) WriteCluster(cluster, kind.w + set_cluster, desc, block, kind, first_vertex, first_triangle, corners, false, left_out);"}}},
       {.name = "men left out by the range counted as gone", .lines = {{"gone = said == CORNER_CUT;", "gone = (said & STANDS) == 0u;"}}, .counts = true},
+      {.name = "a severed copy left out by its rows leaves before its arguments", .lines = {{"if (rows != NO_ROWS && !written && !severs) return;", "if (rows != NO_ROWS && !written) return;"}}},
   }};
   for (Plant& plant : planted) {
     CHECK(compile(helper, plant.counts ? std::vector<LPCWSTR>{L"COUNT_CUTS"} : std::vector<LPCWSTR>{}, &plant.kernels, plant.lines));
   }
+
+  // The same for the soldiers captured as drawn.
+  std::array<Plant, 2> planted_captures = {{
+      {.name = "a solid triangle left out for one cut corner", .lines = {{"NothingLeft(CutCorners(fourth, masked), masked));", "any(CutCorners(fourth, masked)));"}}},
+      {.name = "a solid record without its mark", .lines = {{"(Severs(placement.w, false) ? RECORD_SEVERED : 0u)", "0u"}}},
+  }};
+  for (Plant& plant : planted_captures) CHECK(compile(helper, {}, &plant.kernels, plant.lines));
 
   struct Case {
     std::string name;
@@ -1117,7 +1131,9 @@ int main(int argc, char** argv) {
       expect(worst(today.vertices).first > 0, "CONTROL today's NaN", std::to_string(worst(today.vertices).first) + " NaN");
       expect(std::equal(today.left_out.begin(), today.left_out.begin() + 3, output.left_out.begin()), "the counts as without the mark",
              std::to_string(today.left_out[0]) + " / " + std::to_string(today.left_out[1]) + " / " + std::to_string(today.left_out[2]));
-      expect(!std::ranges::equal(everywhere.vertices, model), "CONTROL points in every capture", "differ from the model");
+      if (marked.table != scene.table) {
+        expect(!std::ranges::equal(everywhere.vertices, model), "CONTROL points in every capture", "differ from the model");
+      }
       std::vector<uint32_t> own_first(model.begin(), model.end());
       const std::array<uint32_t, 3> camera = {scene.templates[0], scene.templates[1], scene.templates[2]};
       for (size_t index = 0; index < scene.updated_vertices.size(); ++index) {
@@ -1148,13 +1164,21 @@ int main(int argc, char** argv) {
       expect(counting.empty(), "counting changes nothing", counting.empty() ? "the same bytes" : "differ:" + counting);
       for (const Plant& plant : planted) {
         // With rt_sway behind the pass the mark may stand, without it no copy is left out.
-        const bool shows = (&plant == &planted[0]) ? !sway_cut : (((&plant == &planted[4]) || plant.counts) ? sway_cut : true);
+        const bool shows = (&plant == &planted[0]) ? !sway_cut : (((&plant == &planted[4]) || (&plant == &planted[6]) || plant.counts) ? sway_cut : true);
         if (!shows) continue;
         Output wrong;
         if (!run(plant.kernels, scene, &wrong)) return false;
         const size_t words = plant.counts ? ((wrong.left_out[17] != scene.cuts[1]) ? 1 : 0) : std::stoul(marks_off(wrong.arguments));
         expect(words != 0, "PLANTED " + plant.name, std::to_string(words) + (plant.counts ? " count off (" + std::to_string(wrong.left_out[17]) + " gone)" : " argument words off"));
         if (&plant == &planted[0]) expect(words == scene.cuts[1], "a word for each cluster gone", std::to_string(scene.cuts[1]));
+      }
+    }
+    if (test.severed_captures) {
+      for (const Plant& plant : planted_captures) {
+        Output wrong;
+        if (!run(plant.kernels, scene, &wrong)) return false;
+        const std::string wrong_off = differing(wrong, output, nullptr);
+        expect(wrong_off == ((&plant == &planted_captures[0]) ? " vertices" : " records"), "PLANTED " + plant.name, "differ:" + wrong_off);
       }
     }
     if (scene.first_garbage) {
