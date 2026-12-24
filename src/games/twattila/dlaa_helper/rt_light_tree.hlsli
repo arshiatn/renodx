@@ -20,11 +20,12 @@ struct LightTreeNode {
   float3 low;        // its box, from the frame's eye as the surfaces
   uint power_reach;  // two halves: the power; above it the farthest reach below the node, 0 = light without an end
   float3 high;
-  uint link;  // the right child (the left one follows its parent), or LIGHT_TREE_LEAF + the torch's number in the frame's list
+  uint link;  // the first of its two children, which lie side by side, or LIGHT_TREE_LEAF + the torch's number in the frame's list
 };
 StructuredBuffer<LightTreeNode> light_tree : register(t8, space2);
 static const uint LIGHT_TREE_LEAF = 0x80000000u;
 static const uint NO_TREE_LIGHT = 0xFFFFFFFFu;
+static const uint LIGHT_TREE_NEW_ROOT = 65536u;  // of the tree that holds what came since the cut (rt_light_tree.hpp)
 
 float LightTreePower(LightTreeNode node) { return f16tof32(node.power_reach); }
 float LightTreeReach(LightTreeNode node) { return f16tof32(node.power_reach >> 16u); }
@@ -86,7 +87,7 @@ float LightTreeShare(float left_squared, float right_squared, float left_light, 
 
 // What is left of a torch's light at `distance_squared` in Game's Look [OURS OP-223: forced, the game's light ends at its reach;
 // it stands where 1 / distance^2 does]. For the linear torches as well: only the chance differs, never the light. Beside a node
-// that holds a light without an end both take 1 / distance^2.
+// that holds a light without an end, or none at all, both take 1 / distance^2.
 float LightTreeGameFalloff(float distance_squared, LightTreeNode node) {
   const float left = max(1.f - sqrt(distance_squared) / LightTreeReach(node), 0.f);
   return left * left;
@@ -121,14 +122,16 @@ bool LightTreeLeftChance(float3 surface, float3 normal, LightTreeNode left, Ligh
   float left_light = LightTreePower(left);
   float right_light = LightTreePower(right);
   if (LIGHT_TREE_FALCOR) {
-    left_light *= LightTreeFalcorWeight(surface, normal, left, game_falloff);
-    right_light *= LightTreeFalcorWeight(surface, normal, right, game_falloff);
+    // A node without power has no box to weigh [NV: Falcor 2 emissive_triangle_tree.slang compute_node_importance].
+    left_light = (left_light > 0.f) ? (left_light * LightTreeFalcorWeight(surface, normal, left, game_falloff)) : 0.f;
+    right_light = (right_light > 0.f) ? (right_light * LightTreeFalcorWeight(surface, normal, right, game_falloff)) : 0.f;
     if (left_light + right_light <= 0.f) return false;
     chance = left_light / (left_light + right_light);
     return true;
   }
   // The paper's: the mean of the shares by the boxes' nearest and farthest points, its equations 1 and 2 [REF: firstChildWeight
-  // as shipped, without light cones]. [OURS OP-222: this weight on Falcor's builder; both halves are published.]
+  // as shipped, without light cones], on a binned builder as Falcor's [REF: Figueiredo et al., SIGGRAPH 2025,
+  // github.com/pedrovfigueiredo/nis-manylights 36f658dc src/pbrt/lightsamplers.h SLCRTImportance over LightBVHTree].
   if (any(normal != 0.f)) {
     left_light *= LightTreeAngleBound(surface, normal, left);
     right_light *= LightTreeAngleBound(surface, normal, right);
@@ -159,25 +162,23 @@ bool LightTreeLeftChance(float3 surface, float3 normal, LightTreeNode left, Ligh
   return true;
 }
 
-// A torch for `surface` (from the frame's eye) facing `normal` by `random` in [0, 1): its number in the frame's list and the
+// A torch below the node `root` for `surface` (from the frame's eye) facing `normal` by `random` in [0, 1): its number in the frame's list and the
 // `chance` it had, or NO_TREE_LIGHT with chance 0 where the walk ends at nodes that give no light. An unbound tree reads 0 and
 // gives none. `normal`: Falcor's caller gives the geometry's own, turned to the ray, and none (0) to a surface that lets light
 // through [NV: Source/RenderPasses/PathTracer/PathTracer.slang:563, :724]; a torch behind it is never picked, so the caller's light
 // from there has to be 0 as well.
-uint LightTreePick(float3 surface, float3 normal, float random, out float chance) {
+uint LightTreePick(uint root, float3 surface, float3 normal, float random, out float chance) {
   chance = 0.f;
-  uint link = light_tree[0].link;
-  if ((light_tree[0].power_reach & 0xFFFFu) == 0u) return NO_TREE_LIGHT;
-  uint left_node = 1u;  // the left child of the node that `link` belongs to
+  uint link = light_tree[root].link;
+  if ((light_tree[root].power_reach & 0xFFFFu) == 0u) return NO_TREE_LIGHT;
   float walked = 1.f;
-  for (uint walk_step = 0u; walk_step < 64u; ++walk_step) {  // the tree has 48 at most
+  for (uint walk_step = 0u; walk_step < 64u; ++walk_step) {  // a tree has 48 at most
     if ((link & LIGHT_TREE_LEAF) != 0u) {
       chance = walked;
       return link & ~LIGHT_TREE_LEAF;
     }
-    const uint right_node = link;
-    const LightTreeNode left = light_tree[left_node];
-    const LightTreeNode right = light_tree[right_node];
+    const LightTreeNode left = light_tree[link];
+    const LightTreeNode right = light_tree[link + 1u];
     float left_chance = 0.f;
     if (!LightTreeLeftChance(surface, normal, left, right, left_chance)) return NO_TREE_LIGHT;
     random = min(random, 0.99999994f);
@@ -185,7 +186,6 @@ uint LightTreePick(float3 surface, float3 normal, float random, out float chance
     const float step_chance = goes_left ? left_chance : (1.f - left_chance);
     random = (goes_left ? random : (random - left_chance)) / step_chance;
     link = goes_left ? left.link : right.link;
-    left_node = (goes_left ? left_node : right_node) + 1u;
     walked *= step_chance;
   }
   return NO_TREE_LIGHT;

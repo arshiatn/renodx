@@ -337,7 +337,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 # Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_smoke_light*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_light_tree_*.h", "$out\rt_regir_presample.h", "$out\rt_smoke_light*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -354,6 +354,8 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=0 -Fh "$out\rt_light_power_mips.h" -Vn RT_LIGHT_POWER_MIPS "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=5 -Fh "$out\rt_light_power_mips_5.h" -Vn RT_LIGHT_POWER_MIPS_5 "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_TILES -Fh "$out\rt_light_power_tiles.h" -Vn RT_LIGHT_POWER_TILES "$PSScriptRoot\rt_light_pdf.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_light_tree_leaves.h" -Vn RT_LIGHT_TREE_LEAVES "$PSScriptRoot\rt_light_tree_refit.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_TREE_INNER -Fh "$out\rt_light_tree_inner.h" -Vn RT_LIGHT_TREE_INNER "$PSScriptRoot\rt_light_tree_refit.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
   # Torch light for smoke (bridge v75): the store of light in space, which reads the torches' whole list.
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_smoke_light.h" -Vn RT_SMOKE_LIGHT "$PSScriptRoot\rt_smoke_light.hlsl"

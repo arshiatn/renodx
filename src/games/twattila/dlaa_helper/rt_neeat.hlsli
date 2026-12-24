@@ -95,6 +95,9 @@ struct NeeatPick {
   float share;         // the kept candidate's part of all candidates' weights
   float3 light_point;  // the light's point its weight was taken from: its ray goes there
   float point_chance;  // that point's, over the solid angle (rt_light_point.hlsli LightPoint)
+#if defined(NEEAT_LIGHT_TREE)
+  float set_count;     // from the light tree: the candidates of the set it came from
+#endif
 };
 
 // One torch for one ray [NV: PTN:80-160 GenerateLightSample, the counts :467-477 of LightSampler.hlsli]. `surface` has
@@ -104,9 +107,12 @@ struct NeeatPick {
 // A candidate's weight is that light's brightest channel. The game's light has its material in it, so this is RTXPT's exact
 // weight (PTN:43-45); the one it ships switched on, light x the surface's chance to scatter that way (PTN:47), stands in for
 // it to save time. The game's light shaders have no such chance to ask for; at a path hit (LightArriving) the two are the same.
-// The place for a third list, for path hits off the screen (test arms, none written): a light tree (Falcor's LightBVHSampler
-// with the game's own fall-off as its weight), then RTX Remix's light cache, then a grid of ours. Each needs what the two
-// here have: a random light of its list for this surface, and the chance of any given light in it for the balance weight.
+// Where the includer defines NEEAT_LIGHT_TREE and it holds (tests), every candidate comes from NVIDIA's light tree instead
+// (rt_light_tree.hlsli, defined before this file; `surface` then has its place from the eye in `position` and the face's own normal,
+// turned to the ray, in `normal`): NEEAT_CANDIDATES from the tree of the last cut and one from the tree of the torches that came
+// since. These are two sets that share no torch, so each candidate is weighed over the count of its own set alone [NV: RTXDI-Library
+// Include/Rtxdi/DI/InitialSampling.hlsli:592-646; RTXDI FullSample LightingPasses.cpp:102-105 a second set gets one at a path's hits].
+// A walk that ends without a torch is a candidate of weight 0: it stays in its set's count.
 template <typename Surface>
 NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXDI_RandomSamplerState rng) {
   NeeatPick pick;
@@ -117,24 +123,44 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
   pick.share = 0.f;
   pick.light_point = 0.f;
   pick.point_chance = 1.f;
+#if defined(NEEAT_LIGHT_TREE)
+  pick.set_count = 1.f;
+  const uint all_candidates = NEEAT_LIGHT_TREE ? (NEEAT_CANDIDATES + 1u) : NEEAT_CANDIDATES;
+#else
+  const uint all_candidates = NEEAT_CANDIDATES;
+#endif
   if (light_sampler.IsEmpty()) return pick;
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   float all_weights = 0.f;
   float kept_weight = 0.f;
-  for (uint candidate = 0u; candidate < NEEAT_CANDIDATES; ++candidate) {
-    const bool from_tile = candidate >= NEEAT_CANDIDATES - tile_candidates;
+  for (uint candidate = 0u; candidate < all_candidates; ++candidate) {
+    bool from_tile = candidate >= NEEAT_CANDIDATES - tile_candidates;
     uint light;
     float chance;
+#if defined(NEEAT_LIGHT_TREE)
+    const bool of_newcomers = candidate == NEEAT_CANDIDATES;  // the light tree's last one
+    const float set_count = of_newcomers ? 1.f : (float)NEEAT_CANDIDATES;
+    if (NEEAT_LIGHT_TREE) {
+      from_tile = false;
+      light = LightTreePick(of_newcomers ? LIGHT_TREE_NEW_ROOT : 0u, surface.position, surface.normal, NeeatRandom(rng), chance);
+    } else
+#endif
     if (from_tile) {
       light = light_sampler.SampleLocal(NeeatRandom(rng), chance);
     } else {
       light = light_sampler.SampleGlobal(NeeatRandom(rng), chance);
     }
     const float2 random_point = float2(NeeatRandom(rng), NeeatRandom(rng));
+#if defined(NEEAT_LIGHT_TREE)
+    if (NEEAT_LIGHT_TREE && light == NO_TREE_LIGHT) continue;  // its chance is 0
+#endif
     float3 light_point;
     float point_chance;
     const float3 arriving = surface.LightAt(light, random_point, light_point, point_chance);
-    const float weight = max(arriving.r, max(arriving.g, arriving.b)) / chance;
+    float weight = max(arriving.r, max(arriving.g, arriving.b)) / chance;
+#if defined(NEEAT_LIGHT_TREE)
+    if (NEEAT_LIGHT_TREE) weight /= set_count;
+#endif
     if (!(weight > 0.f)) continue;
     all_weights += weight;
     if (NeeatRandom(rng) * all_weights >= weight) continue;
@@ -145,6 +171,9 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
     pick.from_tile = from_tile;
     pick.light_point = light_point;
     pick.point_chance = point_chance;
+#if defined(NEEAT_LIGHT_TREE)
+    pick.set_count = set_count;
+#endif
   }
   if (kept_weight > 0.f) pick.share = kept_weight / all_weights;
   return pick;
@@ -162,6 +191,7 @@ struct NeeatPath {
 // candidates; RTXPT works it out after the ray too]. The weight against the surface's own rays (PTN:229-236) is 1: no ray can
 // hit a torch (LightSampleableByBSDF false). Votes with that light x path.throughput for next frame [NV: PTN:263-281], then
 // RTXPT's firefly filter caps what is returned, never the vote [NV: PTN:249-260, its own functions].
+// A pick from the light tree has one chance alone, the tree's: no balance, and no vote for lists it was not in.
 float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, inout RTXDI_RandomSamplerState rng) {
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   LightSample light_sample = LightSample::make();
@@ -172,11 +202,25 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   float other_chance;
   float own_count;
   float other_count;
-  light_sampler.ComputeLightSelectionPdfs(light_sample, tile_candidates, NEEAT_CANDIDATES - tile_candidates, own_chance, other_chance, own_count, other_count);
-  const float balance = EvalMIS(RTXPT_NEE_MIS_HEURISTIC, 1.f, own_chance, 1.f, other_chance);
+  float balance;
+#if defined(NEEAT_LIGHT_TREE)
+  const bool from_tree = NEEAT_LIGHT_TREE;
+  if (from_tree) {
+    own_chance = pick.chance;
+    other_chance = 0.f;
+    own_count = pick.set_count;
+    balance = 1.f;
+  } else
+#else
+  const bool from_tree = false;
+#endif
+  {
+    light_sampler.ComputeLightSelectionPdfs(light_sample, tile_candidates, NEEAT_CANDIDATES - tile_candidates, own_chance, other_chance, own_count, other_count);
+    balance = EvalMIS(RTXPT_NEE_MIS_HEURISTIC, 1.f, own_chance, 1.f, other_chance);
+  }
   const float weight = balance / (own_count * own_chance * pick.share * (float)NEEAT_RAYS);
   const float3 light = pick.arriving * path.reflected * weight;
-  if (light_sampler.IsTemporalFeedbackRequired()) {
+  if (!from_tree && light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));
     NEEAT_VOTE_KEPT;
   }

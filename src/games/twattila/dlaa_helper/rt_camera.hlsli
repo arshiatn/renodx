@@ -90,6 +90,10 @@ static const uint LIGHTS_REGIR = 512u;
 static const uint LIGHTS_NEEAT = 1u << 21;
 static const uint LIGHTS_NEEAT_CANDIDATES_SHIFT = 16u;
 static const uint LIGHTS_NEEAT_RAYS_SHIFT = 19u;
+// The light tree stands in this request's table, and NEE-AT's picks walk it by one of its two weights (rt_light_tree.hlsli), never both:
+// Lin + Yuksel's, or Falcor's.
+static const uint LIGHTS_TREE_PAPER = 1u << 22;
+static const uint LIGHTS_TREE_FALCOR = 1u << 23;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 // A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
 // RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).

@@ -332,6 +332,8 @@
 #include "rt_light_power_mips.h"
 #include "rt_light_power_mips_5.h"
 #include "rt_light_power_tiles.h"
+#include "rt_light_tree_inner.h"
+#include "rt_light_tree_leaves.h"
 #include "rt_lights_bounce_torch.h"
 #include "rt_lights_bounce_torch_omm.h"
 #include "rt_lights_torch.h"
@@ -554,6 +556,7 @@
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #define RENODX_RECORDER 1
 #endif
+#include "./rt_light_tree.hpp"  // with RENODX_RECORDER it counts its cuts
 
 // The DLAA helper's ray tracing (bridge v4-v6; the addon's rt_scene.hpp): DXR needs a 64-bit process, the Total War
 // games with the bridge are 32-bit. Its own D3D12 device keeps a BLAS per captured draw (its triangles in world space,
@@ -1703,6 +1706,11 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = NEEAT_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = NEEAT_END - NEEAT_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 2,
          .OffsetInDescriptorsFromTableStart = NEEAT_WRITTEN},
+        // The light tree (rt_light_tree.hlsli, rt_light_tree_refit.hlsl): u4, t8 and t9 of space 2.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 4, .RegisterSpace = 2,
+         .OffsetInDescriptorsFromTableStart = LIGHT_TREE_WRITTEN},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = NEEAT_READ - LIGHT_TREE_READ, .BaseShaderRegister = 8, .RegisterSpace = 2,
+         .OffsetInDescriptorsFromTableStart = LIGHT_TREE_READ},
         // Late light (R-2409): the surfaces t25 and t26, its outputs and its denoisers' inputs u133-u143.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 25, .OffsetInDescriptorsFromTableStart = LATE_DEPTH},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LATE_END - LATE_VISIBILITY, .BaseShaderRegister = 133,
@@ -1862,6 +1870,10 @@ class RtScene12 {
 #endif
 #if defined(RENODX_REGIR)
       add_ahead(RT_LIGHT_PDF);
+#if defined(RENODX_RECORDER)
+      add_ahead(RT_LIGHT_TREE_LEAVES);
+      add_ahead(RT_LIGHT_TREE_INNER);
+#endif
       add_ahead(RT_LIGHT_POWER_MIPS);
       add_ahead(RT_LIGHT_POWER_MIPS_5);
       add_ahead(RT_LIGHT_POWER_TILES);
@@ -2174,6 +2186,13 @@ class RtScene12 {
           && MakePso(std::data(RT_REGIR_PRESAMPLE), std::size(RT_REGIR_PRESAMPLE), &regir_pipeline_))) {
       regir_pipeline_.Reset();
     }
+#if defined(RENODX_RECORDER)
+    // The light tree's refit; one missing: no light tree (LightTreeAsked).
+    if (!(MakePso(std::data(RT_LIGHT_TREE_LEAVES), std::size(RT_LIGHT_TREE_LEAVES), &light_tree_pipelines_[0])
+          && MakePso(std::data(RT_LIGHT_TREE_INNER), std::size(RT_LIGHT_TREE_INNER), &light_tree_pipelines_[1]))) {
+      light_tree_pipelines_[0].Reset();
+    }
+#endif
     if (!(dxr12_ ? MakePso(std::data(RT_LIGHTS_TORCH_OMM), std::size(RT_LIGHTS_TORCH_OMM), &lights_torch_pipelines_[0])
                        && MakePso(std::data(RT_LIGHTS_BOUNCE_TORCH_OMM), std::size(RT_LIGHTS_BOUNCE_TORCH_OMM), &lights_torch_pipelines_[1])
                  : MakePso(std::data(RT_LIGHTS_TORCH), std::size(RT_LIGHTS_TORCH), &lights_torch_pipelines_[0])
@@ -3007,6 +3026,12 @@ class RtScene12 {
     lights_all_.Reset();
     light_maps_.Reset();
     listed_frame_ = UINT32_MAX;
+#if defined(RENODX_REGIR)
+    ForgetLightTree();
+    light_tree_nodes_.Reset();
+    light_tree_plan_.Reset();
+    light_tree_refused_ = false;
+#endif
     torch_grid_.Reset();
     torch_grid_made_.clear();
 #if defined(RENODX_RTXDI_DI)
@@ -8208,7 +8233,7 @@ class RtScene12 {
         // The local lights with their colours (v11): what the paths meet unseen by the screen lit by them too.
 #if defined(RENODX_REGIR)
         // A frame without a trace keeps its own list; every request's b4 says which half is this frame's.
-        KeepListedLights(list, shared, version, frame, true, &slot);
+        KeepListedLights(list, shared, version, frame, true, false, &slot);
 #if defined(CONTROL_TORCHES_BY_B4)
         // Tests only (RENODX_TW_CONTROL_DEFINES): the gate before R-2536, no torch light without a torch in b4.
         const bool torches = light_count != 0;
@@ -8253,6 +8278,10 @@ class RtScene12 {
         const bool neeat_paths = torch_light && !pt_module && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height);
 #else
         constexpr bool neeat_paths = false;
+#endif
+#if defined(RENODX_REGIR)
+        // The light tree in this request (tests): refitted before the first pass that walks it, below.
+        const bool tree = (neeat_paths || pt_module) && light_tree_usable_frame_ == frame && EnsureLightTree(&slot);
 #endif
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
@@ -8434,9 +8463,12 @@ class RtScene12 {
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
 #if defined(RENODX_NEEAT)
-                                | (neeat_paths ? (LIGHTS_NEEAT | (neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT)
+                                | (neeat_paths ? (LIGHTS_NEEAT | ((tree ? LightTreeCandidates(neeat_picks_.candidates) : neeat_picks_.candidates) << LIGHTS_NEEAT_CANDIDATES_SHIFT)
                                                   | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT))
                                                : 0u)
+#endif
+#if defined(RENODX_REGIR)
+                                | (tree ? LightTreeAsked() : 0u)
 #endif
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
@@ -8891,6 +8923,58 @@ class RtScene12 {
         if (regir && !neeat_paths) {
           BuildTorchCells(list, shared, frame, slot);
         }
+        // The light tree's boxes and powers from this frame's list, from the leaves up: a UAV barrier after each part [NV: Falcor 9
+        // LightBVH.cpp:49-90; Moreau + Pharr + Clarberg 2019, figure 5: refit, then the rays, every frame].
+        if (tree && light_tree_refitted_ != frame) {
+          const LightTree& cut = light_tree_.Tree();
+          const auto send = [&](uint32_t word, const auto& values) {
+            const uint64_t offset = uint64_t{word} * sizeof(uint32_t);
+            std::memcpy(slot.light_tree_data + offset, values.data(), values.size_bytes());
+            list->CopyBufferRegion(light_tree_plan_.Get(), offset, slot.light_tree.Get(), offset, values.size_bytes());
+          };
+          if (light_tree_plan_number_ != light_tree_.PlanNumber()) {
+            send(0, cut.Links());
+            send(LIGHT_TREE_NEW_ROOT, cut.NewLinks());
+            send(LIGHT_TREE_NODES, cut.Order());
+            light_tree_plan_number_ = light_tree_.PlanNumber();
+          }
+          send(LIGHT_TREE_NODES * 2, light_tree_.Table());
+          const std::array<D3D12_RESOURCE_BARRIER, 2> begin = {
+              Transition(light_tree_plan_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+              Transition(light_tree_nodes_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+          };
+          list->ResourceBarrier(static_cast<UINT>(begin.size()), begin.data());
+          const float radius = std::max(std::clamp(shared.rt_light_size, 0.f, 2.f), 0.001f);
+          uint32_t first = 0;
+          for (size_t part = 0; part < cut.Levels().size(); ++part) {
+            const uint32_t end = cut.Levels()[part];
+            const std::array<uint32_t, 3> words = {first, end - first, std::bit_cast<uint32_t>(radius)};
+            list->SetPipelineState(light_tree_pipelines_[(part == 0) ? 0 : 1].Get());
+            list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(words.size()), words.data(), 0);
+            list->Dispatch((end - first + 127) / 128, 1, 1);
+            if (part + 1 < cut.Levels().size()) list->ResourceBarrier(1, &uav_barrier);
+            first = end;
+          }
+          const D3D12_RESOURCE_BARRIER written = Transition(light_tree_nodes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &written);
+          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(bounce.size()), bounce.data(), 0);
+          light_tree_refitted_ = frame;
+        }
+#if defined(RENODX_RECORDER)
+        if (tree) {
+          // Once a weight, a number of candidates or of rays, and with or without ReSTIR PT's paths.
+          const uint32_t candidates = (constants.lights_in_bounce >> LIGHTS_NEEAT_CANDIDATES_SHIFT) & 7u;
+          const uint32_t rays = (constants.lights_in_bounce >> LIGHTS_NEEAT_RAYS_SHIFT) & 3u;
+          const std::array<uint32_t, 4> said = {LightTreeAsked(), candidates, rays, pt_module ? 1u : 0u};
+          if (std::exchange(light_tree_said_, said) != said) {
+            slow_report_ += std::format("{}[TW ray tracing] Light tree ran: {} torches ({} came since the cut, {} gone), cut {} frames ago, {} parts, {} weight, {} looked at, {} rays{}.",
+                                        slow_report_.empty() ? "" : "\n", listed_lights_, light_tree_.Newcomers(),
+                                        std::ranges::count(light_tree_.Table().first(light_tree_.Tree().Torches()), NO_MATCHING_LIGHT, [](const auto& torch) { return torch[0]; }),
+                                        frame - light_tree_.CutFrame(), light_tree_.Tree().Levels().size(), (said[0] == LIGHTS_TREE_FALCOR) ? "NVIDIA's" : "the paper's",
+                                        candidates, rays, pt_module ? ", kept up only" : "");
+          }
+        }
+#endif
         if (torch_traced) {
           Written(torch_irradiance_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_IRRADIANCE);
         }
@@ -10235,6 +10319,10 @@ class RtScene12 {
         hit_textures_.NotRun(own_value_ + 1);
         request_failed_ = true;
         status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
+#if defined(RENODX_REGIR)
+        light_tree_plan_number_ = 0;  // its copies did not run
+        light_tree_refitted_ = UINT32_MAX;
+#endif
         slow_report_ += std::format("{}[TW ray tracing] {} {} could not be recorded (0x{:08X}); its passes: {}.", slow_report_.empty() ? "" : "\n",
                                     reflections ? "Reflections" : "Light Bounce", own_value_ + 1, static_cast<uint32_t>(closed), Passes(slot));
       }
@@ -11315,8 +11403,11 @@ class RtScene12 {
     SUN_SHARE_TINT,
     // u181: the sun of the last DI request and of this one (di_last_sun; made with the reservoirs).
     DI_LAST_SUN,
+    // Space 2, u4, t8 and t9: the light tree's nodes as written and as read, and its plan (EnsureLightTree; null without it).
+    LIGHT_TREE_WRITTEN,
+    LIGHT_TREE_READ,
     // Space 2, NEE-AT's (rt_neeat.hlsli, rt_neeat_inputs.hlsl; Neeat12::WriteViews): t0 to t7, u0 to u3.
-    NEEAT_READ,
+    NEEAT_READ = LIGHT_TREE_READ + 2,
     NEEAT_WRITTEN = NEEAT_READ + 8,
     NEEAT_END = NEEAT_WRITTEN + 4,
     // u133-u135: the late surfaces' visibility, tint and rays (rt_late_sun.hlsl). u136-u139 their SIGMA's inputs (as NRD_SUN_*'s four),
@@ -11377,9 +11468,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 31;
+  static constexpr size_t TABLE_RANGES = 33;
 #else
-  static constexpr size_t TABLE_RANGES = 29;
+  static constexpr size_t TABLE_RANGES = 31;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -11478,6 +11569,9 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT = 1u << 21;
   static constexpr uint32_t LIGHTS_NEEAT_CANDIDATES_SHIFT = 16;
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
+  // rt_camera.hlsli, a paths request's: the light tree is in its table, walked by Lin + Yuksel's weight or by Falcor's.
+  static constexpr uint32_t LIGHTS_TREE_PAPER = 1u << 22;
+  static constexpr uint32_t LIGHTS_TREE_FALCOR = 1u << 23;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -11980,6 +12074,8 @@ class RtScene12 {
     uint8_t* light_data = nullptr;
     ComPtr<ID3D12Resource> listed;  // its frame's whole list of torches, then its two maps (KeepListedLights)
     uint8_t* listed_data = nullptr;
+    ComPtr<ID3D12Resource> light_tree;  // what its request sends into light_tree_plan_, at the same places
+    uint8_t* light_tree_data = nullptr;
     ComPtr<ID3D12Resource> torch_grid;  // its frame's grid of the torches (rt_smoke_light.hlsl): the starts, then the entries
     uint8_t* torch_grid_data = nullptr;
     ComPtr<ID3D12Resource> clusters;  // Mega Geometry's arguments and records (CLUSTER_*_OFFSET; MakeClusterUpload's)
@@ -12271,8 +12367,9 @@ class RtScene12 {
   // The frame's torches as RTXDI's picks read them (rt_scene.hlsli lights_all), once a frame: all the add-on sent (`whole`), else
   // b4's 128, into the half the last trace did not use, and each one's place in the other list (MatchLights; after a skipped trace
   // or a restart every torch is new). Then b4's words on them for `slot`'s request. None (listed_lights_ 0): no torch, or no
-  // memory, said once; whoever picks from the list asks for that.
-  void KeepListedLights(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, bool whole, Slot* slot) {
+  // memory, said once; whoever picks from the list asks for that. `light_tree`: this frame's paths may walk the whole list's light tree.
+  void KeepListedLights(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, bool whole, bool light_tree,
+                        Slot* slot) {
     if (listed_frame_ != frame) {
       const std::span<const dlaa_bridge::RtLight> sent = whole ? SentLights(shared, version) : std::span<const dlaa_bridge::RtLight>{};
       const uint32_t drawn = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
@@ -12351,6 +12448,31 @@ class RtScene12 {
           for (uint32_t light = 0; light < count; ++light) keep(light, sent[light], gridded);
         }
         MatchLights(places, listed_places_, &listed_maps_);
+        if (light_tree && !sent.empty() && !light_tree_refused_) {
+          std::optional<uint32_t> lands_after;  // a player's frames never wait for a cut
+          if (Lockstep()) lands_after = 1;
+#if defined(RENODX_RECORDER)
+          static const uint32_t test_lag = TestNumber("RENODX_TW_TEST_TREE_LAG", 1, 7);
+          if (test_lag != 0) lands_after = test_lag;
+#endif
+          try {
+            if (light_tree_.Update(LightTreeTorches(sent), listed_maps_.previous_to_current, frame, std::clamp(shared.rt_light_size, 0.f, 2.f), lands_after)) {
+              light_tree_usable_frame_ = frame;
+            }
+          } catch (const std::exception& error) {  // no memory or no thread, here or in the cut
+            light_tree_ = {};
+            light_tree_refused_ = true;
+            slow_report_ += std::format("{}[TW ray tracing] Light tree: {}: the torches are picked without it.", slow_report_.empty() ? "" : "\n", error.what());
+          }
+#if defined(RENODX_RECORDER)
+          static const bool logged = TestNumber("RENODX_TW_TEST_TREE_LOG", 1, 1) != 0;
+          if (logged && frame % 600 == 0) {
+            const LightTreeUpkeep::Counts& counts = light_tree_.counts;
+            slow_report_ += std::format("{}[TW ray tracing] Light tree at frame {}: {} torches, {} cuts, the longest {:.2f} ms, the longest Update {:.2f} ms, {} trees given up.",
+                                        slow_report_.empty() ? "" : "\n", frame, count, counts.cuts, counts.longest_cut_ms, counts.longest_update_ms, counts.given_up);
+          }
+#endif
+        }
         std::ranges::copy(listed_maps_.current_to_previous, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES));
         std::ranges::copy(listed_maps_.previous_to_current, reinterpret_cast<uint32_t*>(slot->listed_data + LIST_BYTES + MAP_BYTES));
         listed_half_ ^= 1u;
@@ -12378,18 +12500,100 @@ class RtScene12 {
     const std::array<uint32_t, 3> words = {listed_lights_, listed_half_ * dlaa_bridge::RT_LISTED_LIGHTS, listed_lights_last_};
     std::memcpy(slot->light_data + LISTED_WORDS_OFFSET, words.data(), sizeof(words));
   }
+
+#if defined(RENODX_RECORDER)
+  // The environment's number `name` (tests), 0 without one or outside `least` to `most`.
+  static uint32_t TestNumber(const char* name, uint32_t least, uint32_t most) {
+    std::array<char, 16> value = {};
+    if (GetEnvironmentVariableA(name, value.data(), static_cast<DWORD>(value.size())) == 0) return 0;
+    const uint32_t number = std::strtoul(value.data(), nullptr, 10);
+    return (number >= least && number <= most) ? number : 0;
+  }
+
+  // RENODX_TW_TEST_TORCH_PICKER (tests), who picks the torches: "rtxdi": RTXDI's passes always; "tree_falcor", "tree": the light tree at
+  // the paths' hits, by Falcor's weight or by Lin + Yuksel's.
+  static std::string_view TestTorchPicker() {
+    static const std::string picker = [] {
+      std::array<char, 16> value = {};
+      GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_PICKER", value.data(), static_cast<DWORD>(value.size()));
+      return std::string(value.data());
+    }();
+    return picker;
+  }
+#endif
+
+  // Which light tree the paths' hits walk (LIGHTS_TREE_*), 0: none, as in every player's build.
+  [[nodiscard]] uint32_t LightTreeAsked() const {
+#if defined(RENODX_RECORDER)
+    if (!light_tree_pipelines_[0]) return 0;
+    if (TestTorchPicker() == "tree_falcor") return LIGHTS_TREE_FALCOR;
+    if (TestTorchPicker() == "tree") return LIGHTS_TREE_PAPER;
+#endif
+    return 0;
+  }
+
+  // The torches looked at in the light tree's cut for a ray: the mode's. RENODX_TW_TEST_TREE_CANDIDATES (tests) = 1 to 5.
+  static uint32_t LightTreeCandidates(uint32_t of_mode) {
+#if defined(RENODX_RECORDER)
+    static const uint32_t test_candidates = TestNumber("RENODX_TW_TEST_TREE_CANDIDATES", 1, 5);
+    if (test_candidates != 0) return test_candidates;
+#endif
+    return of_mode;
+  }
+
+  // The light tree's buffers and views, and `slot`'s room for what the plan gets. False: a lost card, or no memory (said; not tried
+  // again before Close).
+  bool EnsureLightTree(Slot* slot) {
+    if (light_tree_refused_) return false;
+    constexpr uint64_t PLAN_WORDS = uint64_t{LIGHT_TREE_NODES} * 3;  // rt_light_tree_refit.hlsl: links, order, torches
+    if (!slot->light_tree) slot->light_tree = Buffer(PLAN_WORDS * sizeof(uint32_t), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    bool made = slot->light_tree
+                && (slot->light_tree_data != nullptr || SUCCEEDED(slot->light_tree->Map(0, nullptr, reinterpret_cast<void**>(&slot->light_tree_data))));
+    if (made && !light_tree_nodes_) {
+      light_tree_nodes_ = Buffer(uint64_t{LIGHT_TREE_NODES} * sizeof(LightTreeNode), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_COMMON);
+      light_tree_plan_ = Buffer(PLAN_WORDS * sizeof(uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+      light_tree_plan_number_ = 0;
+      made = light_tree_nodes_ && light_tree_plan_;
+      // Their views are written over the null ones: no list on the GPU may still read those.
+      const bool idle = made && WaitFor(own_value_);
+      if (idle) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC written = NO_LIGHT_TREE_WRITTEN;
+        written.Buffer.NumElements = LIGHT_TREE_NODES;
+        device_->CreateUnorderedAccessView(light_tree_nodes_.Get(), nullptr, &written, Descriptor(LIGHT_TREE_WRITTEN));
+        D3D12_SHADER_RESOURCE_VIEW_DESC read = NO_LIGHT_TREE;
+        read.Buffer.NumElements = LIGHT_TREE_NODES;
+        device_->CreateShaderResourceView(light_tree_nodes_.Get(), &read, Descriptor(LIGHT_TREE_READ));
+        read = NO_LIGHT_TREE_PLAN;
+        read.Buffer.NumElements = static_cast<UINT>(PLAN_WORDS);
+        device_->CreateShaderResourceView(light_tree_plan_.Get(), &read, Descriptor(LIGHT_TREE_READ + 1));
+      } else {
+        light_tree_nodes_.Reset();
+        light_tree_plan_.Reset();
+        if (made) return false;
+      }
+    }
+    if (!made) {
+      light_tree_refused_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] Light tree: no memory for its nodes: the torches are picked without it.", slow_report_.empty() ? "" : "\n");
+    }
+    return made;
+  }
+
+  // The scene's or the play's end: a running cut is waited for, and no frame counts as one with a tree.
+  void ForgetLightTree() {
+    light_tree_ = {};
+    light_tree_plan_number_ = 0;
+    light_tree_usable_frame_ = UINT32_MAX;
+    light_tree_refitted_ = UINT32_MAX;
+  }
 #endif
 #if defined(RENODX_NEEAT)
   // NEE-AT's buffers at the render size and `slot`'s upload; false: none, or no memory for them (said; tried again
   // for fewer pixels or a new set; RTXDI's passes pick then). RENODX_TW_TEST_TORCH_PICKER=rtxdi (tests): RTXDI's passes always.
   bool EnsureNeeat(uint32_t width, uint32_t height, Slot* slot) {
 #if defined(RENODX_RECORDER)
-    static const bool rtxdi_picks = [] {
-      std::array<char, 16> value = {};
-      return GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_PICKER", value.data(), static_cast<DWORD>(value.size())) != 0
-             && std::string_view(value.data()) == "rtxdi";
-    }();
-    if (rtxdi_picks) return false;
+    if (TestTorchPicker() == "rtxdi") return false;
 #endif
     if (!neeat_inputs_pipeline_ || uint64_t{width} * height >= neeat_refused_pixels_) return false;
     bool made = true;
@@ -13920,6 +14124,15 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LISTED_LIGHTS = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(dlaa_bridge::RtLight)}};
+  // The light tree's without it (rt_light_tree.hlsli light_tree, rt_light_tree_refit.hlsl).
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LIGHT_TREE = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                    .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(LightTreeNode)}};
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LIGHT_TREE_PLAN = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                         .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(uint32_t)}};
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_LIGHT_TREE_WRITTEN = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                                             .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(LightTreeNode)}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC GEO_NORMALS_VIEW = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Texture2D = {.MipLevels = 1}};
@@ -14082,6 +14295,9 @@ class RtScene12 {
     for (const UINT descriptor : {LATE_DEPTH, LATE_SURFACE}) device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_LIGHT_TREE_WRITTEN, Descriptor(LIGHT_TREE_WRITTEN));
+    device_->CreateShaderResourceView(nullptr, &NO_LIGHT_TREE, Descriptor(LIGHT_TREE_READ));
+    device_->CreateShaderResourceView(nullptr, &NO_LIGHT_TREE_PLAN, Descriptor(LIGHT_TREE_READ + 1));
     device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
     device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
@@ -14796,7 +15012,7 @@ class RtScene12 {
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
-                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN));
+                                  || (slot >= UNUSED_U113 && (slot < LIGHT_TREE_READ || slot >= NEEAT_WRITTEN));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -19825,7 +20041,9 @@ class RtScene12 {
     constexpr bool neeat = false;
 #endif
     bool lights_all = whole_list && (neeat || EnsureTorchCells());
-    KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
+    // The paths' hits alone walk the light tree: NEE-AT's in the hybrid, ReSTIR PT's in either mode.
+    const bool light_tree = (neeat || pt_ready_ || (unified_ready && pt_refused_bytes_ == UINT64_MAX)) && LightTreeAsked() != 0u;
+    KeepListedLights(list, shared, version, frame, !di_asked || lights_all, light_tree, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
     neeat = neeat && lights_all;
@@ -25194,6 +25412,18 @@ class RtScene12 {
   uint32_t listed_lights_last_ = 0;
   std::vector<LightPlace> listed_places_;
   LightMaps listed_maps_;  // light_maps_' content
+  // The whole list's light tree (tests; EnsureLightTree): its refit for the leaves and for the nodes above them, its upkeep, its nodes and
+  // its plan on the card, the PlanNumber that stands there (0: none); the last frame whose paths may walk it, the last one refitted;
+  // no memory or no thread for it; what the log said last.
+  std::array<ComPtr<ID3D12PipelineState>, 2> light_tree_pipelines_;
+  LightTreeUpkeep light_tree_;
+  ComPtr<ID3D12Resource> light_tree_nodes_;
+  ComPtr<ID3D12Resource> light_tree_plan_;
+  uint32_t light_tree_plan_number_ = 0;
+  uint32_t light_tree_usable_frame_ = UINT32_MAX;
+  uint32_t light_tree_refitted_ = UINT32_MAX;
+  bool light_tree_refused_ = false;
+  std::array<uint32_t, 4> light_tree_said_ = {};
   bool listed_whole_ = false;
   // The list's torches with an end, for the grid of the smoke's light; the grid (its starts, then its entries), what it was made of.
   std::vector<GridTorch> grid_torches_;
@@ -25739,6 +25969,9 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
     neeat_.state.Forget();
     neeat_frame_ = UINT32_MAX;  // else a play's first paths could take the last play's lists for their own
+#endif
+#if defined(RENODX_REGIR)
+    ForgetLightTree();
 #endif
     regir_frame_ = shifted(objects.regir_frame);  // else a play's first frame could take the last play's cells for its own
     // The next trace reads the array the snapshot's last one shaded, whatever the shift [NV: RTXDI-Library

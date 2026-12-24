@@ -51,6 +51,8 @@ Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
   shadows and Ray-Traced AO, Copyright (c) 2020
   NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
+- The light tree's second weight: Real-Time Stochastic Lightcuts by Daqi Lin and Cem Yuksel, Copyright (c) 2020 Daqi Lin,
+  MIT License. [STOCHASTIC_LIGHTCUTS_LICENSE.txt]
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
@@ -107,6 +109,10 @@ Screen effects:
   (finding a moving object again in the next frame)
 Ray tracing:
 - Ouyang, Liu, Kettunen, Pharr, Pantaleoni 2021: ReSTIR GI: Path Resampling for Real-Time Path Tracing
+- Moreau, Clarberg 2019: Importance Sampling of Many Lights on the GPU (Ray Tracing Gems), and Moreau, Pharr, Clarberg
+  2019: Dynamic Many-Light Sampling for Real-Time Ray Tracing (the light tree)
+- Lin, Yuksel 2020: Real-Time Stochastic Lightcuts
+- Figueiredo, He, Bako, Kalantari 2025: Neural Importance Sampling of Many Lights (that weight on a binned light tree)
 - Lin, Kettunen, Bitterli, Pantaleoni, Yuksel, Wyman 2022: Generalized Resampled Importance Sampling: Foundations of
   ReSTIR
 - Lin, Kettunen, Wyman 2026: ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path Tracing
