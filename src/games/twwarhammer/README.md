@@ -4,6 +4,8 @@
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
+- Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
+  one side. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

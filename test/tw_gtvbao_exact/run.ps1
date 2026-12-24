@@ -5,9 +5,10 @@
 # -NoLock: the caller already holds the GPU lock.
 # -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 13 Total War passes, compiled here by
 # units.py from that commit and from this tree; no add-on build), on the card. -OutDir: another folder than testbin's.
-# -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build (with -UnitsBase): compiled, not run;
+# -ShareBase <commit before the view's share>: tests.cpp's --share part alone (the line-sweep passes below 100 % render scale), as -UnitsBase.
+# -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build (with -UnitsBase / -ShareBase): compiled, not run;
 # then -SkipBuild: run, not compiled (a build slot is not held while the run waits for its ticket).
-param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '', [switch]$SkipBuild)
+param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$ShareBase = '', [string]$OutDir = '', [string]$Fxc = '', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_exact'
@@ -20,6 +21,17 @@ Set-Location -LiteralPath $testBuild
 if (-not $SkipBuild) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:gtvbao_exact.exe /link d3d11.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO exact depth test compile failed' }
+}
+if ($ShareBase) {
+  . (Join-Path $repairRoot 'test\tw_run_on_card.ps1')
+  if (-not $Fxc) { $Fxc = 'D:\Dev\renodx\bin\fxc.exe' }
+  if (-not $SkipBuild) {
+    & python -I -B (Join-Path $testRoot 'units.py') --share --base $ShareBase --out (Join-Path $testBuild 'share') --fxc $Fxc
+    if ($LASTEXITCODE -ne 0) { throw 'a line-sweep GT-VBAO pass does not compile' }
+  }
+  Invoke-OnCard (Join-Path $testBuild 'gtvbao_exact.exe') @('--share', (Join-Path $testBuild 'share\before'), (Join-Path $testBuild 'share\after')) -Minutes 4 -VramGb 3 -RamGb 3 -NoLock:$NoLock
+  if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO below 100 % render scale failed' }
+  return
 }
 if ($UnitsBase) {
   . (Join-Path $repairRoot 'test\tw_run_on_card.ps1')

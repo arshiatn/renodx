@@ -11,8 +11,8 @@
 // addon binds (Warhammer III: at b1, the last tonemap's), over the group's pixels and a 1-pixel border, then averaged
 // over 3 x 3 with the game's depth weights. Half resolution (SI.ssao_resolution, twwarhammer2/line_sweep_ao.hpp): over
 // half the size (each pixel the top-left one of a 2 x 2) into t_rw_ssao_half, then BitmaskUpsample over the output.
-// Include after the game's shared.h, ao_depth and t_rw_ssao; Warhammer II declares ao_inv_projection itself
-// (LINE_SWEEP_OWN_CAMERA).
+// Include after the game's shared.h, ao_depth and t_rw_ssao; Warhammer II declares ao_inv_projection and AoViewSize itself
+// (LINE_SWEEP_OWN_CAMERA: twwarhammer2/ao_view.hlsli).
 #ifndef LINE_SWEEP_OWN_CAMERA
 cbuffer ao_camera : register(b1) {
   float4x4 ao_inv_projection : packoffset(c26);
@@ -26,13 +26,16 @@ static const uint GROUP_SIZE = LINE_SWEEP_GROUP_SIZE;
 static const uint TILE_SIZE = GROUP_SIZE + 2;
 static float2 ao_depth_size;
 
-// `size`: the output's. Warhammer III: the sweep's depth holds its pixels one to one, in a corner of the display's depth
-// below about 2/3 scale; elsewhere the depth is whole.
+// `size`: the view's part of the output. Warhammer III: the sweep's depth holds its pixels one to one, in a corner of the
+// display's depth below about 2/3 scale; Warhammer II: the view's part of the depth.
 void SetAoDepthSize(uint2 size) {
 #ifdef LINE_SWEEP_DEPTH_AT_OUTPUT_SIZE
   ao_depth_size = float2(size);
 #else
   ao_depth.GetDimensions(ao_depth_size.x, ao_depth_size.y);
+#ifdef LINE_SWEEP_OWN_CAMERA
+  ao_depth_size = AoViewSize(ao_depth_size);
+#endif
 #endif
 }
 

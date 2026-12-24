@@ -4,6 +4,8 @@
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes of ships, tents and
   buildings then had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+- Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
+  one side, at in-game SSAO 1 or 2.
 
 ### Parked fixes (2026-12-22; built only, not run in game)
 
