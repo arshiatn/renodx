@@ -44,6 +44,8 @@ def request():
     for plant in r.get('plants', []):
         if not re.fullmatch(r'(src|test|cmake)/[\w./-]+', plant['file']) or '..' in plant['file']:
             sys.exit('bad planted fault in request.json')
+    if not all(re.fullmatch(r'[a-z0-9_]+', row) for row in r.get('rows', [])):
+        sys.exit('bad row in request.json')
     for job in r['jobs']:
         if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', job['target']) or job['arch'] not in ARCHES:
             sys.exit('bad job in request.json')
@@ -244,6 +246,11 @@ def tests(arch, vs):
     env = os.environ | {'PATH': os.pathsep.join([os.path.dirname(VSWHERE), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), os.environ['PATH']])}
     with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
         rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
+    wanted_rows = request().get('rows')
+    if wanted_rows:
+        for name in set(wanted_rows) - {r['name'] for r in rows}:
+            say('ERROR', name, 'no such row in tests.json or in this commit for', arch)
+        rows = [r for r in rows if r['name'] in wanted_rows]
     end = time.time() + 35 * 60  # the job itself has 60 minutes
 
     def one(row):
