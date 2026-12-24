@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: finer steps in slow HDR gradients (skies, fog): the finished picture is kept in 16 bits, not in the game's 11. Needs
+  66 MB more video memory at 4K. (Not run in game.)
 - Fixed: when the camera jumps, Ambient Occlusion and Global Illumination no longer show
   a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more

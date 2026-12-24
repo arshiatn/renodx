@@ -1,5 +1,5 @@
 # Rome II with the upscaler before the tone mapper: the add-on's texts (R1, static) and its passes behind the tone mapper on the
-# graphics card (tests.cpp: R2, R2b). R3, R4 and R5 (the exposure, the frame's order, "After, Linear") are tw_before_tonemap's.
+# graphics card (tests.cpp: R2, R2b, R7). R3, R4 and R5 (the exposure, the frame's order, "After, Linear") are tw_before_tonemap's.
 # -Before: the revision before the change, whose hdr_to_screen and depth of field shaders are the reference. -OutDir: the program
 # and the compiled shaders. -GameShaders: the game's own csos (the god rays' mask and blurs).
 # -Step build: the program and the shaders (inside build_lock.py run -- this); -Step run: the card, one shared ticket.
@@ -67,7 +67,7 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rome2_before_tm (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock
 }
 try {
-  & $exe run $csos $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
+  & $exe run $csos $GameShaders $root | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

@@ -548,6 +548,16 @@ void BuildRuntimeData() {
   for (const uint32_t depth_of_field : {0xA674585Bu, 0x25BD6591u, 0xE0885F7Fu, 0x30F36F29u}) {
     custom_shaders[depth_of_field].on_drawn = nullptr;
   }
+  // The tone mappers' target is RGBA16F too (ConfigureAddon's second upgrade), as hdr_to_screen's: the format no longer tells the
+  // two apart. The anti-aliasing hears of the tone mapper's draw only while the upscaler has its place before it; its place after
+  // the tone mapper, the debug views and the screen-space shadows' frame end stay at hdr_to_screen.
+  for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {
+    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {
+      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {
+        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);
+      }
+    };
+  }
   // The water's reflections (waterreflection00): the rays' where they left from the water (TraceWaterReflections), else the
   // hierarchical march's pyramid from its depth (t1).
   custom_shaders[0x7C9C8ECF].on_draw = [](auto* cmd_list) { return twattila::ssr_hiz::OnReflectionDraw(cmd_list, 1, !TraceWaterReflections(cmd_list)); };
@@ -2301,6 +2311,22 @@ void ConfigureAddon() {
       .new_format = reshade::api::format::r16g16b16a16_float,
       .ignore_size = false,
       .use_resource_view_cloning = true,  // TODO: needed?
+      .use_resource_view_hot_swap = true,
+      .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .usage_include = reshade::api::resource_usage::render_target,
+  });
+  // The tone mapper's own target, the game's R11G11B10_FLOAT (cleared, drawn by EE1DA45C and read by the next pass alone in all 70
+  // frame traces with it): 6 and 5 bits of mantissa step in slow gradients. Its clone is made only at a tone mapper's draw
+  // (UpgradeRTVReplaceShader), so the lit scene, the same format and size, stays the game's.
+#if RENODX_MODS_SWAPCHAIN_VERSION == 2
+  renodx::mods::swapchain::resource_upgrade_infos.push_back({
+#else
+  renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
+#endif
+      .old_format = reshade::api::format::r11g11b10_float,
+      .new_format = reshade::api::format::r16g16b16a16_float,
+      .ignore_size = false,
+      .use_resource_view_cloning = true,
       .use_resource_view_hot_swap = true,
       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
       .usage_include = reshade::api::resource_usage::render_target,

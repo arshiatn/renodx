@@ -120,8 +120,11 @@
 // R4  a frame in the order of trace_10_175333 (AD818F92, the selection ring, the points, EE1DA45C into R11G11B10, the depth of field,
 //     hdr_to_screen into RGBA16), at 50 and 100 %: one evaluation, at AD818F92, whose result AD818F92 and EE1DA45C read at the display's
 //     viewport; with 8466C20C, or any other late draw of the table, behind AD818F92: from the next frame on one evaluation, at
-//     EE1DA45C, and AD818F92 reads the game's scene.
-// `before_tonemap.exe R <the folder with src>` runs these alone; a third word plants a fault: `ring`, `points`.
+//     EE1DA45C, and AD818F92 reads the game's scene. All of it with EE1DA45C's target as the game's and as the add-on's RGBA16F.
+// R4b (bar set 12-24 before any run) EE1DA45C into RGBA16F, its draw hooked as the add-on's text says: with DLSS at After (50 and
+//     100 %), SMAA and CMAA2 the method runs once a frame, at hdr_to_screen, and nothing at EE1DA45C (evaluations, compute threads).
+// `before_tonemap.exe R <the folder with src>` runs these alone; a third word plants a fault: `ring`, `points`, `drawn` (EE1DA45C's
+// draw hooked as hdr_to_screen's).
 // F1-F6: FSR's masks for what is see-through (R-2671; bars set 12-23 before their data), the same battle under FSR:
 // F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
@@ -902,10 +905,23 @@ int main(int count, char** arguments) {
                                    .tone_mapper_format = DXGI_FORMAT_R11G11B10_FLOAT};
     const Target bright = MakeTarget(128, 128, DXGI_FORMAT_R16G16B16A16_FLOAT);
     const Target toned = MakeTarget(W, H, DXGI_FORMAT_R11G11B10_FLOAT);
+    const Target toned_fine = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const Target* tone_target = &toned;
     const Target blurred = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
     const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
     const std::array<Target, 2> rome_points = {MakeTarget(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT), MakeTarget(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)};
-    CHECK("R4", bright.srv && toned.srv && blurred.srv && screen.srv && rome_points[1].srv);
+    const D3D11_QUERY_DESC count_desc = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
+    ComPtr<ID3D11Query> counter;
+    device->CreateQuery(&count_desc, counter.GetAddressOf());
+    CHECK("R4", bright.srv && toned.srv && toned_fine.srv && blurred.srv && screen.srv && rome_points[1].srv && counter);
+    // The add-on's own rule for its tone mappers' draws (BuildRuntimeData): told to the anti-aliasing at the place before them alone.
+    std::string rule = addon;
+    std::erase(rule, '\r');
+    const bool tone_told_before_alone = fault != "drawn"
+                                        && rule.contains("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
+                                                         "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
+                                                         "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
+                                                         "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n");
     if (failures != 0) return finish();
     // A draw of shader `hash` into the lit scene, hooked where the table has it, as InstallSceneReaders registers it.
     const auto engine_draw = [&](const uint32_t& hash) {
@@ -918,7 +934,16 @@ int main(int count, char** arguments) {
     };
     // One frame; `late`: that shader's draw behind AD818F92 (0: none). `values`: what 60373D72 writes in it, black and white.
     uint32_t turn = 0;
-    struct RomeFrame { Draw luma; Draw tone; size_t evaluations = 0; };
+    struct RomeFrame { Draw luma; Draw tone; size_t evaluations = 0; size_t evaluations_at_tone = 0; UINT64 threads_at_tone = 0; UINT64 threads_at_screen = 0; };
+    // The hook at a draw: the compute shader threads it started.
+    const auto told = [&] {
+      context->Begin(counter.Get());
+      aa::OnTonemapDrawn(&commands);
+      context->End(counter.Get());
+      D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
+      while (context->GetData(counter.Get(), &counted, sizeof(counted), 0) == S_FALSE) Sleep(1);
+      return counted.CSInvocations;
+    };
     const auto rome_frame = [&](const aa::Settings& settings, uint32_t late, const std::array<float, 2>& values, const aa::SceneReader& tone_mapper) {
       RomeFrame result = {.evaluations = evaluations.size()};
       present(settings);
@@ -942,11 +967,14 @@ int main(int count, char** arguments) {
         const ComPtr<ID3D11Buffer> constants = constant_buffer({std::log10(values[0]), values[0], std::log10(values[1]), values[1]});
         context->PSSetConstantBuffers(1, 1, constants.GetAddressOf());
       }
-      result.tone = read(tone_mapper, scene.srv.Get(), toned.rtv.Get());
-      aa::OnTonemapDrawn(&commands);
+      result.tone = read(tone_mapper, scene.srv.Get(), tone_target->rtv.Get());
+      if (!tone_told_before_alone || aa::internal::before_tone_map) {
+        result.threads_at_tone = told();
+      }
+      result.evaluations_at_tone = evaluations.size() - result.tone.evaluations;
       context->OMSetRenderTargets(1, blurred.rtv.GetAddressOf(), nullptr);  // the depth of field: no hook of the frame's marks
       context->OMSetRenderTargets(1, screen.rtv.GetAddressOf(), nullptr);
-      aa::OnTonemapDrawn(&commands);
+      result.threads_at_screen = told();
       result.evaluations = evaluations.size() - result.evaluations;
       return result;
     };
@@ -981,10 +1009,11 @@ int main(int count, char** arguments) {
     for (const uint32_t hash : late_draws) {
       if (hash != RING) drawn_late.push_back(hash);
     }
-    for (const float scale : {0.5f, 1.f}) {
+    for (const auto& [scale, target] : {std::pair{0.5f, &toned}, std::pair{1.f, &toned}, std::pair{0.5f, &toned_fine}, std::pair{1.f, &toned_fine}}) {
       aa::Settings settings = (scale < 1.f ? half : native);
       settings.linear_frame = false;
       settings.encoded_frame = true;
+      tone_target = target;
       for (const uint32_t late : drawn_late) {
         cold();
         runtime.objects.late_scene_draws = false;
@@ -1003,6 +1032,25 @@ int main(int count, char** arguments) {
           if (!right) std::printf("  R4 0x%08X behind the first reader at %g: %zu evaluation(s), %zu of them at it\n", late, scale, drawn.evaluations, drawn.luma.evaluations - before);
           CHECK("R4", right);
         }
+      }
+    }
+    // R4b.
+    tone_target = &toned_fine;
+    struct After { const char* name; aa::Settings settings; };
+    std::array<After, 4> afters = {{{"DLSS at After, 50 %", half}, {"DLSS at After, 100 %", native},
+                                    {"SMAA", {.method = aa::Method::SMAA, .object_motion = false}}, {"CMAA2", {.method = aa::Method::CMAA2, .object_motion = false}}}};
+    for (auto& [name, settings] : afters) {
+      settings.before_tone_map = false;
+      settings.linear_frame = false;
+      settings.encoded_frame = true;
+      cold();
+      for (int index = 0; index < 5; ++index) rome_frame(settings, 0, POINTS, ROME_T00);
+      for (int index = 0; index < 2; ++index) {
+        const RomeFrame drawn = rome_frame(settings, 0, POINTS, ROME_T00);
+        std::printf("  R4b %s: at EE1DA45C %zu evaluation(s), %llu threads; in the frame %zu, at hdr_to_screen %llu threads\n", name, drawn.evaluations_at_tone,
+                    drawn.threads_at_tone, drawn.evaluations, drawn.threads_at_screen);
+        CHECK("R4b", drawn.evaluations_at_tone == 0 && drawn.threads_at_tone == 0 && drawn.threads_at_screen != 0);
+        CHECK("R4b", drawn.evaluations == (settings.method == aa::Method::DLAA ? 1u : 0u));
       }
     }
     CHECK("R4", debug_errors() == 0);

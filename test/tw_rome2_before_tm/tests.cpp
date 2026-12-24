@@ -18,7 +18,11 @@
 //     byte (three pictures of the sky, three places of the sun, one of them outside the view). After and new, 100 and 50 %: the light's
 //     centre and a wall's edge beside the sun stand within 0.005 of the view of their places. (The game's blur is 0.0042 wide in the
 //     view at After, 50 %.) Controls: the game's mask at After, 50 %; ours without the draw's share there; without the frame's at new.
-// `tests.exe compile <folder with src before> <folder with src> <csos>`: the processor's part; `tests.exe run <csos> <the game's csos>`.
+// R7  A dark sky, 1.6 times as bright at its right edge as at its left (3840 pixels), through t00 into the format the add-on's upgrade
+//     table gives its R11G11B10 target: the largest step of the luminance between two pixels is at most half of what the game's
+//     format gives. Planted: the table without that entry. (The jumps in HDR10 codes at a white of 203 nits: a report, no bar.)
+// `tests.exe compile <folder with src before> <folder with src> <csos>`: the processor's part;
+// `tests.exe run <csos> <the game's csos> <folder with src>`.
 #include <windows.h>
 
 #include <DirectXPackedVector.h>
@@ -99,6 +103,7 @@ int Compile(const std::filesystem::path& before, const std::filesystem::path& af
     jobs.push_back({.name = screen.name, .source = after / shaders / screen.file});
   }
   jobs.push_back({.name = "rays", .source = after / shaders / RAYS_FILE});
+  jobs.push_back({.name = "t00", .source = after / shaders / "t00_0xEE1DA45C.ps_4_0.hlsl"});
   for (const auto& fault : FAULTS) {
     jobs.push_back({.name = fault.name, .source = after / shaders / fault.file, .old_text = fault.old_text, .new_text = fault.new_text});
   }
@@ -165,7 +170,8 @@ UINT TexelBytes(DXGI_FORMAT format) {
   switch (format) {
     case DXGI_FORMAT_R8_UNORM:           return 1;
     case DXGI_FORMAT_R16G16B16A16_FLOAT: return 8;
-    default:                             return 4;  // R8G8B8A8_UNORM, R32_FLOAT
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
+    default:                             return 4;  // R8G8B8A8_UNORM, R32_FLOAT, R11G11B10_FLOAT
   }
 }
 
@@ -327,8 +333,8 @@ uint32_t Packed(float r, float g, float b, float a) {
 int main(int count, char** arguments) {
   const std::string_view part = (count > 1 ? arguments[1] : "");
   if (part == "compile" && count == 5) return Compile(arguments[2], arguments[3], arguments[4]);
-  if (part != "run" || count != 4) {
-    std::printf("tests.exe compile <folder with src before> <folder with src> <csos> | run <csos> <the game's csos>\n");
+  if (part != "run" || count != 5) {
+    std::printf("tests.exe compile <folder with src before> <folder with src> <csos> | run <csos> <the game's csos> <folder with src>\n");
     return 1;
   }
   const std::filesystem::path csos = arguments[2];
@@ -629,6 +635,93 @@ int main(int count, char** arguments) {
     const bool killed = off_place(found) > 4.f * PLACE_BAR;
     std::printf("  R2b %s, 50 %%: %.4f, %.4f, the wall %.4f%s\n", control.name, found.x, found.y, found.edge, killed ? ": killed" : "");
     CHECK("R2b", killed);
+  }
+
+  // R7.
+  const Shader t00 = Load(csos / "t00.cso");
+  const std::vector<char> addon_bytes = ReadFile(std::filesystem::path(arguments[4]) / "src" / "games" / "twrome2" / "addon.cpp");
+  std::string addon(addon_bytes.begin(), addon_bytes.end());
+  std::erase(addon, '\r');
+  // What an upgrade table makes of the game's R11G11B10 target.
+  const auto upgraded = [](const std::string& table) {
+    return table.contains(".old_format = reshade::api::format::r11g11b10_float,\n      .new_format = reshade::api::format::r16g16b16a16_float,\n") ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                                                                                                                                                   : DXGI_FORMAT_R11G11B10_FLOAT;
+  };
+  std::string planted = addon;
+  if (const size_t entry = planted.find(".old_format = reshade::api::format::r11g11b10_float,"); entry != std::string::npos) planted.erase(entry, 1);
+  constexpr UINT ROWS = 16;
+  const auto half4 = [](float r, float g, float b) {
+    return std::array<HALF, 4>{DirectX::PackedVector::XMConvertFloatToHalf(r), DirectX::PackedVector::XMConvertFloatToHalf(g),
+                               DirectX::PackedVector::XMConvertFloatToHalf(b), DirectX::PackedVector::XMConvertFloatToHalf(1.f)};
+  };
+  // A night sky's blue. 32-bit floats: the target's steps alone.
+  const Texture ramp = Make(W, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT, Fill<std::array<float, 4>>(W, ROWS, [](UINT x, UINT) {
+                              const float light = 0.05f * (1.f + (0.6f * (float(x) + 0.5f) / float(W)));
+                              return std::array<float, 4>{0.45f * light, 0.7f * light, light, 1.f};
+                            }).data());
+  constexpr float BLACK_POINT = 0.02f;
+  constexpr float WHITE_POINT = 1.f;
+  const std::array<HALF, 4> point_values = {DirectX::PackedVector::XMConvertFloatToHalf(std::log10(BLACK_POINT)), DirectX::PackedVector::XMConvertFloatToHalf(BLACK_POINT),
+                                            DirectX::PackedVector::XMConvertFloatToHalf(std::log10(WHITE_POINT)), DirectX::PackedVector::XMConvertFloatToHalf(WHITE_POINT)};
+  const Texture sky_points = Make(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, point_values.data());
+  const std::array<HALF, 4> no_light = half4(0.f, 0.f, 0.f);
+  const Texture no_bloom = Make(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, no_light.data());
+  const Texture straight_curve = Make(1024, 1, DXGI_FORMAT_R32_FLOAT, Fill<float>(1024, 1, [](UINT x, UINT) { return (float(x) + 0.5f) / 1024.f; }).data());
+  // ST 2084's 10-bit code of a value whose 1 is 203 nits.
+  const auto code = [](float value) {
+    const double y = std::pow(std::max(0., double(value) * 203. / 10000.), 0.1593017578125);
+    return static_cast<int>(std::lround(1023. * std::pow((0.8359375 + (18.8515625 * y)) / (1. + (18.6875 * y)), 78.84375)));
+  };
+  struct Steps { double luminance = 0.; int green = 0; int blue = 0; size_t levels = 0; };
+  const auto steps = [&](DXGI_FORMAT format, float mode) {
+    const Texture tone = Make(W, ROWS, format);
+    ShaderInjectData sliders = injection;
+    sliders.hdr = mode;
+    Values values = constants(W, ROWS, nullptr);
+    values["g_viewport_dimensions"] = {float(W), float(ROWS), 1.f / float(W), 1.f / float(ROWS)};
+    Draw(t00, {{"g_black_and_white_points_sampler", &sky_points}, {"g_hdr_rgb_texture_sampler", &ramp}, {"g_hdr_rgb_bloom_texture_sampler", &no_bloom},
+               {"g_scurve_texture_sampler", &straight_curve}},
+         values, sliders, tone, W, ROWS);
+    const std::vector<uint8_t> texels = Read(tone, W, 1);
+    Steps found;
+    std::array<float, 3> last = {};
+    double last_luminance = 0.;
+    for (UINT x = 0; x < W && !texels.empty(); ++x) {
+      std::array<float, 3> colour = {};
+      if (format == DXGI_FORMAT_R11G11B10_FLOAT) {
+        DirectX::PackedVector::XMFLOAT3PK packed;
+        std::memcpy(&packed, &texels[size_t{x} * 4], 4);
+        DirectX::XMFLOAT3 unpacked;
+        DirectX::XMStoreFloat3(&unpacked, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+        colour = {unpacked.x, unpacked.y, unpacked.z};
+      } else {
+        std::array<HALF, 4> packed = {};
+        std::memcpy(packed.data(), &texels[size_t{x} * 8], 8);
+        colour = {XMConvertHalfToFloat(packed[0]), XMConvertHalfToFloat(packed[1]), XMConvertHalfToFloat(packed[2])};
+      }
+      const double luminance = (0.2126 * colour[0]) + (0.7152 * colour[1]) + (0.0722 * colour[2]);
+      if (x != 0 && last_luminance > 0.) {
+        found.luminance = std::max(found.luminance, std::abs(luminance - last_luminance) / last_luminance);
+        found.green = std::max(found.green, std::abs(code(colour[1]) - code(last[1])));
+        found.blue = std::max(found.blue, std::abs(code(colour[2]) - code(last[2])));
+      }
+      if (x == 0 || colour != last) ++found.levels;
+      last = colour;
+      last_luminance = luminance;
+    }
+    return found;
+  };
+  for (const float mode : {0.f, 3.f}) {
+    const Steps games_own = steps(DXGI_FORMAT_R11G11B10_FLOAT, mode);
+    for (const auto& [name, table] : {std::pair{"the add-on's table", &addon}, std::pair{"planted: without the entry", &planted}}) {
+      const DXGI_FORMAT format = upgraded(*table);
+      const Steps ours = steps(format, mode);
+      std::printf("  R7 %s, %s: %s: largest step %.3f %% (the game's R11G11B10 %.3f %%), HDR10 codes G / B %d / %d (%d / %d), levels in the row %zu (%zu)\n",
+                  (mode == 0.f ? "SDR" : "PsychoV35"), name, (format == DXGI_FORMAT_R11G11B10_FLOAT ? "R11G11B10_FLOAT" : "R16G16B16A16_FLOAT"), 100. * ours.luminance,
+                  100. * games_own.luminance, ours.green, ours.blue, games_own.green, games_own.blue, ours.levels, games_own.levels);
+      const bool fine = ours.levels > games_own.levels && ours.luminance <= 0.5 * games_own.luminance;
+      CHECK("R7", games_own.levels > 8 && fine == (table == &addon));
+    }
   }
 
   std::printf(failures == 0 ? "ROME II BEHIND THE TONE MAPPER: ALL PASSED\n" : "ROME II BEHIND THE TONE MAPPER: %d FAILED\n", failures);

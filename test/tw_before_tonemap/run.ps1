@@ -234,7 +234,7 @@ $mutantList = @(
   # Wiring: the tone mapper's scale not handed over.
   @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points') }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points' + 'drawn') }
 
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
@@ -256,8 +256,9 @@ if ($Mutants) {
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
-  # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3).
-  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }) {
+  # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3); the tone
+  # mapper's draw hooked as hdr_to_screen's (R4b).
+  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }, @{ Name = 'drawn'; Kills = 'R4b' }) {
     if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
     $faultRun = Invoke-Test $exe @('R', $repairRoot, $fault.Name)
     if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }
