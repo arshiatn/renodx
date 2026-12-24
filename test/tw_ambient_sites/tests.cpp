@@ -93,7 +93,7 @@
 //    judged: out(v) = 0 where the line itself is below 2 x 2^-126. Direct3D has no numbers below 2^-126, the smallest normal one: they
 //    are 0 (D3D11.3 functional spec 3.1.3.2), and these shaders double the highlight after its product with the sun. Control: old
 //    at 0.5 on frame (c) is off its line. B2 now(0) == old(0) == the game's shader and now(1) == old(1) == the game's with sun_colour
-//    0, bit for bit. B3 the 20 with a shadow of their own, their maps lit or shadowed by chance value by value (at least 1% of the
+//    0, bit for bit. B3 the 20 with a shadow of their own, their maps lit or shadowed by chance value by value (MakeFrame; at least 1% of the
 //    sunlit values partly shadowed, else a setup failure): now(0) == the game's shader there, now(1) == sun_colour 0, bit for bit,
 //    and B1's line between them: the game's own shadow stays. B4 (bytes) every row of every game's table through the chain gives the bytes
 //    of the commit before (run.ps1 -Before), but Attila's 24 skins, which all move. B5 t50 = (0.25, 0.5, 0.75), t49 unbound: the
@@ -411,21 +411,22 @@ static Surface MakeSurface(UINT samples, DXGI_FORMAT format) {
 // Random texels in [0, 1], or `constant`'s everywhere; `half`: about half of the values 0 (each channel its own: the fetch4
 // builds take four of the map's texels from one read).
 static ComPtr<ID3D11ShaderResourceView> Picture(UINT width, UINT height, UINT layers, bool cube, uint32_t seed,
-                                                std::optional<float> constant = std::nullopt, bool half = false) {
+                                                std::optional<float> constant = std::nullopt, bool half = false, UINT channels = 4) {
   std::mt19937 rng(seed);
-  std::vector<float> texels(size_t{width} * height * layers * 4);
+  std::vector<float> texels(size_t{width} * height * layers * channels);
   for (float& value : texels) value = constant.value_or(std::uniform_real_distribution<float>(0.f, 1.f)(rng));
   for (float& value : texels) {
     if (half && (rng() >> 31) != 0) {
       value = 0.f;
     }
   }
-  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers,
+                                     .Format = (channels == 1) ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT,
                                      .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
                                      .MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0u};
   std::vector<D3D11_SUBRESOURCE_DATA> init(layers);
   for (UINT layer = 0; layer < layers; ++layer) {
-    init[layer] = {.pSysMem = texels.data() + size_t{layer} * width * height * 4, .SysMemPitch = width * 16};
+    init[layer] = {.pSysMem = texels.data() + size_t{layer} * width * height * channels, .SysMemPitch = width * channels * 4};
   }
   ComPtr<ID3D11Texture2D> texture;
   if (FAILED(device->CreateTexture2D(&desc, init.data(), &texture))) return nullptr;
@@ -550,6 +551,10 @@ struct Frame {
 // name, not its place; the twin's shadow maps (every texture named *ShadowBuffer*: the sun's atlas sHardShadowBuffer,
 // Rome II's baked sBakedShadowBuffer_30 / g_tBakedShadowBuffer) all lit (FLT_MAX: every receiver is nearer). `half_shadowed`
 // (part 5, with it): each of their values lit or shadowed (0) by chance instead, and shadowmap_PS's first split over the whole view.
+// Two kinds of map are their own case. One read by a comparison sampler (*ShadowBuffer_SM50) has one channel, as the game's: Direct3D
+// compares no R32G32B32A32_FLOAT texture, there every comparison came out lit. One whose shader compares no depth (it reads neither
+// the map's size nor the split's z row: Attila's 39BCCAB9, BA04D236, 8414658A, B0B816EB) holds the light that passes itself:
+// `half_shadowed` gives it values in [0, 1].
 static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame, bool by_name = false, bool half_shadowed = false) {
   const auto seed = [](const std::string& name) {
     uint32_t value = 2166136261u;  // FNV-1a
@@ -574,6 +579,9 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame, bool by_na
   const float sun_length = std::sqrt(0.35f * 0.35f + 0.8f * 0.8f + 0.45f * 0.45f);
   const std::vector<float> sun = {0.35f / sun_length, -0.8f / sun_length, 0.45f / sun_length};
   std::mt19937 rng(64 + shader_desc.InstructionCount);
+  D3D11_SHADER_VARIABLE_DESC map_size = {};
+  reflection->GetConstantBufferByName("shadowmap_PS")->GetVariableByName("g_vHardShadowBufferSize")->GetDesc(&map_size);
+  const bool holds_light = (map_size.uFlags & D3D_SVF_USED) == 0;
   for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
     D3D11_SHADER_INPUT_BIND_DESC bind = {};
     reflection->GetResourceBindingDesc(index, &bind);
@@ -598,16 +606,18 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame, bool by_na
       frame->other_textures.push_back(name);
       const uint32_t picture_seed = by_name ? seed(name) : (900 + bind.BindPoint);
       const bool shadow_map = by_name && name.find("ShadowBuffer") != std::string::npos;
-      const std::optional<float> lit = (shadow_map ? std::optional<float>(FLT_MAX) : std::nullopt);
+      const bool by_chance = half_shadowed && shadow_map;
+      const std::optional<float> lit = ((shadow_map && !(by_chance && holds_light)) ? std::optional<float>(FLT_MAX) : std::nullopt);
+      const UINT channels = ((shadow_map && name.find("ShadowBuffer_SM50") != std::string::npos) ? 1 : 4);
       switch (bind.Dimension) {
         case D3D_SRV_DIMENSION_TEXTURECUBE:
           frame->views[bind.BindPoint] = Picture(16, 16, 6, true, picture_seed);
           break;
         case D3D_SRV_DIMENSION_TEXTURE2DARRAY:
-          frame->views[bind.BindPoint] = Picture(64, 64, 4, false, picture_seed, lit, half_shadowed && shadow_map);
+          frame->views[bind.BindPoint] = Picture(64, 64, 4, false, picture_seed, lit, by_chance && !holds_light, channels);
           break;
         case D3D_SRV_DIMENSION_TEXTURE2D:
-          frame->views[bind.BindPoint] = Picture(64, 64, 1, false, picture_seed, lit, half_shadowed && shadow_map);
+          frame->views[bind.BindPoint] = Picture(64, 64, 1, false, picture_seed, lit, by_chance && !holds_light, channels);
           break;
         default:
           frame->other_textures.back() += "(UNBOUND)";
