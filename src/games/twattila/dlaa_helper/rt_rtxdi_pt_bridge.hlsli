@@ -22,8 +22,8 @@
 // Still ours, each with its end:
 //  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381;
 //    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
-//  - [OURS] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
-//  - [OURS] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
+//  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
+//  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
 //  - [OURS] a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for the shine (PtSkies);
 //  - [OURS] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
