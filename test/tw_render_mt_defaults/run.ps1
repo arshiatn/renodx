@@ -199,7 +199,7 @@ Check ($text.Contains('constexpr float BATTLE_HAND_OVER_DEFAULT = (twattila::att
 $hon = Block '.key = "BattleHandOver",' "`n    });"
 Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.default_value = BATTLE_HAND_OVER_DEFAULT,') `
        -and $hon.Contains('.measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,') `
-       -and $hon.Contains(".tooltip = `"Hands a finished battle step to the frame sooner. Single player only.\n`"`n                   `"+ About 3% faster battles, same frame times. - Experimental: report crashes.`",")) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
+       -and $hon.Contains(".tooltip = `"Hands a finished battle step to the frame sooner. Single player only.\n`"`n                   `"+ Faster big battles, about the same frame times. - Experimental: report crashes.`",")) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
 Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).

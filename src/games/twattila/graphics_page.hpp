@@ -1067,7 +1067,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smoke Shadow Map Quality",
           .section = section,
           .tooltip = "How fine the smoke's shadows are. Low, High and Ultra use 70, 270 and 540 MB of graphics memory.\n"
-                     "Auto: Low with 8 GB or less, else High.",
+                     "Auto: Low with 8 GB or less, else High.\n"
+                     "Low saves memory; it is hardly faster than High.",
           .labels = {"Auto", "Low", "High", "Ultra"},
           // Under rays the map is Ray-Traced Smoke Shadow Quality's first step (rt_scene.hpp SmokeMapStrength), of this size too.
           .is_visible = [b, more_no_rays, more_ray_map] { return more_ray_map() || (more_no_rays() && *b.smoke_strength > 0.f); },
@@ -1637,7 +1638,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Bounces",
           .section = section,
           .tooltip = "How many surfaces light can bounce off before it reaches what you see. 1: NVIDIA's default for ReSTIR PT.\n"
-                     "2 and 3: more light in shaded places, heavier; the reflections get heavier too.",
+                     "2: more light in shaded places, heavier; the reflections get heavier too. 3: hardly more than 2: the game's\n"
+                     "surfaces are dark, so few light paths get that far.",
           .min = 1.f,
           .max = 3.f,
           .format = "%d",

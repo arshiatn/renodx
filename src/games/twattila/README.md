@@ -85,7 +85,14 @@
   micro-triangle, three quarters of the mesh). The picture stays the same.
 - Changed (64-bit): the rays meet each blade of grass once. The game's meshes hold every blade twice, front and back; that costs
   the ray tracing time for nothing. (Not run in game.)
-- Fixed: the helper loads Windows' own libraries by their full place. (Not run in game.)
+- Fixed: a Windows library that another mod puts beside the game (version.dll, dbghelp.dll) is no longer loaded into our
+  helper program. (Not run in game.)
+- Fixed: changing from DLSS Frame Generation to AMD's or Intel's gives its video memory back too (about 440 MB). (Not run in game.)
+- Fixed: PC latency tools (FrameView, the NVIDIA overlay) showed about one frame too much latency while frame generation was
+  off. The number is lower now, but nothing got faster: the game feels the same. Compare only numbers from the same version.
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace this mod's nvngx_*.dll or sl.*.dll files.
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
@@ -621,8 +628,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   from the block each time (a site changed at the game's start drops its row later).
 - With the plugin ready, **Skip the Game's Shadow Map Work** is back on the port: the plugin hooks the pass draw and calls
   shadow_pass's PassBegin / PassEnd (the 32-bit hook calls the same two). Before each bone pack it calls the add-on's
-  unit-record flush while limb motion vectors are on (Batched Unit Capture never batches on the port yet: its flush
-  flag is not wired there). The callbacks are registered while a feature wants them (`engine plugin callbacks
+  unit-record flush while limb motion vectors are on (Batched Unit Capture batches on the port only while the plugin offers
+  that flush). The callbacks are registered while a feature wants them (`engine plugin callbacks
   registered (rows wanted 0x..)`), and unregistered with a bounded drain when none does and at the add-on's detach; a
   present still in flight at the detach registers nothing again.
 - The note in Graphics (Experimental) has one line per lookup result: not installed; turned off in ReShade.ini; does not
