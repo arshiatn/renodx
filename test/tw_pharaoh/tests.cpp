@@ -51,6 +51,9 @@
 // 17. Every made vertex shader of both games (made_shaders.py's list: the motion versions, the rays' captures, as the add-ons wire them)
 //    against the game's own: where it puts each vertex this frame and last frame, in metres, over 12 seeds of random vertices, maps and
 //    constants with the time running. The rows that differ on purpose are named with the reason. CONTROL: 1 cm on the vertex's place is seen.
+// 18. The far trees' cards in the rays lean and come forward toward the sun as the game's do toward its camera (97C53219, CE5AA8D1, Troy's
+//    E25688ED, DF8EAF69; the shadow pass EB2A56A1, B320F789): the game's own shaders with the camera 100 km toward the sun, at 15, 45 and 75
+//    degrees and 4 headings. CONTROL: the upright card (the captures before) and rt_sun with its sign turned are off.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1294,6 +1297,7 @@ int main(int argc, char** argv) {
   } else {
     std::printf("17 every made vertex shader: NOT RUN (no list: made_shaders.py)\n");
   }
+  TestCardLean(argv[1], argv[2], (argc > 4) ? argv[4] : "");
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }
