@@ -2489,13 +2489,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::smoke_map::Update(smoke_map_settings);
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
-                                        twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
+                                        twattila::dlaa_bridge::bridge.reconstructing, ATTILA64);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   const auto reflection_method = static_cast<twattila::ssr_nvidia::Method>(shader_injection.ssr_hierarchical);
   // AMD's: 4, 2 or 1 of each 2 x 2 pixels; its denoiser off under Ray Reconstruction.
   twattila::ssr_nvidia::Update(
       reflection_method, shader_injection.ssr_quality,
-      {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::feature_settings::Reconstructing(aa_sliders))),
+      {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
        .units_per_metre = shader_injection.units_per_metre});
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].

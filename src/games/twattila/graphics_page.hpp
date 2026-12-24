@@ -526,6 +526,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto no_upscaler = [b] { return !feature_settings::Upscaling(*b.aa); };
   const auto dlss = [b] { return b.aa->method == 5.f; };
   const auto reconstructing = [b] { return feature_settings::Reconstructing(*b.aa); };
+  // Ray Reconstruction denoises now (feature_settings::Reconstructing): the other denoisers' rows do nothing.
+  const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };
   const auto nvidia = [] { return dlaa_bridge::OnNvidia(); };
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
@@ -1477,7 +1479,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
                    "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
-        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_enabled = [b, denoised] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !denoised(); },
         .is_visible = more_rays,
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
@@ -1676,8 +1678,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
     // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
-    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, reconstructing, gi_traced, b] {
-                 return more_on() && !(light_bounce::NRD_BUILT && (reconstructing() || (gi_traced() && b.rt->denoiser != 0.f)));
+    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, b] {
+                 return more_on() && !(light_bounce::NRD_BUILT && (denoised() || (gi_traced() && b.rt->denoiser != 0.f)));
                })});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
@@ -1736,7 +1738,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                   [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS && !feature_settings::Upscaling(*b.aa); }));
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
     // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
-    page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
+    page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, denoised] { return hierarchical() && !denoised(); },
                .label = "Rays", .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
@@ -1796,7 +1798,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                       : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
                                         "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
         .labels = {"Built-in", "NRD"},
-        .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
+        .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised(); },
     });
     if (b.river_mirror) {
       page.Add(new Setting{
@@ -1823,8 +1825,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .section = section,
         .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
         .labels = {"Off", "On"},
-        .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && AoMethodOf(b) == AO_RAYS;
+        .is_visible = [more_rt_rows, denoised, b] {
+          return more_rt_rows() && !denoised() && b.rt->denoiser != 0.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});

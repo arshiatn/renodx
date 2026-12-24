@@ -129,7 +129,8 @@ constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns it
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
 inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; }
 
-// DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden).
+// DLSS with Ray Reconstruction chosen: its own rows are shown. Whether it denoises now: dlaa_bridge::bridge.reconstructing (chosen, it does
+// not where nothing is ray-traced, its DLL is missing or refused it, or FSR runs in DLSS's place).
 inline bool Reconstructing(const AaSliders& sliders) { return sliders.method == 5.f && sliders.ray_reconstruction != 0.f; }
 
 // The mode that runs, a place in DLSS_MODE_SCALES or CUSTOM_MODE: Auto's by the display's size.
@@ -811,14 +812,15 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
 }
 
 // The Rays row (0 every pixel, 1 half, 2 a quarter) as this frame traces. Effects at Output Resolution: the rays' share of pixels up
-// by the render scale's steps per area (Quality traces Half where 100% traces Quarter). `reconstructing`: every pixel.
+// by the render scale's steps per area (Quality traces Half where 100% traces Quarter). `reconstructing` (Ray Reconstruction denoises
+// now): every pixel.
 inline float ReflectionRays(float row, bool reconstructing) {
   return reconstructing ? 0.f : std::clamp(row - frame_history::EffectSteps(2.f), 0.f, 2.f);
 }
 
 // Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3).
 // `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is AMD's: ReflectionRays). `reconstructing`
-// (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
+// (as ReflectionRays'): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>
 inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false, bool nvidia = false) {
   if constexpr (requires { injection->ssr_rays; }) {

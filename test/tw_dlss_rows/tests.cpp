@@ -10,6 +10,8 @@
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
+// D7 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
+//    its DLL missing, DLSS refused).
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -178,6 +180,15 @@ int main() {
     is_shown = is_shown && (*ground)->is_visible();
   }
   Check(is_shown && (*ground)->section == page::AA_SECTION && more != attila.end() && ground < more, "D6 Sharper Ground: under Anti-Aliasing and Upscaling, always shown, above More Options");
+  // D7.
+  const Setting* grass_fix = find(attila, "RayTracedGrassShadowFix");
+  sliders.method = 5.f;
+  sliders.ray_reconstruction = 2.f;
+  const bool fix_chosen = grass_fix != nullptr && grass_fix->is_enabled();
+  bridge.reconstructing = true;
+  const bool fix_running = grass_fix != nullptr && grass_fix->is_enabled();
+  bridge.reconstructing = false;
+  Check(fix_chosen && !fix_running, "D7 Grass Shadow Fix greyed while Ray Reconstruction denoises, not where it is only chosen");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }
