@@ -3185,6 +3185,9 @@ void ConfigureAddon() {
                         {"GraphicsHandAnimation", 3.f},
                         {"GraphicsBuildingDetail", 4.f}});
   vanilla_units.insert(vanilla_units.end(), atn_settings.begin(), atn_settings.end());
+  // The room for the animations stays the player's: both presets raise Unit Animation, which fills it.
+  auto preset_defaults = graphics_defaults;
+  std::erase_if(preset_defaults, [](const auto& entry) { return entry.first == "GraphicsAnimationPages"; });
   auto* note = tw::engine_tweaks::Note();
   note->label += " Some apply only after loading a battle or a save.";
   constexpr const char* PRESETS_TEXT = "The two presets below are the settings I would use myself.";
@@ -3238,8 +3241,8 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Unit Detail 0.69x, Dead Unit Detail 0.50x, Unit / Facial / Hand Animation 1.50x, Unit Variety and\n"
                      "Footstep Effects 3x, Building Detail 3x, Campaign Trees / Plants / Props 4x, Shadow Map Size 8192.\n"
-                     "The rest at its default.",
-          .on_change = preset(graphics_defaults, large_units),
+                     "The rest at its default, but for Big Battle Animation Room: that stays as you set it.",
+          .on_change = preset(preset_defaults, large_units),
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -3248,8 +3251,8 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Unit Detail 1.20x, Dead Unit Detail 0.85x, Unit / Facial / Hand Animation, Unit Variety and\n"
                      "Footstep Effects 3x, Building Detail 4x, Campaign Trees / Plants / Props 4x, Shadow Map Size 8192.\n"
-                     "The rest at its default.",
-          .on_change = preset(graphics_defaults, vanilla_units),
+                     "The rest at its default, but for Big Battle Animation Room: that stays as you set it.",
+          .on_change = preset(preset_defaults, vanilla_units),
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
