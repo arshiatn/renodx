@@ -894,3 +894,6 @@ size; then:
   twice; 0.16 ms at 1440p, 0.30 ms at DLAA in run_124955, the same with the rays on) are left out while the ray-traced
   reflections run, their targets cleared (the lighting's t16-t18, where a ray met nothing known). r.SSR.Quality is Unreal's
   own pass, which the game's traces never show. Test: tests/game_reflections.cpp.
+- 2026-12-24 (untested in game): with the rays in the helper every mesh of the depth prepass is in the scene by its vertex
+  shader's shape (unreal_meshes.hpp), not by a list of twelve shaders: people, trees and cloth of maps no trace shows too.
+  Particle cards, beams and trails stay out; a single mesh the time moves is captured each frame.

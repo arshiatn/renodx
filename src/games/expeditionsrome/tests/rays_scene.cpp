@@ -12,6 +12,9 @@
  *    the register as this add-on's rt_vertices writes it, Host::leaf_cutoff): the same side in 98 % of the columns.
  *    Planted faults: Host::mask_uv_scales off (all five left out); the UV as it comes in (below 90 %); the helper's own cut-off 0.5
  *    and 0.3333 (below 94 %).
+ *    Particle cards: the camp's (A762CF7C with 43311719) and one the graphics card moves (07B78B84) stay out, a mesh with the same mask
+ *    comes in, drawn as a strip it stays out. Planted faults: the card rule without its second half (07B78B84 comes in); no code asked for
+ *    (both cards come in).
  * 3. Reflections: at each of the four qualities the game's pass is left out and its target holds the traced reflections.
  *    Planted fault: the list before (E36ED33E alone) misses three.
  * 4. Capsule shadows: the sun's compute pass and its tiles' draw left out while the rays shadow the sun, a torch's tiles never;
@@ -654,6 +657,39 @@ bool Fog() {
   return part.passed;
 }
 
+// Particle cards, as SceneDraw meets them in the camp's depth prepass.
+bool Cards() {
+  Part part;
+  core::host = rays::HOST;
+  const auto depth = Texture(DXGI_FORMAT_D32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_DEPTH_STENCIL);
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  Check(Native()->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf()));
+  rays::internal::state.scene_depth = depth.Get();
+  const auto code = Game("0x43311719.ps_5_0.cso");
+  const auto mask = PixelShader(code);
+  core::pixel_coverage[reinterpret_cast<uint64_t>(mask.Get())] = core::ClassifyCoverage(code);
+  const auto in_scene = [&](uint32_t hash, D3D11_PRIMITIVE_TOPOLOGY topology) {
+    core::game_code[hash] = Game(std::format("0x{:08X}.vs_5_0.cso", hash));
+    Context()->PSSetShader(mask.Get(), nullptr, 0);
+    Context()->OMSetRenderTargets(0, nullptr, depth_view.Get());
+    Context()->IASetPrimitiveTopology(topology);
+    twattila::rt_scene::SceneShader found = {.hash = hash};
+    const bool in = rays::internal::SceneDraw(Context(), &found);
+    Context()->ClearState();
+    return in;
+  };
+  constexpr uint32_t MESH = 0x8CE5F452;
+  const bool card = in_scene(0xA762CF7C, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  const bool gpu_card = in_scene(0x07B78B84, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  const bool mesh = in_scene(MESH, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  const bool strip = in_scene(MESH, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  part.Expect(!card && !gpu_card && mesh && !strip, "no particle card and no strip in the scene, the mesh with their mask is");
+  part.Expect(rays::HOST.skinned_code(Game("0x04F5A65C.vs_5_0.cso")) && !rays::HOST.skinned_code(core::game_code[MESH]), "bones told from the code");
+  std::cout << std::format("2 the camp's card: {}; one the graphics card moves: {}; a mesh with their mask: {}, as a strip: {}\n", card ? "in" : "out",
+                           gpu_card ? "in" : "out", mesh ? "in" : "out", strip ? "in" : "out");
+  return part.passed;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -671,7 +707,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto vertex = VertexShader(VERTEX_SHADER);
     bool passed = true;
     if (part == 0 || part == 1) passed = MovingEquipment() && passed;
-    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && passed;
+    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && Cards() && passed;
     if (part == 0 || part == 3) passed = Reflections() && passed;
     if (part == 0 || part == 4) passed = CapsuleShadows() && passed;
     if (part == 0 || part == 5) passed = PathsSky() && passed;

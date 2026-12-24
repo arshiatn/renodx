@@ -12,6 +12,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -32,7 +33,7 @@ struct Layout {
   uint8_t origin_slot = NO_SLOT;
   uint8_t transform_slot = NO_SLOT;
   uint8_t object_slot = NO_SLOT;  // the constant buffer whose rows 0-3 turn the instance into the world
-  uint8_t view_slot = NO_SLOT;    // Unreal's View
+  uint8_t view_slot = NO_SLOT;    // Unreal's View (b0 in a shader without constants of its own)
   uint8_t wind_slot = NO_SLOT;    // SpeedTree's wind
   uint8_t wind_rows = 0;
   bool instanced = false;   // every slot above that places an instance is known
@@ -40,6 +41,8 @@ struct Layout {
   bool mesh_first = false;  // the mesh's own position is its first input (ATTRIBUTE0 at v0, all four components: rt_unreal_rest's)
   bool fades = false;       // it reads the fade between two levels of detail (b0's six rows before offset_row)
   bool plain = false;       // no constants but b0, the View, the object's and one-row ones, no texture but typed buffers
+  bool skinned = false;     // Skinned
+  bool sprite = false;      // a particle card, turned to the camera by the shader
 
   [[nodiscard]] bool Moves() const { return reads_time || wind_slot != NO_SLOT; }
   // Its instances can be placed by its own rows. Not so: other constants shape it too, so it stays captured as drawn.
@@ -69,6 +72,19 @@ inline std::shared_mutex mutex;
 inline std::unordered_map<uint32_t, Layout> layouts;
 
 }  // namespace internal
+
+// Unreal's bone indices (ATTRIBUTE3, uint) in a vertex shader's input signature.
+inline bool Skinned(std::span<const uint8_t> code, const dxbc::Program& program) {
+  constexpr uint32_t COMPONENT_UINT32 = 1;
+  dxbc::SignatureElement bones;
+  return !program.tokens.empty()
+         && dxbc::FindSignatureElement(
+             code, program, "ISGN",
+             [](const dxbc::SignatureElement& element, uint32_t) {
+               return element.name == "ATTRIBUTE" && element.index == 3 && element.component_type == COMPONENT_UINT32;
+             },
+             &bones);
+}
 
 // A vertex shader's layout; `time_row`: the View's row with the time (z, w).
 inline Layout Read(std::span<const uint8_t> code, uint32_t time_row) {
@@ -116,7 +132,7 @@ inline Layout Read(std::span<const uint8_t> code, uint32_t time_row) {
       const auto [slot, rows] = operands[0].index;
       if (slot < declared_rows.size()) {
         declared_rows[slot] = rows;
-        if (slot != 0 && rows >= internal::VIEW_LEAST_ROWS && layout.view_slot == NO_SLOT) {
+        if (rows >= internal::VIEW_LEAST_ROWS && layout.view_slot == NO_SLOT) {
           layout.view_slot = static_cast<uint8_t>(slot);
         }
       }
@@ -240,6 +256,19 @@ inline Layout Read(std::span<const uint8_t> code, uint32_t time_row) {
       code, program, "ISGN",
       [](const dxbc::SignatureElement& element, uint32_t at) { return at == 0 && element.name == "ATTRIBUTE" && element.index == 0 && element.mask == 0xF; },
       &position);
+  layout.skinned = Skinned(code, program);
+  // A card of Unreal's sprites: numbered corners, its last place at ATTRIBUTE1 (four components, a mesh's tangent there has three), its
+  // corner at ATTRIBUTE4. ATTRIBUTE5 (the material's own parameters) is there in some alone. One the graphics card moves has no place at
+  // ATTRIBUTE0, where every mesh has its own: it reads it from a texture.
+  const auto has_input = [&](std::string_view name, uint32_t index, uint8_t mask) {
+    dxbc::SignatureElement found;
+    return dxbc::FindSignatureElement(
+        code, program, "ISGN",
+        [&](const dxbc::SignatureElement& element, uint32_t) { return element.name == name && element.index == index && element.mask == mask; },
+        &found);
+  };
+  layout.sprite = !layout.skinned && has_input("SV_VertexID", 0, 0x1)
+                  && ((has_input("ATTRIBUTE", 1, 0xF) && has_input("ATTRIBUTE", 4, 0x3)) || !has_input("ATTRIBUTE", 0, 0xF));
   layout.plain = !other_resources;
   for (uint8_t slot = 1; slot < declared_rows.size(); ++slot) {
     if (slot == layout.view_slot || slot == layout.object_slot) continue;

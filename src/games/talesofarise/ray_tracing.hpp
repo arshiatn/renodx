@@ -36,10 +36,9 @@
 // Ray Tracing in the Helper (Experimental; off: rt_shadows.hpp's rays on the add-on's own D3D12 device): Tales of
 // Arise's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe, its own D3D12 device), in
 // metres (Unreal's centimetres / 100). The scene: the depth prepass's draws into the scene depth (no target, depth
-// written): the opaque prepass's vertex shaders (rt_shadows::DEPTH_SHADERS; the characters' dynamic) and the masked
+// written) by their vertex shader's shape (unreal_meshes.hpp; the characters' and what the time moves dynamic): the opaque and the masked
 // prepass's (rt_core's SceneCoverage: an alpha test at a texture coordinate as drawn or times a material register, at
-// the game's 0.3333, without the material's opacity factor; a dithered fade solid; the characters' by
-// rt_shadows::SKINNED_MASKED_SHADERS dynamic). The trace at Bandai's sun shadow mask (cs 0x2084C889: the scene depth at
+// the game's 0.3333, without the material's opacity factor; a dithered fade solid). The trace at Bandai's sun shadow mask (cs 0x2084C889: the scene depth at
 // t0, ScreenToShadow at b0 c28-c30, the View at b1): the camera (TranslatedWorldToClip c0-c3 and PreViewTranslation c62
 // in metres), the direction toward the sun (0x7A1E0D12's TowardSun, here on the CPU); then the traced sun at t40 for
 // sunshadow00 (its texture's top-left the render pixels it loads) and the traced ambient copied to the scene depth's
@@ -150,8 +149,8 @@ inline bool AddLamp(const LampRows& rows) {
   return true;
 }
 
-// A depth prepass draw into the scene depth (no target, depth written): an opaque prepass vertex shader's, or a masked
-// one's by its pixel shader's coverage; false: not in the scene.
+// A depth prepass draw into the scene depth (no target, depth written) of a mesh, a masked one's by its pixel shader's coverage; false:
+// not in the scene.
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   ComPtr<ID3D11RenderTargetView> target;
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -169,37 +168,35 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     const std::unique_lock lock(state.mutex);
     if (depth_resource.Get() != state.scene_depth) return false;
   }
+  // Unreal's meshes by their vertex shader's shape: it reads the View (the occlusion boxes don't), it is no particle card (those face the
+  // camera, not the sun), and it draws a list of triangles (beams and trails are strips, turned to the camera too).
+  const auto* layout = twattila::unreal_meshes::Find(shader->hash);
+  if (layout == nullptr || layout->view_slot == twattila::unreal_meshes::NO_SLOT || layout->sprite) return false;
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  native->IAGetPrimitiveTopology(&topology);
+  if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  // What the vertex shader moves is captured each frame [NV: dxvk-remix d3d9_rtx.cpp:796-799]; instances stand by their rows.
+  const bool moves = layout->offset_row == 0 && layout->Moves();
+  shader->dynamic = layout->skinned || moves;
+  shader->rigid = moves && !layout->skinned;  // no character: neither their share nor their range
+  if (shader->dynamic || layout->offset_row == 0) return true;
   // An instanced mesh goes in once with a row an instance; one that other constants shape too stays captured as drawn, each group of
   // it by its start. False: that start isn't known this frame (asked again in the next).
-  const auto by_instances = [&] {
-    const auto* layout = twattila::unreal_meshes::Find(shader->hash);
-    if (shader->dynamic || layout == nullptr || layout->offset_row == 0) return true;
-    if (layout->Placed()) {
-      shader->layout = layout;
-      return true;
-    }
-    {
-      const std::unique_lock lock(state.mutex);
-      if (state.unplaced_logged.insert(shader->hash).second) {
-        renodx::utils::log::i(std::format("[Unreal] Left as before: vs {:08X}, {}; b0 c{}'s start in its key.", shader->hash,
-                                          layout->instanced ? "other constants shape it too" : "its instances' buffers not recognised", layout->offset_row));
-      }
-    }
-    uint32_t start = 0;
-    if (!rt_shadows::GroupStart(native, *layout, &start)) return false;
-    shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
+  if (layout->Placed()) {
+    shader->layout = layout;
     return true;
-  };
-  const auto depth_shader = std::ranges::find(rt_shadows::DEPTH_SHADERS, shader->hash, &rt_shadows::DepthShader::hash);
-  if (depth_shader != rt_shadows::DEPTH_SHADERS.end()) {
-    shader->dynamic = depth_shader->dynamic;
-    return by_instances();
   }
-  ComPtr<ID3D11PixelShader> pixel_shader;
-  native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
-  if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
-  shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
-  return by_instances();
+  {
+    const std::unique_lock lock(state.mutex);
+    if (state.unplaced_logged.insert(shader->hash).second) {
+      renodx::utils::log::i(std::format("[Unreal] Left as before: vs {:08X}, {}; b0 c{}'s start in its key.", shader->hash,
+                                        layout->instanced ? "other constants shape it too" : "its instances' buffers not recognised", layout->offset_row));
+    }
+  }
+  uint32_t start = 0;
+  if (!rt_shadows::GroupStart(native, *layout, &start)) return false;
+  shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
+  return true;
 }
 
 // The direction toward the sun (unit length) from the shadow map's ScreenToShadow rows and the View's ScreenToWorld

@@ -83,6 +83,7 @@ constexpr uint32_t VIEW_LIGHT_OUTPUT_SCALE = 129;
 constexpr uint32_t VIEW_SKY_LIGHT_COLOR = 162;
 constexpr uint32_t VIEW_SKY_IRRADIANCE = 163;
 constexpr uint32_t VIEW_ROWS = VIEW_SKY_IRRADIANCE + 7;
+constexpr uint32_t VIEW_TIME = 136;
 // The sky light passes and the slot their Path-Traced Ambient switch reads (shared.h ExrPathAmbient).
 constexpr std::array<uint32_t, 3> SKY_LIGHT_SHADERS = {0x6C9A1DD0, 0x62008428, 0x5E77BB26};
 constexpr UINT PATH_AMBIENT_SLOT = 120;
@@ -200,17 +201,6 @@ inline bool TracedRecently(Traced effect) {
 
 namespace internal {
 
-// A vertex shader's code: Unreal's bone indices (ATTRIBUTE3, uint) in its input signature.
-inline bool Skinned(std::span<const uint8_t> code) {
-  constexpr uint32_t COMPONENT_UINT32 = 1;
-  const twattila::dxbc::Program program = twattila::dxbc::Read(code);
-  twattila::dxbc::SignatureElement bones;
-  return !program.tokens.empty()
-         && twattila::dxbc::FindSignatureElement(code, program, "ISGN", [](const twattila::dxbc::SignatureElement& element, uint32_t) {
-              return element.name == "ATTRIBUTE" && element.index == 3 && element.component_type == COMPONENT_UINT32;
-            }, &bones);
-}
-
 // A prepass draw into the scene depth (no target, depth written): its pixel shader's coverage (rt_core's
 // SceneCoverage) and its vertex shader's skinning; false: not in the scene.
 // A rigid mesh that moves needs nothing here: these vertex shaders read their object's place by a number that comes in a second
@@ -235,6 +225,20 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     const std::unique_lock lock(state.mutex);
     if (depth_resource.Get() != state.scene_depth) return false;
   }
+  // No particle cards, beams or trails (strips): the camera turns them, not the sun, and Unreal leaves the camp's out of its shadow maps.
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  native->IAGetPrimitiveTopology(&topology);
+  if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return false;
+  const auto* layout = twattila::unreal_meshes::Find(shader->hash);
+  if (layout == nullptr) {
+    const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+    const auto code = twattila::rt_scene::internal::game_code.find(shader->hash);
+    if (code != twattila::rt_scene::internal::game_code.end()) {
+      twattila::unreal_meshes::Note(shader->hash, code->second, VIEW_TIME);
+      layout = twattila::unreal_meshes::Find(shader->hash);
+    }
+  }
+  if (layout != nullptr && layout->sprite) return false;
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
@@ -860,7 +864,7 @@ inline const twattila::rt_scene::Host HOST = {
     // own cut-off is read from their code (SceneShader::mask_limit). Masks at a tiled UV are in the scene.
     .leaf_cutoff = 0.4167f,
     .mask_uv_scales = true,
-    .skinned_code = internal::Skinned,
+    .skinned_code = [](std::span<const uint8_t> code) { return twattila::unreal_meshes::Skinned(code, twattila::dxbc::Read(code)); },
     .characters_dynamic = true,
 };
 
