@@ -691,6 +691,7 @@ for ($row = 0; $row -lt $words; $row += 16) {
 }
 $null = $blue.AppendLine('};').AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
 [System.IO.File]::WriteAllText("$out\rt_blue_noise.h", $blue.ToString())
+Copy-Item "$PSScriptRoot\blue_noise\LICENSE.md" "$out\BLUE_NOISE_LICENSE.md" -Force -ErrorAction Stop
 # NVIDIA's Nsight Graphics SDK headers (Apache 2.0, include\nsight_graphics_sdk): main.cpp's frame boundaries for Nsight
 # Graphics, nothing without it.
 # Reproducible exe (R-1848): one commit builds the same bytes in any folder and on any rebuild. clang's

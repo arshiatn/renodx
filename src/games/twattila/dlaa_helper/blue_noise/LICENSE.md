@@ -15,9 +15,10 @@ For sample s, pixel (x, y), number d (0 or 1), at = (x + y * 128) * 8 + d of its
 (rankingTile holds the same key for both numbers.) build.ps1 puts the bytes into rt_blue_noise.h in the build folder; the helper
 uploads them once as one R8G8 128 x 128 x 12 array (rt_sun.hlsli sun_blue_noise).
 
-Credit: Heitz et al. 2019 (the tables), AMD FidelityFX SSSR (the files). AMD's licence:
+Credit: Heitz et al. 2019 (the tables), AMD FidelityFX SDK and FidelityFX SSSR (the files). AMD's licence, one text for both files:
 
-Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+Copyright (C) 2024 Advanced Micro Devices, Inc. (the 4-sample file, "part of the FidelityFX SDK")
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved. (the 8-sample file, FidelityFX SSSR)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

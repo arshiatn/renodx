@@ -50,8 +50,8 @@ Upscaling, frame generation and ray tracing (the full download)
   [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels, Copyright (c) 2020 NVIDIA Corporation,
   BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
-- The blue-noise tables of the sun shadows and Ray-Traced AO: Heitz et al. 2019, from AMD FidelityFX SSSR, Copyright (c)
-  2021 Advanced Micro Devices, Inc., MIT License. [FFX_SSSR_LICENSE.txt]
+- The blue-noise tables of the sun shadows and Ray-Traced AO: Heitz et al. 2019, from AMD FidelityFX SDK and SSSR,
+  Copyright (c) 2021 and 2024 Advanced Micro Devices, Inc., MIT License. [BLUE_NOISE_LICENSE.md]
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]

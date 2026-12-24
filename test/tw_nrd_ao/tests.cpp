@@ -248,7 +248,7 @@ Vec3 Direction(const Vec3& normal, double x, double y) {
   return Add(Add(Scale(tangent, sine * std::cos(2.0 * PI * x)), Scale(bitangent, sine * std::sin(2.0 * PI * x))), Scale(normal, std::sqrt(y)));
 }
 
-// The blue-noise mask given to the pass (128 x 128 x 64, two bytes): a lattice, each slice another, each byte even over a
+// The blue-noise mask given to the pass (128 x 128 x 12, two bytes): a lattice, each slice another, each byte even over a
 // patch's column. Not the helper's masks: only which texel is read, and what is made of it, is asked here.
 constexpr uint32_t MASK = 128;
 constexpr uint32_t MASK_SLICES = 12;
