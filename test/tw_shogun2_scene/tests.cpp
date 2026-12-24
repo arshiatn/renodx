@@ -529,7 +529,7 @@ void TestWaving() {
       for (const uint64_t key : runtime.captured_keys) runtime.known[key].Drawn(runtime.frame);
       ++runtime.frame;
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.captured_keys.clear();
       runtime.captured_vertices = 0;
       for (const size_t draw : draws) {
@@ -632,7 +632,7 @@ void TestOutOfView() {
       context->IASetInputLayout(bound);
       ++runtime.frame;
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.captured_keys.clear();
       runtime.world_vertices = core::WORLD_BASE;
       // Clip (0, 0, 0.5, 1) for every place, or (3, 0, 0.5, 1).
