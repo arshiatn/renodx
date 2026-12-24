@@ -1821,7 +1821,7 @@ int main(int argc, char** argv) {
             {"P14b the bounce's sample joins", {{REUSE_JOIN + " && !waves) {", REUSE_JOIN + ") {"}}},
             {"P14c the own samples join", {{OWN_JOIN + " && !waves) {", OWN_JOIN + ") {"}}},
         };
-        const std::vector<Edit> KEEPS_RIVERS = {{" && WaterLobeWords(pixel).x == 0u) position = positions[pixel];", ") position = positions[pixel];"}};
+        const std::vector<Edit> KEEPS_RIVERS = {{" && WaterLobeWords(pixel).x == 0u) position = positions[pixel];", " && WaterLobeWords(pixel).x != 1u) position = positions[pixel];"}};
         for (const bool fault : {false, true}) {
           Pass reservoirs;
           CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT_RESERVOIR"}, &reservoirs, fault ? KEEPS_RIVERS : std::vector<Edit>{}));
@@ -1849,11 +1849,15 @@ int main(int argc, char** argv) {
               const std::vector<uint8_t> alone_light = read(nrd_texture.Get(), 16);
               const std::vector<uint8_t> alone_distance = read(hit_distance_texture.Get(), 4);
               double river_light = 0.0;
+              size_t river_pixels = 0;  // the views' cells leave the picture's last rows without a surface
               for (size_t index = 0; index < positions.size(); ++index) {
+                if (index % WIDTH >= WIDTH / 2 || positions[index][3] <= 0.f) continue;
                 float red = 0.f;
                 std::memcpy(&red, alone_light.data() + index * 16, 4);
-                if (index % WIDTH < WIDTH / 2) river_light += red / (positions.size() / 2.0);
+                river_light += red;
+                ++river_pixels;
               }
+              river_light /= static_cast<double>(river_pixels);
               std::array<std::array<size_t, 2>, 2> changed = {};
               for (const uint32_t extra : {PATH_REFLECT_REUSE, PATH_REFLECT_OWN}) {
                 CHECK(river_request(&river, extra, half_words_texture.Get(), white_texture.Get(), false));
