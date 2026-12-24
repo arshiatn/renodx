@@ -3980,11 +3980,12 @@ void Capture(Context& command, const SceneShader& shader) {
                                 : (!shader.grass && (runtime.tree_vertices + block_texels > MAX_TREE_VERTICES
                                                      || runtime.tree_corners + (block_triangles * 3) > runtime.tree_share))) {
           sway_answer = MISSING_TREE_SHARE;
-        } else if (runtime.dynamic_vertices + block_texels > MAX_DYNAMIC_VERTICES) {
+        } else if (runtime.dynamic_vertices + block_texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES) {
           sway_answer = MISSING_TEXELS;
-        } else if (runtime.dynamic_triangles + block_triangles > dlaa_bridge::RT_DYNAMIC_TRIANGLES) {
+        } else if (runtime.dynamic_triangles + block_triangles + (runtime.tessellated_reserved / 3) > dlaa_bridge::RT_DYNAMIC_TRIANGLES) {
           sway_answer = MISSING_TRIANGLES;
-        } else if (runtime.dynamic_clusters + block_clusters > dlaa_bridge::RT_DYNAMIC_CLUSTERS) {
+        } else if (runtime.dynamic_clusters + block_clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES)
+                   > dlaa_bridge::RT_DYNAMIC_CLUSTERS) {
           sway_answer = MISSING_CLUSTERS;
         } else {
           sway_answer = SCENE_IN;
