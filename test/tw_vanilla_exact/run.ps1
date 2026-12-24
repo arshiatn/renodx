@@ -235,6 +235,7 @@ $table = [ordered]@{
   # lands on the non-finite guard (any infinity or NaN <-> a NaN in rgb), which only an infinity tells apart.
   'Divinity2AE' = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^autoexposure00_'; Binds = 't0~scene_inf' }
   'Tales'       = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^(tonemap|lut)\d+_' }
+  'TalesVideo'  = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^video\d+_' }
   # Tales' lighting passes and Expeditions' sky light write the scene colour: Target 'float'.
   # Tales' deferred sun lighting (lighting00-05) with its Extra rows at the game's 1 (filter scale, sun shadow distance,
   # shadow edge colour, sun haze), Smooth Volumetric Light off, the rays unbound, our GI off. Its view depth positive

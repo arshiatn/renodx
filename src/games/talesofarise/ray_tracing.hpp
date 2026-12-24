@@ -12,9 +12,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <span>
 #include <unordered_set>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -61,6 +63,10 @@ using Microsoft::WRL::ComPtr;
 // The deferred local lights' pixel shader (point and spot lights; shaders/locallight00).
 constexpr uint32_t LOCAL_LIGHT_SHADER = 0x038D003A;
 
+// Its light's first rows (ps b1, FDeferredLightUniformStruct): c0 its place (centimetres) and 1 / reach, c1 its colour and falloff exponent,
+// c2 its axis, c4.xy its cone (the edge's cosine, 1 / the cosines' width).
+using LampRows = std::array<std::array<float, 4>, 5>;
+
 namespace internal {
 
 // UE 4.21's View (the sun shadow mask's b1, 0x7A1E0D12's rows): TranslatedWorldToClip c0-c3, TranslatedWorldToView c8-c10,
@@ -84,6 +90,12 @@ struct Kept {
   uint64_t frame = UINT64_MAX;
 };
 
+// A lamp of Log Details' list (AddLamp): its rows and the frame, as last drawn.
+struct LoggedLamp {
+  LampRows rows = {};
+  uint64_t frame = 0;
+};
+
 struct State {
   std::mutex mutex;
   twattila::rt_scene::Settings settings;
@@ -95,6 +107,7 @@ struct State {
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
   uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
   std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
+  std::vector<LoggedLamp> lamps_logged;
   Kept ambient;
   Kept reflection;
   Kept specular;
@@ -105,6 +118,37 @@ struct State {
   ComPtr<ID3D11Buffer> guide_constants;
 };
 inline State state;
+
+// Log Details' list: whether the lamp of `rows`, drawn now, is new to it (then added; 64 at most). The same lamp as RTX Remix tells it
+// [NV: dxvk-remix rtx_light_manager.cpp:674 the one at the same place with the same axis; else :190-236, :553-596 the nearest with the same
+// cone among those the last frame drew and this one has not yet, as near as a light moves in one frame (uniqueObjectDistance, set per
+// game)]: a carried lamp stays one, two lamps of one lantern are two. Under the state's lock.
+inline bool AddLamp(const LampRows& rows) {
+  constexpr size_t MAX_LAMPS = 64;
+  constexpr float MOVED_CENTIMETRES = 100.f;
+  const auto axis = std::span(rows[2]).first<3>();  // its w is padding
+  LoggedLamp* same = nullptr;
+  float nearest = MOVED_CENTIMETRES;
+  for (auto& lamp : state.lamps_logged) {
+    if (lamp.rows[1][3] != rows[1][3] || lamp.rows[4][0] != rows[4][0] || lamp.rows[4][1] != rows[4][1]) continue;
+    if (lamp.rows[0] == rows[0] && std::ranges::equal(std::span(lamp.rows[2]).first<3>(), axis)) {
+      same = &lamp;
+      break;
+    }
+    const float moved = std::hypot(lamp.rows[0][0] - rows[0][0], lamp.rows[0][1] - rows[0][1], lamp.rows[0][2] - rows[0][2]);
+    if (lamp.frame + 1 == state.frame && moved < nearest) {
+      nearest = moved;
+      same = &lamp;
+    }
+  }
+  if (same != nullptr) {
+    *same = {.rows = rows, .frame = state.frame};
+    return false;
+  }
+  if (state.lamps_logged.size() >= MAX_LAMPS) return false;
+  state.lamps_logged.push_back({.rows = rows, .frame = state.frame});
+  return true;
+}
 
 // A depth prepass draw into the scene depth (no target, depth written): an opaque prepass vertex shader's, or a masked
 // one's by its pixel shader's coverage; false: not in the scene.
@@ -272,7 +316,20 @@ inline const twattila::rt_scene::Host HOST = {
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,
     .unreal = &UNREAL,
+    // The lamp shader's diffuse: albedo x 1 / pi x the lamp's colour (038D003A).
+    .local_light_scale = 0.31831f,
 };
+
+// A lamp as the rays get it: in metres, its colour with the shader's 1 / pi. A spot gives its shadow alone, as Warhammer II's: the rays don't
+// know its cone and would light all around it. The shader's cone, saturate((cos - c4.x) x c4.y)^2, is 1 all around for a point lamp (-2, 1).
+inline twattila::rt_scene::LocalLight LampForRays(const LampRows& rows) {
+  constexpr float METRES = 0.01f;
+  return {
+      .light = {rows[0][0] * METRES, rows[0][1] * METRES, rows[0][2] * METRES, METRES / rows[0][3]},
+      .colour = {rows[1][0] * HOST.local_light_scale, rows[1][1] * HOST.local_light_scale, rows[1][2] * HOST.local_light_scale, 0.f},
+      .shadows_only = (-1.f - rows[4][0]) * rows[4][1] < 1.f,
+  };
+}
 
 // Every present: the settings and a new frame.
 inline void Update(const twattila::rt_scene::Settings& settings) {
@@ -368,6 +425,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
     state.render_size = render_size;
     state.depth_size = {depth_desc.Width, depth_desc.Height};
   }
+  // The frame's first write into the shared textures.
+  twattila::dlaa_bridge::BeforeSharedWrites(context);
   twattila::rt_scene::WriteSun(context, toward_sun);
   if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
   {
@@ -391,6 +450,9 @@ inline std::array<ComPtr<ID3D11ShaderResourceView>, 2> Reflections(ID3D11DeviceC
     const std::unique_lock lock(state.mutex);
     if (state.lit_frame == state.frame) return {internal::ThisFrame(state.reflection, state.frame), internal::ThisFrame(state.specular, state.frame)};
     state.lit_frame = state.frame;
+    // No trace this frame (no sun shadow mask, or neither its shadows nor the AO asked): no ray reads the guides, and nothing has waited for
+    // the helper's reads of the shared textures they go into (Trace's BeforeSharedWrites).
+    if (state.traced_frame != state.frame) return {};
     settings = state.settings;
     frame = state.frame;
   }
@@ -491,14 +553,22 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
   UINT first_constant = 0;
   UINT constant_count = 0;
   native1->PSGetConstantBuffers1(1, 1, light.GetAddressOf(), &first_constant, &constant_count);
-  std::array<std::array<float, 4>, 2> rows = {};
+  LampRows rows = {};
   if (light && constant_count >= rows.size()) {
     talesofarise::dlss::constants::Watch(light.Get(), (first_constant + static_cast<UINT>(rows.size())) * 16);
     if (talesofarise::dlss::constants::Read(light.Get(), uint64_t{first_constant} * 16, std::as_writable_bytes(std::span(rows)))
         && rows[0][3] > 0.f) {
-      constexpr float METRES = 0.01f;
-      twattila::rt_scene::AddLocalLight({.light = {rows[0][0] * METRES, rows[0][1] * METRES, rows[0][2] * METRES, METRES / rows[0][3]},
-                                         .colour = {rows[1][0], rows[1][1], rows[1][2], 0.f}});
+      const auto sent = LampForRays(rows);
+      twattila::rt_scene::AddLocalLight(sent);
+      // Log Details: each lamp once, what the game's shader reads and what the rays got.
+      const std::unique_lock lock(internal::state.mutex);
+      if (internal::state.settings.debug_log && internal::state.settings.local_lights && internal::AddLamp(rows)) {
+        renodx::utils::log::i(std::format("[Tales rays] Lamp {}: ps {:08X}, at {:.2f} {:.2f} {:.2f} m, reach {:.2f} m, colour {:.5g} {:.5g} {:.5g}, "
+                                          "sent {:.5g} {:.5g} {:.5g}, falloff exponent {:.4g}, cone {:.4g} {:.4g}{}.",
+                                          internal::state.lamps_logged.size(), LOCAL_LIGHT_SHADER, sent.light[0], sent.light[1], sent.light[2], sent.light[3],
+                                          rows[1][0], rows[1][1], rows[1][2], sent.colour[0], sent.colour[1], sent.colour[2], rows[1][3],
+                                          rows[4][0], rows[4][1], (sent.shadows_only ? " (a spot: its shadow alone)" : "")));
+      }
     }
   }
   if (!twattila::rt_scene::BindLocalLights(native)) return {};
