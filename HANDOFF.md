@@ -1924,6 +1924,7 @@
 - [x] 12-24 02:2x: R-2952: UN-PARKED (ATN 12-24): he knows the game's foam rings and wants NVIDIA's waves too, later in all Total War games; final texts being folded; R-2641: ATN's yes: Intel's denoiser 2.5.1 downloaded and checked (its three files add about 48 MB to the zip) Owner: coord.
 - [x] 12-24 02:2x: R-2955: 12-24 02:2x: final texts and a fair picture are ready (same light, real strand widths); 177 of 235 hair meshes get strands, the rest keeps the game's hair; one fresh reader and one second searcher run; code after photo mode's first two steps and the real materials; R-2953: 12-24 02:2x: the same strand maker each frame; waits for a Ryse head in the planned recording, the glowing hair first Owner: coord.
 - [x] 12-24 02:3x: R-2952: 12-24 02:3x: final texts half done, saved; an old replay (Tiber ford) seems to hold several hundred men in water, second look open; R-2940: 12-24 02:3x: first reading says most of these draws are fading arrows and javelins, not ropes; a second reader decides Owner: coord.
+- [x] 12-24 02:3x: R-2381: 12-24 02:3x: step N1's merged code gets two blind readers now, step N2's seven sources become one text; R-2520: 12-24 02:3x: the final texts K1 to K5 get a fresh reader before the coder Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
