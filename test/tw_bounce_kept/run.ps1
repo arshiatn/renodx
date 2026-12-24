@@ -14,8 +14,10 @@
 # by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
 # -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
 # driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
+# RENODX_TW_TEST_STEP=build: built, not run; then -SkipBuild with the same arguments: run, not built (a build slot is not
+# held while the run waits for its ticket).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
-      [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '')
+      [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -229,41 +231,48 @@ if ($Only.Count -ne 0) {
 
 # Each run: its exe, RENODX_TW_BOUNCE_STEP ('' = unset) and, for the test runs, a line its output must carry.
 $testExe = Join-Path $OutDir 'bounce_kept.exe'
-$runs = @(@{ Name = 'test'; Exe = $testExe; Static = @(); Step = ''; Expect = 'Part 4: skipped' },
-          @{ Name = 'test'; Exe = $testExe; Static = @(); Step = '1'; Expect = "Part 4: the readout's frame" })
-if ((Build-Test $repairRoot 'tests.cpp' $testExe) -ne 0) { throw 'Bounce kept test compile failed' }
-if ($ryse) {
-  $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @(); Step = '1'; Expect = 'BOUNCE KEPT RYSE PASS' }
-  if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[2].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
-}
-if ($Mutants) {
-  $copy = Join-Path $OutDir 'mutant_root'
-  # Mirrored (a file left mutated by a cut run differs in size or time, so robocopy writes it back); exit 8+ = failed.
-  & robocopy (Join-Path $repairRoot 'src') (Join-Path $copy 'src') /MIR /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
-  if ($LASTEXITCODE -ge 8) { throw "mutant src mirror failed (robocopy $LASTEXITCODE)" }
-  foreach ($mutant in $mutantList) {
-    $source = if ($mutant.Exe) { $mutant.Exe } else { 'tests.cpp' }
-    if ($source -eq 'tests_ryse.cpp' -and -not $ryse) { continue }
-    $file = Join-Path $copy "src\games\$($mutant.File)"
-    $original = [IO.File]::ReadAllText($file)
-    $text = $original.Replace("`r`n", "`n")
-    foreach ($edit in @(@($mutant.Old, $mutant.New), @($mutant.Old2, $mutant.New2))) {
-      if ($null -eq $edit[0]) { continue }
-      $found = ([regex]::Matches($text, [regex]::Escape($edit[0]))).Count
-      if ($found -ne 1) { throw "mutant $($mutant.Name): its text found $found times in $($mutant.File)" }
-      $text = $text.Replace($edit[0], $edit[1])
-    }
-    [IO.File]::WriteAllText($file, $text)
-    try {
-      $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
-      $static = @(Test-StaticBars $copy)
-      $built = Build-Test $copy $source $exe
-      $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills; Step = '1' }
-    } finally {
-      [IO.File]::WriteAllText($file, $original)
+$plan = Join-Path $OutDir 'runs.xml'
+if ($SkipBuild) {
+  $runs = @(Import-Clixml -LiteralPath $plan)
+} else {
+  $runs = @(@{ Name = 'test'; Exe = $testExe; Static = @(); Step = ''; Expect = 'Part 4: skipped' },
+            @{ Name = 'test'; Exe = $testExe; Static = @(); Step = '1'; Expect = "Part 4: the readout's frame" })
+  if ((Build-Test $repairRoot 'tests.cpp' $testExe) -ne 0) { throw 'Bounce kept test compile failed' }
+  if ($ryse) {
+    $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @(); Step = '1'; Expect = 'BOUNCE KEPT RYSE PASS' }
+    if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[2].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
+  }
+  if ($Mutants) {
+    $copy = Join-Path $OutDir 'mutant_root'
+    # Mirrored (a file left mutated by a cut run differs in size or time, so robocopy writes it back); exit 8+ = failed.
+    & robocopy (Join-Path $repairRoot 'src') (Join-Path $copy 'src') /MIR /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "mutant src mirror failed (robocopy $LASTEXITCODE)" }
+    foreach ($mutant in $mutantList) {
+      $source = if ($mutant.Exe) { $mutant.Exe } else { 'tests.cpp' }
+      if ($source -eq 'tests_ryse.cpp' -and -not $ryse) { continue }
+      $file = Join-Path $copy "src\games\$($mutant.File)"
+      $original = [IO.File]::ReadAllText($file)
+      $text = $original.Replace("`r`n", "`n")
+      foreach ($edit in @(@($mutant.Old, $mutant.New), @($mutant.Old2, $mutant.New2))) {
+        if ($null -eq $edit[0]) { continue }
+        $found = ([regex]::Matches($text, [regex]::Escape($edit[0]))).Count
+        if ($found -ne 1) { throw "mutant $($mutant.Name): its text found $found times in $($mutant.File)" }
+        $text = $text.Replace($edit[0], $edit[1])
+      }
+      [IO.File]::WriteAllText($file, $text)
+      try {
+        $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
+        $static = @(Test-StaticBars $copy)
+        $built = Build-Test $copy $source $exe
+        $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills; Step = '1' }
+      } finally {
+        [IO.File]::WriteAllText($file, $original)
+      }
     }
   }
+  $runs | Export-Clixml -LiteralPath $plan
 }
+if ($env:RENODX_TW_TEST_STEP -eq 'build') { Write-Host 'BOUNCE KEPT built, not run (RENODX_TW_TEST_STEP=build)'; return }
 
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_bounce_kept tests ($Architecture)" -Kind shared -NeedVramGb 3 -NeedRamGb 3
