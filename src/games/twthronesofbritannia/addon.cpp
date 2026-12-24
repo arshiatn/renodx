@@ -1546,14 +1546,14 @@ constexpr std::array<uint32_t, 20> PARTICLE_LAYER_READERS = {
 };
 // The upscaler before the tone mapper (anti_aliasing.hpp Settings::before_tone_map): the passes that read the lit scene after
 // the particles, the frame's first one first, as Attila's SCENE_READERS (the same bytes; its comment says which readers are left
-// out and why). D9123DE1 (the constant tone mapper that writes the gamma itself) and 9C0FC283 (its bright pass) ship here too: none
-// of 24 frame traces draws them. t00 reads its black and white points from a 1x1 texture the game fills with the CPU;
-// SCENE_POINTS_SHADERS' pass ships too, but none of those traces draws it.
+// out and why). D9123DE1 and 83192B6F (the constant tone mappers that write the gamma themselves) and 9C0FC283 (the constant tone
+// mappers' bright pass) ship here too: none of 24 frame traces draws them. t00 reads its black and white points from a 1x1 texture
+// the game fills with the CPU; SCENE_POINTS_SHADERS' pass ships too, but none of those traces draws it.
 constexpr std::array<twattila::anti_aliasing::SceneReader, 4> SCENE_READERS = {{
     {.shader_hash = 0x781681E4, .scene_slot = 0},  // luma / bloom downsample
     {.shader_hash = 0x8BF6B657, .scene_slot = 1, .tone_mapper = true, .points_slot = 0},         // t00
-    {.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t09
-    {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t10
+    {.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t17
+    {.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},  // t18
 }};
 constexpr std::array<uint32_t, 1> SCENE_POINTS_SHADERS = {0x00016F65};
 // The unit indicators and the materials of the engine's 3D UI layer, which it can draw into the lit scene after the first reader
