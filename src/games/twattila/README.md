@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)

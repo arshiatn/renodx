@@ -367,7 +367,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Maximum brightness output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -888,7 +888,8 @@ void ConfigureAddon() {
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyResetPreset,
         .log_name = "[Tales]",
-        .preset_off_rows = {{"volumetric_light_smoothing", 0.f}, {"sun_shadow_smoothing", 0.f}, {"shadow_edge_color", 1.f}, {"sun_shadow_edge", 0.f}},
+        // Smooth Sun Shadows and Thin Sun Shadow Edges stay on: they only act where our Sun shadow distance is above the game's.
+        .preset_off_rows = {{"volumetric_light_smoothing", 0.f}, {"shadow_edge_color", 1.f}},
     });
     settings.push_back(setting);
   }

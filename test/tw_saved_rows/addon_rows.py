@@ -1,7 +1,7 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
 """Rows of the HDR page and one present-time switch, read from the add-ons' source (Troy, Pharaoh; Warhammer, II and III: the rows
-"Peak" and "graphics" alone):
+"Peak" and "graphics" alone; the games of PEAK_ONLY: "Peak" alone):
   Reset       every row of the picture's sections stands in ApplyResetPreset or the Reset button at its own default (it "resets active
               image controls")
   graphics    the rows for the size particles are drawn at stand in the button alone: SDR and preset Off run ApplyResetPreset
@@ -17,6 +17,7 @@ from pathlib import Path
 GAMES = Path(__file__).resolve().parents[2] / "src/games"
 ADDONS = ("twtroy", "twpharaohdynasties")
 PEAK_ADDONS = ("twwarhammer", "twwarhammer2", "twwarhammer3")
+PEAK_ONLY = ("twattila", "twshogun2completeedition", "ruse", "rysesonofrome", "talesofarise", "expeditionsrome")
 SECTIONS = ("Psycho", "User Grading", "Extra", "VFX")  # General holds the display's own values, Output the screen's
 PARTICLE_SIZE = ("VfxHalfResolution", "VfxFullResolutionEdges", "VfxParticleSmoothing", "VfxParticleSmear")
 
@@ -26,12 +27,16 @@ def number(text):
     return float(text.rstrip("f")) if re.fullmatch(r"-?[\d.]+f?", text) else text
 
 
+def least_faults(source):
+    least = re.search(r'\.key = "peak_white_nits",.*?\n\s*\.min = ([\d.]+)f', re.sub(r"(?m)^\s*//.*$", "", source), flags=re.S)
+    return [] if least and float(least[1]) == 100.0 else ["Peak's minimum is not 100"]
+
+
 def peak_faults(source):
     """Warhammer's and II's smoothing is of the game's own half-size particles, a row of the picture: only their size counts here."""
     code = re.sub(r"(?m)^\s*//.*$", "", source)
-    least = re.search(r'\.key = "peak_white_nits",.*?\n\s*\.min = ([\d.]+)f', code, flags=re.S)
     start = code.index("void ApplyResetPreset()")
-    found = [] if least and float(least[1]) == 100.0 else ["Peak's minimum is not 100"]
+    found = least_faults(source)
     if '"VfxHalfResolution"' in code[start:code.index("\n}\n", start)]:
         found.append("VfxHalfResolution is in ApplyResetPreset, so preset Off changes it")
     return found
@@ -89,6 +94,13 @@ def main():
             caught = planted != source and len(peak_faults(planted)) > len(found)
             failed += not caught
             print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL {old.strip()} -> {' '.join(new.split())}: {'caught' if caught else 'not caught'}")
+    for addon in PEAK_ONLY:
+        source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
+        found = least_faults(source)
+        caught = source.count(".min = 100.f,") == 1 and len(least_faults(source.replace(".min = 100.f,", ".min = 400.f,"))) > len(found)
+        failed += len(found) + (not caught)
+        print(f"{'FAIL' if found else 'PASS'} {addon}: {'; '.join(found) or 'Peak from 100'}")
+        print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL .min = 100.f, -> .min = 400.f,: {'caught' if caught else 'not caught'}")
     print("ADDON ROWS: " + (f"{failed} FAILED" if failed else "ALL PASSED"))
     return 1 if failed else 0
 

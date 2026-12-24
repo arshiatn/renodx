@@ -430,7 +430,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },

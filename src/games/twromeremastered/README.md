@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Changed: settings saved at an old standard value move to the new one once: NVIDIA Reflex on, Ray-Traced AO Range
   50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).

@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: **Vignette** also works in the scenes whose exposure stands still, in Rendering Mode SDR, and stays centred below 100 %
   render scale there. (Not run in game.)
 - Changed: **Rarer Objects in the Rays** stands with the shadows' More Options instead of at the bottom of the page.

@@ -968,7 +968,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Target highlight peak in nits. The final HDR composite is limited to this value.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = []() { return HasHDRScene() && IsHdrOutput(); },
       },
