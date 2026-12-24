@@ -22,6 +22,7 @@
 //   before it is known, M4 every request from the second to the first used one tells the reset, the next does not; after the helper's scene
 //   went: M5 the picture is used at the request after the list that brought the last of more masks than one list takes, M6 the ambient of a frame before is not used
 //   with it, M7 the reset told as in M4, M8 the pages were open (the route's probes answered) before.
+//   M9 the upscaler's history starts again with the first used picture alone, not in the wait and not with the next one.
 // - R19 two objects of one mesh, their constants at b3 (the short key they share stands for neither): the end of one's
 //   constants captures that one alone. R20 a tree's answers go with its buffer.
 #include <windows.h>
@@ -36,6 +37,7 @@
 #include <memory>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -253,6 +255,8 @@ int main() {
     }
     helper_traces.store(true);
     shared.rt_status[0] = '\0';
+    bridge.reset_next = {};
+    size_t early_resets = 0;
     for (bool used = false; !used && unused < 200;) {
       ambient_present();
       id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
@@ -260,6 +264,7 @@ int main() {
       used = trace();
       untold += (reset_told() || (!used && unused == 0)) ? 0u : 1u;
       if (used) continue;
+      early_resets += bridge.reset_next[twattila::dlaa_bridge::EVALUATE] ? 1u : 0u;
       ++unused;
       REQUIRE(core::MasksOnTheirWay());
       late_captures += draw(buffer_of(D3D11_BIND_VERTEX_BUFFER), leaf_indices);
@@ -268,10 +273,13 @@ int main() {
     Judge("M2", late_captures, 0, "a new mesh after such a trace");
     Judge("M3", known_captures, 1, "a mesh in front of such traces: once");
     Judge("M4", untold, 0, "(requests) without the reset from the second to the first used one");
+    Judge("M9", (early_resets == 0 && std::exchange(bridge.reset_next[twattila::dlaa_bridge::EVALUATE], false)) ? 1 : 0, 1,
+          "(resets) of the upscaler's history with the first used picture alone");
     ambient_present();
     hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
     REQUIRE(trace());
     Judge("M4", reset_told() ? 1 : 0, 0, "(resets) told by the next one");
+    Judge("M9", bridge.reset_next[twattila::dlaa_bridge::EVALUATE] ? 1 : 0, 0, "(resets) of the upscaler's history told by the next one");
     REQUIRE(ambient_stands());
 
     // The helper's half: a new device, and a texture manager that takes every list of its session. It answers after the request, so the

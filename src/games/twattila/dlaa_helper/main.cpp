@@ -799,7 +799,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Ray tracing's set opened and nothing traced since; frames upscaled without a trace since the last one that ran. The first
   // trace of an open that follows such frames resets the upscale history once: it holds the game's own light [NV: RTX Remix
   // a437ee8 rtx_context.cpp:404-419 m_resetHistory at the first ray traced frame, handed to DLSS :2024 and Ray
-  // Reconstruction :2029]. A trace skipped in between resets nothing.
+  // Reconstruction :2029]. A trace skipped in between resets nothing. Where the add-on waits for the cut-outs' masks this
+  // trace's picture is not used: the add-on tells the reset with the first used one (rt_core.hpp Trace).
   bool rays_starting = false;
   bool traced_since_upscale = false;
   bool upscaled_without_rays = false;

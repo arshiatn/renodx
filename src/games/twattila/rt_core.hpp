@@ -5934,6 +5934,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (traced) {
     camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);
   }
+  // The first picture with the rays' light after the wait: the upscaler's history holds the game's own light and starts again [NV: RTX
+  // Remix a437ee8 rtx_context.cpp:941, :2024, :2029]. The helper's own reset (main.cpp rays_starting) came with the set's first trace,
+  // whose picture was not used. Never is UINT64_MAX: 0 here.
+  if (counts && runtime.uncounted_frame + 1 > runtime.traced_frame + 1) {
+    dlaa_bridge::bridge.reset_next[dlaa_bridge::EVALUATE] = true;
+  }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
