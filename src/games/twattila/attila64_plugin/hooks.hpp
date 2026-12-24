@@ -959,7 +959,7 @@ static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* vi
                                              uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
                                              uint32_t skip_draw) {
   if (count != 0) {
-    count = soldier_runs::ExpandRuns(mesh, count);
+    count = soldier_runs::ExpandRuns(mesh, count, start);
   }
   [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
       mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);

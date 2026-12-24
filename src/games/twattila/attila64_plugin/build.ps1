@@ -356,7 +356,7 @@ if ($Elf) {
 # The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
 # hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
 $early_skipped = $false
-foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
+foreach ($variant in @('', 'on', 'no-key', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
   $early_arguments = @(if ($Elf) { $Elf })
   if ($variant -and -not $Elf) { continue }
   if ($variant) { $early_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
@@ -365,9 +365,9 @@ foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook',
 }
 $elf_results += if ($early_skipped) { 'early_sort_test SKIPPED' } else { 'early_sort_test ran' }
 # The soldier pack against the game's own function on random soldiers (without the game file against a copy of its loop,
-# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, the check mode,
-# without the game code row, a foreign byte in the game's record push, and the key at 0.
-foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) {
+# exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, without
+# a key, the check mode, without the game code row, a foreign byte in the game's record push, and the key at 0.
+foreach ($variant in @('', 'on', 'both', 'no-key', 'check', 'plain', 'foreign', 'key-0')) {
   $pack_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $pack_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
