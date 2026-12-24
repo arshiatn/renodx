@@ -1759,14 +1759,15 @@ enum class PastPlacement : uint8_t {
   NONE,             // this frame's: the shader moves by the time alone
   INSTANCE_RECORD,  // the 184-byte record in t2 (first byte cb3[0].x): this frame's rows at +0, +16, +32 and pose (its first texel) at +96, last frame's
                     // at +48, +64, +80 and +180, as the game's own unit shader reads them (vs B8C567C3)
+  INSTANCE_STREAM,  // the vertex stream: this frame's rows in POSITION1 to 3, last frame's in POSITION10 to 12 (vs 006F8ED8, 8EE34EC5)
 };
 
 // A WH3 G-buffer vertex shader without last frame's whole motion in o1.xyz (the pixel shader's previous world position): its whole program again
 // before its `ret`, in temporaries of its own, its outputs into temporaries, with prev_time_in_sec for time_in_sec and with INSTANCE_RECORD last
-// frame's rows and pose; o1.xyz from that copy's o2.xyz [NV: Donut gbuffer_vs.hlsl:101-114, last frame's vertex x last frame's transform]. With
+// frame's rows and pose, with INSTANCE_STREAM last frame's rows; o1.xyz from that copy's o2.xyz [NV: Donut gbuffer_vs.hlsl:101-114, last frame's vertex x last frame's transform]. With
 // INSTANCE_RECORD a shader that has no output for it (no TEXCOORD10; its place is o1) gets one, LAST_PLACE_REGISTER. Every other output stays the
 // game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed temporaries or prev_time_in_sec already read aren't, nor a
-// record read in another way).
+// record read in another way or a stream without both frames' rows).
 inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code, PastPlacement placement = PastPlacement::NONE) {
   constexpr uint32_t OUTPUT_REGISTERS = 32;
   constexpr uint32_t PREVIOUS = 1;
@@ -1811,6 +1812,37 @@ inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code, P
     at += length;
   }
   const uint32_t all_temps = outputs_at + OUTPUT_REGISTERS + (placement == PastPlacement::INSTANCE_RECORD ? 1u : 0u);
+  if (placement == PastPlacement::INSTANCE_STREAM) {
+    constexpr uint32_t ROWS = 3;
+    constexpr uint32_t NOW_ROW = 1;    // POSITION1
+    constexpr uint32_t LAST_ROW = 10;  // POSITION10
+    const size_t input_chunk = internal::FindChunk(code, program, "ISGN");
+    std::vector<internal::Element> inputs;
+    if (input_chunk == program.offsets.size() || !internal::ReadElements(code, program, input_chunk, &inputs)) return {};
+    const auto position = [&](uint32_t index) {
+      return std::ranges::find_if(inputs, [&](const internal::Element& input) { return internal::Named(input, "position") && input.index == index; });
+    };
+    for (uint32_t row = 0; row < ROWS; ++row) {
+      const auto now = position(NOW_ROW + row);
+      const auto last = position(LAST_ROW + row);
+      // Read whole, so the program declares it whole.
+      if (now == inputs.end() || last == inputs.end() || last->rw_mask != 0xF) return {};
+      size_t moved = 0;
+      for (size_t at = 0; at < copy.size(); at += Length(copy, at)) {
+        if ((copy[at] & 0x7FF) == OP_CUSTOMDATA) continue;
+        const size_t end = at + Length(copy, at);
+        for (size_t next = internal::FirstOperand(copy, at); next < end;) {
+          Operand operand;
+          if (ParseOperand(copy, next, end, &operand) == 0 || (operand.type == internal::OPERAND_INPUT && operand.relative)) return {};
+          next += operand.length;
+          if (operand.type != internal::OPERAND_INPUT || operand.index[0] != now->reg) continue;
+          copy[next - 1] = last->reg;
+          ++moved;
+        }
+      }
+      if (moved == 0) return {};
+    }
+  }
   uint32_t last_output = PREVIOUS;
   uint32_t now_output = CURRENT;
   if (placement == PastPlacement::INSTANCE_RECORD) {

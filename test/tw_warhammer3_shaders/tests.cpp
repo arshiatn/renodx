@@ -2134,14 +2134,16 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
   }
 }
 
-// 14. Last frame's place of what the game's instance record moves (dxbc.hpp AddPreviousPosition with INSTANCE_RECORD, AddVelocityTarget): the game's
+// 14. Last frame's place of what the game's instances move (dxbc.hpp AddPreviousPosition with INSTANCE_RECORD and INSTANCE_STREAM, AddVelocityTarget): the game's
 //     vertex shader (its bytes) with random vertices, poses, records and materials, 6 instances, every output streamed out.
 //     A: the patched shader's last place = the game's own place in a second draw whose record, pose and time are last frame's, within 1e-4 m; every
-//     other output the game's bits. B: standing, the time still: last = now within 1e-5 m. Refused: a record whose pose lies elsewhere.
-//     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose.
-//     C (the banners, each of their three pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form of both places (as
-//     they reach the pixel, read by a shader of ours) within 1e-3 px, the flag byte 228, every other target the game's bits. PLANTED: last and now the
-//     wrong way round; for the marked unit's also the other families' registers (v1 and v2, here the normal).
+//     other output the game's bits. B: standing, the time still: last = now within 1e-5 m. Refused: a record whose pose lies elsewhere, a vertex
+//     stream without last frame's rows.
+//     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose; with the rows
+//     in the vertex stream each of the three this frame's, and the game's own last place (its wave left out).
+//     C (the banners and the chalice's liquid, each of their pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
+//     of both places (as they reach the pixel, read by a shader of ours) within 1e-3 px, the game's flag byte with bit 4, every other target the game's
+//     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal).
 constexpr UINT PLACE_VERTICES = 3;
 constexpr UINT PLACE_INSTANCES = 6;
 constexpr UINT RECORD_BYTES = 184;
@@ -2156,12 +2158,14 @@ struct PlaceShader {
   bool time;              // it moves by the time too
   UINT material_slot;     // its structured material, 0: none
   UINT material_stride;
+  bool stream = false;    // its rows come in the vertex stream (POSITION1 to 3, last frame's POSITION10 to 12), here from the records too
 };
 constexpr std::array PLACE_SHADERS = {
     PlaceShader{"C0ED2883", "unit banners", "TEXCOORD6", "TEXCOORD0", false, 0, 0},
     PlaceShader{"0EB3AF84", "the sea elemental's body", "TEXCOORD10", "TEXCOORD0", true, 4, 220},
     PlaceShader{"BC3F3209", "the Cauldron of Blood's liquid", "TEXCOORD10", "TEXCOORD0", true, 5, 36},
     PlaceShader{"42E93502", "the Khorne ram's skulls", "TEXCOORD10", "TEXCOORD0", true, 4, 40},
+    PlaceShader{"006F8ED8", "the liquid in a chalice", "TEXCOORD0", "TEXCOORD1", true, 0, 0, true},
 };
 
 struct PlaceScene {
@@ -2218,7 +2222,15 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
     if (param.SystemValueType != D3D_NAME_UNDEFINED) continue;
     const bool position = std::string_view(param.SemanticName) == "POSITION";
     semantic_indices.push_back(position ? param.SemanticIndex : 99u);
-    elements.push_back({(position ? "POSITION" : "COLOR"), param.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(elements.size() * 16), D3D11_INPUT_PER_VERTEX_DATA, 0});
+    const DXGI_FORMAT format = (param.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const UINT vertex_byte = static_cast<UINT>(elements.size() * 16);
+    if (position && shader.stream && param.SemanticIndex >= 1 && param.SemanticIndex <= 3) {
+      elements.push_back({"POSITION", param.SemanticIndex, format, 1, (param.SemanticIndex - 1) * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1});
+    } else if (position && shader.stream && param.SemanticIndex >= 10 && param.SemanticIndex <= 12) {
+      elements.push_back({"POSITION", param.SemanticIndex, format, 1, 48 + ((param.SemanticIndex - 10) * 16), D3D11_INPUT_PER_INSTANCE_DATA, 1});
+    } else {
+      elements.push_back({(position ? "POSITION" : "COLOR"), param.SemanticIndex, format, 0, vertex_byte, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    }
   }
   std::mt19937 random(777);
   std::uniform_real_distribution<float> share(0.f, 1.f);
@@ -2229,6 +2241,7 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
       if (index == 0) value = (scene.positions.empty() ? std::array<float, 4>{4.f * value[0] - 2.f, 4.f * value[1] - 2.f, 4.f * value[2] - 2.f, 1.f} : scene.positions[v]);
       // A four-bone shader's weights: together at most 1.
       if (index == 2) value = {value[0] / 3.f, value[1] / 3.f, value[2] / 3.f, value[3]};
+      if (shader.stream && index == 4) value[3] = 2000.f;  // opaque: a fading shader throws away what is below its dither map
       vertices.push_back(value);
     }
   }
@@ -2241,6 +2254,13 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
   const auto stride = static_cast<UINT>(elements.size() * 16);
   const UINT zero = 0;
   context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &zero);
+  if (shader.stream) {
+    const D3D11_BUFFER_DESC instance_desc = {.ByteWidth = static_cast<UINT>(scene.records.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA instance_data = {.pSysMem = scene.records.data()};
+    ComPtr<ID3D11Buffer> instance_buffer;
+    device->CreateBuffer(&instance_desc, &instance_data, &instance_buffer);
+    context->IASetVertexBuffers(1, 1, instance_buffer.GetAddressOf(), &RECORD_BYTES, &zero);
+  }
   context->IASetInputLayout(layout.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vs.Get(), nullptr, 0);
@@ -2367,9 +2387,10 @@ struct Drawn {
 };
 
 // `vs` and `ps` over the whole screen into targets 0 to 3 (rgba floats, 3: two), 5 and 6 (a number each).
-static std::optional<Drawn> DrawBanner(const std::vector<uint8_t>& vs_code, const std::vector<uint8_t>& vs_inputs, const std::vector<uint8_t>& ps_code, const PlaceScene& scene) {
+static std::optional<Drawn> DrawPlaces(const std::vector<uint8_t>& vs_code, const std::vector<uint8_t>& vs_inputs, const std::vector<uint8_t>& ps_code, const PlaceShader& shader,
+                                       const PlaceScene& scene) {
   ComPtr<ID3D11PixelShader> ps;
-  if (ps_code.empty() || !BindPlaces(vs_code, vs_inputs, PLACE_SHADERS[0], scene) || FAILED(device->CreatePixelShader(ps_code.data(), ps_code.size(), nullptr, &ps))) return std::nullopt;
+  if (ps_code.empty() || !BindPlaces(vs_code, vs_inputs, shader, scene) || FAILED(device->CreatePixelShader(ps_code.data(), ps_code.size(), nullptr, &ps))) return std::nullopt;
   std::mt19937 random(4321);
   std::uniform_real_distribution<float> share(0.f, 1.f);
   std::vector<float> noise(64 * 64 * 4);
@@ -2471,7 +2492,7 @@ static void TestLastPlaces(const std::string& pack) {
 
   for (const PlaceShader& shader : PLACE_SHADERS) {
     const std::vector<uint8_t> game = ReadFile(pack + "\\0x" + shader.hash + ".vs_5_0.cso");
-    const std::vector<uint8_t> ours = dxbc::AddPreviousPosition(game, dxbc::PastPlacement::INSTANCE_RECORD);
+    const std::vector<uint8_t> ours = dxbc::AddPreviousPosition(game, (shader.stream ? dxbc::PastPlacement::INSTANCE_STREAM : dxbc::PastPlacement::INSTANCE_RECORD));
     CHECK(!game.empty() && !ours.empty(), "vs %s: not patched", shader.hash);
     if (ours.empty()) continue;
 
@@ -2523,20 +2544,44 @@ static void TestLastPlaces(const std::string& pack) {
     CHECK(other_values > 0 && other_bits == 0, "vs %s: %zu of %zu other values", shader.hash, other_bits, other_values);
 
     std::vector<std::pair<std::string, std::vector<uint8_t>>> planted;
-    for (size_t load = 0; load < 4; ++load) {
-      planted.emplace_back("load " + std::to_string(load) + " left out", EditProgram(ours, [&](std::vector<uint32_t>* tokens, size_t offsets_at) {
+    if (shader.stream) {
+      for (uint32_t row = 0; row < 3; ++row) {
+        planted.emplace_back("row " + std::to_string(row) + " this frame's", EditProgram(ours, [&](std::vector<uint32_t>* tokens, size_t) {
+                               size_t changed = 0;
+                               size_t temps_at = 0;
+                               for (size_t at = dxbc::internal::FirstInstruction(*tokens, &temps_at); at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+                                 const size_t end = at + dxbc::Length(*tokens, at);
+                                 dxbc::Operand operand;
+                                 for (size_t next = dxbc::internal::FirstOperand(*tokens, at); next < end; next += operand.length) {
+                                   operand = {};
+                                   if (dxbc::ParseOperand(*tokens, next, end, &operand) == 0) return false;
+                                   if (operand.type != dxbc::internal::OPERAND_INPUT || operand.index[0] != 15 + row) continue;  // v15 to v17: last frame's, v6 to v8 this one's
+                                   (*tokens)[next + operand.length - 1] = 6 + row;
+                                   ++changed;
+                                 }
+                               }
+                               return changed != 0;
+                             }));
+      }
+      const double without_wave = PlacesApart(game_now, shader.last, game_last, shader.now);
+      std::printf("  PLANTED the game's own last place: %.5f m\n", without_wave);
+      CHECK(without_wave > PLACE_BAR, "vs %s: PLANTED the game's own last place passes", shader.hash);
+    } else {
+      for (size_t load = 0; load < 4; ++load) {
+        planted.emplace_back("load " + std::to_string(load) + " left out", EditProgram(ours, [&](std::vector<uint32_t>* tokens, size_t offsets_at) {
+                               if (offsets_at == 0) return false;
+                               const size_t at = offsets_at + 10 + (7 * load);
+                               if ((*tokens)[at] != (dxbc::OP_LD_RAW | (7u << 24))) return false;
+                               tokens->erase(tokens->begin() + static_cast<std::ptrdiff_t>(at), tokens->begin() + static_cast<std::ptrdiff_t>(at + 7));
+                               return true;
+                             }));
+      }
+      planted.emplace_back("this frame's pose", EditProgram(ours, [](std::vector<uint32_t>* tokens, size_t offsets_at) {
                              if (offsets_at == 0) return false;
-                             const size_t at = offsets_at + 10 + (7 * load);
-                             if ((*tokens)[at] != (dxbc::OP_LD_RAW | (7u << 24))) return false;
-                             tokens->erase(tokens->begin() + static_cast<std::ptrdiff_t>(at), tokens->begin() + static_cast<std::ptrdiff_t>(at + 7));
+                             (*tokens)[offsets_at + 9] = 96;
                              return true;
                            }));
     }
-    planted.emplace_back("this frame's pose", EditProgram(ours, [](std::vector<uint32_t>* tokens, size_t offsets_at) {
-                           if (offsets_at == 0) return false;
-                           (*tokens)[offsets_at + 9] = 96;
-                           return true;
-                         }));
     if (shader.time) {
       planted.emplace_back("this frame's time", EditProgram(ours, [](std::vector<uint32_t>* tokens, size_t) {
                              size_t changed = 0;
@@ -2562,6 +2607,12 @@ static void TestLastPlaces(const std::string& pack) {
       std::printf("  PLANTED %s: %.5f m\n", name.c_str(), off);
       CHECK(std::isfinite(off) && off > PLACE_BAR, "vs %s: PLANTED %s passes", shader.hash, name.c_str());
     }
+    if (shader.stream) {
+      // The capture flags' rows: in the vertex stream, without last frame's.
+      const std::vector<uint8_t> flags = ReadFile(pack + "\\0x444F1190.vs_5_0.cso");
+      CHECK(!flags.empty() && dxbc::AddPreviousPosition(flags, dxbc::PastPlacement::INSTANCE_STREAM).empty(), "vs 444F1190: a stream without last frame's rows is patched");
+      continue;
+    }
     // The record's pose at +100: not the record this patch knows.
     std::vector<uint8_t> elsewhere;
     {
@@ -2580,9 +2631,7 @@ static void TestLastPlaces(const std::string& pack) {
     CHECK(!elsewhere.empty() && dxbc::AddPreviousPosition(elsewhere, dxbc::PastPlacement::INSTANCE_RECORD).empty(), "vs %s: a record with its pose elsewhere is patched", shader.hash);
   }
 
-  // C: one banner over the whole screen, 10 m away, nearly at rest in its pose.
-  const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0xC0ED2883.vs_5_0.cso");
-  const std::vector<uint8_t> our_vs = dxbc::AddPreviousPosition(game_vs, dxbc::PastPlacement::INSTANCE_RECORD);
+  // C: one triangle over the whole screen, 10 m away, a banner nearly at rest in its pose.
   PlaceScene scene = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = camera(12.7f, 11.9f), .poses = poses(0.01f, 0.05f),
                       .positions = {{-30.f, -20.f, 0.f, 1.f}, {30.f, -20.f, 0.f, 1.f}, {0.f, 40.f, 0.f, 1.f}}};
   PutRows(&scene.records, 0, 0, 0.02f, {0.f, 0.f, 10.f});
@@ -2590,96 +2639,123 @@ static void TestLastPlaces(const std::string& pack) {
   put_number(&scene.records, 0, 96, 30.f);
   put_number(&scene.records, 0, 180, 60.f);
   put_number(&scene.records, 0, 116, 1.f);  // opaque: the fading shader throws away what is below its dither map
-  const char* probe_source =
-      "struct I { float4 position : SV_Position; float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4;"
-      "float4 t5 : TEXCOORD5; float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6; };"
-      "struct O { float4 now : SV_Target0; float4 last : SV_Target1; };"
-      "O main(I i) { O o; o.now = float4(i.t0.xyz, 1); o.last = float4(i.last, 1); return o; }";
-  ComPtr<ID3DBlob> probe_blob;
-  D3DCompile(probe_source, std::strlen(probe_source), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &probe_blob, nullptr);
-  CHECK(probe_blob != nullptr, "the probe does not compile");
-  if (probe_blob == nullptr) return;
-  const auto* probe_bytes = static_cast<const uint8_t*>(probe_blob->GetBufferPointer());
-  const std::vector<uint8_t> probe(probe_bytes, probe_bytes + probe_blob->GetBufferSize());
-  dxbc::SignatureElement element;
-  CHECK(dxbc::FindSignatureElement(probe, dxbc::Read(probe), "ISGN",
-                                   [](const dxbc::SignatureElement& candidate, uint32_t reg) { return candidate.name == "TEXCOORD" && candidate.index == 6 && reg == dxbc::LAST_PLACE_REGISTER; }, &element),
-        "the probe reads last frame's place from another register");
-  const auto places = DrawBanner(our_vs, game_vs, probe, scene);
-  CHECK(places, "the banners' vertex shader is refused");
-  if (!places) return;
+  struct DrawnFamily {
+    const char* what;
+    const PlaceShader& shader;
+    std::vector<const char*> pixel_shaders;
+    uint32_t last_register;
+    uint32_t now_register;
+    const char* probe_inputs;  // the vertex shader's outputs
+  };
   constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
-  // The game's gbuffer, gbuffer_highlight and gbuffer_alpha_dither.
-  for (const char* hash : {"1405BFB4", "2E4FECBA", "BFCCBB2A"}) {
-    const bool marked = std::string_view(hash) == "2E4FECBA";
-    const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso");
-    // Of a planted fault's draw the motion alone is kept.
-    const auto draw_planted = [&](const std::vector<uint8_t>& ps) {
-      auto drawn = DrawBanner(our_vs, game_vs, ps, scene);
-      if (drawn) {
-        for (const size_t target : {0u, 1u, 2u, 5u, 6u}) drawn->targets[target] = {};
-      }
-      return drawn;
-    };
-    const auto swapped_drawn = draw_planted(dxbc::AddVelocityTarget(game_ps, 1, dxbc::LAST_PLACE_REGISTER));
-    const auto normal_drawn = (marked ? draw_planted(dxbc::AddVelocityTarget(game_ps)) : std::nullopt);
-    const auto game_drawn = DrawBanner(game_vs, game_vs, game_ps, scene);
-    const auto ours_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, dxbc::LAST_PLACE_REGISTER, 1), scene);
-    const bool drawn = game_drawn && ours_drawn && swapped_drawn && (normal_drawn || !marked);
-    CHECK(drawn, "ps %s: the banners' pair is refused (%d %d %d %d)", hash, game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(), normal_drawn.has_value());
-    if (!drawn) continue;
-    size_t covered = 0;
-    size_t flags_wrong = 0;
-    size_t others_wrong = 0;
-    size_t swapped_right = 0;
-    size_t normal_right = 0;
-    double worst = 0.0;
-    double largest = 0.0;
-    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-      if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // no pixel of the banner
-      ++covered;
-      // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
-      std::array<double, 2> expected = {};
-      for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
-        const auto dot = [&](int at) {
-          double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
-          for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
-          return sum;
-        };
-        const double w = dot(row + 3);
-        for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
-      }
-      const auto off = [&](const std::vector<uint32_t>& motion) {
-        double error = 0.0;
-        for (size_t axis = 0; axis < 2; ++axis) {
-          const double apart = std::fabs(AsFloat(motion[(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
-          error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+  const std::array families = {
+      // The game's gbuffer, gbuffer_highlight and gbuffer_alpha_dither.
+      DrawnFamily{"banner", PLACE_SHADERS[0], {"1405BFB4", "2E4FECBA", "BFCCBB2A"}, dxbc::LAST_PLACE_REGISTER, 1,
+                  "float4 now : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4; float4 t5 : TEXCOORD5;"
+                  "float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6;"},
+      DrawnFamily{"chalice", PLACE_SHADERS[4], {"C8E424B4", "F367EAB1"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;"},
+  };
+  for (const DrawnFamily& family : families) {
+    const PlaceShader& shader = family.shader;
+    const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0x" + shader.hash + ".vs_5_0.cso");
+    const std::vector<uint8_t> our_vs = dxbc::AddPreviousPosition(game_vs, (shader.stream ? dxbc::PastPlacement::INSTANCE_STREAM : dxbc::PastPlacement::INSTANCE_RECORD));
+    const std::string probe_source = std::string("struct I { float4 position : SV_Position; ") + family.probe_inputs
+                                     + " }; struct O { float4 now : SV_Target0; float4 last : SV_Target1; };"
+                                       "O main(I i) { O o; o.now = float4(i.now.xyz, 1); o.last = float4(i.last, 1); return o; }";
+    ComPtr<ID3DBlob> probe_blob;
+    D3DCompile(probe_source.data(), probe_source.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &probe_blob, nullptr);
+    CHECK(probe_blob != nullptr, "%s: the probe does not compile", family.what);
+    if (probe_blob == nullptr) continue;
+    const auto* probe_bytes = static_cast<const uint8_t*>(probe_blob->GetBufferPointer());
+    const std::vector<uint8_t> probe(probe_bytes, probe_bytes + probe_blob->GetBufferSize());
+    dxbc::SignatureElement element;
+    CHECK(dxbc::FindSignatureElement(probe, dxbc::Read(probe), "ISGN",
+                                     [&](const dxbc::SignatureElement& candidate, uint32_t reg) {
+                                       return candidate.name == "TEXCOORD" && candidate.index == (shader.stream ? 0u : dxbc::LAST_PLACE_TEXCOORD) && reg == family.last_register;
+                                     },
+                                     &element),
+          "%s: the probe reads last frame's place from another register", family.what);
+    const auto places = DrawPlaces(our_vs, game_vs, probe, shader, scene);
+    CHECK(places, "%s: the vertex shader is refused", family.what);
+    if (!places) continue;
+    for (const char* hash : family.pixel_shaders) {
+      const bool marked = std::string_view(hash) == "2E4FECBA";
+      const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x" + hash + ".ps_5_0.cso");
+      // Of a planted fault's draw the motion alone is kept.
+      const auto draw_planted = [&](const std::vector<uint8_t>& ps) {
+        auto drawn = DrawPlaces(our_vs, game_vs, ps, shader, scene);
+        if (drawn) {
+          for (const size_t target : {0u, 1u, 2u, 5u, 6u}) drawn->targets[target] = {};
         }
-        return error;
+        return drawn;
       };
-      worst = std::max(worst, off(ours_drawn->targets[3]));
-      largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
-      swapped_right += (off(swapped_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
-      if (marked) normal_right += (off(normal_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
-      flags_wrong += (AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) == 228.f / 255.f && std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f) == 224 ? 0 : 1);
-      bool same = ours_drawn->targets[5][pixel] == game_drawn->targets[5][pixel] && ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
-      for (const size_t target : {0u, 1u, 2u}) {
-        for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
+      const auto swapped_drawn = draw_planted(dxbc::AddVelocityTarget(game_ps, family.now_register, family.last_register));
+      const auto normal_drawn = (marked ? draw_planted(dxbc::AddVelocityTarget(game_ps)) : std::nullopt);
+      const auto game_drawn = DrawPlaces(game_vs, game_vs, game_ps, shader, scene);
+      const auto ours_drawn = DrawPlaces(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, family.last_register, family.now_register), shader, scene);
+      const bool drawn = game_drawn && ours_drawn && swapped_drawn && (normal_drawn || !marked);
+      CHECK(drawn, "ps %s: the pair is refused (%d %d %d %d)", hash, game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(), normal_drawn.has_value());
+      if (!drawn) continue;
+      size_t covered = 0;
+      size_t flags_wrong = 0;
+      size_t others_wrong = 0;
+      size_t swapped_right = 0;
+      size_t normal_right = 0;
+      std::set<long> game_flags;
+      double worst = 0.0;
+      double largest = 0.0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // not covered
+        ++covered;
+        // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
+        std::array<double, 2> expected = {};
+        for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
+          const auto dot = [&](int at) {
+            double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
+            for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
+            return sum;
+          };
+          const double w = dot(row + 3);
+          for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
+        }
+        const auto off = [&](const std::vector<uint32_t>& motion) {
+          double error = 0.0;
+          for (size_t axis = 0; axis < 2; ++axis) {
+            const double apart = std::fabs(AsFloat(motion[(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
+            error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+          }
+          return error;
+        };
+        worst = std::max(worst, off(ours_drawn->targets[3]));
+        largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
+        swapped_right += (off(swapped_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
+        if (marked) normal_right += (off(normal_drawn->targets[3]) <= MOTION_BAR ? 1 : 0);
+        // The game's fill (ps D409F9B5) reads the byte: 4 "wrote its motion", 16 "no motion".
+        const long game_flag = std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f);
+        game_flags.insert(game_flag);
+        const float ours_flag = AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) * 255.f;
+        flags_wrong += (std::fabs(ours_flag - static_cast<float>((game_flag | 4) & ~16)) < 1e-3f && (game_flag & 4) == 0 ? 0 : 1);
+        bool same = ours_drawn->targets[5][pixel] == game_drawn->targets[5][pixel] && ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
+        for (const size_t target : {0u, 1u, 2u}) {
+          for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
+        }
+        others_wrong += (same ? 0 : 1);
       }
-      others_wrong += (same ? 0 : 1);
-    }
-    std::printf("banner drawn, ps %s: %zu of %zu pixels, motion up to %.1f px, rt3 at most %.6f px from the closed form, %zu flags wrong, %zu pixels with another target not the game's bits; "
-                "PLANTED last and now swapped: %zu pixels right\n",
-                hash, covered, PIXELS, largest, worst, flags_wrong, others_wrong, swapped_right);
-    CHECK(covered == PIXELS, "ps %s: the banner covers %zu pixels", hash, covered);
-    CHECK(worst <= MOTION_BAR, "ps %s: rt3 is %.6f px off", hash, worst);
-    CHECK(largest > 10.0, "ps %s: the banner moves %.3f px only", hash, largest);
-    CHECK(flags_wrong == 0, "ps %s: %zu flags", hash, flags_wrong);
-    CHECK(others_wrong == 0, "ps %s: %zu pixels' other targets", hash, others_wrong);
-    CHECK(swapped_right < PIXELS / 100, "ps %s: PLANTED last and now swapped passes on %zu pixels", hash, swapped_right);
-    if (marked) {
-      std::printf("  PLANTED the registers of the other families: %zu pixels right\n", normal_right);
-      CHECK(normal_right < PIXELS / 100, "ps %s: PLANTED the registers of the other families passes on %zu pixels", hash, normal_right);
+      std::string flags_text;
+      for (const long flag : game_flags) flags_text += std::format(" {}", flag);
+      std::printf("%s drawn, ps %s: %zu of %zu pixels, motion up to %.1f px, rt3 at most %.6f px from the closed form, %zu flags wrong (the game's:%s), %zu pixels with another target not the game's bits; "
+                  "PLANTED last and now swapped: %zu pixels right\n",
+                  family.what, hash, covered, PIXELS, largest, worst, flags_wrong, flags_text.c_str(), others_wrong, swapped_right);
+      CHECK(covered == PIXELS, "ps %s: %zu pixels covered", hash, covered);
+      CHECK(worst <= MOTION_BAR, "ps %s: rt3 is %.6f px off", hash, worst);
+      CHECK(largest > 10.0, "ps %s: moves %.3f px only", hash, largest);
+      CHECK(flags_wrong == 0, "ps %s: %zu flags", hash, flags_wrong);
+      CHECK(others_wrong == 0, "ps %s: %zu pixels' other targets", hash, others_wrong);
+      CHECK(swapped_right < PIXELS / 100, "ps %s: PLANTED last and now swapped passes on %zu pixels", hash, swapped_right);
+      if (marked) {
+        std::printf("  PLANTED the registers of the other families: %zu pixels right\n", normal_right);
+        CHECK(normal_right < PIXELS / 100, "ps %s: PLANTED the registers of the other families passes on %zu pixels", hash, normal_right);
+      }
     }
   }
 }
