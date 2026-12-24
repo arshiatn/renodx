@@ -13,7 +13,7 @@ if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' '--target=x86_64-pc-windows-msvc' /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\Detours\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link d3d11.lib dxgi.lib d3dcompiler.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' '--target=x86_64-pc-windows-msvc' /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\Detours\include" /I "$repoRoot\external\meshoptimizer\src" "$PSScriptRoot\tests.cpp" "$repoRoot\external\meshoptimizer\src\indexgenerator.cpp" "/Fe:$exe" /link d3d11.lib dxgi.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'soldier passes test compile failed' }
 }
 if ($Step -eq 'build') { return }
@@ -34,6 +34,12 @@ try {
   # What the add-on draws with (SoldierNumber=first, the default): every row holds.
   & $exe $folder first | ForEach-Object { Write-Host $_ }
   if ($LASTEXITCODE -ne 0) { $failed += 'the arm first' }
+  # What it draws with on the first RDNA cards (provoking_index.hpp): every row holds; told to the passes as the vertex number, one must not.
+  & $exe $folder provoking | ForEach-Object { Write-Host $_ }
+  if ($LASTEXITCODE -ne 0) { $failed += 'the arm provoking' }
+  $lines = @(& $exe $folder provoking_as_vertex)
+  "control provoking_as_vertex: $(@($lines | Where-Object { $_ -cmatch '^  FAIL ' }).Count) rows failed"
+  if ($LASTEXITCODE -ne 1) { $failed += 'control provoking_as_vertex' }
   if (-not $NoControls) {
     foreach ($control in $Controls) {
       $lines = @(& $exe $folder $control)

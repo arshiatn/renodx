@@ -11,6 +11,7 @@
 
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <meshoptimizer.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -235,6 +236,9 @@ struct Mesh {
   std::vector<uint32_t> indices;
   ComPtr<ID3D11Buffer> vertex_buffer;
   ComPtr<ID3D11Buffer> index_buffer;
+  // meshoptimizer's provoking index buffer (32 bits) and the vertices in its order, as provoking_index.hpp's table leads to them; none with a base vertex, as there.
+  ComPtr<ID3D11Buffer> provoking_indices;
+  ComPtr<ID3D11Buffer> provoking_vertices;
   uint32_t base_vertex = 0;
   uint32_t first_index = 0;
   uint32_t index_offset = 0;
@@ -293,6 +297,15 @@ Mesh MakeMesh(uint32_t seed, uint32_t around, uint32_t along) {
   }
   mesh.vertex_buffer = MakeBuffer(vertices.data(), vertices.size(), D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE);
   mesh.index_buffer = MakeBuffer(indices.data(), (indices.size() + 3) / 4 * 4, D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE);
+  if (mesh.base_vertex == 0) {
+    std::vector<uint32_t> numbered(mesh.indices.size());
+    std::vector<uint32_t> order(mesh.vertices.size() + (mesh.indices.size() / 3));
+    order.resize(meshopt_generateProvokingIndexBuffer(numbered.data(), order.data(), mesh.indices.data(), mesh.indices.size(), mesh.vertices.size()));
+    std::vector<Vertex> ordered(order.size());
+    std::ranges::transform(order, ordered.begin(), [&](uint32_t vertex) { return mesh.vertices[vertex]; });
+    mesh.provoking_indices = MakeBuffer(numbered.data(), numbered.size() * sizeof(uint32_t), D3D11_BIND_INDEX_BUFFER);
+    mesh.provoking_vertices = MakeBuffer(ordered.data(), ordered.size() * sizeof(Vertex), D3D11_BIND_VERTEX_BUFFER);
+  }
   return mesh;
 }
 
@@ -316,6 +329,8 @@ struct Scene {
   double walk = 0.;  // metres a frame
   bool still = false;
   bool by_primitive = false;
+  bool by_provoking = false;  // with by_primitive: numbered by the provoking index buffer where the mesh has one, as provoking_index.hpp's draws
+  bool provoking_as_vertex = false;  // the control: such a draw told to the passes as numbered by its first vertex
   bool in_two = false;  // half of the draws come after the frame's first reader
   bool with_depth = false;  // SOLDIER_WITH_DEPTH: the rays' channels in the targets
   bool two_channels = false;  // with_depth: the motion's target as the player has it (R32G32_FLOAT), without the view depth's change
@@ -606,7 +621,8 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
                        .base_vertex = static_cast<INT>(mesh.base_vertex), .index_buffer = mesh.index_buffer, .index_offset = mesh.index_offset,
                        .index_format = (mesh.wide ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT), .vertex_buffer = mesh.vertex_buffer, .vertex_offset = mesh.vertex_offset,
                        .vertex_stride = sizeof(Vertex), .layout = {.position = 0, .bones = 8, .weights = 12}, .four_bones = mesh.four_bones,
-                       .number = (scene.by_primitive ? sm::NumberForm::PRIMITIVE : sm::NumberForm::VERTEX), .page_width = PAGE_WIDTH,
+                       .number = (scene.by_primitive && !(scene.provoking_as_vertex && mesh.provoking_indices) ? sm::NumberForm::PRIMITIVE : sm::NumberForm::VERTEX),
+                       .by_geometry = scene.by_provoking && mesh.provoking_indices, .page_width = PAGE_WIDTH,
                        .cull = (mesh.open ? D3D11_CULL_NONE : D3D11_CULL_BACK), .mesh = static_cast<uint32_t>(mesh_index + 1), .material = 5};
       Check(sm::TakePage(device.Get(), context.Get(), frame, page_textures[page].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, &pages, &draw.page), "page");
       instances.resize(first + group.size());
@@ -657,13 +673,19 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       context->VSSetShaderResources(0, 3, views.data());
       for (size_t i = first_draw; i < last_draw; ++i) {
         const Mesh& mesh = meshes[mesh_of[i]];
-        const std::array<uint32_t, 4> numbers = {draws[i].first_record, mesh.four_bones ? 1u : 0u, scene.by_primitive ? 1u : 0u};
+        const bool provoking = scene.by_provoking && mesh.provoking_indices;
+        const std::array<uint32_t, 4> numbers = {draws[i].first_record, mesh.four_bones ? 1u : 0u, scene.by_primitive && !provoking ? 1u : 0u};
         context->UpdateSubresource(draw_buffer.Get(), 0, nullptr, numbers.data(), 0, 0);
         const UINT stride = sizeof(Vertex);
-        const UINT offset = mesh.vertex_offset;
-        context->IASetVertexBuffers(0, 1, mesh.vertex_buffer.GetAddressOf(), &stride, &offset);
-        context->IASetIndexBuffer(mesh.index_buffer.Get(), draws[i].index_format, mesh.index_offset);
+        const UINT offset = (provoking ? 0 : mesh.vertex_offset);
+        context->IASetVertexBuffers(0, 1, (provoking ? mesh.provoking_vertices : mesh.vertex_buffer).GetAddressOf(), &stride, &offset);
         context->RSSetState(rasterizers[mesh.open ? 1 : 0].Get());
+        if (provoking) {
+          context->IASetIndexBuffer(mesh.provoking_indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+          context->DrawIndexedInstanced(draws[i].index_count, draws[i].records, 0, 0, 0);
+          continue;
+        }
+        context->IASetIndexBuffer(mesh.index_buffer.Get(), draws[i].index_format, mesh.index_offset);
         context->DrawIndexedInstanced(draws[i].index_count, draws[i].records, draws[i].first_index, draws[i].base_vertex, 0);
       }
       context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -917,7 +939,7 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control, first or price]");
+  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control, first, provoking, provoking_as_vertex or price]");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view name = argc > 2 ? argv[2] : "";
   std::vector<const Control*> changes;
@@ -925,8 +947,9 @@ int main(int argc, char** argv) try {
     if (name == control.name) changes.push_back(&control);
   }
   const bool first = name == "first";
+  const bool provoking = name == "provoking" || name == "provoking_as_vertex";
   const bool price = name == "price";
-  if (!name.empty() && !first && !price && changes.empty()) throw std::runtime_error("no such control");
+  if (!name.empty() && !first && !provoking && !price && changes.empty()) throw std::runtime_error("no such control");
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
   const Bench bench(std::string(argv[1]) + "\\");
@@ -1001,8 +1024,17 @@ int main(int argc, char** argv) try {
   }
   // "first": the first second after a start and a pair's first draw with SV_PrimitiveID there too (SoldierNumber=first), so those that draw with the
   // vertex number above draw with the triangle's own, their bars unchanged.
-  if (first) {
+  // "provoking": every scene numbered by meshoptimizer's provoking index buffer (R-2718), but for the meshes with a base vertex.
+  if (first || provoking) {
     for (Scene* scene : {&battle, &near_by, &in_two, &with_depth, &game_vertex, &game_near_vertex, &game_far_vertex}) scene->by_primitive = true;
+  }
+  if (provoking) {
+    for (Scene* scene : {&battle, &by_primitive, &near_by, &near_primitive, &in_two, &with_depth, &primitive_depth, &near_depth, &as_drawn, &game_primitive, &game_near, &game_far, &game_vertex, &game_near_vertex,
+                         &game_far_vertex}) {
+      scene->by_primitive = true;
+      scene->by_provoking = true;
+      scene->provoking_as_vertex = name == "provoking_as_vertex";
+    }
   }
   for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();

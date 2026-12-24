@@ -19,14 +19,23 @@
 //   long     2,000 presents of 320 random meshes that come and go: none refused, all ready within 100 presents, pool and table no longer than twice what is
 //            kept at once.
 //   late     at most 1 ms on the frame's thread for any step.
-//   unknown  the check's shaders not there: P for good, one line.
+//   unknown  the check's shaders not there, a device that is lost in each phase of the check (D3D11On12 over a D3D12 device removed for good) and behind it, no
+//            ID3D11DeviceContext1: P for good, one line, no crash.
+//   kin      (processor) the game's own soldier meshes (RENODX_TW_SOLDIER_MESHES, run.ps1): each triangle's first corner its number, its corners the game's
+//            in their turn, no table longer than vertices + triangles.
+//   part "provoking_same" (run.ps1 -Base <commit>) no key on NVIDIA's card, an unlisted card, SV_PrimitiveID, the vertex number: the calls on the context by
+//            method, the bindings at every draw and the pixels, written to RENODX_TW_CALLS_FILE. This tree's file and the one of the exe with that commit's
+//            object_motion.hpp and soldier_host.hpp are equal byte for byte; with K on every card they are not.
 //   layer    (RENODX_TW_TEST_LAYER=1) no error and no warning of the debug layer.
 // CONTROLS (run.ps1, provoking_<row>_<what>): each must fail its row; where the picture check is what fails, the soldiers' pixels must still be right.
 #pragma once
 
+#include <d3d11on12.h>
 #include <d3d11sdklayers.h>
+#include <d3d12.h>
 
 #include <chrono>
+#include <fstream>
 #include <thread>
 
 // ReShade.ini's [Attila] SoldierNumber, empty: not there. No other key is set.
@@ -984,6 +993,199 @@ static void TestUnknown() {
   }
 }
 
+// provoking_index.hpp by itself, as object_motion.hpp steps it, on `of` until its check is in `phase`; false: it never came there.
+static bool Reach(ID3D11Device* of, ID3D11DeviceContext* native, pi::internal::Phase phase) {
+  static const auto check_pixel_code = CompileFile("soldier_check.ps_4_0");
+  pi::sources = {.make = meshopt_generateProvokingIndexBuffer, .soldier_code = [](uint32_t) { return host->game_code; }, .check_pixel_shader = check_pixel_code};
+  pi::Begin(of, {.vendor = 0x1002, .device = 0x731F});
+  for (int present = 0; present < 2000 && pi::Wanted() && pi::internal::state.check.phase != phase; ++present) {
+    pi::Step(of, native, true);
+    native->Flush();
+    Sleep(1);
+  }
+  return pi::Wanted() && pi::internal::state.check.phase == phase;
+}
+
+static HRESULT(STDMETHODCALLTYPE* query_interface)(IUnknown*, REFIID, void**) = nullptr;
+static HRESULT STDMETHODCALLTYPE QueryWithoutContext1(IUnknown* self, REFIID iid, void** object) {
+  if (iid != __uuidof(ID3D11DeviceContext1)) return query_interface(self, iid, object);
+  *object = nullptr;
+  return E_NOINTERFACE;
+}
+
+static void TestLost() {
+  using pi::internal::Phase;
+  const auto own_sources = pi::sources;
+  constexpr std::array<const char*, 7> PHASES = {"the check's shader", "its objects made", "its ranges", "its target cleared", "its picture", "waiting for it", "behind it"};
+  for (size_t at = 0; at < PHASES.size(); ++at) {
+    const auto phase = static_cast<Phase>(at);
+    refusal_lines = 0;
+    {
+      ComPtr<ID3D12Device5> under;
+      ComPtr<ID3D12CommandQueue> queue;
+      ComPtr<ID3D11Device> lost;
+      ComPtr<ID3D11DeviceContext> lost_context;
+      constexpr D3D12_COMMAND_QUEUE_DESC QUEUE = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+      Require(SUCCEEDED(D3D12CreateDevice(tw_test::Adapter().Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(under.GetAddressOf()))) && SUCCEEDED(under->CreateCommandQueue(&QUEUE, IID_PPV_ARGS(queue.GetAddressOf()))),
+              "a D3D12 device (the last one, removed, is still held?)");
+      std::array<IUnknown*, 1> queues = {queue.Get()};
+      Require(SUCCEEDED(D3D11On12CreateDevice(under.Get(), 0, nullptr, 0, queues.data(), 1, 0, lost.GetAddressOf(), lost_context.GetAddressOf(), nullptr)), "D3D11 over it");
+      const std::vector<uint16_t> values(1024, 1);
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size() * 2), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+      const D3D11_SUBRESOURCE_DATA start = {.pSysMem = values.data()};
+      ComPtr<ID3D11Buffer> indices;
+      Require(SUCCEEDED(lost->CreateBuffer(&desc, &start, indices.GetAddressOf())), "indices");
+      const bool there = Reach(lost.Get(), lost_context.Get(), phase);
+      under->RemoveDevice();
+      const bool gone = FAILED(under->GetDeviceRemovedReason());
+      for (UINT present = 0; present < 200 && pi::Wanted(); ++present) {
+        // New ranges, as a battle asks for them; none while the picture is on its way: its own answer must tell.
+        if (phase != Phase::WAITING) pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .first_index = 3 * present, .index_count = 3});
+        pi::Step(lost.Get(), lost_context.Get(), true);
+        Sleep(1);
+      }
+      Check(there && gone && !pi::Wanted() && refusal_lines == 1 && !pi::Find({.buffer = indices.Get(), .format = DXGI_FORMAT_R16_UINT, .index_count = 3}), std::string("T-PROVOKING unknown: the device lost at ") + PHASES[at],
+            std::format("reached {}, removed {}, still wanted {}, {} lines", there, gone, pi::Wanted(), refusal_lines));
+      pi::End();
+      lost_context->ClearState();
+      lost_context->Flush();
+    }
+  }
+  refusal_lines = 0;
+  const bool there = Reach(device.Get(), context.Get(), Phase::DRAWING);
+  void** const table = *reinterpret_cast<void***>(context.Get());
+  const auto set = [table](void* function) {
+    DWORD protection = 0;
+    Require(VirtualProtect(table, sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
+    table[0] = function;
+    VirtualProtect(table, sizeof(void*), protection, &protection);
+  };
+  query_interface = reinterpret_cast<decltype(query_interface)>(table[0]);
+  set(reinterpret_cast<void*>(&QueryWithoutContext1));
+  pi::Step(device.Get(), context.Get(), true);
+  set(reinterpret_cast<void*>(query_interface));
+  Check(there && !pi::Wanted() && refusal_lines == 1, "T-PROVOKING unknown: no ID3D11DeviceContext1", std::format("reached {}, still wanted {}, {} lines", there, pi::Wanted(), refusal_lines));
+  pi::End();
+  pi::Listen(false);
+  pi::sources = own_sources;
+}
+
+static void TestKin() {
+  std::array<char, MAX_PATH> path = {};
+  GetEnvironmentVariableA("RENODX_TW_SOLDIER_MESHES", path.data(), static_cast<DWORD>(path.size()));
+  std::ifstream file(path.data(), std::ios::binary);
+  const std::vector<uint8_t> scene((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  // A header of 100 bytes, its second word the meshes; a mesh: its vertices' and indices' counts, vertices of 28 bytes, indices of 16 bits.
+  constexpr size_t HEADER = 100;
+  if (scene.size() < HEADER) {
+    Check(false, "T-PROVOKING kin", "no soldier meshes (RENODX_TW_SOLDIER_MESHES)");
+    return;
+  }
+  const auto word = [&scene](size_t at) {
+    uint32_t value = 0;
+    Require(at + sizeof(value) <= scene.size(), "a whole scene of meshes");
+    std::memcpy(&value, &scene[at], sizeof(value));
+    return value;
+  };
+  auto& state = pi::internal::state;
+  const auto own_sources = pi::sources;
+  pi::sources.make = meshopt_generateProvokingIndexBuffer;
+  std::vector<pi::internal::Batch::Part> parts;
+  size_t at = HEADER;
+  for (uint32_t mesh = 0; mesh < word(4); ++mesh) {
+    const size_t indices = at + 8 + (size_t{word(at)} * VERTEX_BYTES);
+    const pi::internal::Key key = {.first = mesh, .count = word(at + 4), .format = DXGI_FORMAT_R16_UINT};
+    at = indices + (size_t{key.count} * 2);
+    Require(at <= scene.size(), "a whole mesh");
+    state.ranges[key].version = mesh + 1;
+    parts.push_back({.key = key, .version = mesh + 1, .at = indices});
+  }
+  pi::internal::MakeRanges(parts, scene);
+  size_t refused = 0;
+  size_t wrong = 0;
+  size_t triangles = 0;
+  size_t longest = 0;
+  size_t too_long = 0;
+  for (const auto& part : parts) {
+    const auto& range = state.ranges.at(part.key);
+    if (range.state != pi::internal::Range::State::MADE) {
+      ++refused;
+      continue;
+    }
+    std::vector<uint16_t> game(part.key.count);
+    std::memcpy(game.data(), &scene[part.at], game.size() * 2);
+    longest = std::max(longest, range.order.size());
+    too_long += (range.order.size() <= size_t{std::ranges::max(game)} + 1 + (game.size() / 3) ? 0u : 1u);
+    for (size_t first = 0; first < game.size(); first += 3) {
+      ++triangles;
+      bool right = false;
+      for (size_t turn = 0; turn < 3; ++turn) {
+        bool same = range.indices[first] == first / 3;
+        for (size_t corner = 0; corner < 3; ++corner) same = same && range.order.at(range.indices[first + corner]) == game[first + ((corner + turn) % 3)];
+        right = right || same;
+      }
+      wrong += (right ? 0u : 1u);
+    }
+  }
+  Check(!parts.empty() && refused == 0 && wrong == 0 && too_long == 0, "T-PROVOKING kin", std::format("{} of the game's soldier meshes, {} triangles: {} refused, {} triangles wrong, the longest table {}, {} too long",
+                                                                                                   parts.size(), triangles, refused, wrong, longest, too_long));
+  state.ranges.clear();
+  pi::internal::wrong_indices = false;
+  pi::sources = own_sources;
+}
+
+static void TestSame() {
+  std::array<char, MAX_PATH> path = {};
+  if (GetEnvironmentVariableA("RENODX_TW_CALLS_FILE", path.data(), static_cast<DWORD>(path.size())) == 0) return;
+  Host soldier = MakeHost(SOLDIER, true, true);
+  host = &soldier;
+  ComPtr<ID3D11DeviceContext1> context1;
+  Require(SUCCEEDED(context.As(&context1)), "ID3D11DeviceContext1");
+  std::ofstream out(path.data(), std::ios::binary);
+  struct Arm {
+    const char* name;
+    const char* number;
+    Card card;
+    Form form;
+  };
+  constexpr std::array<Arm, 4> ARMS = {{{"NVIDIA, no key", "", {}, Form::NVIDIA}, {"an unlisted card, no key", "", UNLISTED, Form::CARD}, {"NVIDIA, primitive", "primitive", {}, Form::CARD}, {"NVIDIA, vertex", "vertex", {}, Form::VERTEX}}};
+  const std::vector<Spec> specs = Draws();
+  constexpr size_t SETTLED = 700;  // frames: the same number in both exes, behind every thread's work
+  size_t draws = 0;
+  for (const Arm& arm : ARMS) {
+    Rig rig(arm.number, arm.card);
+    rig.Settle(specs, arm.form);
+    while (rig.frames < SETTLED) {
+      rig.Frame(specs);
+      Sleep(1);
+    }
+    rig.depths = true;
+    for (int frame = 0; frame < 3; ++frame) {
+      Shot shot;
+      std::string bindings;
+      slot_calls = {};
+      CountContextCalls(context1.Get(), true);
+      rig.Frame(specs, &shot, [&](size_t) {
+        const auto counted = slot_calls;
+        std::map<uint64_t, size_t> objects;  // by their first place: addresses are another process' own
+        for (const uint64_t value : Bindings()) bindings += (value > UINT32_MAX ? std::format(" #{}", objects.emplace(value, objects.size()).first->second) : std::format(" {}", value));
+        bindings += '\n';
+        slot_calls = counted;
+        ++draws;
+      });
+      CountContextCalls(context1.Get(), false);
+      out << arm.name << ' ' << Forms(rig.forms) << "\ncalls";
+      for (const size_t calls : slot_calls) out << ' ' << calls;
+      out << '\n' << bindings;
+      for (const auto* part : {&shot.numbers, &shot.marks, &shot.colour, &shot.depth, &shot.records}) {
+        out << part->size() << ' ' << std::hash<std::string_view>{}({reinterpret_cast<const char*>(part->data()), part->size()}) << '\n';
+      }
+    }
+  }
+  Check(out.good() && draws == ARMS.size() * 3 * specs.size(), "T-PROVOKING same: written", std::format("{} draws", draws));
+  host = nullptr;
+}
+
 static void TestLayer() {
   ComPtr<ID3D11InfoQueue> queue;
   if (FAILED(device.As(&queue))) return;  // no layer asked for
@@ -1006,7 +1208,7 @@ static void Test() {
   const int failures_before = failures;
   // A control runs the row its name says.
   const std::vector<std::pair<std::string, void (*)()>> rows = {{"list", TestList}, {"cards", TestCards}, {"device", TestDevice}, {"draws", TestDraws}, {"picture", TestPicture},
-                                                               {"write", TestWrite}, {"back", TestBack}, {"long", TestLong}, {"unknown", TestUnknown}, {"layer", TestLayer}};
+                                                               {"write", TestWrite}, {"back", TestBack}, {"long", TestLong}, {"unknown", TestUnknown}, {"unknown", TestLost}, {"kin", TestKin}, {"layer", TestLayer}};
   for (const auto& [name, test] : rows) {
     if (control_header.empty() || control_header.starts_with("provoking_" + name)) test();
   }

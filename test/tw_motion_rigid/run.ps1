@@ -12,8 +12,10 @@
 # test\tw_game_draws\run.ps1 -Motion. -OutDir: where the exes are.
 # -CardsTake <a "draws" take's folder with far soldiers in its first two frames>: only the part "cards_take" (cards.hpp).
 # Part "provoking" (provoking.hpp) with RENODX_TW_TEST_LAYER=1 in the environment: on a debug device, its row "layer" too.
+# -Base <commit>: only part "provoking_same" (provoking.hpp): what this tree calls and draws without the provoking index buffer against the same with that
+# commit's object_motion.hpp and soldier_host.hpp, byte for byte; with it on every card the two must differ.
 # -Faults: only these of $Controls (names, 'none': the test alone). A ticket is given back after 3 minutes and asked for again between two exes.
-param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$CardsTake = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$CardsTake = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [string]$Base = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_rigid'
@@ -114,13 +116,17 @@ $Controls = @(
   @{ Name = 'provoking_back_input_layout'; Part = 'provoking'; From = "  if (kept.our_index_buffer) {`n    internal::RestoreIndexBuffer(native);`n  }`n"; To = '' },
   @{ Name = 'provoking_back_readers'; Part = 'provoking'; File = 'vertex_fetch.hpp'; From = 'if (bound.buffer == nullptr || bound.buffer != order_indices'; To = 'if (true || bound.buffer != order_indices' },
   @{ Name = 'provoking_long_places_kept'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'state.pool.taken.erase(*range->second.index_place);'; To = '' },
-  @{ Name = 'provoking_long_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'std::array{c, a, b}'; To = 'std::array{a, c, b}' }
+  @{ Name = 'provoking_long_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'std::array{c, a, b}'; To = 'std::array{a, c, b}' },
+  @{ Name = 'provoking_kin_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '      range->second.indices = std::move(made);'; To = "      for (size_t at = 0; at < made.size(); at += 3) std::swap(made[at + 1], made[at + 2]);`n      range->second.indices = std::move(made);" },
+  @{ Name = 'provoking_unknown_lost_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the picture check could not be read");'; To = '' }
 )
 if ($Faults -notin 'all', 'none') {
   $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })
   if ($unknown) { throw "no planted fault: $($unknown -join ', ')" }
 }
 $Controls = @($Controls | Where-Object { ($Parts -eq 'all' -or $Parts.Split(',') -contains $_.Part) -and ($Faults -eq 'all' -or $Faults.Split(',') -contains $_.Name) })
+if ($Base) { $Controls = @($Controls | Where-Object { $_.Name -eq 'provoking_cards_every_card' }) }
+$env:RENODX_TW_SOLDIER_MESHES = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\r2397\scene.bin'
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -139,6 +145,19 @@ if ($Step -ne 'run') {
   }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'motion_rigid' -Files @{}) @includes @sources /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
+  if ($Base) {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $files = @{}
+    New-Item -ItemType Directory -Force -Path (Join-Path $testBuild 'base') | Out-Null
+    foreach ($file in 'object_motion.hpp', 'soldier_host.hpp') {
+      $files[$file] = Join-Path $testBuild "base\$file"
+      $text = (& git -C $repairRoot show "${Base}:src/games/twattila/$file") -join "`n"
+      if ($LASTEXITCODE -ne 0) { throw "no $file in $Base" }
+      [IO.File]::WriteAllText($files[$file], "$text`n")
+    }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
+    if ($LASTEXITCODE -ne 0) { throw "motion rigid compile with $Base failed" }
+  }
   foreach ($control in $Controls) {
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
     $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
@@ -162,7 +181,22 @@ if (-not $NoLock) {
 $held = [Diagnostics.Stopwatch]::StartNew()
 try {
   $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
-  if ($Cost) {
+  if ($Base) {
+    $exits = @()
+    $calls = @{}
+    foreach ($name in 'motion_rigid_base', 'motion_rigid', 'motion_rigid_provoking_cards_every_card') {
+      $env:RENODX_TW_CALLS_FILE = Join-Path $testBuild "$name.calls.txt"
+      & (Join-Path $testBuild "$name.exe") $twattila $dump provoking_same
+      $exits += $LASTEXITCODE
+      $calls[$name] = [IO.File]::ReadAllText($env:RENODX_TW_CALLS_FILE)
+    }
+    $env:RENODX_TW_CALLS_FILE = $null
+    $same = $calls['motion_rigid'] -ceq $calls['motion_rigid_base']
+    $caught = $calls['motion_rigid_provoking_cards_every_card'] -cne $calls['motion_rigid_base']
+    "$(if ($same) { 'PASS' } else { 'FAIL' })  T-PROVOKING same: calls, bindings and pixels of $Base ($($calls['motion_rigid'].Length) characters)"
+    "$(if ($caught) { 'PASS' } else { 'FAIL' })  CONTROL T-PROVOKING same: on every card must differ"
+    if (-not $same -or -not $caught) { $exits += 1 }
+  } elseif ($Cost) {
     & (Join-Path $testBuild 'motion_rigid.exe') $twattila $dump cost
     $exits = @($LASTEXITCODE)
     & (Join-Path $testBuild 'motion_rigid_half_motion.exe') $twattila $dump cost $Rope half_motion

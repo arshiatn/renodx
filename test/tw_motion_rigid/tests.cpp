@@ -3206,8 +3206,10 @@ struct ContextCalls {
   size_t binds = 0;
   size_t draws = 0;
   size_t asks = 0;
+  size_t others = 0;  // no bar of T-PRICE's
 };
 static ContextCalls context_calls;
+static std::array<size_t, 134> slot_calls = {};  // the same, each method by itself
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Function>
 struct CountedCall;
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Interface, typename Returned, typename... Arguments>
@@ -3216,6 +3218,7 @@ struct CountedCall<SLOT, KIND, Returned (STDMETHODCALLTYPE Interface::*)(Argumen
   static inline Function original = nullptr;
   static Returned STDMETHODCALLTYPE Call(Interface* self, Arguments... arguments) {
     ++(context_calls.*KIND);
+    ++slot_calls[SLOT];
     return original(self, arguments...);
   }
   static void Set(void** table, bool counted) {
@@ -3245,6 +3248,21 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
   COUNTED(37, binds, SOSetTargets);
   COUNTED(43, binds, RSSetState);
   COUNTED(119, binds, VSSetConstantBuffers1);
+  COUNTED(8, others, PSSetShaderResources);
+  COUNTED(15, others, Unmap);
+  COUNTED(16, others, PSSetConstantBuffers);
+  COUNTED(17, others, IASetInputLayout);
+  COUNTED(18, others, IASetVertexBuffers);
+  COUNTED(19, others, IASetIndexBuffer);
+  COUNTED(34, others, OMSetRenderTargetsAndUnorderedAccessViews);
+  COUNTED(41, others, Dispatch);
+  COUNTED(46, others, CopySubresourceRegion);
+  COUNTED(47, others, CopyResource);
+  COUNTED(50, others, ClearRenderTargetView);
+  COUNTED(67, others, CSSetShaderResources);
+  COUNTED(68, others, CSSetUnorderedAccessViews);
+  COUNTED(69, others, CSSetShader);
+  COUNTED(71, others, CSSetConstantBuffers);
   COUNTED(20, draws, DrawIndexedInstanced);
   COUNTED(21, draws, DrawInstanced);
   COUNTED(72, asks, VSGetConstantBuffers);
@@ -5205,7 +5223,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test},
+      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;
