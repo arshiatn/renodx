@@ -849,7 +849,11 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
         const size_t lit = Compare(game_lit[0], game_lit[0], true).lit;
         const float shadowed = 1.f - (static_cast<float>(Compare(game[0], game[0], true).lit) / static_cast<float>(std::max<size_t>(lit, 1)));
         least_shadowed = std::min(least_shadowed, (lit > PIXELS / 20) ? shadowed : 0.f);
+        if (lit <= PIXELS / 20 || shadowed < 0.2f || shadowed > 0.8f) {
+          std::printf("  %s, %s, %s: %zu pixels lit, the random map shadows %.1f %% of them\n", Name(*each.variant).c_str(), hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", lit, shadowed * 100.f);
+        }
         most_shadowed = std::max(most_shadowed, shadowed);
+        float furthest = 0.f;  // the last draw's largest difference, a share of the game's value (infinite: a NaN against a number)
         // Values apart from the case's truth (a black pixel's: not 0, but where the game's light itself is no number).
         const auto apart = [&](const Shader& shader, const Case& row, Truth truth) {
           std::array<float, 4> listed = inputs.light;
@@ -867,7 +871,16 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
             draws = false;
             return size_t{0};
           }
-          if (truth != Truth::BLACK) return Compare((truth == Truth::LIT_MAP ? game_lit : game)[0], drawn[0], false).apart;
+          furthest = 0.f;
+          if (truth != Truth::BLACK) {
+            const std::vector<float>& right_light = (truth == Truth::LIT_MAP ? game_lit : game)[0];
+            for (size_t value = 0; value < PIXELS * 4; ++value) {
+              if (std::isnan(right_light[value]) && std::isnan(drawn[0][value])) continue;
+              const float difference = std::abs(drawn[0][value] - right_light[value]) / std::max(std::abs(right_light[value]), 1e-3f);
+              furthest = std::isnan(difference) ? std::numeric_limits<float>::infinity() : std::max(furthest, difference);
+            }
+            return Compare(right_light, drawn[0], false).apart;
+          }
           size_t light = 0;
           for (size_t value = 0; value < PIXELS * 4; ++value) {
             light += (value % 4 != 3 && drawn[0][value] != 0.f && !std::isnan(game_lit[0][value]) && game_lit[0][value] != -7.f) ? 1 : 0;
@@ -879,7 +892,7 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
           if (soft && !row.soft) continue;
           const size_t values = apart(each.ours, row, row.truth);
           right[index] += (values == 0) ? 1 : 0;
-          if (values != 0) std::printf("  %s, %s, %s, %s: %zu values apart\n", Name(*each.variant).c_str(), row.what, hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", values);
+          if (values != 0) std::printf("  %s, %s, %s, %s: %zu values apart, at most %g of the game's value\n", Name(*each.variant).c_str(), row.what, hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", values, furthest);
         }
         if (soft) {
           inputs.views["t_rt_light_mask"] = masks[1];
