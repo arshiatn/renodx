@@ -1910,6 +1910,7 @@
 - [x] 12-24 01:4x: R-2957: confirmed by a second reader and ATN's old main menu screenshot; published rule (mpv), default On; fix written, waits for a coder's build Owner: coord.
 - [x] 12-24 01:4x: R-2849: merge texts for the cut-outs behind the moving bodies written (46 places, five faults cured on paper); one fresh reader checks Owner: coord.
 - [x] 12-24 01:5x: R-2958: both readers: the loss is proven, all 41 skin shaders right; leaves with the NRD denoiser keep the game's shadow; ready for a coder after merge23; R-2949: both readers YES WITH CHANGES; final texts being folded; coded only after ATN has seen the small fix Owner: coord.
+- [x] 12-24 01:5x: R-2509: step 7: both readers YES WITH CHANGES (after step N2; default on only when no blade meets itself); final texts being folded Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
