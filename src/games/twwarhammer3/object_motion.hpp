@@ -12,9 +12,11 @@
 // the game's own velocity lines added (dxbc.hpp AddVelocityTarget), and where needed the game's vertex shader with its position again as it
 // was last frame (dxbc.hpp AddPreviousPosition; every other output keeps the game's bits). [NV: Donut gbuffer_vs.hlsl:101-114,
 // gbuffer_ps.hlsl:86]
+// And three whose own motion is wrong: a push behind the bones (a wave, a liquid's, a shake) that the game's previous position leaves out, so
+// the whole push counts as movement, on a standing figure too. The same copy of the vertex shader gives it its push of last frame.
 //
-// Not here: liquid, wave and scrolling pushes (3689A926, 033108E7, 22B5CCC7, BC3F3209, 42E93502, 0EB3AF84, 63D8D532, DB3589E3, 006F8ED8,
-// A46C0E71: bones or rows in o1, a push after them that o1 leaves out), drawn in no trace; particles. Open, drawn and moving with nothing in
+// Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), 006F8ED8, A46C0E71
+// (scrolling props), all drawn in no trace; particles. Open, drawn and moving with nothing in
 // their bytes for where they were: the capture flags' own rows (vs 444F1190: its rows in v6-8, no last rows; only its wave gets a last
 // position above) and vs 03298FD5, which shares the unit banners' pixel shader (rows in its vertex stream, no last ones): it stays the game's.
 // Log Details reads the flags' instance data for a few draws (OnInstanceLog), so a run can say what a fix may rest on.
@@ -62,6 +64,15 @@ constexpr std::array<uint32_t, 2> MOVING_VS = {
     0x2C45437C, 0x8EE34EC5,
 };
 
+// Vertex shaders with a push the game's previous position leaves out: the body of the High Elf sea elemental, the liquid of the Cauldron of
+// Blood, the skulls of the Khorne ram; and their pixel shaders, which stay the game's: they write the velocity and the flag themselves.
+constexpr std::array<uint32_t, 3> PUSHED_VS = {
+    0x0EB3AF84, 0xBC3F3209, 0x42E93502,
+};
+constexpr std::array<uint32_t, 6> PUSHED_PS = {
+    0x1B631922, 0x44E54CD9, 0x598B8E9C, 0x936B919E, 0xB57231CD, 0xCA603297,
+};
+
 // The unit banners' pair, both ours or neither: last frame's place goes from one to the other in a register of its own (dxbc.hpp
 // LAST_PLACE_REGISTER), this frame's in v1.
 constexpr uint32_t BANNER_VS = 0xC0ED2883;
@@ -90,11 +101,12 @@ constexpr uint32_t INSTANCE_LOG_INSTANCES = 4;
 
 using Microsoft::WRL::ComPtr;
 
-// Our patched shader of a game's, made at its first draw. A moving VS has no code: it stays the game's.
+// Our patched shader of a game's, made at its first draw. A moving VS and a pushed VS's PS have no code: they stay the game's.
 struct Patched {
   std::vector<uint8_t> code;
   ComPtr<ID3D11DeviceChild> shader;
   bool banner = false;
+  bool pushed = false;
   bool refused = false;
 };
 
@@ -129,12 +141,14 @@ inline ComPtr<ID3D11ShaderResourceView> depth_view;
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects) {
   for (const auto& identity : info->shader_details) {
     const auto listed = [&](const auto& list) { return std::ranges::find(list, identity.shader_hash) != list.end(); };
-    const bool time = listed(TIME_VS) || identity.shader_hash == BANNER_VS;
+    const bool pushed = listed(PUSHED_VS);
+    const bool past = listed(TIME_VS) || pushed || identity.shader_hash == BANNER_VS;
     const bool moving = listed(MOVING_VS);
     const bool gap = listed(GAP_PS);
-    if (!time && !moving && !gap) continue;
-    Patched entry = {.banner = identity.shader_hash == BANNER_VS || identity.shader_hash == BANNER_PS};
-    if (time || gap) {
+    const bool velocity = listed(PUSHED_PS);
+    if (!past && !moving && !gap && !velocity) continue;
+    Patched entry = {.banner = identity.shader_hash == BANNER_VS || identity.shader_hash == BANNER_PS, .pushed = pushed};
+    if (past || gap) {
       for (uint32_t subobject = 0; subobject < subobject_count; ++subobject) {
         const auto type = subobjects[subobject].type;
         if (type != reshade::api::pipeline_subobject_type::vertex_shader && type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
@@ -146,7 +160,7 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
       if (entry.code.empty()) continue;
     }
     const std::unique_lock lock(mutex);
-    auto& shaders = (gap ? pixel_shaders : vertex_shaders);
+    auto& shaders = (gap || velocity ? pixel_shaders : vertex_shaders);
     shaders.insert_or_assign(info->pipeline.handle, std::move(entry));
   }
 }
@@ -187,6 +201,7 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
   ComPtr<ID3D11DeviceChild> vertex_child;
   ComPtr<ID3D11DeviceChild> pixel_child;
   bool needs_vertex = false;
+  bool needs_pixel = false;
   bool ready = false;
   {
     const std::shared_lock lock(mutex);
@@ -196,9 +211,11 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
     if (vertex == vertex_shaders.end() || pixel == pixel_shaders.end()) return {};
     if (vertex->second.refused || pixel->second.refused || vertex->second.banner != pixel->second.banner) return {};
     needs_vertex = !vertex->second.code.empty();
+    needs_pixel = !pixel->second.code.empty();
+    if (!needs_vertex && !needs_pixel) return {};
     vertex_child = vertex->second.shader;
     pixel_child = pixel->second.shader;
-    ready = pixel_child && (!needs_vertex || vertex_child);
+    ready = (!needs_pixel || pixel_child) && (!needs_vertex || vertex_child);
   }
   if (!ready) {
     const std::unique_lock lock(mutex);
@@ -207,7 +224,7 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
     if (vertex == vertex_shaders.end() || pixel == pixel_shaders.end()) return {};
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
-    if (!pixel->second.shader && !pixel->second.refused) {
+    if (needs_pixel && !pixel->second.shader && !pixel->second.refused) {
       const std::vector<uint8_t> code = (pixel->second.banner ? twattila::dxbc::AddVelocityTarget(pixel->second.code, twattila::dxbc::LAST_PLACE_REGISTER, 1)
                                                               : twattila::dxbc::AddVelocityTarget(pixel->second.code));
       ComPtr<ID3D11PixelShader> created;
@@ -221,7 +238,7 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
     }
     if (needs_vertex && !vertex->second.shader && !vertex->second.refused) {
       const std::vector<uint8_t> code = twattila::dxbc::AddPreviousPosition(
-          vertex->second.code, (vertex->second.banner ? twattila::dxbc::PastPlacement::INSTANCE_RECORD : twattila::dxbc::PastPlacement::NONE));
+          vertex->second.code, (vertex->second.banner || vertex->second.pushed ? twattila::dxbc::PastPlacement::INSTANCE_RECORD : twattila::dxbc::PastPlacement::NONE));
       ComPtr<ID3D11VertexShader> created;
       if (code.empty() || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, created.GetAddressOf()))) {
         vertex->second.refused = true;
@@ -235,11 +252,13 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
     vertex_child = vertex->second.shader;
     pixel_child = pixel->second.shader;
   }
-  ComPtr<ID3D11PixelShader> our_pixel;
-  pixel_child.As(&our_pixel);
-  if (!our_pixel) return {};
-  swapped.pixel = game_pixel;
-  native->PSSetShader(our_pixel.Get(), nullptr, 0);
+  if (needs_pixel) {
+    ComPtr<ID3D11PixelShader> our_pixel;
+    pixel_child.As(&our_pixel);
+    if (!our_pixel) return {};
+    swapped.pixel = game_pixel;
+    native->PSSetShader(our_pixel.Get(), nullptr, 0);
+  }
   if (needs_vertex) {
     ComPtr<ID3D11VertexShader> our_vertex;
     vertex_child.As(&our_vertex);
@@ -252,8 +271,10 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
     auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
     if (post_native == nullptr) return;
-    post_native->PSSetShader(swapped.pixel.Get(), nullptr, 0);
-    swapped.pixel.Reset();
+    if (swapped.pixel) {
+      post_native->PSSetShader(swapped.pixel.Get(), nullptr, 0);
+      swapped.pixel.Reset();
+    }
     if (swapped.vertex) {
       post_native->VSSetShader(swapped.vertex.Get(), nullptr, 0);
       swapped.vertex.Reset();
@@ -363,9 +384,13 @@ inline void Install(bool (*is_active)(), bool (*is_water_active)(), bool (*is_lo
   renodx::utils::command_action::Register(OnInstanceLog, {.shader_hash = FLAG_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   renodx::utils::pipeline::RegisterOnInitCallback(OnInitPipeline);
   renodx::utils::pipeline::RegisterOnDestroyCallback(OnDestroyPipeline);
-  for (const uint32_t& hash : GAP_PS) {
-    renodx::utils::command_action::Register(OnPixelDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  }
+  const auto register_draws = [](const auto& hashes) {
+    for (const uint32_t& hash : hashes) {
+      renodx::utils::command_action::Register(OnPixelDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+  };
+  register_draws(GAP_PS);
+  register_draws(PUSHED_PS);
   renodx::utils::command_action::Register(OnMotionFill, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
 }
 

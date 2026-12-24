@@ -37,7 +37,8 @@
 // 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
 // 13. Ray-Traced Reflections: the AO dims none of the rays' light in reflection00; the game's own reflections keep it.
 //    CONTROLS: the older build's rays take the AO, and so does the game's water without the rays.
-// 14. Unit banners' motion: last frame's place out of their instance record (dxbc.hpp), against the game's own draw of last frame.
+// 14. The motion of unit banners and of three shaders with a push behind the bones: last frame's place out of their instance record
+//     (dxbc.hpp), against the game's own draw of last frame.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -2157,6 +2158,9 @@ struct PlaceShader {
 };
 constexpr std::array PLACE_SHADERS = {
     PlaceShader{"C0ED2883", "unit banners", "TEXCOORD6", "TEXCOORD0", false, 0, 0},
+    PlaceShader{"0EB3AF84", "the sea elemental's body", "TEXCOORD10", "TEXCOORD0", true, 4, 220},
+    PlaceShader{"BC3F3209", "the Cauldron of Blood's liquid", "TEXCOORD10", "TEXCOORD0", true, 5, 36},
+    PlaceShader{"42E93502", "the Khorne ram's skulls", "TEXCOORD10", "TEXCOORD0", true, 4, 40},
 };
 
 struct PlaceScene {
