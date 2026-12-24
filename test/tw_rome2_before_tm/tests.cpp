@@ -13,12 +13,18 @@
 //     New, 50 %, garbage in the textures beyond the share: the shader before the change at 100 % whose haze and depth textures are
 //     only the render size's picture, within the same at every pixel: corners, last column and last row included.
 //     dof00, After, 50 %: the same at 100 % on a display of half the size (the haze's width follows the share).
-//     Controls (each over the bar): dof00 before the change there; the new place without the haze's share, and without the depth's.
+//     Controls (each over the bar): dof00 before the change there; the new place without the haze's share, and without the depth's,
+//     and with the depth read a sixteenth of a texel beside.
+//     The haze's line of the reference is the game's own (2C229891 and its five sisters: one `mad place, haze, 0.02, place`): the
+//     shaders before the change multiplied by the sliders behind the constant, and fxc rounded haze x 0.02 once more.
+//     Where the two read textures of different sizes (new; dof00 at half the display) D3D11 lets a sampler round a place near an edge
+//     to either side: there a texel may be the reference's, its reads SAMPLER_STEP beside; at new for at most NEAR_AN_EDGE texels.
 // R2b The god rays' chain: the mask (ours), the game's two blurs with its own bytes, t03. At 100 % the mask is the game's, byte for
 //     byte (three pictures of the sky, three places of the sun, one of them outside the view). After and new, 100 and 50 %: the light's
 //     centre and a wall's edge beside the sun stand within 0.005 of the view of their places. (The game's blur is 0.0042 wide in the
 //     view at After, 50 %.) Controls: the game's mask at After, 50 %; ours without the draw's share there; without the frame's at new.
-// R6  The constant tone mapper without bloom (t10, 682B15ED). Rendering Mode SDR, Vignette 1, 100 %: the game's bytes, byte for byte;
+// R6  The constant tone mapper without bloom (t10, 682B15ED). Rendering Mode SDR, Vignette 1, 100 %: the game's bytes, byte for byte
+//     (t09, 32F67EF7, over a black bloom too);
 //     Vignette 2 is darker in the corner (the slider acts). At After, 50 %: the draw is the 100 % picture at half the size, within
 //     1e-3 (an even picture, each pixel against the four of its place), SDR and PsychoV35; new, 50 %: the 100 % picture itself.
 //     Planted: the vignette's place without the frame's share.
@@ -51,6 +57,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -70,6 +77,11 @@ constexpr UINT RENDER_W = W / 2;
 constexpr UINT RENDER_H = H / 2;
 constexpr float BAR = 1e-3f;
 constexpr float PLACE_BAR = 0.005f;
+// D3D11.3's functional specification 3.2.4.1 + 7.18.7: a sampler takes a place as 16.8 fixed point, within 0.6 of a 256th of a texel
+// where 0.5 is exact. So 0.1 to either side of an edge both answers are right, and a read 0.2 beside gives the other one.
+constexpr float SAMPLER_STEP = 0.2f / 256.f;
+constexpr float LAST_BIT = 1.f / 16777216.f;  // of a place in the view
+constexpr size_t NEAR_AN_EDGE = size_t(2. * SAMPLER_STEP * W * H);  // both axes
 
 int failures = 0;
 #define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
@@ -89,10 +101,11 @@ constexpr const char* RAYS_FILE = "godrays00_0xFA742BD3.ps_4_0.hlsl";
 // A planted fault: `old_text`, every place of it, is `new_text` in the shader after the change.
 struct Fault { const char* name; const char* file; const char* old_text; const char* new_text; };
 constexpr const char* CONSTANT_FILE = "t10_0x682B15ED.ps_4_0.hlsl";
-constexpr std::array<Fault, 5> FAULTS = {{
+constexpr std::array<Fault, 6> FAULTS = {{
     {"fault_haze", "t03_0x2C229891.ps_4_0.hlsl", "SceneUv(distortion_sampler, r0.xy)", "r0.xy"},
     {"fault_depth", "t03_0x2C229891.ps_4_0.hlsl", "SceneUv(gbuffer_channel_4_sampler, r0.xy)", "r0.xy"},
-    {"fault_draw_share", RAYS_FILE, " / DrawRenderShare();", ";"},
+    {"fault_beside", "t03_0x2C229891.ps_4_0.hlsl", "SceneUv(gbuffer_channel_4_sampler, r0.xy)", "SceneUv(gbuffer_channel_4_sampler, r0.xy) + 0.0625f * g_screen_size.zw"},
+    {"fault_draw_share", RAYS_FILE, " * DrawRenderShare());", ");"},
     {"fault_frame_share", RAYS_FILE, "RenderShareUv(to_pixel + sun_position.xy, depth_size)", "to_pixel + sun_position.xy"},
     {"fault_vignette", CONSTANT_FILE, "v0.xy / share", "v0.xy"},
 }};
@@ -129,18 +142,31 @@ class Includes final : public ID3DInclude {
 };
 
 int Compile(const std::filesystem::path& before, const std::filesystem::path& after, const std::filesystem::path& folder) {
-  struct Job { std::string name; std::filesystem::path source; std::string old_text; std::string new_text; };
+  struct Job { std::string name; std::filesystem::path source; std::vector<std::pair<std::string, std::string>> edits; };
   const std::filesystem::path shaders = std::filesystem::path("src") / "games" / "twrome2" / "shaders";
   std::vector<Job> jobs;
   for (const auto& screen : SCREENS) {
-    jobs.push_back({.name = std::string(screen.name) + "_before", .source = before / shaders / screen.file});
-    jobs.push_back({.name = screen.name, .source = after / shaders / screen.file});
+    const std::string name = screen.name;
+    std::vector<std::pair<std::string, std::string>> edits;
+    // The game's own line of the haze; at After, 50 %, the draw's share is in its constant.
+    const bool haze = (name == "t02" || name == "t03" || name == "t05" || name == "t07" || name == "t13" || name == "t14");
+    if (haze) edits.emplace_back("* SI.uvdistort * DrawRenderShare()", "");
+    jobs.push_back({.name = name + "_before", .source = before / shaders / screen.file, .edits = edits});
+    // Its reads beside: the depth's by g_camera_temp0.xy, the depth of field's of the picture by .zw (a constant no shader here uses).
+    edits.emplace_back("gbuffer_channel_4_sampler_s, r0.xy,", "gbuffer_channel_4_sampler_s, r0.xy + g_camera_temp0.xy,");
+    if (name.starts_with("dof")) edits.emplace_back("input_sampler_s, r0.xy,", "input_sampler_s, r0.xy + g_camera_temp0.zw,");
+    jobs.push_back({.name = name + "_beside", .source = before / shaders / screen.file, .edits = edits});
+    edits.clear();
+    if (haze) edits = {{"* SI.uvdistort * DrawRenderShare()", ""}, {"0.0199999996", "0.00999999978"}};
+    jobs.push_back({.name = name + "_before_half", .source = before / shaders / screen.file, .edits = edits});
+    jobs.push_back({.name = name, .source = after / shaders / screen.file});
   }
   jobs.push_back({.name = "rays", .source = after / shaders / RAYS_FILE});
   jobs.push_back({.name = "t10", .source = after / shaders / CONSTANT_FILE});
+  jobs.push_back({.name = "t09", .source = after / shaders / "t09_0x32F67EF7.ps_4_0.hlsl"});
   jobs.push_back({.name = "t00", .source = after / shaders / "t00_0xEE1DA45C.ps_4_0.hlsl"});
   for (const auto& fault : FAULTS) {
-    jobs.push_back({.name = fault.name, .source = after / shaders / fault.file, .old_text = fault.old_text, .new_text = fault.new_text});
+    jobs.push_back({.name = fault.name, .source = after / shaders / fault.file, .edits = {{fault.old_text, fault.new_text}}});
   }
   std::filesystem::create_directories(folder);
   std::atomic<size_t> next = 0;
@@ -152,19 +178,20 @@ int Compile(const std::filesystem::path& before, const std::filesystem::path& af
       const std::vector<char> bytes = ReadFile(job.source);
       std::string text(bytes.begin(), bytes.end());
       size_t replaced = 0;
-      for (size_t at = 0; !job.old_text.empty() && (at = text.find(job.old_text, at)) != std::string::npos; at += job.new_text.size()) {
-        text.replace(at, job.old_text.size(), job.new_text);
-        ++replaced;
+      for (const auto& [old_text, new_text] : job.edits) {
+        size_t at = text.find(old_text);
+        if (at != std::string::npos) ++replaced;
+        for (; at != std::string::npos; at = text.find(old_text, at + new_text.size())) text.replace(at, old_text.size(), new_text);
       }
       // As the build's fxc (CMakeLists.txt).
       constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "4"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
       Includes includes(job.source.parent_path());
       ComPtr<ID3DBlob> code;
       ComPtr<ID3DBlob> errors;
-      if (text.empty() || (replaced == 0) != job.old_text.empty()
+      if (text.empty() || replaced != job.edits.size()
           || FAILED(D3DCompile(text.data(), text.size(), job.source.string().c_str(), MACROS.data(), &includes, "main", "ps_4_0",
                                D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-        std::printf("RED %s: %zu bytes of text, %zu replaced; %s\n", job.name.c_str(), text.size(), replaced,
+        std::printf("RED %s: %zu bytes of text, %zu of %zu edits; %s\n", job.name.c_str(), text.size(), replaced, job.edits.size(),
                     errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
         ++red;
         continue;
@@ -315,9 +342,10 @@ void Draw(const Shader& shader, const Views& views, const Values& values, const 
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
-// Two RGBA16F pictures: the texels that are not the same bits, and the furthest value apart over the value or 1.
+// Two RGBA16F pictures: the texels that are not the same bits, and the furthest value apart over the value or 1. `beside`: the
+// truth with its reads SAMPLER_STEP beside; a texel is as far off as from the nearest of them all.
 struct Off { size_t texels = 0; float furthest = 0.f; UINT x = 0; UINT y = 0; bool empty = true; };
-Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& truth, UINT width) {
+Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& truth, UINT width, std::span<const std::vector<uint8_t>> beside = {}) {
   Off off;
   if (picture.empty() || picture.size() != truth.size()) return {.furthest = std::numeric_limits<float>::infinity()};
   for (size_t texel = 0; texel < picture.size() / 8; ++texel) {
@@ -328,15 +356,26 @@ Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& tru
     if (want[0] != 0 || want[3] != 0) off.empty = false;
     if (have == want) continue;
     ++off.texels;
-    for (size_t channel = 0; channel < 4; ++channel) {
-      const float a = XMConvertHalfToFloat(have[channel]);
-      const float b = XMConvertHalfToFloat(want[channel]);
-      const float apart = (have[channel] == want[channel]) ? 0.f : std::abs(a - b) / std::max(1.f, std::abs(b));
-      if (apart > off.furthest || std::isnan(apart)) {
-        off.furthest = (std::isnan(apart) ? std::numeric_limits<float>::infinity() : apart);
-        off.x = static_cast<UINT>(texel % width);
-        off.y = static_cast<UINT>(texel / width);
+    const auto apart = [&have](const std::array<HALF, 4>& other) {
+      float most = 0.f;
+      for (size_t channel = 0; channel < 4; ++channel) {
+        if (have[channel] == other[channel]) continue;
+        const float b = XMConvertHalfToFloat(other[channel]);
+        const float value = std::abs(XMConvertHalfToFloat(have[channel]) - b) / std::max(1.f, std::abs(b));
+        most = (std::isnan(value) ? std::numeric_limits<float>::infinity() : std::max(most, value));
       }
+      return most;
+    };
+    float nearest = apart(want);
+    for (const auto& moved : beside) {
+      if (nearest <= BAR || moved.size() != picture.size()) continue;
+      std::memcpy(want.data(), &moved[texel * 8], 8);
+      nearest = std::min(nearest, apart(want));
+    }
+    if (nearest > off.furthest) {
+      off.furthest = nearest;
+      off.x = static_cast<UINT>(texel % width);
+      off.y = static_cast<UINT>(texel / width);
     }
   }
   return off;
@@ -505,13 +544,26 @@ int main(int count, char** arguments) {
     Draw(shader, views, values, sliders, output, width, height);
     return Read(output, width, height);
   };
+  // `draw`'s picture with the reference's reads beside, to the four corners; the haze's and the depth's textures have the render size.
+  const auto beside = [](bool picture_too, const auto& draw) {
+    std::array<std::vector<uint8_t>, 4> pictures;
+    for (size_t corner = 0; corner < pictures.size(); ++corner) {
+      const float x = ((corner & 1) != 0 ? 1.f : -1.f) * ((SAMPLER_STEP / float(RENDER_W)) + LAST_BIT);
+      const float y = ((corner & 2) != 0 ? 1.f : -1.f) * ((SAMPLER_STEP / float(RENDER_H)) + LAST_BIT);
+      pictures[corner] = draw(std::vector<float>{x, y, picture_too ? x : 0.f, picture_too ? y : 0.f});
+    }
+    return pictures;
+  };
   const Shader fault_haze = Load(csos / "fault_haze.cso");
   const Shader fault_depth = Load(csos / "fault_depth.cso");
+  const Shader fault_beside = Load(csos / "fault_beside.cso");
   for (const auto& screen : SCREENS) {
     const std::string name = screen.name;
     const Shader before = Load(csos / (name + "_before.cso"));
+    const Shader before_half = Load(csos / (name + "_before_half.cso"));
+    const Shader before_beside = Load(csos / (name + "_beside.cso"));
     const Shader after = Load(csos / (name + ".cso"));
-    if (!before.made || !after.made) continue;
+    if (!before.made || !before_half.made || !before_beside.made || !after.made) continue;
     const bool depth_of_field = name.starts_with("dof");
     for (const float mode : {0.f, 3.f}) {
       if (depth_of_field && mode != 0.f) continue;
@@ -521,20 +573,35 @@ int main(int count, char** arguments) {
                                  drawn(before, screen_views(haze_held, depth_held, picture), whole, sliders, false), W);
       CHECK("R2", at_100.texels == 0 && at_100.furthest == 0.f && !at_100.empty);
       const std::vector<uint8_t> truth = drawn(before, screen_views(haze_alone, depth_alone, picture), whole, sliders, false);
-      const Off at_new = Compare(drawn(after, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W);
-      CHECK("R2", at_new.furthest <= BAR && !at_new.empty);
+      const std::vector<uint8_t> picture_new = drawn(after, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false);
+      Off at_new = Compare(picture_new, truth, W);
+      std::array<std::vector<uint8_t>, 4> truth_beside;
+      if (at_new.texels != 0) {
+        truth_beside = beside(false, [&](std::vector<float> moved) {
+          Values values = whole;
+          values["g_camera_temp0"] = std::move(moved);
+          return drawn(before_beside, screen_views(haze_alone, depth_alone, picture), values, sliders, false);
+        });
+        at_new = Compare(picture_new, truth, W, truth_beside);
+      }
+      CHECK("R2", at_new.furthest <= BAR && at_new.texels <= NEAR_AN_EDGE && !at_new.empty);
       ShaderInjectData still = sliders;
       if (name == "dof00") still.uvdistort = 0.f;
       const Off at_after = Compare(drawn(after, screen_views(haze_held, depth_held, picture), after_half, still, true),
-                                   drawn(before, screen_views(haze_held, depth_held, picture), after_half, still, true), RENDER_W);
+                                   drawn(before_half, screen_views(haze_held, depth_held, picture), after_half, still, true), RENDER_W);
       CHECK("R2", at_after.furthest <= BAR && !at_after.empty);
       std::printf("  R2 %s%s: 100 %%: %zu texels differ; new, 50 %%: %.6f off at %u, %u (%zu texels); After, 50 %%: %.6f off at %u, %u (%zu)\n", screen.name,
                   (depth_of_field ? "" : (mode == 0.f ? ", SDR" : ", PsychoV35")), at_100.texels, at_new.furthest, at_new.x, at_new.y, at_new.texels, at_after.furthest,
                   at_after.x, at_after.y, at_after.texels);
       if (name == "dof00") {
-        Draw(before, screen_views(haze_alone, depth_alone, picture_alone), constants(RENDER_W, RENDER_H, nullptr), sliders, small_output, RENDER_W, RENDER_H);
-        const std::vector<uint8_t> half_size = Read(small_output, RENDER_W, RENDER_H);
-        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
+        const auto half_size_at = [&](std::vector<float> moved) {
+          Values values = constants(RENDER_W, RENDER_H, nullptr);
+          values["g_camera_temp0"] = std::move(moved);
+          Draw(before_beside, screen_views(haze_alone, depth_alone, picture_alone), values, sliders, small_output, RENDER_W, RENDER_H);
+          return Read(small_output, RENDER_W, RENDER_H);
+        };
+        const std::vector<uint8_t> half_size = half_size_at(std::vector<float>(4));
+        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W, beside(true, half_size_at));
         const Off old_width = Compare(drawn(before, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
         std::printf("  R2 dof00, the haze's width at After, 50 %%: %.6f off a half-size display's, before the change %.6f\n", haze_width.furthest, old_width.furthest);
         CHECK("R2", haze_width.furthest <= BAR);
@@ -542,10 +609,13 @@ int main(int count, char** arguments) {
       }
       if (name == "t03" && mode == 0.f) {
         for (const auto& [fault, shader] : {std::pair{"the haze", &fault_haze}, std::pair{"the depth", &fault_depth}}) {
-          const Off off = Compare(drawn(*shader, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W);
+          const Off off = Compare(drawn(*shader, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W, truth_beside);
           std::printf("  R2 planted: %s without the frame's share: %.6f off, %zu texels%s\n", fault, off.furthest, off.texels, off.furthest > 10.f * BAR ? ": killed" : "");
           CHECK("R2", off.furthest > 10.f * BAR);
         }
+        const Off off = Compare(drawn(fault_beside, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W, truth_beside);
+        std::printf("  R2 planted: the depth a sixteenth of a texel beside: %.6f off, %zu texels%s\n", off.furthest, off.texels, off.texels > NEAR_AN_EDGE ? ": killed" : "");
+        CHECK("R2", off.texels > NEAR_AN_EDGE);
       }
     }
   }
@@ -598,7 +668,8 @@ int main(int count, char** arguments) {
       size_t differ = 0;
       for (size_t texel = 0; texel < game.size(); ++texel) differ += (game[texel] != ours[texel]) ? 1 : 0;
       std::printf("  R2b 100 %%, sky %zu, the sun at %.2f, %.2f: %zu texels lit, %zu not the game's\n", picture_index, sun[0], sun[1], lit, differ);
-      CHECK("R2b", differ == 0 && lit > 1000);
+      // The mask looks up to a tenth of the view from the sun: at the corner all of that is behind the wall, no light at all.
+      CHECK("R2b", differ == 0 && ((picture_index == 1 && sun[0] - 0.1f > WALL) ? lit == 0 : lit > 1000));
     }
   }
   // The chain's light on the screen, from black without haze, fog and grain's pattern: its centre in the open sky, and where it ends
@@ -705,12 +776,17 @@ int main(int count, char** arguments) {
       values["g_white_point"] = {4.f};
       const UINT width = (draw_half ? RENDER_W : W);
       const UINT height = (draw_half ? RENDER_H : H);
-      Draw(shader, {{"g_hdr_rgb_texture_sampler", &light}, {"g_scurve_texture_sampler", &curve}}, values, sliders, output, width, height);
+      Draw(shader, {{"g_hdr_rgb_texture_sampler", &light}, {"g_hdr_rgb_bloom_texture_sampler", &black}, {"g_scurve_texture_sampler", &curve}}, values, sliders, output,
+           width, height);
       return Read(output, width, height);
     };
-    const Off own = Compare(picture_of(t10, lit, 0.f, 1.f, nullptr), picture_of(game_t10, lit, 0.f, 1.f, nullptr), W);
-    std::printf("  R6 SDR, 100 %%, Vignette 1: %zu texels are not the game's\n", own.texels);
-    CHECK("R6", own.texels == 0 && own.furthest == 0.f && !own.empty);
+    const Shader t09 = Load(csos / "t09.cso");
+    const Shader game_t09 = Load(games / "0x32F67EF7.ps_4_0.cso");
+    for (const auto& [name, ours, game] : {std::tuple{"t10", &t10, &game_t10}, std::tuple{"t09", &t09, &game_t09}}) {
+      const Off own = Compare(picture_of(*ours, lit, 0.f, 1.f, nullptr), picture_of(*game, lit, 0.f, 1.f, nullptr), W);
+      std::printf("  R6 %s, SDR, 100 %%, Vignette 1: %zu texels are not the game's, %.6f off\n", name, own.texels, own.furthest);
+      CHECK("R6", own.texels == 0 && own.furthest == 0.f && !own.empty);
+    }
     const auto green = [](const std::vector<uint8_t>& texels, UINT width, UINT x, UINT y) {
       HALF value = 0;
       if (const size_t at = (((size_t{y} * width) + x) * 8) + 2; at + 2 <= texels.size()) std::memcpy(&value, &texels[at], 2);
