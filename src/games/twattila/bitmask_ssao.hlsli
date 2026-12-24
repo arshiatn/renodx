@@ -442,7 +442,7 @@ float2 AoAccumulateAt(float2 full_point)
   AoHistoryPoint history;
   history.valid = ao_history != AO_HISTORY_NONE && all(isfinite(motion));
   history.previous_point = full_point + motion;
-  // [OURS: also for what moves on its own: the motion targets carry no change of depth, and a running soldier's is under
+  // [OURS OP-257: also for what moves on its own: the motion targets carry no change of depth, and a running soldier's is under
   // 1% a frame against a test of 10%.]
   history.expected = length(world.xyz - last_camera);
   // [OURS-2: the history held within this frame's filtered AO where nothing says how the pixel moved (variance clipping,
