@@ -12,7 +12,7 @@
 // written only), which it reads as 1 - w x SSDOParams.z: added where ssdo00 left the game's SSDO amount out (the rays'
 // amount in its place, the terrain's large-scale one kept), else max-blended (the darker of the two).
 // Where a pixel's only sunlight is what the game lets through it from behind (sun_through.hlsli) its own shadow stays, as the
-// lamps' does (torch_shadows_apply): on skin, on leaves not under the rays (but under NRD's).
+// lamps' does (torch_shadows_apply): on skin; on leaves only without the rays.
 #include "./sun_through.hlsli"
 
 Texture2D<float> depth_texture : register(t0);  // linear depth / far

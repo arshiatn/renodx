@@ -26,8 +26,11 @@ cbuffer ContactShadows : register(b1) {
 
 Texture2D<float4> through_normals : register(t6);  // the G-buffer's: the normal, how much comes through (over 0.504)
 Texture2D<float4> through_colours : register(t7);  // its colour in z, w
-Texture2D<float4> through_marks : register(t8);    // w: the game's skin mark (none past 10 m)
+Texture2D<float4> through_marks : register(t8);    // w: the game's skin mark (near the camera)
 
+// [OURS OP-346: under the rays the game's own shadow stays where the sun only shines through skin. NVIDIA asks the sun's shadow by
+// a ray where the light goes in (RTXCR subsurface.hlsli:112-121); the game's light through is painted, and a ray through a closed
+// head is always blocked.]
 static const uint THROUGH_SKIN = 2u;
 
 // 0: no such pixel (also with the G-buffer unbound); 1: leaves and other thin things; THROUGH_SKIN: skin.
@@ -45,9 +48,8 @@ uint SunThrough(int2 pixel) {
   return skin ? THROUGH_SKIN : 1u;
 }
 
-// Whether the game's own shadow stays at such a pixel under the rays. `keeps_maps`: 0 never (its maps are empty); 1 on skin, which
-// its own far side blocks; 2 on leaves too: NRD's sun sends no ray from a thing without a cut-out that is turned away
-// (dlaa_helper rt_sun_pixel.hlsli).
+// Whether the game's own shadow stays at such a pixel under the rays: on skin, which its own far side blocks (a leaf does not
+// block itself). `keeps_maps`: 0 never (the game's maps are empty).
 bool KeepsMap(uint through) {
-  return keeps_maps != 0.f && (through == THROUGH_SKIN || (through != 0u && keeps_maps == 2.f));
+  return keeps_maps != 0.f && through == THROUGH_SKIN;
 }

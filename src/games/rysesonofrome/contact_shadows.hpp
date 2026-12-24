@@ -48,7 +48,7 @@ struct Settings {
   float thickness = 0.005f;    // Bend's SurfaceThickness: a share of the depth left to the far plane
   float strength = 1.f;        // 0: off
   uint32_t output_width = 0u;  // the upscaler's output (0: the lighting's own size)
-  float keeps_maps = 1.f;      // under the rays the game's own shadow of light through a surface stays: 0 nowhere, 1 on skin, 2 on leaves too
+  float keeps_maps = 1.f;      // under the rays the game's own shadow of light through skin stays: 0 no (its maps are empty), 1 yes
 };
 
 namespace internal {

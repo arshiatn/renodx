@@ -37,7 +37,7 @@ if (-not $NoCompile) {
       "through_normals : register(t6);  // the G-buffer's: the normal, how much comes through (over 0.504)`nTexture2D<float4> through_colours : register(t7);",
       "through_normals : register(t7);`nTexture2D<float4> through_colours : register(t6);"),
     @('always_kept', 'sun_through.hlsli', 'return keeps_maps != 0.f && ', 'return '),
-    @('leaves_forgotten', 'sun_through.hlsli', 'keeps_maps == 2.f', 'keeps_maps == 3.f'),
+    @('leaves_kept', 'sun_through.hlsli', 'through == THROUGH_SKIN;', 'through != 0u;'),
     @('keep_pass_forgotten', 'rt_sun_keep.ps_5_0.hlsl', ' && !KeepsMap(SunThrough(pixel))', ''),
     @('contact_on_through', '0x52C5E003.ps_5_0.hlsl', '((through == 0u) ? ', '((through != 9u) ? '))
   foreach ($fault in $faults) {

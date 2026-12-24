@@ -10,7 +10,7 @@
 // The sun through ears and leaves (sun_through.hlsli), with a G-buffer of 19 surfaces (plain, painted self-shadow, skin of six
 // thicknesses with and without its mark, stained skin, four leaves) at six angles to the sun, against the same frame with the two
 // pixel shaders of the commit before it (`today`), to the bit in every byte of both slices. Where the sun only shines through
-// (N.L <= 0): bar 1 skin keeps the game's shadow under the rays, 2 leaves only with keeps_maps 2, 3 both without the rays
+// (N.L <= 0): bar 1 skin keeps the game's shadow under the rays, 2 leaves never under the rays, 3 both without the rays
 // (Contact Shadows alone), 4 nothing with keeps_maps 0; everywhere else, and with a G-buffer view missing (bar 6), today's. Bar 5:
 // both off, Apply draws nothing and holds nothing. Bar 7: skin is told from leaves (a white leaf counts as skin). `today` itself
 // and each planted fault must fail its bar. The debug layer says nothing it does not say about today's shaders.
@@ -232,9 +232,10 @@ int main(int argument_count, char** arguments) {
   const auto depth_srv = float_texture(depth);
   const auto visibility_srv = float_texture(visibility);
   const auto clouds_srv = float_texture(clouds);
-  // PER_BATCH: a camera looking down +z (the march is off; only the sky test and the sun's direction are read).
-  const std::array<float, 32> batch = {-1.f, 1.f, 100.f, 0.f, -1.f, -1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.1f, 100.f, 0.f, 0.f,
-                                       0.3f, 0.8f, 0.2f, 0.f, 1.f, 1.f, 1.f, 0.f, 1.f, 1.f, 100.f, 0.f, WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT};
+  // PER_BATCH: a camera looking down +z, 48 degrees high. Contact Shadows need a real one: on the flat depth Bend's sum is fully dark
+  // from about 1/800 of the way to the sun's place on the screen, here 12 of the 9,600 pixels.
+  const std::array<float, 32> batch = {-80.f, 45.f, 100.f, 0.f, -80.f, -45.f, 100.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.1f, 100.f, 0.f, 0.f,
+                                       0.3f, 0.8f, 0.2f, 0.f, 1.f, 1.f, 1.f, 0.f, 80.f, 45.f, 100.f, 0.f, WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT};
   const auto constants = [&](const void* values, UINT bytes) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values};
@@ -518,7 +519,7 @@ int main(int argument_count, char** arguments) {
   const Shaders today = load("today");
   if (failures != 0) return 1;
   constexpr uint32_t ALL_VIEWS = 7u;
-  constexpr std::array<float, 3> KEEPS = {0.f, 1.f, 2.f};
+  constexpr std::array<float, 2> KEEPS = {0.f, 1.f};
   complaints();
 
   for (const auto& sun_case : {cases[0], cases[2]}) {
@@ -561,7 +562,7 @@ int main(int argument_count, char** arguments) {
         for (size_t texel = 0; texel < now.size(); ++texel) {
           const int kind = (texel < TEXELS) ? through[sun][texel] : 0;
           if (kind < 0) continue;
-          const bool stays = kind != 0 && (bar != 6) && (!rays || (keeps != 0.f && (kind == 2 || keeps == 2.f)));
+          const bool stays = kind != 0 && (bar != 6) && (!rays || (keeps != 0.f && kind == 2));
           if (now[texel] != (stays ? game : before)[texel]) ++off[(bar == 1 && kind == 1) ? 2 : bar];
         }
       };
@@ -576,8 +577,8 @@ int main(int argument_count, char** arguments) {
                                     .views = ALL_VIEWS,
                                     .settings = {.keeps_maps = keeps}});
             compare(now, today_rays[replace ? 1 : 0], sun, keeps, true, (keeps == 0.f) ? 4 : 1);
-            if (keeps != 1.f || !replace) continue;
-            // Bar 7: with keeps_maps 1 the game's shadow stays on what counts as skin alone.
+            if (keeps == 0.f || !replace) continue;
+            // Bar 7: the game's shadow stays on what counts as skin alone.
             for (size_t row = 0; row < surfaces.size(); ++row) {
               size_t as_skin = 0;
               size_t as_leaf = 0;
@@ -597,8 +598,8 @@ int main(int argument_count, char** arguments) {
       }
       if (whole) {
         for (const uint32_t views : {0u, 6u, 5u, 3u}) {  // none, and each of the three missing
-          const auto rays = frame({.channel = sun_case.channel, .replace = true, .cloudy = true, .kept = true, .views = views, .settings = {.keeps_maps = 2.f}});
-          compare(rays, today_rays[1], 1, 2.f, true, 6);
+          const auto rays = frame({.channel = sun_case.channel, .replace = true, .cloudy = true, .kept = true, .views = views});
+          compare(rays, today_rays[1], 1, 1.f, true, 6);
           const auto contact = frame({.channel = sun_case.channel, .cloudy = true, .views = views, .rays = false});
           compare(contact, today_contact[1], 1, 1.f, false, 6);
         }
@@ -635,7 +636,7 @@ int main(int argument_count, char** arguments) {
                                               {"edge_left_out", 1},
                                               {"slots_swapped", 1},
                                               {"always_kept", 4},
-                                              {"leaves_forgotten", 2},
+                                              {"leaves_kept", 2},
                                               {"keep_pass_forgotten", 1},
                                               {"contact_on_through", 3}}};
     for (const auto& [name, bar] : FAULTS) {

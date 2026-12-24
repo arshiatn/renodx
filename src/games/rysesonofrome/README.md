@@ -552,8 +552,8 @@ bounce light and reflections (it was missing), and leaves no copy of itself wher
 Fixed: the ray-traced shadows of flags, tents, cloth and trees move with them (they stood still).
 Fixed: of flags, soldiers or carts that look the same, every one is in the rays (only one of them was).
 Fixed: Rays Replace Shadow Maps keeps the clouds' shadow (it was gone).
-Fixed: with ray-traced sun shadows, light through ears and noses (with NRD through leaves too) keeps the game's shadow: they glow
-again with the sun behind them.
+Fixed: with ray-traced sun shadows, light through ears and noses keeps the game's shadow: they glow again with the sun behind
+them (not with Skip the Game's Sun Shadow Maps: there is no shadow of the game's to keep).
 Fixed: walls and ground with parallax and holes (grates, broken walls) are in the rays; objects that fade between two detail
 levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
