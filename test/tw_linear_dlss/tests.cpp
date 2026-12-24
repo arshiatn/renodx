@@ -455,15 +455,15 @@ static void Waiting() {
       {"opening", twattila::dlaa_bridge::READY_UP, true, false},
       {"up again", twattila::dlaa_bridge::READY_UP, false, true},
   }};
-  // A frame's TAA whose camera draws 1920 x 1080 of `screen`.
-  const auto resolve = [&](const std::array<float, 2>& screen) {
+  // A frame's TAA whose camera draws 1920 x 1080 of `screen` into `target`.
+  const auto resolve = [&](const std::array<float, 2>& screen, const Made& target) {
     ++state.frame;
     state.guides_frame = state.frame - 1;
     state.below_100 = true;
     state.uploaded_sizes[reinterpret_cast<uint64_t>(camera.Get())] = {.screen = screen, .viewport = {static_cast<float>(WIDTH / 2), static_cast<float>(HEIGHT / 2)}};
     const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
     context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
-    context->CSSetUnorderedAccessViews(1, 1, scene.target.uav.GetAddressOf(), nullptr);
+    context->CSSetUnorderedAccessViews(1, 1, target.uav.GetAddressOf(), nullptr);
     context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
     dlss::internal::Resolve(context.Get());
     context->ClearState();
@@ -475,18 +475,21 @@ static void Waiting() {
     state.learned_size = {};
     shared.ready = wanted.ready;
     bridge.opening.active = wanted.opening;
-    resolve(SCREEN);
+    resolve(SCREEN, scene.target);
     shared.ready = twattila::dlaa_bridge::READY_UP;
     bridge.opening.active = false;
     const bool taken = state.scaled_frame == state.frame;
     std::printf("L6 50 %%, the helper %s: the game's upscale is taken over: %d (want %d)\n", wanted.name, taken ? 1 : 0, wanted.taken ? 1 : 0);
     CHECK("L6", taken == wanted.taken);
   }
-  // L7: the same render size of a smaller display is another share: 50 % of 4K, then 75 % of 2560 x 1440.
+  // L7: the same render size of a smaller display is another share: 50 % of 4K, then 75 % of 2560 x 1440. Without the main view's camera:
+  // the size is learned, and no set is made for that display.
   const float before = state.learned_share;
-  resolve({2560.f, 1440.f});
+  const Made smaller = Make(2560, 1440, DXGI_FORMAT_R16G16B16A16_FLOAT, SRV_UAV);
+  state.camera_seen = false;
+  resolve({2560.f, 1440.f}, smaller);
   std::printf("L7 1920 x 1080 of 3840 x 2160, then of 2560 x 1440: the share is %.2f, then %.2f (want 0.50, 0.75)\n", before, state.learned_share);
-  CHECK("L7", before == .5f && state.learned_share == .75f);
+  CHECK("L7", before == .5f && state.learned_share == .75f && state.scale_proof == dlss::internal::ScaleProof::GOOD);
   state.below_100 = false;
   state.uploaded_sizes.clear();
 }
