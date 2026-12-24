@@ -87,11 +87,6 @@
   // The listed lights (after TileList's barrier) as a set.
   if (index == 0u) di_members[group.xy] = uint4(tile_members[0], tile_members[1], tile_members[2], tile_members[3]);
 #endif
-#if defined(PT_DI_FUSED)
-  // Arm F: the fused DI initial below reads this group's tile words (DiInitialSample) and members (RAB_GetGBufferSurface)
-  // written above by threads 0-7: made visible to the group first (every thread reaches this).
-  DeviceMemoryBarrierWithGroupSync();
-#endif
   if (!inside) return;
   if (!surface) {
 #if defined(TORCHES_IN_BOUNCE)
@@ -127,34 +122,6 @@
     // ours: a DI pixel's torch light 0 (alpha 0: not listed), so the paths' hits there take T2 (pd4r_ S6), never a
     // stale T1 value.
     torch_irradiance[id.xy] = 0.f;
-#endif
-#if defined(PT_DI_FUSED)
-    // The unified mode's fused arms (rt_pt_primary): the DI pixel's initial reservoir here, as rt_di_initial.hlsl's pass
-    // (its surface, its origin kept as a half-float offset in di_origin, its sampler, the store). The origin is this
-    // pixel's light_origin: rt_di_initial's own StartPast(RayOrigin(...)) from the same position, normal and planar.
-    RAB_Surface di_surface = RAB_GetGBufferSurface(int2(id.xy), false);
-    if (RAB_IsSurfaceValid(di_surface)) {
-      float3 di_start = light_origin;
-      if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
-      const float3 di_offset = f16tof32(f32tof16(di_start - position.xyz));
-      di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
-      di_surface.origin = position.xyz + di_offset;
-      if ((di_flags & DI_SUN) != 0u) {
-        float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
-        if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));  // rt_di_initial.hlsl's
-        const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
-        di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
-        di_surface.sun_origin = position.xyz + sun_offset;
-      }
-#if defined(CONTROL_PT_DI_SEED)
-      // Test (M2, a control build's fused arms): another seed.
-      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL + 1u));
-#else
-      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
-#endif
-      RAB_LightSample picked;
-      RTXDI_StoreDIReservoir(DiInitialSample(id.xy, di_surface, rng, picked), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);
-    }
 #endif
     return;
   }
