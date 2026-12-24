@@ -2028,7 +2028,10 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }});
 
-// NRD's material ids (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
+// What each draw is, for NRD and the screen-space Light Bounce (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
+// Grass, leaves, far trees and the campaign's plants are lit alike from both sides: leaves and campaign plants are drawn without
+// culling and no pixel shader asks for the side, a blade of grass has the ground's normal on both. Branches and cloth are culled: each
+// side has its own.
 constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
     std::array<twattila::material_id::MarkedShader, 38>{{
     // Grass (shader models 5 and 4), leaves, branches.
@@ -2037,9 +2040,9 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x46C616F0, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x5B880546, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0xCABCB9D1, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x77B993FD, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xB8C3E83D, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x6EEF4062, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x77B993FD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xB8C3E83D, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x6EEF4062, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     // Far trees' cards; the campaign's plants and trees.
     {.hash = 0x4D50E1C7, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x398BD3DF, .mark = twattila::material_id::MARK_STRAND},
@@ -2048,21 +2051,21 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
     // Cloth, sails, the symbols drawn on them, the unit banners.
-    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     // The ships' skinned sails and flags: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
-    {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND},
-    {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND},
+    {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0xA1534802, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     // Soldiers and animals, and the soldiers drawn as cards.
     {.hash = 0x5F9CD405, .mark = twattila::material_id::MARK_UNIT},
     {.hash = 0x0ECFE74C, .mark = twattila::material_id::MARK_UNIT},

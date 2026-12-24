@@ -253,7 +253,7 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
+constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare and planes: material_id::Stencil
 constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, its samples' at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
@@ -1689,6 +1689,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
         ID3D11RenderTargetView* planes_target = objects.prepared_planes.level_rtvs[0].Get();
         native->OMSetRenderTargets(1, &planes_target, nullptr);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+        // Which surfaces are lit alike from both sides (marked for this pass: Update).
+        ID3D11ShaderResourceView* const stencil = material_id::Stencil(device.Get(), gbuffer.back(), msaa);
+        native->PSSetShaderResources(internal::VIEWS_SLOT + internal::FRAMES_VIEW, 1, &stencil);
+#endif
         const ComPtr<ID3D11PixelShader>& planes = (msaa ? objects.planes_msaa : objects.planes);
         native->PSSetShader(planes.Get(), nullptr, 0);
         native->Draw(3, 0);
@@ -2056,6 +2061,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   } else if (internal::runtime.objects.nrd_failed) {
     internal::runtime.objects.nrd_refused = internal::runtime.objects.nrd_view;
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The marks its Back-Face Rejection asks, unless rays traced the last bounce (the screen-space trace is not drawn then).
+  material_id::SetMarks(material_id::MARKS_BACKFACE,
+                        sliders.strength > 0.f && sliders.backface != 0.f && !internal::runtime.objects.traced_rays);
+#endif
 #if defined(RENODX_NRD_D3D11)
   material_id::SetMarks(material_id::MARKS_LIGHT_BOUNCE, sliders.strength > 0.f && internal::runtime.objects.nrd_view[0] != 0);
 #endif

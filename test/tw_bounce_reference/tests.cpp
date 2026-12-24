@@ -1197,7 +1197,7 @@ const Mutation R12 = {"light_bounce_trace.hlsli", "const float thickness = LB.th
 const Mutation GATE = {"light_bounce_trace.hlsli", "if (fresh != 0u) {", "if (fresh != 0u && dot(normal, front) > 0.001f) {"};
 // O1x [OURS-part]: every sample at its exact place on the slice's line, its depth from the four level-0 texels around
 // it where they lie on one plane (B:42-54 BitmaskPlaneDepth); else the nearest texel at its level, as today.
-const Mutation EXACT = {"light_bounce_trace.hlsli", "const BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);",
+const Mutation EXACT = {"light_bounce_trace.hlsli", "BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);",
                         "BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);\n"
                         "          {\n"
                         "            const float2 place = sample_point - 0.5f;\n"
