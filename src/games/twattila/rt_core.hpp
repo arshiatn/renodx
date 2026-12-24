@@ -5669,8 +5669,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
   const bool listed = runtime.settings.all_lights && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
-  // The local lights: last frame's nearest and brightest (their reach over their distance, squared, by their colour's
-  // brightest channel) within Torch and Fire Shadow Range.
+  // The local lights: last frame's best within Torch and Fire Shadow Range, by NVIDIA's score [NV: her Godot fork 49a825d,
+  // render_raytracing.cpp gather_lights :5443-5530]: luminance x reach^2 / distance^2 (0.1 m at least), a light behind the camera
+  // down to BEHIND_CAMERA_PENALTY of it over BEHIND_CAMERA_BUFFER metres [NV: :5258-5267]; it still lights what is in view.
   runtime.lights.clear();
   runtime.light_colours.clear();
   runtime.light_kinds.clear();
@@ -5683,8 +5684,21 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       const float z = light.light[2] - camera.position[2];
       return (x * x) + (y * y) + (z * z);
     };
+    constexpr float BEHIND_CAMERA_PENALTY = 0.05f;
+    constexpr float BEHIND_CAMERA_BUFFER = 20.f;
+    const float behind_camera_buffer = BEHIND_CAMERA_BUFFER * RangeScale();
+    const float least_distance_squared = 0.01f * RangeScale() * RangeScale();
+    // The camera's forward: the clip w's row, whose length is the host's scale of its places (no length, no direction: none is behind).
+    const std::array<float, 3> w_row = {camera.view_projection[12], camera.view_projection[13], camera.view_projection[14]};
+    const float w_length = std::max(std::hypot(w_row[0], w_row[1], w_row[2]), std::numeric_limits<float>::min());
+    const std::array<float, 3> forward = {w_row[0] / w_length, w_row[1] / w_length, w_row[2] / w_length};
     const auto score_of = [&](const LocalLight& light) {
-      return std::max({light.colour[0], light.colour[1], light.colour[2]}) * light.light[3] * light.light[3] / std::max(distance_squared(light), 1.f);
+      const float luminance = (light.colour[0] * 0.2126f) + (light.colour[1] * 0.7152f) + (light.colour[2] * 0.0722f);
+      const float forward_depth = ((light.light[0] - camera.position[0]) * forward[0]) + ((light.light[1] - camera.position[1]) * forward[1])
+                                  + ((light.light[2] - camera.position[2]) * forward[2]);
+      const float in_front = std::clamp((forward_depth + behind_camera_buffer) / behind_camera_buffer, 0.f, 1.f);
+      return luminance * light.light[3] * light.light[3] * std::lerp(BEHIND_CAMERA_PENALTY, 1.f, in_front)
+             / std::max(distance_squared(light), least_distance_squared);
     };
     auto& candidates = runtime.lights_last;
     if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
@@ -5716,9 +5730,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // The shadow ratio covers the lights the bounce samples: the first 32.
     const size_t count = std::min<size_t>({candidates.size(), runtime.settings.light_count, light_ratio ? dlaa_bridge::RT_MAX_LIGHTS : dlaa_bridge::RT_ALL_LIGHTS});
     // Each light scored once, with its place. partial_sort's moves follow its comparisons alone, so the same lights land
-    // in the same places, ties and NaN too (the scores SSE floats, the same bits each time; std::max({...}) kept: the
-    // STL's vectorized max_element picks among NaN and -0 / +0 otherwise than std::max of std::max). lights_last keeps its
-    // own order: a trace the helper does not take is not tried again this frame (refused_frame).
+    // in the same places, ties and NaN too. lights_last keeps its own order: a trace the helper does not take is not tried
+    // again this frame (refused_frame).
     auto& ranks = runtime.light_ranks;
     ranks.resize(candidates.size());
     for (uint32_t index = 0; index < ranks.size(); ++index) {
