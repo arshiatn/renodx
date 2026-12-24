@@ -2089,33 +2089,6 @@ constexpr auto OnGameAo = [](Context&) -> renodx::utils::command_action::Callbac
   return {.bypass = true};
 };
 
-// The traced reflections (in process or in the helper) reached the lighting within the last half second.
-inline bool ReflectionsTraced() {
-  return talesofarise::rt_shadows::ReflectingRecently()
-         || (helper_rays_installed && talesofarise::dlss::ray_tracing::ReflectingRecently());
-}
-
-// Bandai's screen-space reflections: the march, its smoothing, the blend with last frame's and the two blurred levels (each level
-// two passes, both shaders run twice). 0.16 ms at 1440p and 0.30 ms at DLAA in run_124955, the same with the rays on:
-// r.SSR.Quality is Unreal's own pass, which this game never draws. Skipped while the rays' reflections replace them, their targets
-// cleared: the lighting still reads those where a ray met nothing known (rt_ambient.hlsli RayTracedReflection), and there the
-// cubemaps alone are wanted, not an old frame's reflection. Its own switch (r.EnableScreenSpaceReflectionTO14) is not used: every
-// lighting permutation keeps its reflection branch behind a constant (cb0[75].x) the switch may set to 0, ours with it.
-constexpr std::array<uint32_t, 5> GAME_REFLECTION_SHADERS = {0xB81E220Du, 0x91EC6207u, 0x3222F1EFu, 0x1408A232u, 0xCD0979EFu};
-
-constexpr auto OnGameReflections = [](Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!ReflectionsTraced()) return {};
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&context);
-  if (context == nullptr) return {};
-  ComPtr<ID3D11UnorderedAccessView> target;
-  context->CSGetUnorderedAccessViews(0, 1, target.GetAddressOf());
-  if (!target) return {};
-  constexpr std::array<float, 4> NOTHING = {};
-  context->ClearUnorderedAccessViewFloat(target.Get(), NOTHING.data());
-  return {.bypass = true};
-};
-
 constexpr auto OnSunShadowMask = [](Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&context);
@@ -2942,7 +2915,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     const float preset_value = (entry.choice == 0 ? KEEP : entry.choices[entry.choice - 1]);
     const OutputScaling scaling = ((effects_at_output && upscaling) ? OUTPUT_SCALING[index] : OutputScaling::NONE);
     const float current = entry.cvar.Get();
-    const bool replaced = index == SSR_QUALITY && ReflectionsTraced();
+    const bool replaced = index == SSR_QUALITY
+                          && (talesofarise::rt_shadows::ReflectingRecently()
+                              || (helper_rays_installed && talesofarise::dlss::ray_tracing::ReflectingRecently()));
     if (std::isnan(preset_value) && scaling == OutputScaling::NONE && !replaced) {
       if (entry.controlling) {
         entry.cvar.Set(entry.game_value);
@@ -3974,12 +3949,6 @@ inline bool Install(HMODULE module) {
                                                           .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH,
                                                       });
   }
-  for (const uint32_t shader_hash : GAME_REFLECTION_SHADERS) {
-    renodx::utils::command_action::Register(OnGameReflections, {
-                                                                   .shader_hash = shader_hash,
-                                                                   .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH,
-                                                               });
-  }
   // Ray Tracing in the Helper: installed when on at launch with the helper there and an effect it traces on.
   // Specular Occlusion counts here though it traces nothing alone: else a row turned on later ran in process until a restart.
   helper_rays_installed = twattila::dlaa_bridge::HelperInstalled() && helper_rays_row != 0.f
@@ -4028,7 +3997,6 @@ inline void Uninstall() {
     renodx::utils::command_action::Unregister(OnDepthPrepass);
     renodx::utils::command_action::Unregister(OnSunShadowMask);
     renodx::utils::command_action::Unregister(OnGameAo);
-    renodx::utils::command_action::Unregister(OnGameReflections);
     if (helper_rays_installed) talesofarise::dlss::ray_tracing::Uninstall();
     talesofarise::dlss::constants::Use(DLL_PROCESS_DETACH);
     talesofarise::post_filters::Store({});
