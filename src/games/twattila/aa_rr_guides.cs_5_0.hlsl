@@ -256,8 +256,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     bed_place = clamp(bed_place + shift, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
   }
-  diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
-  specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
+  const float3 specular = lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);

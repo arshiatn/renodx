@@ -12,8 +12,8 @@
 // water is not the water's, and what it lets through is not in this picture's surface; RRG 3.4.1 asks for the transparent surface's]. The sun shaders differ (as in light_bounce.hlsli): diffuse_rule 1: F0 0.08 x colour alpha;
 // 2: F0 0.04; 0: F0 0.04, no metal and no flags in this G-buffer, roughness in the material's z, the normal in the upper 8 of
 // each 10 bits. Nothing drawn (no unit normal to rebuild): the bare F0. The sky (no G-buffer write: channel 1's xy cleared
-// to 0, e = (-1, -1), deep in that set): src: RRG 3.4.2 / 3.4.3 / 3.4.4: specular albedo 0, normal (0, 0, 0), roughness 0
-// (they were the bare F0, inv_view's z axis and the material's roughness before).
+// to 0, e = (-1, -1), deep in that set): src: RRG 3.4.1 to 3.4.4: diffuse albedo 0.5, specular albedo 0, normal (0, 0, 0),
+// roughness 0 (they were channel 2's colour, the bare F0, inv_view's z axis and the material's roughness before).
 #include "../twattila/rr_specular.hlsli"
 
 Texture2D<float4> gbuffer_normal : register(t0);    // channel 1
@@ -63,7 +63,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float n_dot_v = dot(view, normalize(on_ray.xyz / on_ray.w));
   const float3 reflectance = sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v));
   const float3 diffuse = water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular);
-  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(diffuse, reflectance), 1.f);
+  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance), 1.f);
   specular_albedo[id.xy] = float4(reflectance, 1.f);
   normals[id.xy] = float4(sky ? (float3)0.f : normalize(world), 0.f);
   roughness[id.xy] = sky ? 0.f : guide_roughness;

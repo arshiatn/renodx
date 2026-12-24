@@ -1,0 +1,194 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Ray Reconstruction's albedo guides where tw_bounce_composite's bar 13 does not go (twattila/rr_specular.hlsli RrDiffuseAlbedo): Attila's late
+// pass (the guides of water mixed with its bed) and Warhammer III's writer, into R11G11B10_FLOAT as the bridge has them.
+// - late: water without a reflectance over a black bed gets 0.0001 for a diffuse albedo; the game's own water (reflectance 0.02) keeps 0.
+// - warhammer3: the sky 0.5 and no specular albedo whatever colour the G-buffer holds there; a black surface without a reflectance 0.0001.
+// Two planted faults, each a text of the shader left out, which their own row must catch: the late pass without the rule, the sky without its 0.5.
+// tests.exe <repository>
+#include <d3d11.h>
+#include <DirectXPackedVector.h>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "../tw_fxc_cache.hpp"
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+
+using Microsoft::WRL::ComPtr;
+using Texel = std::array<float, 4>;
+
+namespace {
+
+constexpr UINT SIZE = 8;
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+
+void Need(bool condition, const std::string& what) {
+  if (condition) return;
+  std::printf("FAIL setup: %s\n", what.c_str());
+  std::exit(1);
+}
+
+ComPtr<ID3D11ComputeShader> Shader(const std::string& path, const std::string& defines, const std::string& fault, const std::string& fault_becomes) {
+  std::ifstream file(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  Need(!text.empty(), path);
+  if (!fault.empty()) {
+    const size_t at = text.find(fault);
+    Need(at != std::string::npos && text.find(fault, at + 1) == std::string::npos, "the planted fault's text once in " + path);
+    text.replace(at, fault.size(), fault_becomes);
+  }
+  text.insert(0, defines);
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  const HRESULT compiled = tw_test::CompileKept(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+  Need(SUCCEEDED(compiled), path + ": " + (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "not compiled"));
+  ComPtr<ID3D11ComputeShader> shader;
+  Need(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)), path);
+  return shader;
+}
+
+ComPtr<ID3D11Texture2D> Texture(DXGI_FORMAT format, UINT bind, const std::vector<Texel>& texels = {}) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = SIZE * sizeof(Texel)};
+  ComPtr<ID3D11Texture2D> texture;
+  Need(SUCCEEDED(device->CreateTexture2D(&desc, texels.empty() ? nullptr : &data, &texture)), "a texture");
+  return texture;
+}
+
+struct Surface {
+  Texel normal = {};
+  Texel colour = {};
+  Texel material = {};
+};
+
+// Both albedo guides (diffuse, specular) of one surface, the same at every pixel. `settings`: b0's or b1's floats.
+std::array<Texel, 2> Guides(ID3D11ComputeShader* shader, const Surface& surface, const std::array<std::vector<float>, 2>& settings) {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;
+  std::array<ID3D11ShaderResourceView*, 3> input_views = {};
+  const std::array<Texel, 3> values = {surface.normal, surface.colour, surface.material};
+  for (size_t index = 0; index < inputs.size(); ++index) {
+    const auto texture = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, std::vector<Texel>(size_t{SIZE} * SIZE, values[index]));
+    Need(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &inputs[index])), "an input");
+    input_views[index] = inputs[index].Get();
+  }
+  constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+  std::array<ComPtr<ID3D11Texture2D>, 4> outputs;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> views;
+  std::array<ID3D11UnorderedAccessView*, 4> output_views = {};
+  for (size_t index = 0; index < outputs.size(); ++index) {
+    outputs[index] = Texture(FORMATS[index], D3D11_BIND_UNORDERED_ACCESS);
+    Need(SUCCEEDED(device->CreateUnorderedAccessView(outputs[index].Get(), nullptr, &views[index])), "an output");
+    output_views[index] = views[index].Get();
+    constexpr std::array<float, 4> UNWRITTEN = {1.f, 1.f, 1.f, 1.f};
+    context->ClearUnorderedAccessViewFloat(output_views[index], UNWRITTEN.data());
+  }
+  std::array<ComPtr<ID3D11Buffer>, 2> constants;
+  std::array<ID3D11Buffer*, 2> constant_views = {};
+  for (size_t index = 0; index < constants.size(); ++index) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(settings[index].size() * sizeof(float)), .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = settings[index].data()};
+    Need(SUCCEEDED(device->CreateBuffer(&desc, &data, &constants[index])), "constants");
+    constant_views[index] = constants[index].Get();
+  }
+  context->CSSetShader(shader, nullptr, 0);
+  context->CSSetShaderResources(0, static_cast<UINT>(input_views.size()), input_views.data());
+  context->CSSetConstantBuffers(0, static_cast<UINT>(constant_views.size()), constant_views.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(output_views.size()), output_views.data(), nullptr);
+  context->Dispatch(1, 1, 1);
+  context->ClearState();
+  std::array<Texel, 2> guides = {};
+  for (size_t index = 0; index < guides.size(); ++index) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    outputs[index]->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)), "a texture to read back");
+    context->CopyResource(staging.Get(), outputs[index].Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Need(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read back");
+    const DirectX::PackedVector::XMFLOAT3PK packed(*static_cast<const uint32_t*>(mapped.pData));
+    DirectX::XMFLOAT3 value = {};
+    DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+    guides[index] = {value.x, value.y, value.z, 0.f};
+    context->Unmap(staging.Get(), 0);
+  }
+  return guides;
+}
+
+// Every channel `value` within the format's step at 0.0001 (blue 2^-19), exact at 0 and 0.5.
+bool Holds(const Texel& guide, float value) {
+  const float step = (value == 0.0001f) ? 0x1p-19f : 0.f;
+  return std::abs(guide[0] - value) <= step && std::abs(guide[1] - value) <= step && std::abs(guide[2] - value) <= step;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Need(argc == 2, "tests.exe <repository>");
+  const std::string games = std::string(argv[1]) + "\\src\\games\\";
+  const auto adapter = tw_test::Adapter();
+  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)), "a D3D11 device");
+  bool failed = false;
+  const auto row = [&](const std::string& name, bool holds, bool planted, const std::array<Texel, 2>& guides) {
+    failed |= holds == planted;
+    std::printf("%s %s%s: diffuse %.6f %.6f %.6f, specular %.6f %.6f %.6f\n", holds != planted ? "PASS" : "FAIL", planted ? "planted fault, " : "", name.c_str(), guides[0][0], guides[0][1],
+                guides[0][2], guides[1][0], guides[1][1], guides[1][2]);
+  };
+
+  // Attila's late pass: GuidesCamera (anti_aliasing.hpp) with the camera above at (0, 2, 0) and NVIDIA's water guide; no bed bound.
+  const std::string late = games + "twattila\\aa_rr_guides.cs_5_0.hlsl";
+  const std::string late_defines = "#define TW_RR_LATE\n#define TW_RR_MODELS\n";
+  const std::string late_rule = "RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular)";
+  std::vector<float> camera(32, 0.f);
+  for (size_t axis = 0; axis < 4; ++axis) camera[axis * 5] = 1.f;
+  camera[17] = 2.f;
+  camera[20] = camera[21] = 1.f / SIZE;
+  const std::array<std::vector<float>, 2> late_settings = {camera, std::vector<float>(44, 0.f)};
+  const Surface black_water = {.normal = {0.5f, 1.f, 0.5f, 1.f}, .colour = {0.f, 0.f, 0.f, 0.02f}, .material = {0.f, 0.f, 0.f, 4.f / 255.f}};
+  const Surface game_water = {.normal = black_water.normal, .colour = black_water.colour, .material = {1.f, 1.f, 1.f, 4.f / 255.f}};
+  for (const bool planted : {false, true}) {
+    const auto shader = Shader(late, late_defines, planted ? late_rule : "", "(float3)0.f");
+    const auto guides = Guides(shader.Get(), black_water, late_settings);
+    row("late, water without a reflectance over a black bed", Holds(guides[0], 0.0001f) && Holds(guides[1], 0.f), planted, guides);
+    if (planted) continue;
+    const auto own = Guides(shader.Get(), game_water, late_settings);
+    row("late, the game's water", Holds(own[0], 0.f) && own[1][0] > 0.01f, false, own);
+  }
+
+  // Warhammer III: b0 the camera's 41 registers (inv_projection the identity), b1 diffuse rule 1.
+  const std::string warhammer3 = games + "twwarhammer3\\rr_guides.cs_5_0.hlsl";
+  std::vector<float> view(44 * 4, 0.f);
+  for (size_t axis = 0; axis < 4; ++axis) view[(18 * 4) + (axis * 5)] = view[(26 * 4) + (axis * 5)] = 1.f;
+  view[(39 * 4) + 2] = view[(39 * 4) + 3] = 1.f / SIZE;
+  const std::array<std::vector<float>, 2> warhammer3_settings = {view, {1.f, 0.f, 0.f, 0.f}};
+  for (const bool planted : {false, true}) {
+    const auto shader = Shader(warhammer3, "", planted ? "sky ? (float3)0.5f : " : "", "");
+    for (const Texel& colour : {Texel{0.25f, 0.5f, 0.75f, 1.f}, Texel{}}) {
+      const auto guides = Guides(shader.Get(), {.colour = colour}, warhammer3_settings);
+      row(colour[0] > 0.f ? "warhammer3, the sky over a colour" : "warhammer3, the sky over black", Holds(guides[0], 0.5f) && Holds(guides[1], 0.f), planted, guides);
+    }
+    if (planted) continue;
+    const auto black = Guides(shader.Get(), {.normal = {0.5f, 0.5f, 0.f, 0.f}}, warhammer3_settings);
+    row("warhammer3, black without a reflectance", Holds(black[0], 0.0001f) && Holds(black[1], 0.f), false, black);
+  }
+  std::printf("%s\n", failed ? "FAIL" : "PASS");
+  return failed ? 1 : 0;
+}
