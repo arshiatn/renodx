@@ -14,7 +14,10 @@
  *  V6   cleared textures of another size or format beside it: still true.
  *  V7   two textures that could be it: false.
  *  V8   a frame without a trace: that frame and the next false, the one after true.
- *  V9   a paused world whose previous camera is its own: true.
+ *  V9   a still camera without jitter, its own previous one: true.
+ *  V10  a paused world: its first frame has the last running frame's motion, true; then its previous camera is not the last
+ *       trace's: false.
+ *  V11  the game's own frame trace says that the motion was written.
  *  V12  the games' callers: their rows, the note before the trace, the hooks (by their source lines; a line left out fails).
  * Run by run.ps1, which also plants faults in a copy of the header; its argument is the repository's root.
  */
@@ -276,7 +279,12 @@ void TestGame(const Card& card, const Game& game, const std::filesystem::path& r
   card.context->CSSetShader(game_shader.Get(), nullptr, 0);
   card.context->CSSetShaderResources(1, 1, depth_view.GetAddressOf());
   card.context->CSSetUnorderedAccessViews(1, 1, game_output.GetAddressOf(), nullptr);
+  auto& game_trace = talesofarise::frame_trace::internal::state;
+  game_trace.text.clear();
+  game_trace.tracing.store(true);
   taken("V2", "the square's own motion, the camera's elsewhere");
+  game_trace.tracing.store(false);
+  Expect(game_trace.text.find("bridge motion written before the trace") != std::string::npos, "V11", game.name + ": the game's own trace says it");
   ComPtr<ID3D11ComputeShader> bound_shader;
   ComPtr<ID3D11ShaderResourceView> bound_input;
   ComPtr<ID3D11UnorderedAccessView> bound_output;
@@ -324,17 +332,26 @@ void TestGame(const Card& card, const Game& game, const std::filesystem::path& r
   refused("V8", "a frame without a trace");
   trace_motion::NextFrame();
   card.Clear(velocity.Get());
-  note(9.f, 8.f);
+  note(7.f, 7.f);
   refused("V8", "the frame after it");
   trace_motion::NextFrame();
   card.Clear(velocity.Get());
-  note(10.f, 9.f);
+  note(8.f, 7.f);
   taken("V8", "the one after that");
 
   trace_motion::NextFrame();
   card.Clear(velocity.Get());
-  note(10.f, 10.f);
-  taken("V9", "a paused world's camera, its own previous one");
+  note(8.f, 8.f);
+  taken("V9", "a still camera without jitter, its own previous one");
+
+  trace_motion::NextFrame();
+  card.Clear(velocity.Get());
+  note(9.f, 8.f);
+  taken("V10", "the last running frame's motion, the pause's first frame");
+  trace_motion::NextFrame();
+  card.Clear(velocity.Get());
+  note(9.5f, 8.f);
+  refused("V10", "a paused world: its previous camera is not the last trace's");
 
   const std::string caller = ReadText(folder / "ray_tracing.hpp");
   Expect(CallerRight(caller, game), "V12", game.name + ": the caller's rows, order and hooks");

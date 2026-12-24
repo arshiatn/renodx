@@ -19,7 +19,7 @@
 #include <include/reshade.hpp>
 
 #include "../twattila/dlaa_bridge.hpp"
-#include "../twattila/frame_trace.hpp"
+#include "./frame_trace.hpp"
 #include "./native_state.hpp"
 
 // The objects' motion for the rays' denoisers and the paths' reuse (dlaa_bridge::RT_SCENE_TRACE_MOTION) in the Unreal games
@@ -60,9 +60,8 @@ struct State {
   std::array<std::array<float, 4>, 4> clip_to_previous = {};
   std::array<float, 2> pixel_jitter = {};
   std::array<UINT, 2> render_size = {};
-  bool camera_joined = false;  // the last trace was the last frame's, and no camera cut since
+  bool camera_joined = false;  // the last trace was the last frame's, and the View's previous camera is its camera
   Camera camera = {};
-  Camera previous_camera = {};
   // The last frame whose motion was written.
   uint64_t written_frame = UINT64_MAX;
   // On `device`.
@@ -165,15 +164,19 @@ inline bool Write(ID3D11DeviceContext* context) {
     context->Dispatch((state.render_size[0] + 7) / 8, (state.render_size[1] + 7) / 8, 1);
   }
   state.written_frame = state.frame;
-  twattila::frame_trace::Mark("bridge motion written before the trace");
+  if (talesofarise::frame_trace::Tracing()) {
+    talesofarise::frame_trace::Note("bridge motion written before the trace");
+  }
   return true;
 }
 
 }  // namespace internal
 
 // Right before the frame's trace: what its motion is made from: the scene depth (`depth`, its top-left `render_size` the
-// render pixels) and the View's cameras. A camera cut by Unreal's own word: it makes this frame's camera its previous one
-// too (dlss_graphics.hpp's rule; the same pair again and again is a paused world, no cut).
+// render pixels) and the View's cameras. The View's motion (velocity target, ClipToPrevClip) goes back to its own previous camera:
+// the last frame's, its jitter in it, while the world runs. Not at a camera cut (Unreal makes this frame's camera the previous one
+// too) and not in a paused world (it keeps the last running frame's camera, dlss_graphics.hpp, and the objects' last motion): the
+// helper keeps its own camera's motion there.
 inline void Note(ID3D11ShaderResourceView* depth, std::span<const std::array<float, 4>> view, const ViewRows& rows,
                  const std::array<UINT, 2>& render_size) {
   const auto camera_of = [view](uint32_t matrix, uint32_t translation) {
@@ -191,10 +194,8 @@ inline void Note(ID3D11ShaderResourceView* depth, std::span<const std::array<flo
   const std::unique_lock lock(state.mutex);
   // A second trace of the frame (the first had no result) keeps the first one's word.
   if (state.noted_frame != state.frame) {
-    const bool cut = previous_camera == camera && camera != state.camera && previous_camera != state.previous_camera;
-    state.camera_joined = state.noted_frame + 1 == state.frame && !cut;
+    state.camera_joined = state.noted_frame + 1 == state.frame && previous_camera == state.camera;
     state.camera = camera;
-    state.previous_camera = previous_camera;
     state.noted_frame = state.frame;
   }
   state.depth.Swap(kept_depth);

@@ -18,10 +18,10 @@ if ($Mutants) {
     @{ Name = 'M1'; Kills = 'V4'; Old = "  cleared.swap(internal::state.cleared);`n"; New = '' },
     @{ Name = 'M2'; Kills = 'V2'; Old = '-jitter[1] *'; New = 'jitter[1] *' },
     @{ Name = 'M3'; Kills = 'V2'; Old = '{state.depth.Get(), velocity_view.Get()}'; New = '{state.depth.Get(), nullptr}' },
-    @{ Name = 'M4'; Kills = 'V5'; Old = ' && !cut;'; New = ';' },
+    @{ Name = 'M4'; Kills = 'V5'; Old = ' && previous_camera == state.camera;'; New = ';' },
     @{ Name = 'M5'; Kills = 'V7'; Old = 'of_the_scene) != 1)'; New = 'of_the_scene) == 0)' },
     @{ Name = 'M6'; Kills = 'V8'; Old = 'state.noted_frame + 1 == state.frame && '; New = '' },
-    @{ Name = 'M7'; Kills = 'V9'; Old = ' && camera != state.camera && previous_camera != state.previous_camera'; New = '' }
+    @{ Name = 'M7'; Kills = 'V10'; Old = 'previous_camera == state.camera;'; New = '!(previous_camera == camera);' }
   )
 }
 if (-not $SkipBuild) {
