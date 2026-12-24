@@ -6,7 +6,7 @@
 // The Total War ray tracing's compact draws (bridge v16, dlaa_helper/rt_d3d12.hpp): the addon streamed each draw's
 // vertices once, in its cluster set's order (a block per instance). A group per cluster of a draw's instance: its first
 // thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's), its record and the place of its
-// corners (rt_corner_places.h), a thread per triangle its normal and a leaf's UVs (rt_scene_data.hlsli). The first
+// corners (rt_corner_places.h), a thread per triangle a leaf's UVs (rt_scene_data.hlsli). The first
 // `templated_clusters` clusters (draws' whose set has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
 // arguments each); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
 // `built_arguments` bytes). A swaying placed draw's instance SwayTraced turns down (rt_sway.hlsli), grass's past
@@ -27,7 +27,7 @@
 // triangles (three bytes each: vertices of their cluster).
 ByteAddressBuffer sets : register(t0);
 // Four per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
-// its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's mask's
+// its block's vertices, its set's triangles, their first slot and UVs' offset (NO_UVS: not alpha-tested); its record's mask's
 // id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
 // draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
 // add-on's (BODY_NONE: none) and its set's number.

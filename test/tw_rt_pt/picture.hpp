@@ -234,13 +234,13 @@ class Picture {
     Quad({-14.f, 0.f, 9.f}, {0.f, 6.f, 0.f}, {20.f, 0.f, 0.f});
     Quad({-4.f, 0.f, -209.f}, {0.f, 8.f, 0.f}, {8.f, 0.f, 0.f});
     Quad({-4.f, 0.f, -208.95f}, {0.f, 8.f, 0.f}, {4.f, 0.f, 0.f});
-    box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    box_triangle_ = ClusterTriangle();
     for (const float side : {0.f, 3.f}) Quad({2.f + side, 0.f, 2.f}, {0.f, 2.5f, 0.f}, {0.f, 0.f, 3.f});
     for (const float side : {0.f, 3.f}) Quad({2.f, 0.f, 2.f + side}, {0.f, 2.5f, 0.f}, {3.f, 0.f, 0.f});
     Quad({2.f, 2.5f, 2.f}, {0.f, 0.f, 3.f}, {3.f, 0.f, 0.f});
-    sheet_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    sheet_triangle_ = ClusterTriangle();
     Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
-    holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    holed_triangle_ = ClusterTriangle();
     constexpr float SQUARE = 0.3f;
     for (uint32_t row = 0; row < 4; ++row) {
       for (uint32_t column = 0; column < 40; ++column) {
@@ -271,10 +271,10 @@ class Picture {
   bool CreateSoftEdge(bool overhead) {
     Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
     Quad({-20.f, 1.5f, 0.f}, {0.f, 2.f, 0.f}, {40.f, 0.f, 0.f});
-    box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    box_triangle_ = ClusterTriangle();
     const float half = overhead ? 0.75f : 20.f;
     Quad({-half, overhead ? 4.5f : 0.9f, overhead ? 0.5f : 0.1f}, {0.f, 0.f, 1.4f}, {2.f * half, 0.f, 0.f});
-    sheet_triangle_ = holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    sheet_triangle_ = holed_triangle_ = ClusterTriangle();
     return Fill();
   }
 
@@ -419,7 +419,6 @@ class Picture {
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
         {"hit_texture_views", texture(alpha_)},
-        {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
         {"position_pool", {.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
         {"guide_normals", texture(guide_normals_)},
         {"picture_normals", texture(guide_normals_)},
@@ -495,10 +494,6 @@ class Picture {
   uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
   bool WriteCluster(const BodyPose& pose) {
     const uint32_t count = sheet_triangle_ - box_triangle_;
-    if (packed_normals_.size() == ClusterTriangle()) {
-      packed_normals_.insert(packed_normals_.end(), packed_normals_.begin() + box_triangle_, packed_normals_.begin() + sheet_triangle_);
-      normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
-    }
     cluster_corners_.assign(corners_.begin() + (size_t{box_triangle_} * 9), corners_.begin() + (size_t{sheet_triangle_} * 9));
     for (size_t corner = 0; corner < cluster_corners_.size(); corner += 3) {
       const Vector p = {cluster_corners_[corner], cluster_corners_[corner + 1], cluster_corners_[corner + 2]};
@@ -604,25 +599,18 @@ class Picture {
     return values;
   }
 
-  // Two triangles, in records' order: position_pool's corners and normal_pool's octahedral normals (rt_scene.hlsli).
+  // Two triangles, in records' order: position_pool's corners (rt_scene.hlsli).
   void Quad(const Vector& corner, const Vector& along, const Vector& across) {
     const auto add = [](const Vector& a, const Vector& b) { return Vector{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; };
     const Vector far_corner = add(add(corner, along), across);
     for (const Vector& vertex : {corner, add(corner, along), far_corner, corner, far_corner, add(corner, across)}) corners_.insert(corners_.end(), vertex.begin(), vertex.end());
-    // Axis-aligned: the normal's axis is the one neither side runs along; the shaders turn it toward the ray. (The tilted far
-    // corners' normal pool is not read.)
-    size_t axis = 0;
-    while (axis < 2 && (along[axis] != 0.f || across[axis] != 0.f)) ++axis;
-    constexpr std::array<uint32_t, 3> PLUS = {32767u, 32767u << 16, 0u};
-    packed_normals_.insert(packed_normals_.end(), 2, PLUS[axis]);
   }
 
   // The scene's buffers and the picture's.
   bool Fill() {
     vertices_ = pool_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
     moving_corners_ = gpu_->Upload(corners_.data(), 36);  // none
-    normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
-    const auto triangles = static_cast<uint32_t>(packed_normals_.size());
+    const uint32_t triangles = ClusterTriangle();
     if (box_triangle_ == 0) box_triangle_ = sheet_triangle_ = holed_triangle_ = triangles;
     SetRecords();
     if (!uvs_.empty()) uv_pool_ = gpu_->Upload(uvs_.data(), uvs_.size() * 4);
@@ -756,7 +744,6 @@ class Picture {
   std::vector<float> corners_;
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
-  std::vector<uint32_t> packed_normals_;
   std::vector<uint32_t> uvs_;             // the leaves with holes'
   std::vector<int32_t> micromap_states_;  // a triangle's
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
@@ -770,7 +757,7 @@ class Picture {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
-  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;

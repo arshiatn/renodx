@@ -24,7 +24,7 @@ RWByteAddressBuffer vertices_written : register(u6);
 RWByteAddressBuffer left_out : register(u7);
 RWBuffer<uint4> records_written : register(u3);
 RWBuffer<uint> uv_pool_written : register(u4);
-RWBuffer<uint> normal_pool_written : register(u5);
+
 // rt_scene.hlsli's position_pool, written here (ROOT_SCRATCH, bound for these two passes alone): still meshes' corners, moving
 // records' places (rt_corner_places.h).
 RWByteAddressBuffer position_pool_written : register(u0, space1);
@@ -40,7 +40,7 @@ static const uint NO_SLOT = 0xFFFFFFFFu;
 
 #if defined(SCENE_POSITIONS)
 // R-2364: the group's positions on their way to position_pool_written, nine words a thread, and each thread's slot there
-// (its normal's; NO_SLOT: none). A thread's own three 12-byte stores lie 36 bytes from the next thread's, so each touched
+// (NO_SLOT: none). A thread's own three 12-byte stores lie 36 bytes from the next thread's, so each touched
 // ~32 cache sectors a little (Nsight: L2 20 -> 80 % busy in rt_compact). Through here a wave stores one contiguous run of
 // words: the CUDA C++ Best Practices Guide's shared memory to coalesce global accesses (10.2.1, 10.2.3.3), as RTXPT 1.9.0
 // stages its loads and stores (GPUSort/FFX_ParallelSort.h:282-341). [OURS] A thread's words together (stride 9), not that
@@ -53,11 +53,11 @@ groupshared uint staged_slots[SCENE_GROUP];
 
 static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: out of the structure (NaN)
 
-// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); its normal
-// at `normal` and, with `positions`, its three vertices staged for 36 x `normal` (garbage's INACTIVE, as its first
+// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); with
+// `positions`, its three vertices staged for 36 x `slot` (garbage's INACTIVE, as its first
 // structure gets it: a static leaf mesh's may be built again from here, rt_d3d12.hpp MicromapRead), a leaf's UVs from `uv`
 // (NO_UVS: none). `positions` is for still meshes alone: what moves has its corners read from the vertices (TriangleCorners).
-bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint normal, uint uv, bool positions) {
+bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot, uint uv, bool positions) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
   const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
@@ -74,9 +74,7 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
       left_out.Store4(48u, asuint(c));
     }
   }
-  const float3 face = cross(b.xyz - a.xyz, c.xyz - a.xyz);
-  const float face_length = length(face);
-  normal_pool_written[normal] = (face_length > 0.f) ? OctahedralEncode(face / face_length) : OctahedralEncode(float3(0.f, 1.f, 0.f));
+
 #if defined(SCENE_POSITIONS)
   // Staged for every triangle: a left-out one's too, the loop below without a branch. What orders the vertices' loads here and
   // StoreEmpty's stores is the group's AllMemoryBarrier (D3D12: a UAV's order between threads needs one with device memory).
@@ -85,7 +83,7 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
   for (uint word = 0u; word < 9u; ++word) {
     staged_positions[thread * 9u + word] = garbage ? INACTIVE.x : words[word];
   }
-  staged_slots[thread] = positions ? normal : NO_SLOT;
+  staged_slots[thread] = positions ? slot : NO_SLOT;
 #endif
   if (uv != NO_UVS) {
     uv_pool_written[uv] = asuint(a.w);

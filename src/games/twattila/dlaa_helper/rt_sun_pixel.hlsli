@@ -75,7 +75,8 @@
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       if (edge_on) {
         exact = true;
-        normal = HitNormal(record, query.CommittedPrimitiveIndex(), shown.Direction, query.CommittedObjectToWorld3x4());
+        normal = HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
+                                 shown.Direction).face_normal;
       }
       // Every sheet this ray meets while the sun's part runs (without the row an edge-on one too: its exact normal may
       // turn it away).

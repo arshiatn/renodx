@@ -49,8 +49,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #else
   const float3 bumps = sin(position.yzx * float3(7.f, 5.f, 3.f) + position.zxy);
 #endif
-  picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
-                                            + 0.2f * bumps), 0.f);
+  picture_normals[pixel] = float4(normalize(surface_point.face_normal + 0.2f * bumps), 0.f);
 #endif
   // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
   const uint3 tile = uint3(int3(floor(place * 0.5f + 0.01f)) + 1024);

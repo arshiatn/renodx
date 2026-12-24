@@ -405,8 +405,8 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
     }
     if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const float3 met = shown.Origin + way * first.CommittedRayT();
-      const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
-                                    first.CommittedObjectToWorld3x4());
+      const float3 face = HitSurfacePoint(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(),
+                                          first.CommittedTriangleBarycentrics(), first.CommittedObjectToWorld3x4(), way).face_normal;
       // From the ray's length, not the triangle's corners (TriangleCorners), so four times the error.
       return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * (length(eye.xyz) + max(abs(met.x), max(abs(met.y), abs(met.z)))));
     }

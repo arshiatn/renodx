@@ -1,12 +1,12 @@
 // The helper's scene data passes (dlaa_helper/rt_scene_data.cs_6_5.hlsl and rt_compact.cs_6_5.hlsl, compiled as build.ps1
-// compiles them) on the GPU against a CPU model of what they write (R-2363, R-2364): the position pool, normals, UVs,
+// compiles them) on the GPU against a CPU model of what they write (R-2363, R-2364): the position pool, UVs,
 // records, cluster arguments, the vertices with the left-out triangles emptied, the garbage counts. Every output starts as
 // 0xCD bytes, so a store too many shows as much as one missing.
-// 1. The position pool is the model's byte for byte: a still capture's triangle's three vertices at 36 x its normal's slot (garbage's
+// 1. The position pool is the model's byte for byte: a still capture's triangle's three vertices at 36 x its slot (garbage's
 //    empty), none for what moves; behind them the place of its corners for each record of what moves (rt_corner_places.h): a
 //    capture's first vertex, a cluster's and the first byte of its triangles in the sets.
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
-//    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
+//    and cluster arguments are the model's byte for byte.
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
 // 4. A left-out triangle sharing vertices with good ones: the same bytes in every run (its NaN marks come after the
 //    group's barrier).
@@ -78,7 +78,7 @@ constexpr uint32_t EMPTY = 0x7FC00000u;       // a left-out vertex's coordinates
 constexpr uint32_t EMPTY_IN_RANGE = 0x7FC00001u;  // a unit's inside its range
 constexpr uint32_t ROW_GROUPS = 65535;        // D3D12's most along x
 constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 km
-constexpr double NORMAL_ANGLE = 1e-4;         // radians: two 16-bit octahedral halves
+
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
 constexpr uint32_t RECORD_SMOKE = 4;
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
@@ -106,7 +106,7 @@ struct Scene {
   size_t later_clusters = 0;            // those not their set's first
   std::vector<uint32_t> skipped;        // slots without positions
   std::vector<uint32_t> written;        // slots with
-  std::vector<std::array<double, 3>> normals;  // by slot; all 0: none
+
   std::vector<uint32_t> uvs;
   std::vector<Uint4> records;
   std::vector<uint32_t> arguments;
@@ -124,7 +124,7 @@ struct Scene {
 
 struct Output {
   std::vector<uint32_t> positions;
-  std::vector<uint32_t> normals;
+
   std::vector<uint32_t> uvs;
   std::vector<uint32_t> records;
   std::vector<uint32_t> arguments;
@@ -178,7 +178,7 @@ void Reserve(Scene* scene, uint32_t slots, uint32_t uvs, uint32_t records, uint3
   scene->positions.assign(size_t{slots} * 9, UNWRITTEN);
   scene->positions_of_all = scene->positions;
   scene->places.assign(std::max(records, 1u), {UNWRITTEN, UNWRITTEN});
-  scene->normals.assign(slots, {});
+
   scene->uvs.assign(std::max(uvs, 1u), UNWRITTEN);
   scene->records.assign(std::max(records, 1u), {UNWRITTEN, UNWRITTEN, UNWRITTEN, UNWRITTEN});
   scene->arguments.assign(std::max(argument_bytes / 4, 64u), UNWRITTEN);
@@ -212,12 +212,7 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
     }
     scene->left_out_triangles.push_back(example);
   }
-  const std::array<double, 3> u = {at[1][0] - at[0][0], at[1][1] - at[0][1], at[1][2] - at[0][2]};
-  const std::array<double, 3> v = {at[2][0] - at[0][0], at[2][1] - at[0][1], at[2][2] - at[0][2]};
-  std::array<double, 3> normal = {(u[1] * v[2]) - (u[2] * v[1]), (u[2] * v[0]) - (u[0] * v[2]), (u[0] * v[1]) - (u[1] * v[0])};
-  const double length = std::hypot(normal[0], normal[1], normal[2]);
-  for (double& axis : normal) axis /= length;
-  scene->normals[slot] = (length > 0.0) ? normal : std::array{0.0, 1.0, 0.0};  // one with a NaN: the kernel's for no area
+
   const auto placed = scene->positions_of_all.begin() + (size_t{slot} * 9);
   for (size_t corner = 0; corner < 3; ++corner) {
     if (garbage) {
@@ -318,7 +313,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
             for (Uint4& corner : corners) std::fill_n(corner.begin(), 3, EMPTY);
           } else if (special == 1) {
             corners[Pick(0, 2)][Pick(0, 2)] = 0xFFC00001u;
-          } else if (special == 2 && garbage > 1) {  // two far corners' normal is past a float's
+          } else if (special == 2 && garbage > 1) {
             corners[0][2] = std::bit_cast<uint32_t>(-3.0e6f);
           }
         }
@@ -598,19 +593,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   return scene;
 }
 
-// rt_scene.hlsli OctahedralDecode.
-std::array<double, 3> Decode(uint32_t packed) {
-  const double x = static_cast<int16_t>(packed & 0xFFFFu) / 32767.0;
-  const double y = static_cast<int16_t>(packed >> 16) / 32767.0;
-  std::array<double, 3> normal = {x, y, 1.0 - std::abs(x) - std::abs(y)};
-  if (normal[2] < 0.0) {
-    normal[0] = (1.0 - std::abs(y)) * ((x >= 0.0) ? 1.0 : -1.0);
-    normal[1] = (1.0 - std::abs(x)) * ((y >= 0.0) ? 1.0 : -1.0);
-  }
-  const double length = std::hypot(normal[0], normal[1], normal[2]);
-  for (double& axis : normal) axis /= length;
-  return normal;
-}
+
 
 // The triangles of the pool whose 36 bytes differ.
 std::vector<uint32_t> SlotsOff(const std::vector<uint32_t>& pool, const std::vector<uint32_t>& expected) {
@@ -691,7 +674,7 @@ int main(int argc, char** argv) {
   uint64_t fence_value = 0;
 
   // The kernels' resources: b1, b2, t0 (the sets), t8 (the table), u6..u8 (vertices, left_out, arguments), u0 space1 (the
-  // position pool) and a table of the typed u3..u5 (records, UVs, normals).
+  // position pool) and a table of the typed u3..u5 (records, UVs, none: an older tree's kernels write their normals there).
   ComPtr<ID3D12RootSignature> root_signature;
   {
     std::array<D3D12_ROOT_PARAMETER, 9> parameters = {};
@@ -761,8 +744,8 @@ int main(int argc, char** argv) {
 
   // One dispatch of the scene's pass, as the host sends it (rows of 65535 groups); `twice`: part 8's second one.
   const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output, bool twice = false) {
-    enum : size_t { POSITIONS, NORMALS, UVS, RECORDS, ARGUMENTS, VERTICES, LEFT_OUT, PLACES, OUTPUTS };  // PLACES: in POSITIONS' buffer
-    const std::array<uint64_t, OUTPUTS> sizes = {scene.positions.size() * 4, scene.normals.size() * 4, scene.uvs.size() * 4, scene.records.size() * 16,
+    enum : size_t { POSITIONS, UVS, RECORDS, ARGUMENTS, VERTICES, LEFT_OUT, PLACES, OUTPUTS };  // PLACES: in POSITIONS' buffer
+    const std::array<uint64_t, OUTPUTS> sizes = {scene.positions.size() * 4, scene.uvs.size() * 4, scene.records.size() * 16,
                                                  scene.arguments.size() * 4, scene.vertices.size() * 16, 64, scene.places.size() * 8};
     std::array<uint32_t, 16> left_out_start = {};
     left_out_start[3] = NONE;
@@ -807,12 +790,13 @@ int main(int argc, char** argv) {
     };
     barriers(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    for (const auto& [place, index, format, bytes] : {std::tuple{0u, RECORDS, DXGI_FORMAT_R32G32B32A32_UINT, 16u}, std::tuple{1u, UVS, DXGI_FORMAT_R32_UINT, 4u},
-                                                      std::tuple{2u, NORMALS, DXGI_FORMAT_R32_UINT, 4u}}) {
+    for (const auto& [place, index, format, bytes] : {std::tuple{0u, RECORDS, DXGI_FORMAT_R32G32B32A32_UINT, 16u}, std::tuple{1u, UVS, DXGI_FORMAT_R32_UINT, 4u}}) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                      .Buffer = {.NumElements = static_cast<UINT>(sizes[index] / bytes)}};
       device->CreateUnorderedAccessView(written[index].Get(), nullptr, &view, {descriptors->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{place} * step)});
     }
+    constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC NO_NORMALS = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 1}};
+    device->CreateUnorderedAccessView(nullptr, nullptr, &NO_NORMALS, {descriptors->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{2} * step)});
     ID3D12DescriptorHeap* heaps[] = {descriptors.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_signature.Get());
@@ -842,7 +826,7 @@ int main(int argc, char** argv) {
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
     if (device->GetDeviceRemovedReason() != S_OK || FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), nullptr))) return false;
-    const std::array<std::vector<uint32_t>*, OUTPUTS> read = {&output->positions, &output->normals, &output->uvs, &output->records,
+    const std::array<std::vector<uint32_t>*, OUTPUTS> read = {&output->positions, &output->uvs, &output->records,
                                                               &output->arguments, &output->vertices, &output->left_out, &output->places};
     for (size_t index = 0; index < OUTPUTS; ++index) {
       void* mapped = nullptr;
@@ -870,7 +854,7 @@ int main(int argc, char** argv) {
                })) {
       names += " positions";
     }
-    if (output.normals != reference.normals) names += " normals";
+
     if (output.uvs != reference.uvs) names += " uvs";
     if (output.records != reference.records) names += " records";
     if (output.arguments != reference.arguments) names += " arguments";
@@ -933,20 +917,7 @@ int main(int argc, char** argv) {
                              ? output.left_out[3] == NONE
                              : std::ranges::any_of(scene.left_out_triangles, [&](const auto& triangle) { return std::equal(triangle.begin(), triangle.end(), output.left_out.begin() + 3); });
     expect(example, "left-out example", "source " + std::to_string(static_cast<int32_t>(output.left_out[3])));
-    size_t normals_off = 0;
-    double widest = 0.0;
-    for (size_t slot = 0; slot < scene.normals.size(); ++slot) {
-      const auto& expected = scene.normals[slot];
-      if (expected == std::array<double, 3>{}) {
-        if (output.normals[slot] != UNWRITTEN) ++normals_off;
-        continue;
-      }
-      const std::array<double, 3> decoded = Decode(output.normals[slot]);
-      const double chord = std::hypot(decoded[0] - expected[0], decoded[1] - expected[1], decoded[2] - expected[2]);
-      widest = std::max(widest, chord);
-      if (!(chord <= NORMAL_ANGLE)) ++normals_off;
-    }
-    expect(normals_off == 0, "normals", std::to_string(normals_off) + " off, the widest " + std::to_string(widest * 1e6) + " urad");
+
     expect(output.uvs == scene.uvs, "uvs", std::to_string(scene.uvs.size()) + " words");
     expect(std::memcmp(output.records.data(), scene.records.data(), scene.records.size() * 16) == 0, "records", std::to_string(scene.records.size()));
     expect(output.arguments == scene.arguments, "cluster arguments", std::to_string(scene.arguments.size()) + " words");
