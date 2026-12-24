@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -23,6 +24,7 @@
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
@@ -1000,6 +1002,14 @@ void OnDestroyHelperDevice(reshade::api::device* device) {
 
 bool AttachAddon(HMODULE addon_module) {
   if (attached) return true;
+  // Unreal's launch options for its other renderers: every shader and hook here is for Direct3D 11.
+  std::string command_line = GetCommandLineA();
+  std::ranges::transform(command_line, command_line.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+  for (const char* option : {"-d3d12", "-dx12", "-vulkan", "-opengl"}) {
+    if (command_line.find(option) == std::string::npos) continue;
+    renodx::utils::log::w("[Tales] Off: the game was started with ", option, ", this add-on is for Direct3D 11. Remove it from the launch options.");
+    return true;
+  }
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("talesofarise");
 

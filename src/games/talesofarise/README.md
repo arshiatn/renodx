@@ -11,6 +11,8 @@
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m and Path Tracing Bounces 1.
+- Changed: with the launch option `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in ReShade.log: it is
+  for Direct3D 11. Before, the game could freeze there. (Not run in game.)
 
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),
