@@ -1,41 +1,13 @@
 {
- "commit": "dde67aa6f880b8874b11d6193dbdb1ddf444e8e3",
- "epoch": 1798152464,
- "asked": 1798152639,
+ "commit": "c4374fabca1a058727db8d75cfa14acbf5f9ee7f",
+ "epoch": 1798152222,
+ "asked": 1798152819,
  "jobs": [
   {
-   "target": "tests",
+   "target": "talesofarise",
    "arch": "x64"
   }
  ],
- "rows": [
-  "dlss_rows"
- ],
- "plants": [
-  {
-   "file": "src/games/twattila/graphics_page.hpp",
-   "old": "const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };",
-   "new": "const auto denoised = reconstructing;"
-  },
-  {
-   "file": "src/games/twattila/graphics_page.hpp",
-   "old": "page.Take({.match = \"AntiAliasingRenderScale\", .section = section, .shown = [] { return false; }});",
-   "new": "page.Take({.match = \"AntiAliasingRenderScale\", .section = section, .shown = [] { return true; }});"
-  },
-  {
-   "file": "src/games/twattila/graphics_page.hpp",
-   "old": "    page.Take({.match = \"AntiAliasingReflectionDistanceHint\", .section = section, .shown = more(&more_aa, reconstructing), .only_some_games = true});",
-   "new": ""
-  },
-  {
-   "file": "src/games/twattila/feature_settings.hpp",
-   "old": "\"Balanced (58%%)\"",
-   "new": "\"Balanced (58%)\""
-  },
-  {
-   "file": "src/games/twattila/reflex.hpp",
-   "old": "std::clamp(row, 20.f, 240.f)",
-   "new": "std::clamp(row, 1.f, 240.f)"
-  }
- ]
+ "rows": [],
+ "plants": []
 }
