@@ -112,7 +112,11 @@ Texture2D<uint2> game_stencil : register(t11);
 // The sun the rays take (rt_sun.cs_5_0.hlsl): texel 0 the way toward it. Unbound: 0.
 Texture2D<float4> rt_sun : register(t12);
 #include "./material_id.hlsli"
+// Not precise here: only whether there is light is asked, and fxc lets precise reach back into the whole shader, whose other guides then
+// round otherwise than before (test/tw_trace_guides T5).
+#define precise
 #include "./tw_sun_light.hlsli"
+#undef precise
 #endif
 cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)

@@ -30,8 +30,9 @@
 //    for the dark skin (aa_rr_guides.cs gives it no skin bit), and every pixel around it keeps the ray's (1, 0) and the finished visibility 1:
 //    SIGMA leaves pixels without a ray out of its blur [NV: NRD README.md:531]. The guides with the bit on all skin (12-24's first form) must
 //    fail it: at least as many as half of the shadow's edge is long lose over 1 %. The lit pixels nearest to it are two from a blocked one,
-//    5 of their 25 are blocked, and SIGMA's 12 more taps (weights 8.77 in all) fall on the pixel itself at so small a penumbra: 2 % lost, 249 of
-//    255 [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the border of a 16-pixel tile SIGMA skips it: nothing lost.
+//    5 of their 25 are blocked, and SIGMA's 12 more taps (weights 8.77 in all) fall on the pixel itself at so small a penumbra: 1.5 to 2.5 % lost,
+//    251 or 249 of 255 (the 8 bits hold the root: nothing between the two) [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the
+//    border of a 16-pixel tile SIGMA skips it: nothing lost.
 // tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
 #include <windows.h>
 
