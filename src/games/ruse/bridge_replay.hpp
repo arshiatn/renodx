@@ -1225,14 +1225,14 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
 
   // Trace One Frame: this frame's match.
   const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-  uint32_t place_unknown = 0;
+  std::unordered_map<uint32_t, uint32_t> place_unknown;  // draws by vertex shader
   uint32_t other_camera = 0;
   uint32_t other_bones = 0;
   std::unordered_map<uint64_t, int> number_changed;  // by mesh, of the draws with a matrix
   std::unordered_set<uint64_t> places;
   for (const auto& draw : state.draws) {
     if (draw.shader->model == -2) {
-      ++place_unknown;
+      ++place_unknown[draw.shader->hash];
     } else if (draw.identity == 0) {
       ++other_camera;
     }
@@ -1259,6 +1259,8 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
   std::ranges::sort(beyond_reach, std::greater());
   std::string nearest;
   for (size_t index = 0; index < std::min<size_t>(beyond_reach.size(), 3); ++index) nearest += std::format(" {:.0f}", beyond_reach[index]);
+  std::string unknown_shaders;
+  for (const auto& [hash, count] : place_unknown) unknown_shaders += std::format(" 0x{:08X} x{}", hash, count);
   int64_t camera_steps = 0;
   for (size_t index = 0; index < camera.game_previous_rows.size(); ++index) {
     camera_steps = std::max(camera_steps, std::abs(int64_t{std::bit_cast<int32_t>(camera.game_previous_rows[index])}
@@ -1273,12 +1275,12 @@ inline void DrawObjectMotion(ID3D11DeviceContext* context) {
       reshade::log::level::info,
       std::format("[R.U.S.E.] Object motion: {} draws ({} blended), {} standing ({} with vertices written since the last frame), {} moved at their "
                   "matrix, {} by the nearest place (largest distance {:.0f}, {} with another one within twice theirs, largest group {}), {} drawn "
-                  "again, {} not (strip or fan, no layout, unmirrored buffer), {} without a past (nearest beyond {:.0f}:{}), not matched: {} place "
-                  "unknown, {} another camera; {} at one matrix with other bones, {} meshes in another number, {} boxes not read; the game's last "
+                  "again, {} not (strip or fan, no layout, unmirrored buffer), {} without a past (nearest beyond {:.0f}:{}), not matched: place "
+                  "unknown{}, {} another camera; {} at one matrix with other bones, {} meshes in another number, {} boxes not read; the game's last "
                   "camera {} float steps off the drawn one; {:.1f} MB of buffer copies, {:.3f} ms",
                   state.draws.size(), std::ranges::count_if(state.draws, &Draw::see_through), standing, standing_rewritten, by_matrix, by_place,
                   largest_distance, doubtful, largest_group, redraws.size(), unusable, without_past, MATCH_REACH, (nearest.empty() ? " none" : nearest),
-                  place_unknown, other_camera, other_bones,
+                  (unknown_shaders.empty() ? " 0" : unknown_shaders), other_camera, other_bones,
                   std::ranges::count_if(number_changed, [](const auto& entry) { return entry.second != 0; }), boxes_not_read, camera_steps,
                   static_cast<double>(copied) / (1 << 20), milliseconds)
           .c_str());
