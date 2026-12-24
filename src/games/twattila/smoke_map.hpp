@@ -157,6 +157,7 @@ struct Runtime {
   uint64_t frame = 0;
   uint64_t computed_frame = UINT64_MAX;
   bool dimmed = false;  // this frame's t49 is the map's (computed_frame)
+  uint32_t forms_told = 0;  // MakeMap's log lines: a bit a kind of puff and of map
   DeviceObjects objects;
 };
 
@@ -307,6 +308,12 @@ inline void MakeMap(ID3D11DeviceContext* native, const PassNames& names, const S
   native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
   const SplatSet& set = (cards != nullptr ? objects.cards : objects.discs);
+  // Once each: which of the two a player's frames take shows nowhere else.
+  if (const uint32_t form = 1u << ((cards != nullptr ? 1u : 0u) + (sent != nullptr ? 2u : 0u)); (runtime.forms_told & form) == 0) {
+    runtime.forms_told |= form;
+    renodx::utils::log::i(std::format("[Total War] {}: the smoke's maps are drawn with {}.", (sent != nullptr ? "Fog Shadows" : "Smoke Shadows"),
+                                      (cards != nullptr ? "the game's own cards" : "round puffs")));
+  }
   ID3D11ShaderResourceView* card_particles = nullptr;
   ID3D11ShaderResourceView* pictures = nullptr;
   if (cards != nullptr) {
