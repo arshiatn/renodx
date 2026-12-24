@@ -9,7 +9,7 @@
 //   reads   `id` (uint3, SV_DispatchThreadID), `group` (uint3, SV_GroupID), `index` (uint, SV_GroupIndex),
 //           rt_scene / rt_camera / rt_light_tiles / rt_lights.hlsli's declarations;
 //   writes  light_mask and light_history (the tile words, the pixel's word), di_members (LIGHTS_DI), torch_irradiance
-//           (TORCH_IRRADIANCE); the group's tile_* groupshared;
+//           (TORCH_IRRADIANCE); the group's tile_* groupshared (rt_light_tiles.hlsli's, rt_lights.hlsli's);
 //   declares in the includer's scope its locals (inside, position, surface, count, tiled, normal, planar,
 //           light_origin, reached, parity_written, size, reached_slots, ...): nothing of the includer's may share them;
 //   returns from main early (out of the frame, sky, a DI pixel, the bounce's ratio word).
@@ -23,6 +23,7 @@
 // tiles' members and the DI pixels (PT DI step 4c).
 
   TileClear(index);
+  TileBoxClear(index);
   GroupMemoryBarrierWithGroupSync();
   const bool inside = id.x < width && id.y < height;
   const float4 position = inside ? positions[id.xy] : 0.f;
@@ -30,6 +31,17 @@
   const uint count = min(light_count, 128u);
   const bool tiled = light_tile_row != 0u;
   SceneRayFlags();
+  float4 start_place = position;
+  if (surface) {
+    start_place = StartPlace(position);
+    TileBoxHold(start_place);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  TileNear(index, count);
+  GroupMemoryBarrierWithGroupSync();
+  // Without a light near the tile nothing below reads the normal, `planar` or the start: they are not made [NV: Donut-Samples d766a7697
+  // examples/work_graphs/work_graph_broadcasting.hlsl:151-157, a tile no light reaches goes no further].
+  const bool lights_near = (tile_near[0] | tile_near[1] | tile_near[2] | tile_near[3]) != 0u;
   // A light out of reach keeps its bit: the game's own fall-off leaves the pixel dark. Every other light is asked by a ray,
   // whichever way the surface is turned, as the sun is (rt_sun_pixel.hlsli, 90bebfa1a): the game shades with its own
   // normal, so a bump, a blade of grass or skin takes light from behind the depth's plane, and what is thick blocks that
@@ -40,21 +52,27 @@
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
-  float4 start_place = position;
   uint4 reached = 0u;
-  if (surface) {
+  if (surface && lights_near) {
     uint4 front = 0u;
     normal = SurfaceNormal(int2(id.xy), position);
     planar = Planar(int2(id.xy), position, normal);
-    start_place = StartPlace(position);
     light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
+    // The set's walk, the lowest light first [NV: RTXPT 303b408a LightsBaker.hlsl:2095; NVIDIA-RTX/godot 49a825d (MIT)
+    // scene_forward_clustered.glsl:2726-2733].
     [loop]
-    for (uint light = 0u; light < count; ++light) {
-      const float3 to_light = lights[light].xyz - light_origin;
-      const float light_distance = length(to_light);
-      if (!(light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR)) continue;
-      reached = WithBit(reached, light);
-      if (!planar || dot(to_light, normal) > 0.f) front = WithBit(front, light);
+    for (uint word = 0u; word < 4u; ++word) {
+      uint left = tile_near[word];
+      [loop]
+      while (left != 0u) {
+        const uint light = (word * 32u) + firstbitlow(left);
+        left &= left - 1u;
+        const float3 to_light = lights[light].xyz - light_origin;
+        const float light_distance = length(to_light);
+        if (!(light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR)) continue;
+        reached = WithBit(reached, light);
+        if (!planar || dot(to_light, normal) > 0.f) front = WithBit(front, light);
+      }
     }
     TileReach(front, reached);
   }
