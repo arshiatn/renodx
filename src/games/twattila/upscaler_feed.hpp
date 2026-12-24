@@ -57,28 +57,23 @@ constexpr bool SquareRootFeed(ColorStage stage, uint32_t dlss_preset, bool recon
   }
 }
 
+// The render sizes of NVIDIA's modes as shares of the display's width, in dlaa_bridge.h RENDER_SIZES_*' order: DLAA,
+// Quality, Balanced, Performance, Ultra Performance (Ultra Quality is in no table of theirs) [NV: DLSS-RR Integration Guide
+// 310.9.16 3.2; DLSS Programming Guide 310.9.16 3.7.1.1's ratios].
+constexpr std::array<float, dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY> MODE_SHARES = {1.f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+
 // NVIDIA's own preset for a render scale (render / display width): K for DLAA, Quality and Balanced, M for Performance,
 // L for Ultra Performance (DLSS Programming Guide 310.9.16 3.12). [OURS: the closest of NVIDIA's modes for the sizes it
 // names no preset for, Ultra Quality (77 %: K) and Custom.]
 inline uint32_t NvidiaPreset(float render_scale) {
-  struct Mode {
-    float scale;
-    uint32_t preset;
-  };
-  constexpr std::array<Mode, 5> MODES = {{
-      {1.f, PRESET_K},
-      {2.f / 3.f, PRESET_K},
-      {0.58f, PRESET_K},
-      {0.5f, PRESET_M},
-      {1.f / 3.f, PRESET_L},
-  }};
-  Mode closest = MODES[0];
-  for (const Mode& mode : MODES) {
-    if (std::abs(mode.scale - render_scale) < std::abs(closest.scale - render_scale)) {
+  constexpr std::array<uint32_t, MODE_SHARES.size()> PRESETS = {PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_L};
+  size_t closest = 0;
+  for (size_t mode = 1; mode < MODE_SHARES.size(); ++mode) {
+    if (std::abs(MODE_SHARES[mode] - render_scale) < std::abs(MODE_SHARES[closest] - render_scale)) {
       closest = mode;
     }
   }
-  return closest.preset;
+  return PRESETS[closest];
 }
 
 // The preset that runs for the one asked of NGX at a render scale: Default's is the guide's for the mode. The rules that

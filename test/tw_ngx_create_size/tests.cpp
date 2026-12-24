@@ -5,9 +5,13 @@
 // And the one choice of NVIDIA's mode for DLSS and Ray Reconstruction (dlaa_helper/ngx_mode.hpp; R-2322b M3) on NGX's own
 // answers: DLAA at the output's size, else the closest mode whose range holds the size, else the closest. Ultra Quality
 // (R-2382) both as a runtime without it answers (no size: never chosen) and with one.
+// Without NGX's sizes (R-2995: FSR, XeSS, another vendor's card): the mode by NVIDIA's shares of the display, `known` false; and the
+// frame's mode from what the add-on and the helper share (FrameNgxMode). run.ps1 -Fault shares / display must fail these.
 // `--real <folder>` (run.ps1 -Real; nvngx_dlss.dll and nvngx_dlssd.dll there): NGX's own answers at 3840 x 2160 for every
 // mode, printed; each mode it has a size for creates a DLSS and a Ray Reconstruction feature at exactly that size (D3D12).
 // No window.
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -228,6 +232,76 @@ int wmain(int argc, wchar_t** argv) {
   no_balanced[RENDER_SIZES_BALANCED] = {};
   CHECK(ChooseNgxMode(no_balanced, 2227, 1253, 3840, 2160).mode == RENDER_SIZES_PERFORMANCE);
   CHECK(!ChooseNgxMode({}, 2560, 1440, 3840, 2160).known);
+  struct ShareCase {
+    std::array<uint32_t, 2> size;
+    std::array<uint32_t, 2> display;
+    uint32_t expected_mode;
+  };
+  constexpr ShareCase SHARE_CASES[] = {
+      {{3840, 2160}, {3840, 2160}, RENDER_SIZES_DLAA},
+      {{3808, 2142}, {3840, 2160}, RENDER_SIZES_QUALITY},
+      {{2957, 1663}, {3840, 2160}, RENDER_SIZES_QUALITY},
+      {{2560, 1440}, {3840, 2160}, RENDER_SIZES_QUALITY},
+      {{2227, 1253}, {3840, 2160}, RENDER_SIZES_BALANCED},
+      {{1920, 1080}, {3840, 2160}, RENDER_SIZES_PERFORMANCE},
+      {{1696, 954}, {3840, 2160}, RENDER_SIZES_PERFORMANCE},
+      {{1280, 720}, {3840, 2160}, RENDER_SIZES_ULTRA_PERFORMANCE},
+      {{32, 18}, {3840, 2160}, RENDER_SIZES_ULTRA_PERFORMANCE},
+      {{1485, 835}, {2560, 1440}, RENDER_SIZES_BALANCED},
+      {{1720, 720}, {3440, 1440}, RENDER_SIZES_PERFORMANCE},
+      {{1920, 1080}, {0, 0}, RENDER_SIZES_DLAA},
+  };
+  for (const auto& test : SHARE_CASES) {
+    const NgxModeChoice choice = ChooseNgxMode({}, test.size[0], test.size[1], test.display[0], test.display[1]);
+    std::printf("no sizes, %4u x %4u of %4u x %4u: %s\n", test.size[0], test.size[1], test.display[0], test.display[1], NGX_MODE_NAMES[choice.mode]);
+    CHECK(!choice.known && choice.mode == test.expected_mode);
+  }
+  // The frame's mode. `told`: the display's size from the add-on; `answered`: the one NGX's sizes are for, `known` the features' bits.
+  struct FrameCase {
+    const char* name;
+    uint32_t version = VERSION;
+    std::array<uint32_t, 2> size = {1920, 1080};
+    std::array<uint32_t, 2> told = {3840, 2160};
+    uint32_t known = 0;
+    std::array<uint32_t, 2> answered = {};
+    uint32_t features = WARM_RAY_TRACING;
+    uint32_t expected_mode = RENDER_SIZES_PERFORMANCE;
+  };
+  constexpr uint32_t DLSS_KNOWN = 1u << RENDER_SIZES_DLSS;
+  constexpr uint32_t RR_KNOWN = 1u << RENDER_SIZES_RR;
+  constexpr FrameCase FRAME_CASES[] = {
+      {.name = "FSR 50 %, NGX never asked"},
+      {.name = "FSR 58 %, NGX never asked", .size = {2227, 1253}, .expected_mode = RENDER_SIZES_BALANCED},
+      {.name = "full size, NGX never asked", .size = {3840, 2160}, .expected_mode = RENDER_SIZES_DLAA},
+      {.name = "FSR 50 % after DLSS ran", .known = DLSS_KNOWN, .answered = {3840, 2160}},
+      {.name = "FSR at 1440p, sizes of 4K", .size = {1280, 720}, .told = {2560, 1440}, .known = DLSS_KNOWN, .answered = {3840, 2160}},
+      {.name = "full 1440p, sizes of 4K", .size = {2560, 1440}, .told = {2560, 1440}, .known = DLSS_KNOWN, .answered = {3840, 2160}, .expected_mode = RENDER_SIZES_DLAA},
+      {.name = "DLSS's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_DLSS | WARM_RAY_TRACING},
+      {.name = "Ray Reconstruction's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_RECONSTRUCTION, .expected_mode = RENDER_SIZES_BALANCED},
+      {.name = "Ray Reconstruction's not known", .known = DLSS_KNOWN, .answered = {3840, 2160}, .features = WARM_RECONSTRUCTION},
+      {.name = "an unknown feature's bit", .known = 4u, .answered = {3840, 2160}},
+      {.name = "display not told", .told = {}, .known = DLSS_KNOWN, .answered = {3840, 2160}},
+      {.name = "nothing told or known", .told = {}, .expected_mode = RENDER_SIZES_DLAA},
+      {.name = "an add-on of v40", .version = 40, .known = DLSS_KNOWN, .answered = {3840, 2160}},
+      {.name = "an add-on of v35", .version = 35, .known = DLSS_KNOWN, .answered = {3840, 2160}, .expected_mode = RENDER_SIZES_DLAA},
+  };
+  static Shared shared = {};
+  std::copy_n(sizes.begin(), RENDER_SIZES_V36_MODES, shared.render_sizes[RENDER_SIZES_DLSS]);
+  // Another answer than DLSS's, to tell the two apart: Performance's size as Balanced's.
+  shared.render_sizes[RENDER_SIZES_RR][RENDER_SIZES_BALANCED] = sizes[RENDER_SIZES_PERFORMANCE];
+  for (const auto& test : FRAME_CASES) {
+    shared.rt_width = test.size[0];
+    shared.rt_height = test.size[1];
+    shared.warm_output_width = test.told[0];
+    shared.warm_output_height = test.told[1];
+    shared.warm_features = test.features;
+    shared.render_sizes_known = test.known;
+    shared.render_sizes_output_width = test.answered[0];
+    shared.render_sizes_output_height = test.answered[1];
+    const uint32_t mode = FrameNgxMode(shared, test.version);
+    std::printf("%-32s %s\n", test.name, NGX_MODE_NAMES[mode]);
+    CHECK(mode == test.expected_mode);
+  }
   const auto refused = [&](RenderSizes given, NVSDK_NGX_Result result) {
     const auto query = [&](auto*, auto, auto, auto, unsigned int* width, unsigned int* height, unsigned int* max_width,
                            unsigned int* max_height, unsigned int* min_width, unsigned int* min_height, float*) {

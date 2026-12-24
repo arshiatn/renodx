@@ -12203,8 +12203,7 @@ class RtScene12 {
     return made;
   }
 
-  // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp), by the sizes NGX gave for Ray
-  // Reconstruction where the settings ask it, else DLSS; DLAA's at full size and without them.
+  // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp FrameNgxMode).
   // RENODX_TW_TEST_DLSS_MODE=<RENDER_SIZES_*> (tests): that row.
   uint32_t NeeatMode(const dlaa_bridge::Shared& shared, uint32_t version) const {
 #if defined(RENODX_RECORDER)
@@ -12216,17 +12215,7 @@ class RtScene12 {
     }();
     if (test_mode < dlaa_bridge::RENDER_SIZES_MODES) return test_mode;
 #endif
-    if (version < 36) return dlaa_bridge::RENDER_SIZES_DLAA;
-    const uint32_t wanted = (version >= 41 && (shared.warm_features & dlaa_bridge::WARM_RECONSTRUCTION) != 0) ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS;
-    const uint32_t known = shared.render_sizes_known;
-    if (known == 0) return dlaa_bridge::RENDER_SIZES_DLAA;
-    const uint32_t feature = ((known & (1u << wanted)) != 0) ? wanted : static_cast<uint32_t>(std::countr_zero(known));
-    if (feature >= dlaa_bridge::RENDER_SIZES_FEATURES) return dlaa_bridge::RENDER_SIZES_DLAA;
-    NgxRenderSizes sizes = {};
-    std::ranges::copy(shared.render_sizes[feature], sizes.begin());
-    if (version >= 39) sizes[dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY] = shared.render_sizes_ultra_quality[feature];
-    const NgxModeChoice choice = ChooseNgxMode(sizes, shared.rt_width, shared.rt_height, shared.render_sizes_output_width, shared.render_sizes_output_height);
-    return choice.known ? choice.mode : dlaa_bridge::RENDER_SIZES_DLAA;
+    return FrameNgxMode(shared, version);
   }
 
   // The frame's NEE-AT lists from the add-on's whole list, which KeepListedLights kept for this trace, in the trace's list: its
