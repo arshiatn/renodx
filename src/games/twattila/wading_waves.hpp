@@ -311,11 +311,11 @@ struct Pushers {
     WhoConstants values = {.map_corner = {static_cast<float>(map.corner[0]), static_cast<float>(map.corner[1])}, .map_side = static_cast<float>(map.side),
                            .map_eye = static_cast<float>(map.eye_height), .window = window, .metres_a_cell = size.metres, .push_a_metre = PushOf(1.f, size),
                            .time_step = soldiers.time_step, .most_pushes = MOST_PUSHES};
-    const std::array<ID3D11ShaderResourceView*, 5> read = {soldiers.records, soldiers.blocks, nullptr, nullptr, soldiers.states};
+    const std::array<ID3D11ShaderResourceView*, 5> views = {soldiers.records, soldiers.blocks, nullptr, nullptr, soldiers.states};
     const std::array writes = {cells_writes.Get(), places_writes.Get(), arguments_writes.Get()};
     context->CSSetShader(who.Get(), nullptr, 0);
     context->CSSetConstantBuffers(1, 1, constants.GetAddressOf());
-    context->CSSetShaderResources(0, static_cast<UINT>(read.size()), read.data());
+    context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     context->CSSetShaderResources(MAP_SLOT, 1, &map.depths);
     context->CSSetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data(), nullptr);
     for (uint32_t phase = 0; phase < 2; ++phase) {  // WHO_FIRST, WHO_PUSH
@@ -324,7 +324,7 @@ struct Pushers {
       context->Dispatch(soldiers.block_count, 1, 1);
     }
     constexpr std::array<ID3D11UnorderedAccessView*, writes.size()> NO_WRITES = {};
-    constexpr std::array<ID3D11ShaderResourceView*, read.size()> NO_VIEWS = {};
+    constexpr std::array<ID3D11ShaderResourceView*, views.size()> NO_VIEWS = {};
     context->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_WRITES.size()), NO_WRITES.data(), nullptr);
     context->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
     context->CSSetShaderResources(MAP_SLOT, 1, NO_VIEWS.data());
