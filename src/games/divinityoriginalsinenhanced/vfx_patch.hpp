@@ -94,25 +94,35 @@ inline std::vector<Instruction> ReadInstructions(const std::vector<uint32_t>& to
 }
 
 // Where an effect takes the height fog's colour (cb13[4 to 6].y, moved into a register first) off its own light: that light's
-// operand there (one factor of it in a `mad`). Null: it does not.
-inline const dxbc::Operand* LightBeforeFog(const std::vector<Instruction>& instructions, size_t* index) {
+// operand there (one factor of it in a `mad`), null in a shader without height fog. False: it has the fog, and no light of its
+// own there (pure fog: nothing to brighten).
+inline bool LightBeforeFog(const std::vector<Instruction>& instructions, const dxbc::Operand** light, size_t* index) {
   constexpr size_t REACH = 14;
   for (size_t fog = 0; fog < instructions.size(); ++fog) {
     const auto& move = instructions[fog];
     if (move.opcode != dxbc::OP_MOV || move.operands.size() != 2) continue;
     const auto& source = move.operands[1];
     if (source.type != OPERAND_CONSTANT_BUFFER || source.index != std::array<uint32_t, 2>{13, 4} || source.mode != 2 || source.select != 1) continue;
-    const uint32_t fog_register = move.operands[0].index[0];
+    const auto is_fog = [fog_register = move.operands[0].index[0]](const dxbc::Operand& operand) {
+      return operand.type == OPERAND_TEMP && operand.negated && operand.index[0] == fog_register;
+    };
     for (size_t at = fog + 1; at < std::min(fog + REACH, instructions.size()); ++at) {
       const auto& [start, length, opcode, operands] = instructions[at];
       if (opcode != dxbc::OP_ADD && opcode != dxbc::OP_MAD) continue;
-      if (operands.back().type != OPERAND_TEMP || !operands.back().negated || operands.back().index[0] != fog_register) continue;
+      // `add light, -fog` and `mad a, b, -fog`; `add -fog, light` where the light is an input, a constant or a number.
+      if (is_fog(operands.back())) {
+        *light = &operands[operands.size() - 2];
+      } else if (opcode == dxbc::OP_ADD && is_fog(operands[1])) {
+        *light = &operands[2];
+      } else {
+        continue;
+      }
       *index = at;
-      return &operands[operands.size() - 2];
+      return true;
     }
-    return nullptr;
+    return false;
   }
-  return nullptr;
+  return true;
 }
 
 }  // namespace internal
@@ -127,13 +137,15 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, uint32_t hash) 
   if (tokens.empty()) return {};
   size_t temps_at = 0;
   const size_t first = dxbc::internal::FirstInstruction(tokens, &temps_at);
-  if (first == 0 || temps_at == 0) return {};
+  if (first == 0) return {};
   const std::vector<Instruction> instructions = ReadInstructions(tokens, first);
   if (instructions.empty()) return {};
 
   size_t gain_index = 0;
-  const dxbc::Operand* light = LightBeforeFog(instructions, &gain_index);
-  if (hash == GOD_RAYS_PS) {
+  const dxbc::Operand* light = nullptr;
+  if (hash != GOD_RAYS_PS) {
+    if (!LightBeforeFog(instructions, &light, &gain_index)) return {};
+  } else {
     const auto sum = std::ranges::find_if(instructions, [](const Instruction& instruction) {
       return instruction.opcode == dxbc::OP_ADD && instruction.operands[0].type == OPERAND_OUTPUT;
     });
@@ -142,7 +154,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, uint32_t hash) 
     light = &sum->operands[1];
   }
   const auto clamp = std::ranges::find(OPENED_CLAMPS, hash, &OpenedClamp::hash);
-  const uint32_t new_temp = tokens[temps_at];  // the light with the gain, or the first target before it
+  // The light with the gain, or the first target before it. Three shaders have no register of their own (temps_at 0).
+  const uint32_t new_temp = (temps_at != 0) ? tokens[temps_at] : 0u;
 
   std::vector<uint32_t> patched(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(first));
   bool wrote_output = false;
@@ -188,7 +201,12 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, uint32_t hash) 
     }
   }
   if (light == nullptr && !wrote_output) return {};
-  ++patched[temps_at];
+  if (temps_at != 0) {
+    ++patched[temps_at];
+  } else {
+    patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(first), {dxbc::OP_DCL_TEMPS | (2u << 24), 1u});
+    temps_at = first + 1;
+  }
   const auto declaration = dxbc::ConstantBufferDeclaration(CONSTANTS_SLOT, 1);
   patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(temps_at - 1), declaration.begin(), declaration.end());
   patched[1] = static_cast<uint32_t>(patched.size());
