@@ -298,7 +298,8 @@
             const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
             blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
           }
-          result = float2(0.f, blocker);
+          // The first thing met, as SunRay's: cloth that hangs nearer than the blade keeps its distance (OP-285).
+          result = float2(0.f, (result.y > 0.f) ? min(result.y, blocker) : blocker);
         }
       }
       // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
