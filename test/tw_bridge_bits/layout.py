@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v76's block read as v75's", "  if (version >= 76) return sizeof(Shared);\n", ""),
+  ("set_follows' block read as v76's", "  if (version >= SET_FOLLOWS_VERSION) return sizeof(Shared);\n", ""),
+  ("v76's block read as v75's", "  if (version >= 76) return offsetof(Shared, set_follows);\n", ""),
   ("v75's block read as v74's", "  if (version >= 75) return offsetof(Shared, specular_f0);\n", ""),
   ("v74's block read as v73's", "  if (version >= 74) return offsetof(Shared, rt_volume_light);\n", ""),
   ("v73's block read as v72's", "  if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);\n", ""),
@@ -32,6 +33,7 @@ FAULTS = [
   ("a field after v74's without a version", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after set_follows' without a version", "  uint32_t set_follows_fill = 0;  // the block ends on 8 bytes\n", "  uint32_t set_follows_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 
@@ -54,10 +56,10 @@ def main(root, out):
   source = (header / "dlaa_bridge.h").read_text(encoding="utf-8")
   # The number moves with each merge: read here. The fault is the number before the last field's, no lower: another constant's own
   # assertion (RT_UNIFIED_PATHS) would answer for the block's. In the copies the poses' version is lowered for the same reason.
-  version = re.search(r"^constexpr uint32_t VERSION = \d+;", source, re.M).group()
-  fields = int(re.search(r"if \(version >= (\d+)\) return sizeof\(Shared\);", source).group(1))
+  version = re.search(r"^constexpr uint32_t VERSION = \w+;", source, re.M).group()
+  fields = re.search(r"if \(version >= (\w+)\) return sizeof\(Shared\);", source).group(1)
   source = re.sub(r"^(constexpr uint32_t RT_SET_POSES_VERSION) = \d+;", r"\1 = 45;", source, flags=re.M)
-  faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields - 1};")]
+  faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields} - 1;")]
   for index, (name, old, new) in enumerate(faults):
     if source.count(old) != 1:
       print(f"INVALID: {name}: its text is there {source.count(old)} times")

@@ -2520,7 +2520,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!other_upscaler()) {
         upscale_used = {};
       }
-      if (!reconstruction_wanted()) {
+      // An empty set before the next one (dlaa_bridge.hpp Prepare): the old textures alone go, each feature stays for it.
+      const bool set_follows = version >= twattila::dlaa_bridge::SET_FOLLOWS_VERSION && shared->color == 0 && shared->set_follows != 0;
+      if (!set_follows && !reconstruction_wanted()) {
         rr_used = {};
       }
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
@@ -2551,7 +2553,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         proxy_generation->Close();
       }
       opened_generation = shared->generation;
-      if (shared->color == 0) {
+      if (set_follows) {
+        release_super_resolution("the old set's textures, the next set follows", false);
+      } else if (shared->color == 0) {
         // Another anti-aliasing took over (dlaa_bridge::Release): no request follows, so DLSS's feature goes now and the
         // flush lets D3D11 destroy what the closed textures held.
         release_super_resolution("another anti-aliasing (an empty set)", true);

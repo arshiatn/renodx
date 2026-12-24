@@ -34,6 +34,9 @@ std::atomic<bool> refuse_rescue_job_list = false;  // the rescue's next creation
 bool fail_duplicate = false;
 bool fail_stop_event = false;
 bool helper_writes_during_transfer = false;
+// At the next set's first transfer: whether the one before had gone on both sides (R-3020), read off the shared block.
+bool watch_old_set = false;
+bool old_set_gone = false;
 // The bridge's next exit-code read: STILL_ACTIVE (a helper not gone 5 s after the watcher ended it); the one after a
 // fake_still_active read, or the next one: failed.
 std::atomic<bool> fake_still_active = false;
@@ -311,6 +314,10 @@ BOOL WINAPI TestDuplicateHandle(HANDLE source_process, HANDLE source, HANDLE tar
     ++shared->rt_device;
     shared->rt_compact_ok = 77;
     strcpy_s(shared->status, "written by the helper during Prepare");
+  }
+  if (transfer && std::exchange(watch_old_set, false)) {
+    const auto& shared = *bridge_api::bridge.shared;
+    old_set_gone = shared.color == 0 && shared.fence == 0 && shared.set_follows == 1 && shared.done_value == shared.value;
   }
   if (end_helper_at_transfer != 0 && transfer && ++transfer_calls == end_helper_at_transfer) {
     // The helper ends in the middle of Prepare making a set: this transfer and every later one fails by itself.
@@ -977,6 +984,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Check(has(start.ray_tracing ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
       }
       Check(made_side_by_side("Opened side by side (a new set): ") == start.upgrade, "a new set made side by side only when the last one had neither");
+      Check(has("DLSS let go: the old set's textures, the next set follows") == start.upgrade, "the old set's textures go before the next set's are made (R-3020)");
       Check(made_side_by_side("Opened side by side (after 10 s idle): ") == start.idle_trace,
             "made side by side after 10 s idle only when both were let go");
     }
@@ -1512,12 +1520,18 @@ int main(int argc, char** argv) {
   // choice again (rt_core.hpp NrdAsked), not by the old set's "no RR".
   bridge.reconstruction_answered = true;
   bridge.reconstructing = false;
+  // The helper read the last set: it goes on both sides first, else both stand in the card's memory (R-3020): an empty set that says
+  // one follows. The two sets before, which it never read, were replaced without a request (generations 1 and 2).
+  bridge.published_read = true;
+  watch_old_set = true;
   Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
-  Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
+  Check(old_set_gone && bridge.shared->set_follows == 0, "the old set is let go on both sides before the next one is made");
+  Check(bridge.shared->generation == 4 && !bridge.reconstruction_answered && !bridge.reconstructing,
         "a new set has no answer on Ray Reconstruction yet");
   bridge_api::Release(true);
-  Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
-        "another anti-aliasing: an empty set");
+  Check(bridge.shared->generation == 5 && bridge.shared->color == 0 && bridge.shared->set_follows == 0 && bridge.shared->fence == 0
+            && bridge.watchdog.recovery == nullptr,
+        "another anti-aliasing: an empty set, nothing follows");
   // Path-Traced Torch Light's three textures (PrepareOptions::torch_di, with ray tracing): published with the set, cleared by a
   // set without them and by the empty set; RENODX_TW_DI_NO_SURFACE=1 leaves the light surface out.
   const auto torch_di_set = [&] {
@@ -2132,7 +2146,8 @@ int main(int argc, char** argv) {
     bridge.texture_retry_ms = GetTickCount64();
     Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16, "the same size again after the wait");
     Check(bridge_api::Prepare(device, 32, 32), "a set the next failure frees in the helper");
-    Check(!fail_texture(48) && bridge.texture_failures == 2 && bridge.shared->color == 0, "the next size tried, the helper's set freed");
+    Check(!fail_texture(48) && bridge.texture_failures == 2 && bridge.shared->color == 0 && bridge.shared->set_follows == 0,
+          "the next size tried, the helper's set freed, none follows");
     Check(!fail_texture(64) && bridge.texture_failures == 3 && !bridge.failed, "the third try");
     Check(!fail_texture(80) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
     Check(warnings.load() == warnings_before_retry + 4, "one line for each failure");

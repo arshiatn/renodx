@@ -1176,8 +1176,10 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 // warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
 // warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
 // Prepare: 20 s, then off, on a cold driver).
-inline void PublishEmptySet() {
-  if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
+// `set_follows` (Shared::set_follows): Prepare makes the next set right after; one that could then not be made is followed by an
+// empty set without it.
+inline void PublishEmptySet(bool set_follows = false) {
+  if (bridge.shared == nullptr || (bridge.shared->color == 0 && bridge.shared->set_follows == 0) || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
     return;
   }
@@ -1186,6 +1188,7 @@ inline void PublishEmptySet() {
   shared.fg_request = 0;
   shared.ray_reconstruction = 0;
   shared.value = 0;
+  shared.set_follows = (set_follows ? 1u : 0u);
   bridge.value = 0;
   Publish({});
   if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
@@ -1541,9 +1544,22 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.reconstructing = false;
     bridge.reconstruction_answered = false;
   };
+  const bool old_set_lives = bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX;
   release_prepared();
   bridge.device = device;
   bridge.width = 0;
+  // The old set goes on both sides before the new one is made, or both stand in the card's memory (4K with the rays: over 1 GB each)
+  // [NV: RTXPT Rtxpt/Sample.cpp:2738-2747: the device idle, its old targets freed, then the new ones made]. Flush: D3D11 frees what
+  // was let go only then [Microsoft: ID3D11DeviceContext::Flush, Remarks].
+  // Not after a GPU reset (the fence at all ones): the helper makes its devices anew then, inside the next request's longer wait. Not
+  // for a set the helper did not read (still starting: its answer would wait for the start): it opened nothing of it.
+  if (old_set_lives && bridge.published_read && bridge.shared->color != 0) {
+    ComPtr<ID3D11DeviceContext> immediate;
+    device->GetImmediateContext(immediate.GetAddressOf());
+    immediate->Flush();
+    internal::PublishEmptySet(true);
+    if (internal::HelperLost()) return false;
+  }
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
   internal::SharedSet shared;
   std::array<uint64_t, 64> transferred = {};
@@ -1840,6 +1856,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->rt_flags = (bridge.details ? RT_DETAILS : 0u);
   bridge.shared->upscaler = upscaler;
   bridge.shared->fg_backend = fg_backend;
+  bridge.shared->set_follows = 0;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
   bridge.width = width;
