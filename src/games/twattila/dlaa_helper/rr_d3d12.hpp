@@ -411,24 +411,27 @@ class RayReconstruction12 {
     }
 #if defined(RENODX_TW_TEST_RR_INPUTS)
     // Test builds only (what does Ray Reconstruction read?): RENODX_TW_TEST_RR_INPUT=<name> hands one more input of NVIDIA's
-    // public header. A mask is the hit distance's texture (R16F, as the header asks for the responsivity mask), a motion the
-    // colour-before texture; neither is handed as itself then. An unknown name or a texture not written: refused, never a
-    // silent run without it.
+    // public header. A mask is the hit distance's texture (R16F, as the header asks for the responsivity mask), a motion or a
+    // colour the colour-before texture; neither is handed as itself then (but by before, and by fog_both beside the fog). An
+    // unknown name or a texture not written: refused, never a silent run without it.
     using EvalParams = NVSDK_NGX_D3D12_DLSSD_Eval_Params;
     struct TestInput {
       std::string_view name;
       ID3D12Resource* EvalParams::* field;
-      bool motion;
+      bool colour_before;
     };
-    static constexpr std::array<TestInput, 8> TEST_INPUTS = {{
-        {.name = "specular_mv", .field = &EvalParams::pInMotionVectorsReflections, .motion = true},
-        {.name = "layer_mvecs", .field = &EvalParams::pInTransparencyLayerMvecs, .motion = true},
-        {.name = "responsivity", .field = &EvalParams::pInResponsivityMask, .motion = false},
-        {.name = "disocclusion", .field = &EvalParams::pInDisocclusionMask, .motion = false},
-        {.name = "particle", .field = &EvalParams::pInIsParticleMask, .motion = false},
-        {.name = "animated", .field = &EvalParams::pInAnimatedTextureMask, .motion = false},
-        {.name = "bias", .field = &EvalParams::pInBiasCurrentColorMask, .motion = false},
-        {.name = "diffuse_hit", .field = &EvalParams::pInDiffuseHitDistance, .motion = false},
+    static constexpr std::array<TestInput, 11> TEST_INPUTS = {{
+        {.name = "specular_mv", .field = &EvalParams::pInMotionVectorsReflections, .colour_before = true},
+        {.name = "layer_mvecs", .field = &EvalParams::pInTransparencyLayerMvecs, .colour_before = true},
+        {.name = "fog", .field = &EvalParams::pInColorBeforeFog, .colour_before = true},
+        {.name = "fog_both", .field = &EvalParams::pInColorBeforeFog, .colour_before = true},
+        {.name = "before", .field = &EvalParams::pInColorBeforeTransparency, .colour_before = true},
+        {.name = "responsivity", .field = &EvalParams::pInResponsivityMask, .colour_before = false},
+        {.name = "disocclusion", .field = &EvalParams::pInDisocclusionMask, .colour_before = false},
+        {.name = "particle", .field = &EvalParams::pInIsParticleMask, .colour_before = false},
+        {.name = "animated", .field = &EvalParams::pInAnimatedTextureMask, .colour_before = false},
+        {.name = "bias", .field = &EvalParams::pInBiasCurrentColorMask, .colour_before = false},
+        {.name = "diffuse_hit", .field = &EvalParams::pInDiffuseHitDistance, .colour_before = false},
     }};
     static const std::string test_name = [] {
       std::array<char, 32> value = {};
@@ -439,7 +442,7 @@ class RayReconstruction12 {
     const auto test_input = std::ranges::find(TEST_INPUTS, test_name, &TestInput::name);
     ID3D12Resource* test_resource = nullptr;
     if (test_named) {
-      if (test_input != TEST_INPUTS.end()) test_resource = (test_input->motion ? extra[COLOR_BEFORE] : hit_distance);
+      if (test_input != TEST_INPUTS.end()) test_resource = (test_input->colour_before ? extra[COLOR_BEFORE] : hit_distance);
       if (test_resource == nullptr) {
         list->Close();
         created_ = {};
@@ -551,7 +554,7 @@ class RayReconstruction12 {
 #if defined(RENODX_TW_TEST_RR_INPUTS)
     if (test_resource != nullptr) {
       parameters.pInSpecularHitDistance = nullptr;
-      parameters.pInColorBeforeTransparency = nullptr;
+      parameters.pInColorBeforeTransparency = (test_name == "fog_both") ? test_resource : nullptr;
       parameters.*(test_input->field) = test_resource;
     }
 #endif
