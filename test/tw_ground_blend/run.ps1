@@ -35,6 +35,7 @@ if ($Step -ne 'run') {
     @{ Name = 'no_finest_mip'; Blend = @(, @('max(levels + read_bias, 0.f)', '(levels + read_bias)')) },
     @{ Name = 'lod_for_level'; Blend = @(, @('exp2(level - size_step[layer] - levels[layer])', 'exp2(level - size_step[layer] - levels[layer] - read_bias)')) },
     @{ Name = 'normal_as_color'; Main = @(, @('normal_levels, 0.f, true', 'normal_levels, COLOR_READ_BIAS, true')) },
+    @{ Name = 'normal_by_color_sampler'; Main = @(, @('BlendGround(t_normal_array, s_normal_array_s', 'BlendGround(t_normal_array, s_diffuse_array_s')) },
     @{ Name = 'no_sum'; Blend = @(, @('blended = weight_sum * clamp(', 'blended = clamp(')) },
     @{ Name = 'level_by_number'; Blend = @(@('pictures.SampleGrad(', 'pictures.SampleLevel('), @('layers.uv_ddx[layer] * scale, layers.uv_ddy[layer] * scale)', 'level - size_step[layer])')) },
     @{ Name = 'query_3_off'; Levels = $true; Blend = @(, @('layers.uv[layer]), GROUND_LEAST_LEVEL);', 'layers.uv[layer]), GROUND_LEAST_LEVEL) + 3.f;')) },

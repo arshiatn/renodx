@@ -598,8 +598,9 @@ static bool Row4(const Shaders& shaders) {
 
 // The card's reads that rows 6, 7 and 11 are judged by, against the mips by their numbers: the first layer's first picture, every level.
 // The bar for the trilinear sampler: steps of 1 / 256 in x, in y and between mips, each of the noise's .2 (.0024), and the .005 of a
-// level that the card's own level is off (row 7b) of the .1 between two mips. The 16x sampler's is told: its line along a slant is the
-// maker's own.
+// level that the card's own level is off (row 7b) of the .1 between two mips. For the colour's 16x sampler: half a level off gives .012
+// (lod 3.5) to .06, .01 is under it. It may take a square pixel for one a little longer on one side (7.18.11 allows approximations of the
+// footprint for that filter alone): .004 at lod .5 with bias -2.
 static bool ReadsAreTheMips(const std::string& name, const Scene& scene) {
   std::array<double, 2> most = {};
   Bind(scene);
@@ -618,8 +619,8 @@ static bool ReadsAreTheMips(const std::string& name, const Scene& scene) {
       }
     }
   }
-  std::printf("  %s: the 16x sampler's reads against the mips: %.3g\n", name.c_str(), most[0]);
-  return Row("6", name + ", the trilinear sampler's reads against the mips", most[1], 3e-3);
+  const bool is_color_right = Row("6", name + ", the 16x sampler's reads against the mips", most[0], 1e-2);
+  return Row("6", name + ", the trilinear sampler's reads against the mips", most[1], 3e-3) && is_color_right;
 }
 
 // What is left of a picture's finest band: the pixels less their means of 2 x 2, enlarged between the means.
@@ -681,12 +682,20 @@ static bool Row5(const Shaders& shaders) {
 static bool Row6(const Shaders& shaders) {
   bool passes = true;
   for (const double bias : {0., -2.}) {
-    for (const double lod : {0.5, 1.3, 3.5, 5., -2., -5.}) {
+    // 0.4 beside 0.5: a pixel's side of 2.085 or 8.34 texels in place of 2.235 or 8.94, which lie on half a step of 1 / 64 of their power of two.
+    for (const double lod : {0.4, 0.5, 1.3, 3.5, 5., -2., -5.}) {
       const double step = 9. / TILE * std::exp2(lod - READ_BIAS - bias);
       const Scene scene = {.step = {step, step}, .bias = bias, .pictures = &soft, .weights = AllMixes(256), .index = AllFractions(256)};
       const std::string name = Text("colour at lod %.1f, sampler bias %.0f", lod, bias);
       passes = AgainstReference("6", name, scene, shaders, true) && passes;
       if (!quiet) passes = ReadsAreTheMips(name, scene) && passes;  // nothing of the shader's in it
+      if (!quiet && lod == 0.5) {
+        // The mix against the mips by their numbers, not the card's reads. The 16x sampler takes this square pixel for one of 65 : 64: two
+        // reads 1 / 128 pixel to either side, the level by the area. Worked out: .0032, with bias -2 .0091. The bar adds .0028, the most
+        // that steps of 1 / 256 give at row 6's other levels.
+        const double expected = (bias == 0. ? 0.0032 : 0.0091);
+        passes = Row("6", name + Text(", colour against the mips, %.4f expected", expected), Largest(Draw(scene, shaders.blend.Get()), 0, ReferenceOf("6 mips " + name, scene, false)[0]), expected + 0.0028) && passes;
+      }
       if (lod == 5.) {
         const Pass theirs = Draw(scene, game.Get());
         passes = Row("6", Text("lod 5, sampler bias %.0f, colour against the game's", bias), Largest(Draw(scene, shaders.blend.Get()), 0, theirs.targets[0]), 2e-3) && passes;
@@ -696,9 +705,9 @@ static bool Row6(const Shaders& shaders) {
   return passes;
 }
 
-static Scene FlatView(double lod, double bias) {
+static Scene FlatView(double lod, double bias, const PictureSet* pictures = &strong) {
   const double step = 9. / TILE * std::exp2(lod - READ_BIAS - bias);
-  return {.step = {step, step * 8.}, .bias = bias, .pictures = &strong, .weights = AllMixes(256)};
+  return {.step = {step, step * 8.}, .bias = bias, .pictures = pictures, .weights = AllMixes(256)};
 }
 
 static bool Row7(const Shaders& shaders) {
@@ -710,6 +719,10 @@ static bool Row7(const Shaders& shaders) {
       // The game's own read has its line of reads as long as the pixel, whatever its bias: a bias moves the mip alone (spec 7.18.11).
       const auto& reference = ReferenceOf("7" + name, scene, true);
       passes = Row("7", name + ", against the reference", Largest(Draw(scene, shaders.blend.Get()), 0, reference[0]), 1e-2) && passes;
+      // The normals, whose levels go by the pixel's long side; over pictures whose normals never lie flat (y is a root).
+      const Scene slopes = FlatView(lod, bias, &soft);
+      const auto& slopes_reference = ReferenceOf("7 normal " + name, slopes, true);
+      passes = Row("7", name + ", the normal against the reference", Largest(Draw(slopes, shaders.blend.Get()), 1, slopes_reference[1]), 1e-2) && passes;
     }
   }
   return passes;
@@ -932,7 +945,7 @@ int main(int count, char** arguments) {
 
   // run.ps1's planted faults and the rows that must see them. own_power: row 11 alone, a picture of 1200 m has no detail left to sharpen.
   const std::vector<std::pair<std::string, std::vector<std::string>>> faults = {
-      {"each_weight_alone", {"5"}}, {"no_finest_mip", {"6"}}, {"lod_for_level", {"3", "6"}}, {"normal_as_color", {"6"}}, {"no_sum", {"4"}}, {"level_by_number", {"7"}},
+      {"each_weight_alone", {"5"}}, {"no_finest_mip", {"6"}}, {"lod_for_level", {"3", "6"}}, {"normal_as_color", {"6"}}, {"normal_by_color_sampler", {"7"}}, {"no_sum", {"4"}}, {"level_by_number", {"7"}},
       {"query_3_off", {"7", "7b"}}, {"own_power", {"11"}}, {"no_size_step", {"10", "11"}}, {"late_places", {"13"}}, {"no_hole_loop", {"8"}}, {"short_hole_loop", {"8"}}};
   for (const auto& [fault, seen_by] : faults) {
     const Shaders planted = {.blend = PixelShader(folder + "fault_" + fault + ".cso"), .levels = (std::ranges::any_of(seen_by, [](const auto& row) { return row == "7b" || row == "13"; }) ? PixelShader(folder + "fault_" + fault + "_levels.cso") : nullptr)};
