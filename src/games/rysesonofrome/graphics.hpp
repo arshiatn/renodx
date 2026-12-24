@@ -2501,6 +2501,10 @@ bool EvaluateFrame(const FrameInputs& inputs, bool before) {
     const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
                                                     3.f, &runtime.cut_tracker);
     cut = measure.cut;
+    // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+    if (cut) {
+      twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+    }
     static bool logged_cut = false;
     if (cut && !std::exchange(logged_cut, true)) {
       renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,

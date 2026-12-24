@@ -3168,10 +3168,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   // The upscaler's passes below 100% in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  // The GT-VBAO's, Light Bounce's and particles' histories start again on a camera cut under the game's own TAA too, as Attila's.
-  aa_settings.camera_cut = (bitmask_ao && shader_injection.ssao_temporal != 0.f) || shader_injection.light_bounce_strength > 0.f
-                           || twwarhammer3::vfx_particles::smoothing_row != 0.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
+  // The GT-VBAO's, Light Bounce's, particles' and rays' histories start again on a camera cut under the game's own TAA too, as Attila's.
+  aa_settings.camera_cut = (bitmask_ao && shader_injection.ssao_temporal != 0.f) || shader_injection.light_bounce_strength > 0.f
+                           || twwarhammer3::vfx_particles::smoothing_row != 0.f || aa_settings.ray_tracing;
   twwarhammer3::taa_dlss::Update(swapchain, aa_settings, !third_party_upscale, rt_sliders.debug_log != 0.f);
   // The game's LOD and culling count the render's pixels (one battle's index counts: 50% with the sliders at x8 equal 100% at x2). Through
   // the upscaler the display is what they are for: its detail at any scale, from the next load. At 50% with the sliders at x8: 25.85 to 31.95 ms in RT/PT, 11.84 to 13.55 without rays.

@@ -196,6 +196,10 @@ inline bool OnPerView(ID3D11Buffer* buffer, std::byte* data) {
         const auto measure = twattila::camera_cut::Test(state.pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
                                                         &state.cut_tracker);
         twattila::camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+        // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+        if (measure.cut) {
+          twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+        }
       } else {
         state.cut_tracker = {};
       }

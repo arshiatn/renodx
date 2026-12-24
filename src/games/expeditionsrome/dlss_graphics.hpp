@@ -54,6 +54,7 @@
 #include "./temporal_capture.hpp"
 #include "./ue_effects.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/graphics_page.hpp"
@@ -878,6 +879,10 @@ inline bool Evaluate(Frame* frame, bool replace) {
     }
   }
   const bool camera_cut = std::bit_cast<uint32_t>(frame->taa[0][2]) != 0;
+  // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+  if (camera_cut) {
+    twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+  }
   const bool restart = runtime.last_frame == UINT64_MAX;
   const bool skipped = !restart && frame->frame != runtime.last_frame + 1;
   const bool reset = camera_cut || restart || skipped;

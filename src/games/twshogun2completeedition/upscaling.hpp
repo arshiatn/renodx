@@ -8,7 +8,9 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <format>
 #include <mutex>
@@ -20,6 +22,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/upscaler_feed.hpp"
@@ -125,6 +128,11 @@ struct State {
   uint64_t generation_frame = UINT64_MAX;
   std::array<float, 16> previous_view_projection = {};
   bool previous_kept = false;
+  // The last evaluation's camera and when it was, for the camera cuts (twattila/camera_cut.hpp).
+  twattila::camera_cut::Pose cut_pose;
+  std::chrono::steady_clock::time_point cut_time;
+  twattila::camera_cut::Tracker cut_tracker;
+  uint64_t cut_frame = UINT64_MAX;
 };
 static State state;
 
@@ -307,6 +315,30 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
     }
     state.camera = true;
   }
+  // A camera cut: the histories start again on its first frame [NV: DLSS Programming Guide 310.9.16 3.13], told from the two cameras
+  // as Attila's (twattila/camera_cut.hpp); the game's own reset flag stays beside it.
+  bool reset = request.reset;
+  if (request.camera && state.cut_frame != state.frame) {
+    twattila::camera_cut::Pose pose = {.position = {request.constants[0], request.constants[1], request.constants[2]}};
+    for (size_t axis = 0; axis < 3; ++axis) std::copy_n(view.begin() + (axis * 4), 3, pose.axes[axis].begin());
+    const auto now = std::chrono::steady_clock::now();
+    if (state.cut_frame + 1 == state.frame) {
+      const float seconds = std::max(std::chrono::duration<float>(now - state.cut_time).count(), 1e-6f);
+      const bool cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
+                                                  &state.cut_tracker)
+                           .cut;
+      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+      if (cut) {
+        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+      }
+      reset = reset || cut;
+    } else {
+      state.cut_tracker = {};
+    }
+    state.cut_pose = pose;
+    state.cut_time = now;
+    state.cut_frame = state.frame;
+  }
   if (use.upscaler != 0 && !nvidia_model && !state.camera) return false;
   const bool reconstruct = internal::AsksRayReconstruction(use) && guides_written && bridge.guides && state.camera;
   // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
@@ -342,7 +374,7 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
                                                                .view_to_clip = state.view_to_clip};
     evaluated = use.upscaler != 0
                 && twattila::dlaa_bridge::Evaluate(native, request.render_width, request.render_height, request.jitter_x, request.jitter_y,
-                                                   request.reset || state.evaluated_frame + 1 != state.frame, request.preset, reconstruct ? &reconstruction : nullptr,
+                                                   reset || state.evaluated_frame + 1 != state.frame, request.preset, reconstruct ? &reconstruction : nullptr,
                                                    nvidia_model ? nullptr : &state.view_to_clip);
     if (evaluated) {
       // The Debug View's motion and the dimmed scene: the upscaler's inputs.
@@ -369,12 +401,12 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
         .height = request.render_height,
         .jitter_x = request.jitter_x,
         .jitter_y = request.jitter_y,
-        .reset = request.reset,
+        .reset = reset,
         .near_plane = request.constants[NEAR_FAR],
         .far_plane = request.constants[NEAR_FAR + 1],
     };
     twattila::frame_generation::SetCamera(&state.generation, projection, view, view_projection,
-                                           ((request.reset || !state.previous_kept) ? view_projection : state.previous_view_projection),
+                                           ((reset || !state.previous_kept) ? view_projection : state.previous_view_projection),
                                            {request.constants[0], request.constants[1], request.constants[2]});
     state.previous_view_projection = view_projection;
     state.previous_kept = true;

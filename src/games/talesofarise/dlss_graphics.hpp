@@ -51,6 +51,7 @@
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
 #include "../talesofarise_dlss/graphics_table.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -1273,6 +1274,10 @@ bool Evaluate(Frame* frame, bool replace) {
   const auto camera = camera_of(VIEW_TRANSLATED_WORLD_TO_CLIP, VIEW_PRE_VIEW_TRANSLATION);
   const auto previous_camera = camera_of(VIEW_PREV_TRANSLATED_WORLD_TO_CLIP, VIEW_PREV_PRE_VIEW_TRANSLATION);
   const bool camera_cut = previous_camera == camera && camera != runtime.last_camera && previous_camera != runtime.last_previous_camera;
+  // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+  if (camera_cut) {
+    twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+  }
   runtime.last_camera = camera;
   runtime.last_previous_camera = previous_camera;
   const bool restart = runtime.last_frame == UINT64_MAX;

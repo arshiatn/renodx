@@ -621,6 +621,10 @@ inline void NoteCamera() {
     }
   }
   frame_cut.store(measure.cut, std::memory_order_relaxed);
+  // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+  if (measure.cut) {
+    untold_cut.store(true, std::memory_order_relaxed);
+  }
   state.cut_frame = state.frame;
   state.cut_pose = pose;
   state.cut_time = now;

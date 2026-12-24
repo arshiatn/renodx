@@ -605,6 +605,10 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
       cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds,
                                        twattila::camera_cut::MOVE_LIMIT / static_cast<float>(HELPER_METRES), &state.cut_tracker)
                 .cut;
+      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+      if (cut) {
+        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+      }
     } else {
       cut = true;
       state.cut_tracker = {};

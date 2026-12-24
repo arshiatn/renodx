@@ -826,6 +826,10 @@ inline bool RunUpscaler(ID3D11DeviceContext* native, internal::Place place, ID3D
       const bool campaign = -camera.projection[14] < 1000.f * (camera.projection[10] - 1.f);
       const float move_limit = (campaign ? twattila::camera_cut::MOVE_LIMIT / 25.f : twattila::camera_cut::MOVE_LIMIT);
       state.camera_cut = twattila::camera_cut::Test(state.previous_pose, pose, seconds, move_limit, &state.cut_tracker).cut;
+      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
+      if (state.camera_cut) {
+        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+      }
       continued = !state.camera_cut;
     }
   }
