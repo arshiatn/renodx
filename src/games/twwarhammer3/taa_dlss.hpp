@@ -760,8 +760,9 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     return false;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
-  // Until the helper is up the game's TAA and upscale stay whole. The finish's texture first: nothing may leave the picture half done.
-  if (after && (bridge.shared == nullptr || bridge.shared->ready == 0
+  // Until the helper is up and answers (not while it warms ahead or opens what a request asked for) the game's TAA and upscale stay
+  // whole. The finish's texture first: nothing may leave the picture half done.
+  if (after && (!twattila::anti_aliasing::internal::HelperAnswers() || twattila::dlaa_bridge::Opening()
                  || !MakeDisplayCopy({.Width = output_desc.Width, .Height = output_desc.Height, .MipLevels = 1, .ArraySize = 1,
                                       .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT}))) {
     release();
