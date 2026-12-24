@@ -29,7 +29,8 @@
 //    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
 // 4. The menu figures' clamp (TestMenuFigures, menu_figures.hpp): on a target the game made with 8 bits (in the menus, and the
 //    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
-//    on the back buffer and on a target nobody saw being made; not on the scene's own 16-bit target.
+//    on the back buffer, on a target nobody saw being made and without a target; not on the scene's own 16-bit target. The callback
+//    itself, from the draw's first bound view, for both of their shaders.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -872,9 +873,27 @@ void TestSunMask() {
 
 // ---- 4. The menu figures.
 
+// A target's view: its handle one past the target's own.
+struct FigureDevice : mock::Device {
+  reshade::api::resource get_resource_from_view(reshade::api::resource_view view) const override { return {view.handle - 1}; }
+};
+
+struct FigureList : mock::CommandList {
+  uint64_t swapchain_data = 0;
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = swapchain_data; }
+};
+
 void TestMenuFigures() {
   namespace resource = renodx::utils::resource;
   resource::shared.RegisterModule();
+  Check(std::ranges::is_permutation(twshogun2::menu_figures::PIXEL_SHADERS, std::array<uint32_t, 2>{0xF45347E8, 0xA406D4BE}),
+        "menu figures: both of their shaders ask the callback");
+  FigureDevice figure_device;
+  FigureList figure_list;
+  figure_list.owner = &figure_device;
+  renodx::utils::swapchain::CommandListData bound;
+  figure_list.swapchain_data = reinterpret_cast<uint64_t>(&bound);
+  Check(twshogun2::menu_figures::OnReplace(&figure_list), "menu figures: no target bound: clamped");
   resource::ResourceUpgradeInfo upgrade = {
       .old_format = reshade::api::format::r8g8b8a8_unorm, .new_format = reshade::api::format::r16g16b16a16_float, .use_resource_view_cloning = true};
   struct TargetCase {
@@ -899,7 +918,8 @@ void TestMenuFigures() {
         info->resource = {handle};
       });
     }
-    const bool clamped = twshogun2::menu_figures::ClampedByTheGame({handle});
+    bound.current_render_targets.assign({reshade::api::resource_view{handle + 1}, reshade::api::resource_view{0x9001}});
+    const bool clamped = twshogun2::menu_figures::OnReplace(&figure_list);
     Check(clamped == target.clamped, "menu figures: %s: %s", target.name, clamped ? "clamped" : "the game's shader");
   }
 }

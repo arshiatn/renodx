@@ -820,13 +820,8 @@ void BuildRuntimeData() {
   };
 
   // The menu figures' clamp only where the game's own target had it (menu_figures.hpp).
-  for (const uint32_t hash : {0xF45347E8u, 0xA406D4BEu}) {
-    custom_shaders[hash].on_replace = [](reshade::api::command_list* cmd_list) {
-      const auto& targets = renodx::utils::swapchain::GetRenderTargets(cmd_list);
-      if (targets.empty() || targets.front().handle == 0u) return true;
-      const reshade::api::resource target = cmd_list->get_device()->get_resource_from_view(targets.front());
-      return target.handle == 0u || twshogun2::menu_figures::ClampedByTheGame(target);
-    };
+  for (const uint32_t hash : twshogun2::menu_figures::PIXEL_SHADERS) {
+    custom_shaders[hash].on_replace = twshogun2::menu_figures::OnReplace;
   }
 
   // Ambient Occlusion: Visibility Bitmask: the line sweep skipped (its camera kept), the addon's own shader in place of
