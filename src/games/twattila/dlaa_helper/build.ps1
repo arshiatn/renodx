@@ -200,7 +200,7 @@ $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temp
                    @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false),
                    @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
                    @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
-                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false))
+                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false))
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),

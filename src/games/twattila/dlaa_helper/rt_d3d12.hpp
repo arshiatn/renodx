@@ -455,6 +455,7 @@
 #include "rt_pt_initial_matte_omm.h"
 #include "rt_pt_initial_omm.h"
 #include "rt_pt_select.h"
+#include "rt_pt_select_matte.h"
 #include "rt_pt_spatial.h"
 #include "rt_pt_spatial_matched.h"
 #include "rt_pt_spatial_matched_matte.h"
@@ -6348,11 +6349,11 @@ class RtScene12 {
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
-                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE,
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
-                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_KERNEL_COUNT };
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
@@ -6368,6 +6369,7 @@ class RtScene12 {
       {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
       {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
       {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE},
+      {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -9180,10 +9182,16 @@ class RtScene12 {
           const PtKernel temporal = (lobes ? PT_TEMPORAL : PT_TEMPORAL_MATTE);
           const PtKernel spatial = (pt_passes.select ? (lobes ? PT_SPATIAL_MATCHED : PT_SPATIAL_MATCHED_MATTE) : (lobes ? PT_SPATIAL : PT_SPATIAL_MATTE));
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
+          const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
+          // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
+          if (std::string ran = std::format("{} {} {}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem); ran != pt_ran_) {
+            slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {} runs {}.", (slow_report_.empty() ? "" : "\n"), frame, ran);
+            pt_ran_ = std::move(ran);
+          }
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
-                                                              {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
+                                                              {pt_passes.select, L"ReSTIR PT select", select, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", spatial, 8},
                                                               {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
@@ -9195,7 +9203,7 @@ class RtScene12 {
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
-                                                              {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
+                                                              {pt_passes.select, L"ReSTIR PT select", select, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
                                                               {pt_passes.spatial, L"ReSTIR PT spatial", spatial, 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
@@ -23329,6 +23337,7 @@ class RtScene12 {
 #endif
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before
+  std::string pt_ran_;  // its first, temporal and spatial kernels at the last log line
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
   bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame
