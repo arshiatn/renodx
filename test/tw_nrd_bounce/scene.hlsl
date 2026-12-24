@@ -15,9 +15,11 @@ cbuffer Scene : register(b0) {
   uint flat_wall;       // 1: a wall 10 m before the camera alone, facing it
 }
 
-// Pixels left of it have a motion of their own, over the depth they were drawn at.
+// Three bands so wide from the left have a motion of their own over the depth they were drawn at (object_motion.hpp Targets): the first drawn
+// again, the second in the game's own draw, the third there too, but not known (motion.hlsli MotionWord): the camera's stands.
 static const int OWN_COLUMNS = 64;
 static const float2 OWN_MOTION = float2(3.f, -2.f);
+static const float2 DRAWN_MOTION = float2(-5.f, 4.f);
 
 struct Surface {
   float3 place;
@@ -75,6 +77,8 @@ struct Drawn {
   float depth : SV_Target2;     // channel 4
   uint2 stencil : SV_Target3;   // R8G8_UINT, material_id.hpp Stencil's
   uint2 motion : SV_Target4;    // object_motion.hpp Targets redrawn
+  float2 drawn_motion : SV_Target5;  // its drawn_motion, R32G32_FLOAT
+  float drawn_depth : SV_Target6;    // its drawn_depth, R32_FLOAT
 };
 
 Drawn draw(float4 position : SV_Position) {
@@ -85,7 +89,10 @@ Drawn draw(float4 position : SV_Position) {
   drawn.light = float4(surface.sky ? 5.f : surface.light, 0.f);
   drawn.normal = float4(surface.normal * 0.5f + 0.5f, 0.f);
   drawn.stencil = uint2(0u, 0x10u * ((uint(pixel.x) / 16u) % 3u));
-  drawn.motion = (pixel.x < OWN_COLUMNS && !surface.sky) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
+  const int band = surface.sky ? 3 : int(uint(pixel.x) / uint(OWN_COLUMNS));
+  drawn.motion = (band == 0) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
+  drawn.drawn_motion = (band == 1 || band == 2) ? DRAWN_MOTION : 0.f;
+  drawn.drawn_depth = (band == 1) ? drawn.depth : ((band == 2) ? -drawn.depth : 0.f);
   return drawn;
 }
 
@@ -109,7 +116,7 @@ void judge(uint3 id : SV_DispatchThreadID) {
   const float3 now = float3(dot(place, now_rows[0]), dot(place, now_rows[1]), dot(place, now_rows[2]));
   const float3 last = float3(dot(place, last_rows[0]), dot(place, last_rows[1]), dot(place, last_rows[2]));
   float2 moved = (last.xy / last.z - now.xy / now.z) * float2(0.5f, -0.5f) * BounceViewportSize();
-  if (pixel.x < OWN_COLUMNS) moved = OWN_MOTION;
+  if (pixel.x < 2 * OWN_COLUMNS) moved = (pixel.x < OWN_COLUMNS) ? OWN_MOTION : DRAWN_MOTION;
   float material;
   const float3 normal = NRD_FrontEnd_UnpackNormalAndRoughness(t_normal_roughness[id.xy], material).xyz;
   const uint mark = (uint(pixel.x) / 16u) % 3u;

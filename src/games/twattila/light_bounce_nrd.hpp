@@ -160,6 +160,8 @@ class BounceNrd {
   ID3D11ShaderResourceView* Texels() const { return has_texels_ ? texels_.read.Get() : nullptr; }
 
   void SetFixedFrameMs(float ms) { denoiser_.fixed_frame_ms = ms; }  // tests
+  // Tests: the last Draw's view depth, normals and motion (light_bounce_nrd_guides).
+  std::array<ID3D11ShaderResourceView*, 3> Guides() const { return {view_z_->read.Get(), normal_roughness_->read.Get(), motion_->read.Get()}; }
 
  private:
   // light_bounce_nrd_guides' b13.

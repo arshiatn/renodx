@@ -20,13 +20,18 @@ $hits = 'hit += countbits(fresh) * REBLUR_FrontEnd_CompressHitDist(delta_length,
 $mutants = @(
   @('P3', 'light_bounce_trace.hlsli', $hits, "if (dot(front, normal) > 0.f && dot(-front, source.normal) > 0.01f) $hits"),  # the distance counted after the back-face test
   @('P3', 'light_bounce_trace.hlsli', 'direction += dot(light, NRD_LUMINANCE) * share * front;', 'direction += light.g * share * front;'),
+  @('P3', 'light_bounce_trace.hlsli', '3.f * LB.units_per_metre', '3.f'),  # right in a battle, 25 times too far on the campaign map
+  @('P3', 'light_bounce_trace.hlsli', 'mul(direction / luminance, (float3x3)inv_view)', 'direction / luminance'),
   @('P3b', 'nrd\light_bounce_nrd_resolve.hlsl', 'const float2 at = float2(pixel) / LB.scale;', 'const float2 at = max((float2(pixel) + 0.5f) / LB.scale - 0.5f, 0.f);'),  # the rays' place
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(before.xy / before.w - now.xy / now.w)', '(now.xy / now.w - before.xy / before.w)'),
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(moved / LB.scale)', 'moved'),
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', 'normalize(mul(texel.normal, (float3x3)inv_view))', 'texel.normal'),
+  @('G', 'light_bounce_nrd.hpp', 'frame.motion[1], frame.motion[2],', 'frame.motion[2], frame.motion[1],'),
+  @('G', 'light_bounce_nrd.hpp', '= frame.cameras->previous_view_projection;', '= frame.cameras->view_projection;'),
   @('H5', 'light_bounce_nrd.hpp', 'nullptr, frame.geometry};', 'frame.geometry, nullptr};'),  # the geometry one slot off
   @('H2', 'light_bounce_nrd.hpp', '(denoised ? denoised_ : traced_)', 'denoised_'),  # no cameras: last frame's light again
   @('H3', 'light_bounce_nrd.hpp', 'frame.index, frame.restart, grid_,', 'frame.index, frame.restart, {grid_[0] / 2, grid_[1] / 2},'),
+  @('H3', 'light_bounce_nrd.hpp', 'frame.units_per_metre, quarter_,', '1.f, quarter_,'),
   @('H4', 'light_bounce_nrd.hpp', 'context->CSSetConstantBuffers(CAMERA_SLOT, static_cast<UINT>(game_constants.size()), game_constants.data());', ''),
   @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'length(LoadGeometry(texel.xy, 0u, 0u).position)', 't_sh0.Load(texel).w'),  # NRD's own alpha
   @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_')
@@ -53,12 +58,17 @@ function Copy-Tree([string]$Tree) {
 }
 
 if (-not $NoCompile) {
-  # P3's own trace: one sector of one slice a pass (b8), its ray's light, direction and distance packed as NVIDIA packs a ray.
+  # P3's own trace: one sector of one slice a pass (b8), its ray's light, direction and distance packed as NVIDIA packs a ray. What the two
+  # traces would share and get wrong together comes another way: the distance's parameters from the test, the direction's turn from the
+  # view matrix, the view depth from the place in the world's axes.
   $lab = Join-Path $testBuild 'lab'
   Copy-Tree $lab
   $ray = '((slice == lab_ray.x) ? (1u << lab_ray.y) : 0u)'
   Set-Text (Join-Path $lab 'light_bounce_trace.hlsli') @(
-    @('// With its levels (light_bounce_levels).', "cbuffer lab : register(b8) { uint2 lab_ray; }`n"),
+    @('// With its levels (light_bounce_levels).', "cbuffer lab : register(b8) { uint2 lab_ray; float3 lab_hit; }`n"),
+    @('float3(3.f * LB.units_per_metre, 0.1f, 20.f)', 'lab_hit'),
+    @('const float view_z = abs(center.position.z);', 'const float view_z = dot(mul(center.position, (float3x3)inv_view), view._m02_m12_m22);'),
+    @('mul(direction / luminance, (float3x3)inv_view)', '(direction.x * view._m00_m10_m20 + direction.y * view._m01_m11_m21 + direction.z * view._m02_m12_m22) / luminance'),
     @('uint fresh = covered & ~occluded;', "uint fresh = covered & ~occluded & $ray;"),
     @('hit += countbits(~occluded) * miss;', "hit += countbits(~occluded & $ray) * miss;"),
     @('bounce /= slices;', 'bounce *= (float)BITMASK_SECTORS;'),

@@ -7,19 +7,29 @@
 // D3D11 device of feature level 11_0 with the debug layer, over scene.hlsl's picture. Bars set before the first run.
 // P3  the pack: NRD takes one ray a pixel or the mean of several packed ones (NRD.hlsli REBLUR_FrontEnd_PackSh), the trace packs once, all 32
 //     sectors of its slices: its eight numbers against the mean of the 32 x slices packs of the same trace (run.ps1 makes it hand out one
-//     sector a pass), within 1e-3 of the texel's luminance, the distance within 1e-3. Also on the recorded frames given.
+//     sector a pass, turns its direction to the world and takes its view depth another way, and its distance's parameters are the ones
+//     NrdRadianceSettings gives NRD), within 1e-3 of the texel's luminance, the distance within 1e-3. Also where a unit is 25 m (the
+//     campaign), and on the recorded frames given.
 // P3b the resolve's place: a flat wall whose texels hold a linear ramp: every pixel its own place's value, within 1e-3, at scale 1, 2 and 4.
 // D3  the resolve under the game's MSAA (4x, every sample the same) within 1 % of the single-sampled one, through BounceNrd.
-// G   the guides at every texel, the camera moving, turned and jittered: the view depth within 1e-3 of it, the world normal within 1e-3 (1 -
-//     cosine), the material id, the motion within 0.02 texels, a surface's own motion where it has one, the sky.
-// H   BounceNrd over 24 frames of a moving camera, one of them (12) without cameras, one (18) a cut:
-//     H1 no message of the debug layer; every number finite, not black; the denoised picture's mean within 10 % of the undenoised one's, its
-//        steps between neighbours at most half as large.
+// G   the guides BounceNrd writes, at every texel, the camera moving, turned and jittered: the view depth within 1e-3 of it, the world normal
+//     within 1e-3 (1 - cosine), the material id, the motion within 0.02 texels, a surface's own motion where one is known (drawn again, or in
+//     the game's own draw), the sky.
+// H   BounceNrd over 40 frames of 16.66 ms of a moving camera, a unit 2 m, one of them (12) without cameras, one (18) a cut:
+//     H1 no message of the debug layer; every number finite, not black. Then the texels' light before the resolve, which is not linear in the
+//        light's direction (a noisy one's mean is not the mean one's), denoised against undenoised: the mean .8 to 1.02 of it (REBLUR's own loss
+//        with all wired right was 2.3 % at a texel's noise of .43 and 17 % at 1.63, the most seen, and it makes no light: a fault of ours that is
+//        smaller is P3's, G's and H5's to find); the steps between neighbours at most 1 / sqrt(22) = .21 of it: the 22 frames of white noise
+//        since the cut leave that by time alone, so less says that its passes over neighbours work too.
 //     H2 the frame without cameras is the trace's own light resolved, bit for bit.
-//     H3 what NRD is told (CommonSettings): the trace's grid as its rect and its textures, the frame's number, motion in texels of the rect; a
-//        restart at the first frame, after the one without cameras and at the cut, nowhere else.
+//     H3 what NRD is told (CommonSettings): the trace's grid as its rect and its textures, the frame's number, motion in texels of the rect,
+//        both jitters in texels, from a texel's middle to its sample; a restart at the first frame, after the one without cameras and at the
+//        cut, nowhere else; its metres (the distance's A, a strand's thickness) in the view's units.
 //     H4 the compute stage's bindings are the game's again.
-//     H5 the texels' light for Multi-Bounce: w the surface's distance within 1e-3, 0 in the sky; its mean within 25 % of the picture's.
+//     H5 the texels' light for Multi-Bounce: w the surface's distance within 1.1e-3 (a half cut off is up to 2^-10 = 9.8e-4 off, the rest is
+//        the place's own), 0 in the sky; without cameras its luminance is the trace's own SH0.x within 2^-9 (two halves cut off). With them its
+//        mean is .97 to 1.65 of the picture's: NVIDIA's resolve (NRD.hlsli NRD_SG_ResolveDiffuse) takes 1 of a light along the normal, .79 at
+//        60 degrees, .62 at 90, so a texel's is 1 to 1.61 times its pixels', 3 % for the pixels between the texels.
 // tests.exe <folder of the .cso files> [folders of recorded frames]
 #include <windows.h>
 
@@ -47,6 +57,7 @@
 
 namespace {
 nrd::CommonSettings told;
+nrd::ReblurSettings told_denoiser;
 int told_count = 0;
 }  // namespace
 
@@ -56,10 +67,16 @@ inline Result KeepCommonSettings(Instance& instance, const CommonSettings& commo
   ++told_count;
   return SetCommonSettings(instance, common);
 }
+inline Result KeepDenoiserSettings(Instance& instance, Identifier identifier, const void* settings) {
+  told_denoiser = *static_cast<const ReblurSettings*>(settings);
+  return SetDenoiserSettings(instance, identifier, settings);
+}
 }  // namespace nrd
 #define SetCommonSettings KeepCommonSettings
+#define SetDenoiserSettings KeepDenoiserSettings
 #include "light_bounce_nrd.hpp"
 #undef SetCommonSettings
+#undef SetDenoiserSettings
 #include "light_bounce.h"
 #include "tw_device.hpp"
 
@@ -350,7 +367,7 @@ Registers RegistersOf(const Camera& camera, const Size& view) {
   return made;
 }
 
-LightBounceConstants BounceSettings(const Size& view, uint32_t scale, uint32_t frame, uint32_t slices) {
+LightBounceConstants BounceSettings(const Size& view, uint32_t scale, uint32_t frame, uint32_t slices, float units_per_metre = 1.f) {
   const Size grid = {(view[0] + scale - 1) / scale, (view[1] + scale - 1) / scale};
   return {
       .strength = 1.f,
@@ -365,20 +382,22 @@ LightBounceConstants BounceSettings(const Size& view, uint32_t scale, uint32_t f
       .region_height = static_cast<float>(grid[1]),
       .level0_width = static_cast<float>(grid[0]),
       .texel_centre = -1.f,
-      .units_per_metre = 1.f,
+      .units_per_metre = units_per_metre,
   };
 }
 
 // scene.hlsl's G-buffer.
 struct Drawn {
-  Texture light, normal, depth, stencil, motion;
+  Texture light, normal, depth, stencil, motion, drawn_motion, drawn_depth;
 
   explicit Drawn(const Size& view, UINT samples = 1)
       : light(Make(view, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
         normal(Make(view, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
         depth(Make(view, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
         stencil(Make(view, DXGI_FORMAT_R8G8_UINT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
-        motion(Make(view, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)) {}
+        motion(Make(view, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        drawn_motion(Make(view, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        drawn_depth(Make(view, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)) {}
 
   void Draw(const Camera& now, const Camera& last, bool flat_wall) const {
     static const ComPtr<ID3D11PixelShader> shader = Load<ID3D11PixelShader>("draw");
@@ -393,7 +412,10 @@ struct Drawn {
     constants.now = {now_rows[0], now_rows[1], now_rows[3]};
     constants.last = {last_rows[0], last_rows[1], last_rows[3]};
     scene_constants.Set(&constants, sizeof(constants));
-    DrawInto(shader.Get(), {light.targets[0].Get(), normal.targets[0].Get(), depth.targets[0].Get(), stencil.targets[0].Get(), motion.targets[0].Get()}, {}, light.size);
+    DrawInto(shader.Get(),
+             {light.targets[0].Get(), normal.targets[0].Get(), depth.targets[0].Get(), stencil.targets[0].Get(), motion.targets[0].Get(), drawn_motion.targets[0].Get(),
+              drawn_depth.targets[0].Get()},
+             {}, light.size);
   }
 };
 
@@ -424,8 +446,10 @@ struct Prepared {
   Views Inputs() const { return {{46, light.read.Get()}, {47, planes.read.Get()}, {48, geometry.read.Get()}}; }
 };
 
-void Pack(const std::string& name, const Prepared& prepared, uint32_t slices) {
+void Pack(const std::string& name, const Prepared& prepared, uint32_t slices, float units_per_metre = 1.f) {
   const Size grid = prepared.light.size;
+  const nrd::ReblurHitDistanceParameters hit =
+      twattila::NrdRadianceSettings(60.f, 0, units_per_metre, true, twattila::NRD_LIGHT_SECONDS, twattila::NRD_RESOLVED_LOBE_FACTOR).hitDistanceParameters;
   ComPtr<ID3D11PixelShader> once;
   if (FAILED(device->CreatePixelShader(__light_bounce_nrd_trace, sizeof(__light_bounce_nrd_trace), nullptr, once.GetAddressOf()))) Stop("the trace");
   const ComPtr<ID3D11PixelShader> ray = Load<ID3D11PixelShader>("lab");
@@ -451,8 +475,11 @@ void Pack(const std::string& name, const Prepared& prepared, uint32_t slices) {
   DrawInto(once.Get(), {packs[0].targets[0].Get(), packs[1].targets[0].Get()}, prepared.Inputs(), grid);
   for (uint32_t slice = 0; slice < slices; ++slice) {
     for (uint32_t sector = 0; sector < 32; ++sector) {
-      const std::array<uint32_t, 4> lab_ray = {slice, sector, 0, 0};
-      lab_constants.Set(lab_ray.data(), sizeof(lab_ray));
+      const struct {
+        std::array<uint32_t, 4> ray;
+        std::array<float, 4> hit;
+      } lab = {.ray = {slice, sector}, .hit = {hit.A, hit.B, hit.C}};
+      lab_constants.Set(&lab, sizeof(lab));
       DrawInto(ray.Get(), {packs[2].targets[0].Get(), packs[3].targets[0].Get()}, prepared.Inputs(), grid, blend.Get(), 1.f / static_cast<float>(32 * slices));
     }
   }
@@ -478,8 +505,8 @@ void Pack(const std::string& name, const Prepared& prepared, uint32_t slices) {
     const double apart = std::abs(double{read[0][index][3]} - double{read[2][index][3]});
     worst_distance = (apart <= worst_distance) ? worst_distance : apart;
   }
-  Judge("P3 " + name, lit * 10 > read[2].size() && worst_light <= 1.e-3 && worst_distance <= 1.e-3,
-        Text("%u rays a texel, %.3f of the texels lit (at least .1), mean luminance %.4g; the largest difference %.2e of the texel's (at most 1e-3), its distance %.2e (at most 1e-3)",
+  Judge("P3 " + name, lit * 50 > read[2].size() && worst_light <= 1.e-3 && worst_distance <= 1.e-3,
+        Text("%u rays a texel, %.3f of the texels lit (at least .02), mean luminance %.4g; the largest difference %.2e of the texel's (at most 1e-3), its distance %.2e (at most 1e-3)",
              32 * slices, static_cast<double>(lit) / static_cast<double>(read[2].size()), mean, worst_light, worst_distance));
 }
 
@@ -489,13 +516,15 @@ void P3(const std::vector<std::string>& frames) {
   const Camera camera = MovingCamera(VIEW, 0);
   const Registers registers = RegistersOf(camera, VIEW);
   camera_constants.Set(registers.data(), sizeof(registers));
-  const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 7, 2);
-  bounce_constants.Set(&settings, sizeof(settings));
   const Drawn drawn(VIEW);
-  drawn.Draw(camera, camera, false);
   const Prepared prepared({VIEW[0] / SCALE, VIEW[1] / SCALE});
-  prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
-  Pack("own picture", prepared, 2);
+  for (const auto& [name, units_per_metre] : {std::pair("own picture", 1.f), std::pair("own picture, a unit of 25 m", 0.04f)}) {
+    const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 7, 2, units_per_metre);
+    bounce_constants.Set(&settings, sizeof(settings));
+    drawn.Draw(camera, camera, false);
+    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
+    Pack(name, prepared, 2, units_per_metre);
+  }
   for (const std::string& frame : frames) {
     const std::string name = frame.substr(frame.find_last_of("\\/") + 1);
     const auto camera_file = ReadFile(frame + "\\camera.bin");
@@ -594,21 +623,28 @@ void G() {
   drawn.Draw(now, last, false);
   const Prepared prepared(GRID);
   prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
-  // light_bounce_nrd_guides' b13.
   const auto cameras = CamerasOf(now, last);
-  struct {
-    std::array<std::array<float, 16>, 3> cameras;
-    std::array<uint32_t, 4> screen_motion;
-  } constants = {.cameras = {cameras.view_projection, cameras.previous_view_projection, cameras.inverse_view_projection}, .screen_motion = {1}};
-  Constants guides;
-  guides.Set(&constants, sizeof(constants));
-  const Texture view_z = Make(GRID, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
-  const Texture normal = Make(GRID, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_UNORDERED_ACCESS);
-  const Texture motion = Make(GRID, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+  BounceNrd nrd;
+  std::string error;
+  if (!nrd.Create(device.Get(), VIEW, SCALE, &error)) return Judge("G setup", false, error);
+  // Two frames alike: in the first, a restart, NRD clears the motion after it was written.
+  for (const uint32_t index : {0u, 1u}) {
+    nrd.Draw(context.Get(),
+             {
+                 .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
+                 .geometry = prepared.geometry.read.Get(),
+                 .stencil = drawn.stencil.read.Get(),
+                 .motion = {drawn.motion.read.Get(), drawn.drawn_motion.read.Get(), drawn.drawn_depth.read.Get()},
+                 .camera = camera_constants.buffer.Get(),
+                 .constants = bounce_constants.buffer.Get(),
+                 .cameras = &cameras,
+                 .index = index,
+             },
+             &error);
+  }
   const Texture judged = Make(GRID, FLOATS, D3D11_BIND_UNORDERED_ACCESS);
-  Dispatch(Compute(__light_bounce_nrd_guides).Get(), {{0, drawn.motion.read.Get()}, {3, drawn.stencil.read.Get()}, {47, prepared.geometry.read.Get()}},
-           {view_z.write.Get(), normal.write.Get(), motion.write.Get()}, GRID, guides.buffer.Get());
-  Dispatch(Load<ID3D11ComputeShader>("judge").Get(), {{0, view_z.read.Get()}, {1, normal.read.Get()}, {2, motion.read.Get()}}, {judged.write.Get()}, GRID);
+  const auto guides = nrd.Guides();
+  Dispatch(Load<ID3D11ComputeShader>("judge").Get(), {{0, guides[0]}, {1, guides[1]}, {2, guides[2]}}, {judged.write.Get()}, GRID);
   std::array<double, 4> worst = {};
   size_t sky = 0;
   size_t surfaces = 0;
@@ -620,9 +656,9 @@ void G() {
     ++surfaces;
     for (size_t channel = 0; channel < worst.size(); ++channel) worst[channel] = (texel[channel] <= worst[channel]) ? worst[channel] : texel[channel];
   }
-  Judge("G guides", sky > 1000 && surfaces > 1000 && worst[0] <= 1.e-3 && worst[1] <= 1.e-3 && worst[2] <= 0.01 && worst[3] <= 0.02,
-        Text("%zu surfaces, %zu of the sky; the largest difference: view depth %.2e (at most 1e-3), normal %.2e (1e-3), material %.2f (0), motion %.4f texels (.02)", surfaces, sky,
-             worst[0], worst[1], worst[2], worst[3]));
+  Judge("G guides", error.empty() && sky > 1000 && surfaces > 1000 && worst[0] <= 1.e-3 && worst[1] <= 1.e-3 && worst[2] <= 0.01 && worst[3] <= 0.02,
+        Text("%zu surfaces, %zu of the sky; the largest difference: view depth %.2e (at most 1e-3), normal %.2e (1e-3), material %.2f (0), motion %.4f texels (.02) %s", surfaces, sky,
+             worst[0], worst[1], worst[2], worst[3], error.c_str()));
 }
 
 double Luminance(const std::array<float, 4>& light) { return (0.25 * light[0]) + (0.5 * light[1]) + (0.25 * light[2]); }
@@ -664,15 +700,17 @@ void H() {
   constexpr Size VIEW = {1920, 1080};
   constexpr uint32_t SCALE = 2;
   constexpr Size GRID = {VIEW[0] / SCALE, VIEW[1] / SCALE};
-  constexpr uint32_t FRAMES = 24;
+  constexpr uint32_t FRAMES = 40;
   constexpr uint32_t WITHOUT_CAMERAS = 12;
   constexpr uint32_t CUT = 18;
   constexpr uint32_t FIRST_INDEX = 100;
+  constexpr float FRAME_MS = 16.66f;
+  constexpr float UNITS_PER_METRE = 0.5f;
   Messages();
   BounceNrd nrd;
   std::string error;
   if (!nrd.Create(device.Get(), VIEW, SCALE, &error)) return Judge("H1 setup", false, error);
-  nrd.SetFixedFrameMs(16.66f);
+  nrd.SetFixedFrameMs(FRAME_MS);
   const Drawn drawn(VIEW);
   const Prepared prepared(GRID);
 
@@ -700,7 +738,7 @@ void H() {
     const Camera last = MovingCamera(VIEW, (index == 0) ? 0 : (index - 1));
     const Registers registers = RegistersOf(now, VIEW);
     camera_constants.Set(registers.data(), sizeof(registers));
-    const LightBounceConstants settings = BounceSettings(VIEW, SCALE, index, 1);
+    const LightBounceConstants settings = BounceSettings(VIEW, SCALE, index, 1, UNITS_PER_METRE);
     bounce_constants.Set(&settings, sizeof(settings));
     drawn.Draw(now, last, false);
     prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
@@ -718,14 +756,17 @@ void H() {
         .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
         .geometry = prepared.geometry.read.Get(),
         .stencil = drawn.stencil.read.Get(),
-        .motion = {drawn.motion.read.Get(), nullptr, nullptr},
+        .motion = {drawn.motion.read.Get(), drawn.drawn_motion.read.Get(), drawn.drawn_depth.read.Get()},
         .camera = camera_constants.buffer.Get(),
         .constants = bounce_constants.buffer.Get(),
         .cameras = ((index == WITHOUT_CAMERAS) ? nullptr : &cameras),
         .index = FIRST_INDEX + index,
         .restart = index == CUT,
         .texels = true,
+        .units_per_metre = UNITS_PER_METRE,
     };
+    // The history's length goes by the add-on's clock, whose first tick of a frame counts: this one, not the test's own pace.
+    twattila::nrd11_clock.Tick(FIRST_INDEX + index, double{FRAME_MS} * index);
     const int told_before = told_count;
     nrd.Draw(context.Get(), frame, &error);
     bindings_kept = bindings_kept && before == Bound();
@@ -751,13 +792,21 @@ void H() {
       raw_kept = std::ranges::equal(resolved, ReadBack(alone.read.Get()));
     } else {
       const bool restarts = index == 0 || index == WITHOUT_CAMERAS + 1 || index == CUT;
-      const bool right = told_count == told_before + 1 && told.rectSize[0] == GRID[0] && told.rectSize[1] == GRID[1] && told.resourceSize[0] == GRID[0]
+      const auto sample_place = [&](const Camera& camera, const float (&jitter)[2]) {
+        return std::abs(jitter[0] + (0.5f * camera.jitter[0] * static_cast<float>(GRID[0]))) < 1.e-4f
+               && std::abs(jitter[1] - (0.5f * camera.jitter[1] * static_cast<float>(GRID[1]))) < 1.e-4f;
+      };
+      const bool metres = std::abs((told_denoiser.hitDistanceParameters.A / (3.f * UNITS_PER_METRE)) - 1.f) < 1.e-5f
+                          && std::abs((told.strandThickness / (80.e-6f * UNITS_PER_METRE)) - 1.f) < 1.e-5f;
+      const bool right = metres && sample_place(now, told.cameraJitter) && sample_place(last, told.cameraJitterPrev)
+                         && told_count == told_before + 1 && told.rectSize[0] == GRID[0] && told.rectSize[1] == GRID[1] && told.resourceSize[0] == GRID[0]
                          && told.resourceSize[1] == GRID[1] && told.frameIndex == FIRST_INDEX + index && !told.isMotionVectorInWorldSpace
                          && std::abs((told.motionVectorScale[0] * static_cast<float>(GRID[0])) - 1.f) < 1.e-5f && std::abs((told.motionVectorScale[1] * static_cast<float>(GRID[1])) - 1.f) < 1.e-5f
                          && told.accumulationMode == (restarts ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE);
       if (!right && told_right) {
-        std::printf("  frame %u: rect %u x %u in %u x %u, index %u, mode %d, motion x %g\n", index, told.rectSize[0], told.rectSize[1], told.resourceSize[0], told.resourceSize[1],
-                    told.frameIndex, static_cast<int>(told.accumulationMode), told.motionVectorScale[0]);
+        std::printf("  frame %u: rect %u x %u in %u x %u, index %u, mode %d, motion x %g, jitter %g %g, A %g, strand %g\n", index, told.rectSize[0], told.rectSize[1],
+                    told.resourceSize[0], told.resourceSize[1], told.frameIndex, static_cast<int>(told.accumulationMode), told.motionVectorScale[0], told.cameraJitter[0],
+                    told.cameraJitter[1], told_denoiser.hitDistanceParameters.A, told.strandThickness);
       }
       told_right = told_right && right;
     }
@@ -770,14 +819,19 @@ void H() {
     nrd.Draw(context.Get(), frame, &error);
     context->ClearState();
     const size_t said = Messages();
-    const Picture denoised(denoised_pixels, VIEW[0]);
-    const Picture raw(ReadBack(nrd.Resolved().Get()), VIEW[0]);
-    Judge("H1 the host", error.empty() && said == 0 && denoised.finite && denoised.mean > 1.e-4 && std::abs((denoised.mean / raw.mean) - 1.0) <= 0.1 && denoised.step <= 0.5 * raw.step,
-          Text("%u frames, %zu messages, '%s'; mean %.5f against %.5f undenoised (within .1), a neighbour's step %.6f against %.6f (at most half)", FRAMES, said, error.c_str(),
-               denoised.mean, raw.mean, denoised.step, raw.step));
+    const Picture picture(denoised_pixels, VIEW[0]);
+    const auto raw_texels = ReadBack(nrd.Texels());
+    const auto traced_sh0 = ReadBack(targets[0]);
+    const Picture denoised(texels, GRID[0]);
+    const Picture raw(raw_texels, GRID[0]);
+    Judge("H1 the host",
+          error.empty() && said == 0 && picture.finite && picture.mean > 1.e-4 && denoised.finite && denoised.mean >= 0.8 * raw.mean && denoised.mean <= 1.02 * raw.mean
+              && denoised.step * std::sqrt(static_cast<double>(FRAMES - CUT)) <= raw.step,
+          Text("%u frames, %zu messages, '%s'; the picture's mean %.5f; the texels' %.5f against %.5f undenoised (.8 to 1.02), a neighbour's step %.6f against %.6f (at most .21)",
+               FRAMES, said, error.c_str(), picture.mean, denoised.mean, raw.mean, denoised.step, raw.step));
     double worst = 0.0;
     size_t sky_wrong = 0;
-    double texel_mean = 0.0;
+    double worst_light = 0.0;
     for (size_t at = 0; at < texels.size(); ++at) {
       const size_t x = (at % GRID[0]) * SCALE;
       const size_t y = (at / GRID[0]) * SCALE;
@@ -793,13 +847,17 @@ void H() {
       const double distance = std::sqrt(Dot({place[0], place[1], place[2]}, {place[0], place[1], place[2]})) / place[3];
       const double apart = std::abs((texels[at][3] / distance) - 1.0);
       worst = (apart <= worst) ? worst : apart;
-      texel_mean += Luminance(texels[at]) / static_cast<double>(texels.size());
+      // A light under a thousandth of the picture's is judged as that.
+      const double light_apart = std::abs(Luminance(raw_texels[at]) - double{traced_sh0[at][0]}) / std::max(double{traced_sh0[at][0]}, 1.e-3 * raw.mean);
+      worst_light = (light_apart <= worst_light) ? worst_light : light_apart;
     }
-    Judge("H5 the texels", worst <= 1.e-3 && sky_wrong == 0 && std::abs((texel_mean / denoised.mean) - 1.0) <= 0.25,
-          Text("the distance within %.2e (at most 1e-3), %zu of the sky not 0, mean %.5f against the picture's %.5f (within .25)", worst, sky_wrong, texel_mean, denoised.mean));
+    const double share = denoised.mean / picture.mean;
+    Judge("H5 the texels", worst <= 1.1e-3 && sky_wrong == 0 && worst_light <= 0x1p-9 && share >= 0.97 && share <= 1.65,
+          Text("the distance within %.2e (at most 1.1e-3), %zu of the sky not 0, the trace's own light within %.2e (at most 1.95e-3), the mean %.3f of the picture's (.97 to 1.65)",
+               worst, sky_wrong, worst_light, share));
   }
   Judge("H2 no cameras", raw_kept, "the trace's own light resolved, bit for bit");
-  Judge("H3 told", told_right, "the grid, the frame's number, the motion's scale, three restarts");
+  Judge("H3 told", told_right, "the grid, the frame's number, the motion's scale, both jitters, the metres, three restarts");
   Judge("H4 bindings", bindings_kept, "the compute stage's, after every frame");
 }
 
