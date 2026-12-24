@@ -348,8 +348,8 @@ int main(int argc, char** argv) {
     Check(baked && (cell != "scene" || took <= BAKE_REQUESTS), std::format("both trees are baked in {} requests", took));
     if (baked && cell == "scene") {
       host.Request(1);
+      host.Look();  // a steady request comes back before the helper has run it
       Check(host.BothAre(trees::STATE_NONE), std::format("a new scene: both states are NONE after its first request ({}, {})", host.State(0), host.State(1)));
-      host.Look();
       const uint32_t again = host.Bake();
       Check(again != 0 && again <= BAKE_REQUESTS, std::format("and both are baked again, in {} requests", again));
     }
@@ -362,6 +362,9 @@ int main(int argc, char** argv) {
       Check(host.BothAre(trees::STATE_BAKED), std::format("after {} requests without a placement the states say BAKED", UNDRAWN_REQUESTS));
     }
   }
+  // The helper writes a request's lines after its work is sent, and is ended below: with one more run, the judged one's are in the log.
+  host.Request(KEPT_FRAMES);
+  host.Look();
   std::printf("  %s\n", bridge_api::TraceStatus().c_str());
   host.writer.Reset();
   bridge_api::Shutdown();  // else its helper still has the log
@@ -380,6 +383,9 @@ int main(int argc, char** argv) {
       if (++messages <= 8) std::printf("  %s\n", line.c_str());
     }
   }
+  const bool layer = GetEnvironmentVariableA("RENODX_TW_D3D12_DEBUG", nullptr, 0) == 0
+                     || std::ranges::any_of(log, [](const std::string& line) { return line.find("D3D12 debug layer on") != std::string::npos; });
+  Check(layer, "the debug layer is on where it is asked for");
   Check(!log.empty() && messages == 0, std::format("the debug layer has nothing to say ({} of {} lines)", messages, log.size()));
   if (cell == "scene" || cell == "undrawn") {
     Check(!stood.empty() && stood.back() == "2", std::format("both trees' cards stand at the end ({})", stood.empty() ? "none ever" : stood.back()));

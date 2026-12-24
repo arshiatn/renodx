@@ -1,7 +1,7 @@
 # Far trees' cards (tests.cpp and helper.cpp have the bars). amd64, the graphics card. -Packs: the player's packs with trees, the second one the weather mod's.
-# -Step build: kernels and exes only; run: the first program with the debug layer on the smallest set, then every cell; helper: helper.cpp's cells
+# -Step syntax: the kernels, and the sources read by the compiler without an exe (a minute); build: kernels and exes only; run: the first program with the debug layer on the smallest set, then every cell; helper: helper.cpp's cells
 # with the helper of -Helper (a folder of dlaa_helper\build.ps1's with RENODX_TW_RECORDER_BUILD, its DLLs and D3D12\), copied beside the test.
-param([ValidateSet('build', 'run', 'helper', 'all')][string]$Step = 'all', [Parameter(Mandatory)][string]$OutDir, [string]$Agility = 'D:\Dev\renodx\build\downloads\agility\1.621.0\extracted\build\native\bin\x64',
+param([ValidateSet('syntax', 'build', 'run', 'helper', 'all')][string]$Step = 'all', [Parameter(Mandatory)][string]$OutDir, [string]$Agility = 'D:\Dev\renodx\build\downloads\agility\1.621.0\extracted\build\native\bin\x64',
   [string[]]$Packs = @('C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\terrain.pack', 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\tdd_pack6_weather_v1.1.0.pack'),
   [string]$Helper = '')
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,7 @@ $out = [IO.Path]::GetFullPath($OutDir)
 $sources = "$root\src\games\twattila\dlaa_helper"
 $exes = [ordered]@{ tree_cards = ''; gone_read = '/DTEST_TREE_CARDS_GONE_READ'; whole_once = '/DTEST_TREE_CARDS_WHOLE_ONCE'; box_as_it_is = '/DTEST_TREE_CARDS_BOX_AS_IT_IS'; upright_only = '/DRENODX_TW_TEST_TREE_UPRIGHT_ONLY' }
 New-Item -ItemType Directory -Force -Path "$out\embed", "$out\D3D12", "$out\h" | Out-Null
-if ($Step -in 'build', 'all') {
+if ($Step -in 'syntax', 'build', 'all') {
   $ErrorActionPreference = 'Continue'
   foreach ($kernel in @('bake', 'TREE_CARD_BAKE', ''), @('bake_solid', 'TREE_CARD_BAKE_SOLID', 'TEST_SOLID_LEAVES'), @('bake_flag', 'TREE_CARD_BAKE_FLAG', 'TEST_NO_MICROMAP_FLAG'), @('bake_shade', 'TREE_CARD_BAKE_SHADE', 'TEST_SOLID_OCCLUSION')) {
     $define = @(if ($kernel[2]) { '-D', $kernel[2] })
@@ -28,6 +28,20 @@ if ($Step -in 'build', 'all') {
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   $include = @("$root\include", $root, $out, "$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
   $clang = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/W3', '/DNOMINMAX', '/DWIN32=1', '-Wno-missing-field-initializers') + $include
+  if ($Step -eq 'syntax') {
+    $bad = 0
+    foreach ($exe in $exes.Keys) {
+      & 'C:\Program Files\LLVM\bin\clang-cl.exe' @clang /Zs @($exes[$exe] | Where-Object { $_ }) "$PSScriptRoot\tests.cpp"
+      if ($LASTEXITCODE -ne 0) { "syntax failed: $exe"; $bad++ }
+    }
+    foreach ($source in "$PSScriptRoot\helper.cpp", "$sources\ommlod\ommlod_omm.cpp", "$sources\ommlod\ommlod_omm_bake.cpp") {
+      & 'C:\Program Files\LLVM\bin\clang-cl.exe' @clang /Zs $source
+      if ($LASTEXITCODE -ne 0) { "syntax failed: $source"; $bad++ }
+    }
+    if ($bad -ne 0) { exit 1 }
+    'SYNTAX RIGHT'
+    exit 0
+  }
   foreach ($exe in $exes.Keys) {
     $define = @($exes[$exe] | Where-Object { $_ })
     New-Item -ItemType Directory -Force -Path "$out\$exe.obj" | Out-Null

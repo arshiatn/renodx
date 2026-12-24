@@ -6580,10 +6580,13 @@ class RtScene12 {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       // Other trees come under the same numbers: the cards go here, also those the last frame drew, with their states in the add-on's table.
 #if defined(RENODX_RECORDER)
-      // RENODX_TW_TEST_TREE_CARDS=states (tests only, a planted fault): the add-on is not told.
-      if (tree_cards_test_ != L"states")
+      const bool told = tree_cards_test_ != L"states";  // RENODX_TW_TEST_TREE_CARDS=states (tests only, a planted fault): the add-on is not told
+#else
+      constexpr bool told = true;
 #endif
+      if (told) {
         tree_cards_.Forget(own_value_);
+      }
       std::erase_if(meshes_, [&](auto& entry) {
         if (entry.second.card == 0) return false;
         ReleaseMesh(&entry.second);
@@ -20501,12 +20504,13 @@ class RtScene12 {
     // Meshes unseen for long give their BLAS (and micromaps, record, pool ranges) back once the GPU is past this request.
     // Kept frames 1 (v24, a new scene): the addon forgot every mesh, so the static ones it did not draw go too (rvm_ n3; they
     // held records for RELEASE_FRAMES).
-    std::erase_if(meshes_, [&](auto& entry) {
 #if defined(RENODX_RECORDER)
-      // RENODX_TW_TEST_TREE_CARDS=sweep (tests only, a planted fault): the cards go with the unseen meshes.
-      if (tree_cards_test_ != L"sweep")
+    const bool cards_stay = tree_cards_test_ != L"sweep";  // RENODX_TW_TEST_TREE_CARDS=sweep (tests only, a planted fault): they go with the unseen meshes
+#else
+    constexpr bool cards_stay = true;
 #endif
-        if (entry.second.card != 0) return false;  // its tree is not sent again while its state says "baked"
+    std::erase_if(meshes_, [&](auto& entry) {
+      if (cards_stay && entry.second.card != 0) return false;  // its tree is not sent again while its state says "baked"
       const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
       const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
