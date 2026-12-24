@@ -1,13 +1,21 @@
 {
- "commit": "207d41e54225f730d8071fffd4c4176d82a65b5f",
- "epoch": 1798145069,
- "asked": 1798145079,
+ "commit": "3bbc042626a92a558b34a0fc7bdfe66c9a307a6e",
+ "epoch": 1798117745,
+ "asked": 1798145227,
  "jobs": [
   {
-   "target": "twshogun2completeedition",
+   "target": "tests",
    "arch": "x64"
+  },
+  {
+   "target": "tests",
+   "arch": "x86"
   }
  ],
- "rows": [],
+ "rows": [
+  "bounce_rr",
+  "campaign_screen",
+  "campaign_ranges"
+ ],
  "plants": []
 }
