@@ -370,6 +370,23 @@ $soldierPackCases = [ordered]@{
   plugin_soldier_pack_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
   plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=0'); battle_revision = 2; offered = '0x2'; tried = '0x3' }
 }
+# Pack Only Drawn Soldiers and Skip Mouse Picking Lists the same way, both on when the key is absent, behind the same row.
+$packDrawnValue = '[Total War] 64-bit Attila: engine value PackDrawnOnly'
+$packDrawnCases = [ordered]@{
+  plugin_pack_drawn = @{ plugin = '1 3 0 2 3'; ini = @('PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                         value = "${packDrawnValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_pack_drawn_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                                 value = "${packDrawnValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_pack_drawn_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+}
+$pickingListsValue = '[Total War] 64-bit Attila: engine value PickingLists'
+$pickingListsCases = [ordered]@{
+  plugin_picking_lists = @{ plugin = '1 3 0 2 3'; ini = @('PickingLists=0'); offered = '0x3'; tried = '0x3'
+                            value = "${pickingListsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_picking_lists_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PickingLists=0'); offered = '0x3'; tried = '0x3'
+                                    value = "${pickingListsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_picking_lists_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+}
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
 # absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
@@ -384,7 +401,8 @@ $fatigueMemoCases = [ordered]@{
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
                      @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
-                    @($soldierPackValue, $soldierPackCases),
+                    @($soldierPackValue, $soldierPackCases), @($packDrawnValue, $packDrawnCases),
+                    @($pickingListsValue, $pickingListsCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
