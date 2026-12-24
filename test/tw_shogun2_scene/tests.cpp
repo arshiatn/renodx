@@ -615,21 +615,23 @@ void TestOutOfView() {
     // RtCascadeLeaf's world, or the world alone (rt_outside_view's RT_LEAF, RT_WORLD).
     const UINT world_index = (shader.cascade_keep.data() == std::span<const uint8_t>(__rt_outside_view_leaf).data()) ? 2 : 0;
     context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
-    // The capture version alone, each input by its name; Capture below runs under the game's own layout, as in the game.
+    // The capture version alone, each input by its name; Capture below runs under the game's own layout, as in the game, and once more with each
+    // input by its name for the mask's UV (two halves in w; cloth and sails read nothing else past their first input).
     const auto places = StreamOut(shader.capture_shader, game, "TEXCOORD", 1, corners, constant_buffer.Get(), nullptr, world_index, true);
 
     const auto layout = CornerLayout(game);
+    const auto by_name = CornerLayout(game, shader.capture_shader);
     const auto vertex_buffer = Buffer(corners.data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
     const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
     const UINT stride = sizeof(Corner);
     const UINT offset = 0;
-    context->IASetInputLayout(layout.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
     context->VSSetConstantBuffers(0, static_cast<UINT>(slots.size()), slots.data());
     context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
     context->OMSetRenderTargets(0, nullptr, map_view.Get());
-    for (const bool seen : {false, true}) {
+    const auto capture = [&](ID3D11InputLayout* bound, bool seen) {
+      context->IASetInputLayout(bound);
       ++runtime.frame;
       runtime.captures.clear();
       runtime.slices.clear();
@@ -640,20 +642,26 @@ void TestOutOfView() {
       runtime.main_view_frame = runtime.frame - 1;  // the shadow maps come before the main view: the last frame's
       action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
       core::Capture(command, shader);
-      const uint32_t taken = runtime.world_vertices - core::WORLD_BASE;
+      return (runtime.world_vertices - core::WORLD_BASE == CORNERS) ? ReadBuffer(runtime.objects.captured.Get(), core::WORLD_BASE, CORNERS) : Values();
+    };
+    for (const bool seen : {false, true}) {
+      const auto named = capture(by_name.Get(), seen);
+      const auto captured = capture(layout.Get(), seen);
       size_t judged = 0;
       size_t apart = 0;
-      const auto captured = (taken == CORNERS) ? ReadBuffer(runtime.objects.captured.Get(), core::WORLD_BASE, CORNERS) : Values();
-      for (size_t first = 0; !captured.empty() && first < CORNERS; first += 3) {
+      size_t uv_apart = 0;
+      for (size_t first = 0; !captured.empty() && !named.empty() && first < CORNERS; first += 3) {
         const auto triangle = std::span(places).subspan(first, 3);
         if (std::ranges::any_of(triangle, [](const auto& place) { return !std::isfinite(place[0]) || !std::isfinite(place[1]) || !std::isfinite(place[2]); })) continue;
         for (size_t corner = 0; corner < 3; ++corner) {
           ++judged;
           apart += (std::memcmp(&captured[first + corner], &triangle[seen ? 0 : corner], 3 * sizeof(float)) != 0) ? 1 : 0;
+          uv_apart += (std::memcmp(&captured[first + corner][3], &named[first + corner][3], sizeof(float)) != 0) ? 1 : 0;
         }
       }
-      Check(taken == CORNERS && judged >= CORNERS / 10 && apart == 0, "out of view: 0x%08X, %s: %u corners captured, %zu judged, %zu not where they belong", shader.hash,
-            seen ? "all in the view" : "none in the view", taken, judged, apart);
+      Check(judged >= CORNERS / 10 && apart == 0 && uv_apart == 0,
+            "out of view: 0x%08X, %s: %zu corners captured, %zu judged, %zu not where they belong, %zu with another UV", shader.hash,
+            seen ? "all in the view" : "none in the view", captured.size(), judged, apart, uv_apart);
     }
     context->ClearState();
   }
