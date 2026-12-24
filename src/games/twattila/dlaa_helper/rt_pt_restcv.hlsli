@@ -34,10 +34,20 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESTCV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESTCV_HLSLI_
 
-// Two slices with fixed jobs, like the reservoirs' slots 0 and 1: 0 this frame's (rt_pt_initial.hlsl: the new path's whole light, then
+// Where a frame has the shine, F is two colours, matte and shine, by the same weights and one ratio: every part of F is a path's light, and
+// each goes to the two as the lobes of the surface it is worked out for take it (PtParts), so matte F + shine F = F. [OURS OP-367: the game takes
+// the light as two pictures, and the authors keep one colour; their release splits the kept path by its first lobe, for NRD alone]
+#if defined(PT_MATTE)
+#define PT_RESTCV_PARTS 1
+#else
+#define PT_RESTCV_PARTS 2
+#endif
+
+// Two slices a colour with fixed jobs, like the reservoirs' slots 0 and 1: 0 this frame's (rt_pt_initial.hlsl: the new path's whole light, then
 // rt_pt_pair_temporal.hlsl: F after last frame's), 1 F after the neighbours, which the next frame reads as last frame's; without
 // their pass (the Fast preset) rt_pt_final.hlsl copies slice 0 there. No swap: F
-// and the reservoir it is corrected with are of the same moment.
+// and the reservoir it is corrected with are of the same moment. The shine's are 2 and 3; 3 is also where the neighbours' pass leaves the
+// shine of all the paths it weighed (PT_COLOUR without ReSTCV) for the final pass.
 RWStructuredBuffer<float3> pt_restcv : register(u163);
 uint PtRestcvPlace(uint2 pixel, uint slice) { return (slice * bounce_height + pixel.y) * bounce_width + pixel.x; }
 

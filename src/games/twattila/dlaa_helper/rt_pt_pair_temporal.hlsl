@@ -32,10 +32,11 @@ RWStructuredBuffer<float4> pt_restcv_rows : register(u162);
 // The target function of `path` moved to `surface`, the move's density change in `jacobian`; `path` takes its own density there.
 // The surface is a copy: RTXDI's move leaves it at the path's last hit before the joint. A path without weight moves nothing
 // (Falcor's Shift.slang:159).
-float3 PtMoveOverTime(RAB_Surface surface, RTXDI_PTHybridShiftRuntimeParameters way, uint path_type, inout RTXDI_PTReservoir path, out float jacobian) {
+// `user_data` holds the moved path's first segment, for its hit distance.
+float3 PtMoveOverTime(RAB_Surface surface, RTXDI_PTHybridShiftRuntimeParameters way, uint path_type, inout RTXDI_PTReservoir path, out float jacobian, out RAB_PathTracerUserData user_data) {
   jacobian = 0.f;
+  user_data = (RAB_PathTracerUserData)0;
   if (path.weightSum == 0.f) return 0.f;
-  RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
   RAB_PathTracerUserDataSetPathType(user_data, path_type);
   float3 target = 1.f;
   const bool joins = ShouldEvaluateTemporalReconnection(path);
@@ -66,6 +67,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     bool found = FindTemporalNeighbor(settings, g_Const.runtime, buffer, slots, random, int2(pixel), last_pixel, surface,
                                       RAB_GetSurfaceLinearDepth(surface) + motion.z, last_surface, last);
     float own_share = 1.f;
+    bool took_last = false;
+    RAB_PathTracerUserData moved = (RAB_PathTracerUserData)0;
 #if defined(PT_RESTCV_TEST)
     pt_restcv_rows[(pixel.y * bounce_width + pixel.x) * 4u + 2u] = 0.f;
 #endif
@@ -94,9 +97,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #endif
         RTXDI_PTTemporalResamplingRuntimeParameters parameters = RTXDI_EmptyPTTemporalResamplingRuntimeParameters();
         PT_SET_EYES(parameters)
+        RAB_PathTracerUserData way_back;
         RTXDI_PTReservoir own_moved = own;
         float own_jacobian;
-        const float3 own_target_there = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, own_moved, own_jacobian);
+        const float3 own_target_there = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, own_moved, own_jacobian, way_back);
         const float own_there = RTXDI_Luminance(own_target_there) * own_jacobian;
 #if defined(MUTANT_TIME_UNCUT_COUNT)
         const float last_count = uncut;  // tests only, a fault of the wiring: the history's count from before its cut
@@ -114,9 +118,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         // the light of a torch that went out would stay in the colour and fade over the history's 20 frames.
         // src: ReSTCV TemporalReuse.cs.slang:264 (neighborReservoir, :231).
         float3 last_target_there = last.targetFunction;
+        const RTXDI_PTReservoir last_then = last;
 #endif
         float last_jacobian;
-        const float3 last_target_here = PtMoveOverTime(surface, BuildHSRShiftParams(parameters), RTXDI_PTPathTraceInvocationType_Temporal, last, last_jacobian);
+        const float3 last_target_here = PtMoveOverTime(surface, BuildHSRShiftParams(parameters), RTXDI_PTPathTraceInvocationType_Temporal, last, last_jacobian, moved);
         const float last_here = RTXDI_Luminance(last_target_here);
         float last_share = 0.f;
 #if defined(PT_RESTCV_TEST)
@@ -132,7 +137,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
           // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:346-359.
           RTXDI_PTReservoir last_back = last;
           float back_jacobian;
-          const float3 last_target_back = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_back, back_jacobian);
+          const float3 last_target_back = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_back, back_jacobian, way_back);
           const float last_there = RTXDI_Luminance(last_target_back) * back_jacobian;
           last_share = last_there * last.M / (last_there * last.M + last_here * own.M);
 #if defined(PT_RESTCV_TEST)
@@ -145,16 +150,17 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         if (last_jacobian > 0.f) {
           RTXDI_PTReservoir last_today = last;
           float today_jacobian;
-          last_target_there = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_today, today_jacobian);
+          last_target_there = PtMoveOverTime(last_surface, BuildHSRInverseShiftParams(parameters), RTXDI_PTPathTraceInvocationType_TemporalInverse, last_today, today_jacobian, way_back);
           last_target_there *= today_jacobian * last_jacobian;
         }
 #endif
-        RTXDI_InternalSimplePTResample(kept, last, RTXDI_GetNextRandom(random), last_target_here, last.weightSum * last_jacobian * last_share, last.M);
+        took_last = RTXDI_InternalSimplePTResample(kept, last, RTXDI_GetNextRandom(random), last_target_here, last.weightSum * last_jacobian * last_share, last.M);
 #if defined(PT_RESTCV)
         // Last frame's colour with its kept path's light there taken away and brought here, and the new path the other way round,
         // each by its share; the counts weigh old and new. Without a history the new path's whole light stands.
         // src: ReSTCV TemporalReuse.cs.slang:243-275, :318; whether a move brought light: PathReservoir.slang:327-332. A kept path without a
         // share (no light here, or none there today) is taken away whole: the new path stands for no part of it then.
+        // With the shine two colours, each path's light split at the surface it is worked out for.
 #if defined(MUTANT_RESTCV_NO_WAY_BACK)
         const float own_share_there = 0.f;  // tests only
 #else
@@ -162,11 +168,25 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #endif
         const float last_share_here = isfinite(last_share) ? last_share : 0.f;
         const float last_share_there = (last_share_here > 0.f) ? last_share_here : 1.f;
-        const float3 last_colour = pt_restcv[PtRestcvPlace(last_place, 1u)];
-        const uint place = PtRestcvPlace(pixel, 0u);
-        const float3 own_part = own.M * pt_restcv[place] + colour_count * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
-        const float3 last_part = colour_count * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
-        pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + colour_count);
+        float3 own_here[PT_RESTCV_PARTS];
+        float3 own_back[PT_RESTCV_PARTS];
+        float3 last_moved[PT_RESTCV_PARTS];
+        float3 last_kept[PT_RESTCV_PARTS];
+        PtParts(surface, own, own.targetFunction, own_here);
+        PtParts(last_surface, own, own_target_there, own_back);
+        PtParts(surface, last_then, last_target_here, last_moved);
+        PtParts(last_surface, last_then, last_target_there, last_kept);
+        float3 parts[PT_RESTCV_PARTS] = (float3[PT_RESTCV_PARTS])0;
+        [unroll]
+        for (uint part = 0u; part < PT_RESTCV_PARTS; ++part) {
+          const float3 last_colour = pt_restcv[PtRestcvPlace(last_place, 2u * part + 1u)];
+          const float3 own_part = own.M * pt_restcv[PtRestcvPlace(pixel, 2u * part)] + colour_count * own.weightSum * (own_share * own_here[part] - own_share_there * own_back[part] * own_jacobian);
+          const float3 last_part = colour_count * (last_colour + last.weightSum * (last_share_here * last_moved[part] * last_jacobian - last_share_there * last_kept[part]));
+          parts[part] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + colour_count);
+        }
+        PtPartsOnto(surface, parts);
+        [unroll]
+        for (uint slice = 0u; slice < PT_RESTCV_PARTS; ++slice) pt_restcv[PtRestcvPlace(pixel, 2u * slice)] = parts[slice];
 #if defined(PT_RESTCV_TEST)
         const uint row = (pixel.y * bounce_width + pixel.x) * 4u;
         pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
@@ -177,13 +197,16 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #endif
       }
     }
-    RTXDI_InternalSimplePTResample(kept, own, RTXDI_GetNextRandom(random), own.targetFunction, own.weightSum * own_share, own.M);
+    if (RTXDI_InternalSimplePTResample(kept, own, RTXDI_GetNextRandom(random), own.targetFunction, own.weightSum * own_share, own.M)) took_last = false;
 #if defined(PT_PAIR_STRICT)
     // Tests only: as in rt_pt_pair_spatial.hlsl.
     precise const float strict_sum = kept.weightSum;
     kept.weightSum = strict_sum;
 #endif
     RTXDI_FinalizePTResampling(kept, 1.f, RTXDI_Luminance(kept.targetFunction));
+#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+    if (PT_SHINE_ON && took_last) specular_hit_distance[pixel] = PtMovedDistance(surface, kept, moved);  // as rt_pt_temporal.hlsl
+#endif
     if (settings.duplicationBasedHistoryReduction) RTXDI_SetShouldBoostSpatialSamples(kept, !found);
   }
   if (g_Const.restirPT.boilingFilter.enableBoilingFilter) {

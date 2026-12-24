@@ -54,6 +54,9 @@ struct PtPairSlot {
   float3 target;           // its target function here
   float jacobian;          // the move's
   float partial_jacobian;  // the moved path's own (RTXDI_PTReservoir::partialJacobian)
+#if !defined(PT_MATTE)
+  float first_distance;  // its first segment here, metres (RAB_PathTracerUserData's), where it was walked again
+#endif
 };
 RWStructuredBuffer<PtPairSlot> pt_pair_slots : register(u152);  // PT_PARTNERS a pixel, by the reservoirs' order
 RWStructuredBuffer<uint2> pt_pair_words : register(u153);       // x a bit a partner that counts, y asuint(the sum of counts, the own one's too)
@@ -132,6 +135,9 @@ PtPairSlot PtMovePath(RTXDI_PTReservoir path, RAB_Surface from, RAB_Surface surf
   slot.jacobian = (slot.jacobian > 0.f) ? 1.f : 0.f;  // tests only: the move as if it changed no density
 #endif
   slot.partial_jacobian = path.partialJacobian;
+#if !defined(PT_MATTE)
+  slot.first_distance = user_data.first_distance;
+#endif
   return slot;
 }
 

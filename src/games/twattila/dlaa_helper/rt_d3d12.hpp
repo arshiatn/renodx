@@ -456,6 +456,21 @@
 #include "rt_pt_pair_spatial.h"
 #include "rt_pt_pair_spatial_colour.h"
 #include "rt_pt_final_restcv.h"
+#include "rt_pt_pair_shift_shine.h"
+#include "rt_pt_pair_shift_shine_omm.h"
+#include "rt_pt_pair_spatial_shine.h"
+#include "rt_pt_pair_spatial_colour_shine.h"
+#include "rt_pt_final_colour_shine.h"
+#include "rt_pt_pair_temporal_shine.h"
+#include "rt_pt_pair_temporal_shine_omm.h"
+#include "rt_pt_initial_restcv_shine.h"
+#include "rt_pt_initial_restcv_shine_omm.h"
+#include "rt_pt_initial_restcv_nrd_shine.h"
+#include "rt_pt_initial_restcv_nrd_shine_omm.h"
+#include "rt_pt_pair_temporal_restcv_shine.h"
+#include "rt_pt_pair_temporal_restcv_shine_omm.h"
+#include "rt_pt_pair_spatial_restcv_shine.h"
+#include "rt_pt_final_restcv_shine.h"
 #include "rt_pt_pair_spatial_restcv.h"
 #include "rt_pt_pair_temporal.h"
 #include "rt_pt_pair_temporal_omm.h"
@@ -6464,6 +6479,8 @@ class RtScene12 {
                            PT_INITIAL_NRD, PT_INITIAL_NRD_MATTE,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_PAIR_TEMPORAL, PT_FINAL_COLOUR, PT_TRUTH_SUM,
                            PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_FINAL_RESTCV, PT_INITIAL_RESTCV_NRD,
+                           PT_PAIR_SHIFT_SHINE, PT_PAIR_SPATIAL_SHINE, PT_PAIR_SPATIAL_COLOUR_SHINE, PT_FINAL_COLOUR_SHINE, PT_PAIR_TEMPORAL_SHINE,
+                           PT_INITIAL_RESTCV_SHINE, PT_INITIAL_RESTCV_NRD_SHINE, PT_PAIR_TEMPORAL_RESTCV_SHINE, PT_PAIR_SPATIAL_RESTCV_SHINE, PT_FINAL_RESTCV_SHINE,
                            PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
@@ -6499,6 +6516,16 @@ class RtScene12 {
       {.stem = "rt_pt_pair_spatial_restcv", .code = RT_PT_PAIR_SPATIAL_RESTCV},
       {.stem = "rt_pt_final_restcv", .code = RT_PT_FINAL_RESTCV},
       {.stem = "rt_pt_initial_restcv_nrd", .code = RT_PT_INITIAL_RESTCV_NRD, .code_omm = RT_PT_INITIAL_RESTCV_NRD_OMM},
+      {.stem = "rt_pt_pair_shift_shine", .code = RT_PT_PAIR_SHIFT_SHINE, .code_omm = RT_PT_PAIR_SHIFT_SHINE_OMM},
+      {.stem = "rt_pt_pair_spatial_shine", .code = RT_PT_PAIR_SPATIAL_SHINE},
+      {.stem = "rt_pt_pair_spatial_colour_shine", .code = RT_PT_PAIR_SPATIAL_COLOUR_SHINE},
+      {.stem = "rt_pt_final_colour_shine", .code = RT_PT_FINAL_COLOUR_SHINE},
+      {.stem = "rt_pt_pair_temporal_shine", .code = RT_PT_PAIR_TEMPORAL_SHINE, .code_omm = RT_PT_PAIR_TEMPORAL_SHINE_OMM},
+      {.stem = "rt_pt_initial_restcv_shine", .code = RT_PT_INITIAL_RESTCV_SHINE, .code_omm = RT_PT_INITIAL_RESTCV_SHINE_OMM},
+      {.stem = "rt_pt_initial_restcv_nrd_shine", .code = RT_PT_INITIAL_RESTCV_NRD_SHINE, .code_omm = RT_PT_INITIAL_RESTCV_NRD_SHINE_OMM},
+      {.stem = "rt_pt_pair_temporal_restcv_shine", .code = RT_PT_PAIR_TEMPORAL_RESTCV_SHINE, .code_omm = RT_PT_PAIR_TEMPORAL_RESTCV_SHINE_OMM},
+      {.stem = "rt_pt_pair_spatial_restcv_shine", .code = RT_PT_PAIR_SPATIAL_RESTCV_SHINE},
+      {.stem = "rt_pt_final_restcv_shine", .code = RT_PT_FINAL_RESTCV_SHINE},
 #endif
   }};
 #endif
@@ -8023,7 +8050,7 @@ class RtScene12 {
               words += word;
             }
           }
-          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), frame)) {
+          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame)) {
             words = " memory";
           }
           pt_ready_ = words.empty();
@@ -8043,9 +8070,6 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
             if (!pt_frame.reuse.word.empty()) {
               words += std::format(" reuse={} swap={}", pt_frame.reuse.word, pt_frame.reuse.none ? 0.f : pt_frame.decorrelation_factor);
-              if (pt_frame.reuse.partners != 0 && lobes_sent) {
-                words += " (the pairs have no shine: this run is INVALID)";
-              }
             }
 #endif
           } else {
@@ -9366,24 +9390,28 @@ class RtScene12 {
 #if defined(CONTROL_RESTCV_NRD_TWIN_FORGOTTEN)  // tests only: NRD's distance is then nobody's of this frame
           constexpr PtKernel initial_restcv = PT_INITIAL_RESTCV;
 #else
-          const PtKernel initial_restcv = (for_nrd ? PT_INITIAL_RESTCV_NRD : PT_INITIAL_RESTCV);
+          const PtKernel initial_restcv = (for_nrd ? (lobes ? PT_INITIAL_RESTCV_NRD_SHINE : PT_INITIAL_RESTCV_NRD) : (lobes ? PT_INITIAL_RESTCV_SHINE : PT_INITIAL_RESTCV));
 #endif
-          const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
-          const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
+          const PtKernel over_time = (restcv ? (lobes ? PT_PAIR_TEMPORAL_RESTCV_SHINE : PT_PAIR_TEMPORAL_RESTCV) : (lobes ? PT_PAIR_TEMPORAL_SHINE : PT_PAIR_TEMPORAL));
+          const PtKernel moved = (lobes ? PT_PAIR_SHIFT_SHINE : PT_PAIR_SHIFT);
+          const PtKernel weighed_colour = (lobes ? PT_PAIR_SPATIAL_COLOUR_SHINE : PT_PAIR_SPATIAL_COLOUR);
+          const PtKernel weighed_restcv = (lobes ? PT_PAIR_SPATIAL_RESTCV_SHINE : PT_PAIR_SPATIAL_RESTCV);
+          const PtKernel weighed = (pt_frame.reuse.colour ? weighed_colour : (lobes ? PT_PAIR_SPATIAL_SHINE : PT_PAIR_SPATIAL));
+          const PtKernel final_colour = (lobes ? PT_FINAL_COLOUR_SHINE : PT_FINAL_COLOUR);
 #if defined(CONTROL_RESTCV_FAST_SHOWS_KEPT)  // tests only
           constexpr PtKernel unpaired = PT_FINAL_MATTE;
 #else
-          const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : final_shading);  // the Fast preset's
+          const PtKernel unpaired = (restcv ? (lobes ? PT_FINAL_RESTCV_SHINE : PT_FINAL_RESTCV) : final_shading);  // the Fast preset's
 #endif
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? initial_restcv : initial), 8},
                                                               {pt_passes.select, L"ReSTIR PT select", select, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : temporal), 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", spatial, 8},
-                                                              {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
-                                                              {paired, L"ReSTIR PT pairs weighed", (restcv ? PT_PAIR_SPATIAL_RESTCV : weighed), 8},
+                                                              {paired, L"ReSTIR PT pairs moved", moved, 8},
+                                                              {paired, L"ReSTIR PT pairs weighed", (restcv ? weighed_restcv : weighed), 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
-                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : unpaired), 8},
+                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? final_colour : unpaired), 8},
                                                               // The held frames alone: one request, so one sub-pixel offset.
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
@@ -13730,7 +13758,7 @@ class RtScene12 {
                                                      .Buffer = {.NumElements = elements(buffer, bytes), .StructureByteStride = bytes}};
       device_->CreateUnorderedAccessView(buffer.Get(), nullptr, &view, Descriptor(descriptor));
     };
-    structured(pt_pair_slots_, PT_PAIR_SLOT_BYTES, PT_PAIR_SLOTS);
+    structured(pt_pair_slots_, PT_PAIR_SLOT_BYTES[pt_shine_sized_ ? 1 : 0], PT_PAIR_SLOTS);
     structured(pt_pair_words_, 8, PT_PAIR_WORDS);
     const D3D12_UNORDERED_ACCESS_VIEW_DESC steps_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                          .Buffer = {.NumElements = elements(pt_pair_steps_, 4), .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
@@ -15383,8 +15411,8 @@ class RtScene12 {
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
   // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
-  // set, a new scene or the mode chosen again).
-  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame) {
+  // set, a new scene or the mode chosen again). `shine`: the tests' pairs and colours have room for it.
+  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, [[maybe_unused]] bool shine, uint32_t frame) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
     const PtSizes sizes = PtSizesOf(width, height);
@@ -15406,17 +15434,22 @@ class RtScene12 {
         steps[8 + (index / 2)] |= uint32_t{deltas[index]} << ((index % 2) * 16);
       }
     }
-    const uint64_t slot_bytes = uint64_t{sizes.slice_reservoirs} * test.reuse.partners * PT_PAIR_SLOT_BYTES;
+    const uint64_t slot_bytes = uint64_t{sizes.slice_reservoirs} * test.reuse.partners * PT_PAIR_SLOT_BYTES[shine ? 1 : 0];
     const uint64_t word_bytes = (test.reuse.partners != 0) ? uint64_t{sizes.slice_reservoirs} * 8 : 0u;
     const uint64_t truth_bytes = test.truth ? uint64_t{width} * height * 32 : 0u;
-    const uint64_t restcv_bytes = test.reuse.restcv ? uint64_t{width} * height * PT_RESTCV_BYTES : 0u;
+    // The colour of all weighed paths leaves its shine there too, for the final pass.
+    const bool colours = test.reuse.restcv || (test.reuse.colour && shine);
+    const uint64_t restcv_bytes = colours ? uint64_t{width} * height * PT_RESTCV_BYTES[shine ? 1 : 0] : 0u;
     const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u) + slot_bytes + word_bytes + truth_bytes + restcv_bytes;
 #else
     const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u);
 #endif
     if (bytes >= pt_refused_bytes_) return false;
     const bool maps = passes.duplication_map || passes.smoothed_map;
-    const bool sized = pt_size_ == std::array{width, height};
+    bool sized = pt_size_ == std::array{width, height};
+#if defined(RENODX_PT_REUSE_TESTS)
+    sized = sized && (test.reuse.partners == 0 || pt_shine_sized_ == shine);
+#endif
     if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps) return true;
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
@@ -15455,7 +15488,7 @@ class RtScene12 {
              && (test.reuse.partners == 0
                  || (buffer(std::addressof(pt_pair_slots_), slot_bytes) && buffer(std::addressof(pt_pair_words_), word_bytes)
                      && buffer(std::addressof(pt_pair_steps_), std::max<uint64_t>(steps.size() * 4, 4))))
-             && (!test.truth || buffer(std::addressof(pt_truth_), truth_bytes)) && (!test.reuse.restcv || buffer(std::addressof(pt_restcv_), restcv_bytes))
+             && (!test.truth || buffer(std::addressof(pt_truth_), truth_bytes)) && (!colours || buffer(std::addressof(pt_restcv_), restcv_bytes))
 #endif
           ;
     };
@@ -15562,6 +15595,9 @@ class RtScene12 {
 #endif
     if (made) {
       pt_size_ = {width, height};
+#if defined(RENODX_PT_REUSE_TESTS)
+      pt_shine_sized_ = shine;
+#endif
       slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
                                   MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory made for {} x {}", width, height)));
     } else {
@@ -24145,6 +24181,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> pt_pair_steps_;
   ComPtr<ID3D12Resource> pt_truth_;  // rt_pt_truth.hlsl's sum
   ComPtr<ID3D12Resource> pt_restcv_;  // rt_pt_restcv.hlsli's colours
+  bool pt_shine_sized_ = false;       // these and the pairs' slots have room for the shine
   float pt_restcv_variance_ = 0.f;    // NextPtRestcvWeight's
   bool pt_reuse_said_ = false;       // an unknown RENODX_TW_TEST_PT_REUSE was said
 #endif

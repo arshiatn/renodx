@@ -137,6 +137,7 @@ struct Form {
   bool never_joined = false;   // no path is joined at a surface it hit: each is walked again and reads today's light there
   bool firefly_test = false;   // RTXDI's, which Ray Reconstruction switches off, at its strictest: a path brighter than its group's mean goes
   bool reconstructed = true;   // PtFrame::reconstructed: false = the history of 8 frames and the age limit
+  bool shine = false;          // the frame has the shine (PT_LOBES), whole; without it the kernels without its code run, as shipped
 
   // The moves of a path a pixel pays for.
   uint32_t Moves() const { return (partners != 0) ? partners : 2 * neighbours; }
@@ -174,35 +175,30 @@ class Stage {
   std::function<bool(Chain*, const Form&, const std::function<bool(bool)>&)> pairs;
   std::atomic<uint32_t> frames_done = 0;
 
-  // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
-  bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
-    Chain chain(picture_);
+  // What `form` sets on a chain; both it and `own_weight`, NextPtRestcvWeight's for the frame, are read as the frames run.
+  static void TakeForm(const Form& form, Chain* chain, const float* own_weight) {
     const bool shipped = form.setting == Setting::SHIPPED;
-    chain.frame.arm = form.arm.value_or(shipped ? PtArm::SHIPPED : PtArm::UNBIASED);
-    chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
-    chain.frame.lean = form.fast;
-    chain.frame.reconstructed = form.reconstructed;
-    chain.frame.bounces = view.bounces;
-    chain.even_hits = true;
-    chain.object_normals = true;
-    chain.one_material = view.one_material;
-    picture_->module_defines = form.module_defines;
-    chain.initial_defines = form.initial_defines;
+    chain->frame.arm = form.arm.value_or(shipped ? PtArm::SHIPPED : PtArm::UNBIASED);
+    chain->frame.minimum_throughput = shipped ? 0.05f : 0.f;
+    chain->frame.lean = form.fast;
+    chain->frame.lobes = form.shine;
+    chain->frame.shine_whole = form.shine;
+    chain->frame.sky_first = form.shine;
+    chain->frame.reconstructed = form.reconstructed;
+    chain->initial_defines = form.initial_defines;
     if (form.restcv) {
-      chain.initial_defines.emplace_back("PT_RESTCV");
+      chain->initial_defines.emplace_back("PT_RESTCV");
     }
     if (form.colour) {
-      chain.final_defines = {"PT_COLOUR"};
+      chain->final_defines = {"PT_COLOUR"};
     }
     if (form.restcv && form.fast) {
-      chain.final_defines.emplace_back("PT_RESTCV");
+      chain->final_defines.emplace_back("PT_RESTCV");
     }
-    chain.final_defines.insert(chain.final_defines.end(), form.final_defines.begin(), form.final_defines.end());
-    float variance = 0.f;
-    float own_weight = 0.f;
-    chain.change = [&form, shipped, &own_weight](PtConstants* constants) {
+    chain->final_defines.insert(chain->final_defines.end(), form.final_defines.begin(), form.final_defines.end());
+    chain->change = [&form, shipped, own_weight](PtConstants* constants) {
       if (form.restcv) {
-        constants->restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(own_weight);
+        constants->restirPT.bufferIndices.pad2 = std::bit_cast<uint32_t>(*own_weight);
       }
       constants->flags |= form.module_defines.empty() ? 0u : twattila::dlaa_helper::PT_BODIES;
       if (form.always_joined || form.never_joined) {
@@ -231,6 +227,22 @@ class Stage {
         constants->restirPT.temporalResampling.enableVisibilityBeforeCombine = form.temporal_shadow_test ? 1 : 0;
       }
     };
+  }
+
+  // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
+  bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
+    Chain chain(picture_);
+    float variance = 0.f;
+    float own_weight = 0.f;
+    TakeForm(form, &chain, &own_weight);
+    chain.frame.bounces = view.bounces;
+    chain.even_hits = true;
+    chain.object_normals = true;
+    chain.one_material = view.one_material;
+    picture_->module_defines = form.module_defines;
+    if (!form.shine) {
+      picture_->module_defines.emplace_back("PT_MATTE");
+    }
     chain.Restart(100'000 + (start * 1000));
     Moment last;
     for (uint32_t number = 0; number < frames; ++number) {

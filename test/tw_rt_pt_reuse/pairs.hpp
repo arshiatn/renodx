@@ -37,9 +37,9 @@ class PairTest {
  public:
   static constexpr const char* UNITS = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\pair_units.hlsl";  // from the passes' folder
 
-  // `patterns`: make_patterns.py's folder.
-  PairTest(Gpu* gpu, Picture* picture, Stage* stage, std::string repository, std::string include, const std::string& patterns)
-      : gpu_(gpu), picture_(picture), stage_(stage), repository_(std::move(repository)), include_(std::move(include)),
+  // `patterns`: make_patterns.py's folder. `shine`: the frames have it (PT_LOBES), and slots and colours room for it.
+  PairTest(Gpu* gpu, Picture* picture, Stage* stage, std::string repository, std::string include, const std::string& patterns, bool shine = false)
+      : gpu_(gpu), picture_(picture), stage_(stage), repository_(std::move(repository)), include_(std::move(include)), shine_(shine),
         slice_(twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs) {
     for (const std::string set : {"pair1", "pair3", "pair1r", "pair3r"}) {
       FILE* file = std::fopen((patterns + "\\" + set + ".bin").c_str(), "rb");
@@ -53,17 +53,19 @@ class PairTest {
       gpu_->List()->CopyBufferRegion(steps_[set].Get(), 0, upload.Get(), 0, words.size() * 4);
       gpu_->Execute();
     }
-    slots_ = gpu_->Writable(uint64_t{slice_} * 3 * sizeof(PairSlot));
+    const uint32_t slot_bytes = twattila::dlaa_helper::PT_PAIR_SLOT_BYTES[shine ? 1 : 0];
+    const uint32_t colour_bytes = twattila::dlaa_helper::PT_RESTCV_BYTES[shine ? 1 : 0];
+    slots_ = gpu_->Writable(uint64_t{slice_} * 3 * slot_bytes);
     words_ = gpu_->Writable(uint64_t{slice_} * 8);
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 3 * 16);
     colour_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 16);
     counts_ = gpu_->Writable(256);
-    restcv_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 24);
+    restcv_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * colour_bytes);
     restcv_rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 64);
-    picture_->added["pt_pair_slots"] = {.resource = slots_.Get(), .elements = slice_ * 3, .stride = sizeof(PairSlot)};
+    picture_->added["pt_pair_slots"] = {.resource = slots_.Get(), .elements = slice_ * 3, .stride = slot_bytes};
     picture_->added["pt_pair_words"] = {.resource = words_.Get(), .elements = slice_, .stride = 8};
     picture_->added["pt_pair_colour"] = {.resource = colour_.Get(), .elements = PICTURE_PIXELS, .stride = 16};
-    picture_->added["pt_restcv"] = {.resource = restcv_.Get(), .elements = PICTURE_PIXELS * 2, .stride = 12};
+    picture_->added["pt_restcv"] = {.resource = restcv_.Get(), .elements = PICTURE_PIXELS * colour_bytes / 12, .stride = 12};
     picture_->added["pt_restcv_rows"] = {.resource = restcv_rows_.Get(), .elements = PICTURE_PIXELS * 4, .stride = 16};
     picture_->added["pair_rows"] = {.resource = rows_.Get(), .elements = PICTURE_PIXELS * 3, .stride = 16};
     stage_->pairs = [this](Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) { return Passes(chain, form, box_as_before); };
@@ -257,6 +259,15 @@ class PairTest {
     return values;
   }
 
+  // The slots of `partners` a pixel; with the shine each has its path's first segment behind it.
+  std::vector<PairSlot> Slots(uint32_t partners) {
+    const uint32_t bytes = twattila::dlaa_helper::PT_PAIR_SLOT_BYTES[shine_ ? 1 : 0];
+    const std::vector<uint8_t> all = gpu_->ReadBuffer(slots_.Get(), uint64_t{slice_} * partners * bytes);
+    std::vector<PairSlot> slots(all.size() / bytes);
+    for (size_t slot = 0; slot < slots.size(); ++slot) std::memcpy(&slots[slot], all.data() + (slot * bytes), sizeof(PairSlot));
+    return slots;
+  }
+
   bool Move(Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) {
     std::vector<std::string> defines = {std::format("PT_PARTNERS={}", form.partners)};
     defines.insert(defines.end(), form.move_defines.begin(), form.move_defines.end());
@@ -395,7 +406,7 @@ class PairTest {
   bool JudgePick(Chain* chain, const Form& form, Picked* right, Picked* without_own, Picked* not_after, Densities* densities) {
     if (!chain->Pass(UNITS, {"PAIR_NUMBERS"})) return false;
     const auto numbers = As<std::array<uint32_t, 4>>(gpu_->ReadBuffer(rows_.Get(), uint64_t{PICTURE_PIXELS} * 32));
-    const auto slots = As<PairSlot>(gpu_->ReadBuffer(slots_.Get(), uint64_t{slice_} * form.partners * sizeof(PairSlot)));
+    const auto slots = Slots(form.partners);
     const auto words = As<std::array<uint32_t, 2>>(gpu_->ReadBuffer(words_.Get(), uint64_t{slice_} * 8));
     const RTXDI_PTParameters parameters = chain->Constants().restirPT;
     const std::vector<Stored> before = picture_->Reservoirs(parameters.bufferIndices.spatialResamplingInputBufferIndex);
@@ -497,6 +508,7 @@ class PairTest {
   Stage* stage_;
   std::string repository_;
   std::string include_;
+  bool shine_;
   uint32_t slice_;
   std::map<std::string, std::vector<uint32_t>> patterns_;
   std::map<std::string, ComPtr<ID3D12Resource>> steps_;

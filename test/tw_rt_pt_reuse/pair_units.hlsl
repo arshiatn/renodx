@@ -13,6 +13,21 @@ cbuffer PairUnits : register(b0, space9) {
 };
 RWStructuredBuffer<uint> pair_counts : register(u200);
 RWStructuredBuffer<uint4> pair_rows : register(u201);
+#if defined(PAIR_PARTS_TIME)
+RWStructuredBuffer<float4> pt_restcv_rows : register(u202);  // rt_pt_pair_temporal.hlsl's
+#endif
+
+#if defined(PAIR_PARTS)
+float ShineShare(RAB_Surface surface, RTXDI_PTReservoir path) {
+  if (!PtShines(surface) || !(path.weightSum > 0.f)) return 0.f;
+  float3 matte;
+  float3 shine;
+  float3 direction;
+  bool mirrored;
+  PtSplit(surface, PtLobesOf(surface), path, 1.f, matte, shine, direction, mirrored);
+  return shine.g;
+}
+#endif
 
 #if defined(PAIR_BITS)
 // The three switches of the pictures' transform over 4,096 frames.
@@ -62,6 +77,55 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #elif defined(PAIR_COLOURS)
   // The base colour of the pixel's light.
   pair_rows[first] = uint4(asuint(PtLobeColour(RAB_GetGBufferSurface(int2(pixel), false))), 0u);
+#elif defined(PAIR_RATES)
+  // What the ratio of two surfaces is made of, written here on its own: the base colour and, where the surface shines, the lobe's strength at
+  // the view's own angle x its mean weight.
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  float3 rate = PtLobeColour(surface);
+#if !defined(PT_MATTE)
+  if (any(surface.specular_f0 > 0.f)) {
+    const float n_dot_v = saturate(dot(surface.normal, surface.view_direction));
+    const float alpha = surface.roughness * surface.roughness;
+    float3 strength = MaterialShineFresnel(surface.specular_f0, n_dot_v);
+    if (surface.roughness >= 0.04f) strength *= MaterialShineBounces(alpha, n_dot_v, surface.specular_f0) * LobeMeanWeight(n_dot_v, alpha);
+    rate += strength;
+  }
+#endif
+  pair_rows[first] = uint4(asuint(rate), 0u);
+#elif defined(PAIR_PARTS)
+  // The shine's share of the light four paths bring, in green (the shine's tiles are grey): a row a partner, x its path where it lies, y this
+  // pixel's path there, z the partner's here. PAIR_PARTS_TIME: one row, last frame's pixel as the partner. w of the rows: this pixel's own
+  // path here, 1 where the surface shines, 1 where it has a base colour.
+  const RTXDI_ReservoirBufferParameters buffer = g_Const.restirPT.reservoirBuffer;
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  float4 rows[3] = {(float4)0.f, float4(0.f, 0.f, 0.f, PtShines(surface) ? 1.f : 0.f), float4(0.f, 0.f, 0.f, surface.albedo.g > 0.f ? 1.f : 0.f)};
+  if (RAB_IsSurfaceValid(surface)) {
+#if defined(PAIR_PARTS_TIME)
+    // The new paths where the pass over time leaves them alone: NVIDIA's copy for the decorrelation.
+    const RTXDI_PTReservoir own = RTXDI_LoadPTReservoir(buffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
+    const float4 place = pt_restcv_rows[first * 4u + 2u];
+    if (place.w == 1.f) {
+      const RAB_Surface other_surface = RAB_GetGBufferSurface(int2(place.xy), true);
+      const RTXDI_PTReservoir other = RTXDI_LoadPTReservoir(buffer, uint2(place.xy), g_Const.restirPT.bufferIndices.temporalResamplingInputBufferIndex);
+      rows[0].xyz = float3(ShineShare(other_surface, other), ShineShare(other_surface, own), ShineShare(surface, other));
+    }
+#else
+    const uint input = g_Const.restirPT.bufferIndices.spatialResamplingInputBufferIndex;
+    const RTXDI_PTReservoir own = RTXDI_LoadPTReservoir(buffer, pixel, input);
+    const PtPairTransform transform = PtPairTransformOf(random_bits, size);
+    [loop]
+    for (uint index = 0u; index < 3u; ++index) {
+      const int2 partner = PtPartner(transform, pixel, index);
+      RAB_Surface other_surface;
+      if (!PtPairCounts(surface, partner, size, other_surface)) continue;
+      const RTXDI_PTReservoir other = RTXDI_LoadPTReservoir(buffer, uint2(partner), input);
+      rows[index].xyz = float3(ShineShare(other_surface, other), ShineShare(other_surface, own), ShineShare(surface, other));
+    }
+#endif
+    rows[0].w = ShineShare(surface, own);
+  }
+  [unroll]
+  for (uint row = 0u; row < 3u; ++row) pair_rows[first * 3u + row] = asuint(rows[row]);
 #elif defined(PAIR_MOVE_BACK)
   // The pixel's own path moved to each partner here, against what the partner's slot holds: x 1 where the pair counts, y the
   // largest relative difference, z 1 where every bit is the same, w 1 where the move brings light.

@@ -9,7 +9,7 @@
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
 // pairs on the same views: their lists are read behind still, edge, walk and horse), pair_time (pairs with their own pass over time,
-// a still view of its own), restcv, restcv_light, restcv_lag (ReSTCV's colour beside them: restcv.hpp); body_* (light that bounces off moving bodies:
+// a still view of its own), restcv, restcv_shine, restcv_shine_light, restcv_light, restcv_lag (ReSTCV's colour beside them: restcv.hpp); body_* (light that bounces off moving bodies:
 // body_views.hpp).
 
 #include <atomic>
@@ -90,13 +90,21 @@ struct Worker {
   std::unique_ptr<Picture> picture;
   std::unique_ptr<Stage> stage;
   std::unique_ptr<PairTest> pairs;
+  ShineInputs shine_inputs;
 
   bool Create(const std::string& repository, const std::string& dxc, const std::string& include, const std::string& part) {
     gpu = std::make_unique<Gpu>();
     if (!gpu->Create(dxc)) return false;
     picture = std::make_unique<Picture>(gpu.get(), repository, include);
     stage = std::make_unique<Stage>(gpu.get(), picture.get());
-    pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");
+    const bool shine = part == "restcv_shine";
+    pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns", shine);
+    if (shine) {
+      if (!shine_inputs.Create(gpu.get())) return false;
+      shine_inputs.Bind(picture.get());
+      picture->more_defines = {"PICTURE_SHINE"};
+      picture->sky_cube = std::array<float, 6>{1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+    }
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
     return edge ? picture->CreateSoftEdge(part == "board") : picture->Create();
   }
@@ -164,6 +172,9 @@ class ReuseTest {
       View fast = Walk("horse_fast", 0.6);
       fast.one_material = true;  // else RTXDI's material test leaves few of the unlike places
       RestcvTest(&pairs_).Run(Walk("horse", 0.1), Above(), fast);
+    }
+    if (part_ == "restcv_shine") {
+      RestcvTest(&pairs_).RunShine(Walk("horse", 0.1), Above());
     }
     if (part_ == "restcv_light") {
       RestcvLight();
@@ -787,16 +798,20 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | restcv | restcv_light | restcv_lag | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | restcv | restcv_shine | restcv_shine_light | restcv_light | restcv_lag | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
   constexpr size_t WORKERS = 16;
   const std::string part = argv[4];
-  if (part == "bodies") {
+  if (part == "bodies" || part == "restcv_shine_light") {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
-      BodyTest(&gpu, argv[1], argv[3]).Run();
+      if (part == "bodies") {
+        BodyTest(&gpu, argv[1], argv[3]).Run();
+      } else {
+        RestcvTest::AgainstRightLight(&gpu, argv[1], argv[3]);
+      }
       gpu.PrintMessages();
     } else {
       Check(false, "the graphics card and DXC");
@@ -804,7 +819,7 @@ int main(int argc, char** argv) {
     std::printf("%d FAIL\n", failures);
     return (failures == 0) ? 0 : 1;
   }
-  std::vector<Worker> workers((part == "truth" || part == "pairs" || part == "restcv") ? 1 : WORKERS);
+  std::vector<Worker> workers((part == "truth" || part == "pairs" || part == "restcv" || part == "restcv_shine") ? 1 : WORKERS);
   std::atomic<bool> made = true;
   {
     std::vector<std::jthread> threads;

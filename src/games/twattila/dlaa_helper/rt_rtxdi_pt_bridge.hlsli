@@ -734,11 +734,24 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 #endif
 }
 
-#if defined(PT_RESTCV)
+#if defined(PT_RESTCV) || defined(PT_COLOUR)
 #include "./rt_pt_restcv.hlsli"
+#endif
+#if defined(PT_RESTCV)
 // The light of all the new path's candidates, not of the kept one alone: the library streams the same products (Include/Rtxdi/PT/
 // InitialSamplingPathTracerContext.hlsli RISStreamPathSample). src: ReSTCV PathReservoir.slang:298-300.
-static float3 pt_whole_light = 0.f;
+static float3 pt_whole_light[PT_RESTCV_PARTS] = (float3[PT_RESTCV_PARTS])0;
+#if PT_RESTCV_PARTS == 2
+static float3 pt_matte_share = 1.f;  // of what comes back along the path's first segment: the matte lobe's
+#endif
+void PtAddWhole(float3 light) {
+  light = PtRestcvFinite(light);
+#if PT_RESTCV_PARTS == 2
+  pt_whole_light[1] += light * (1.f - pt_matte_share);
+  light *= pt_matte_share;
+#endif
+  pt_whole_light[0] += light;
+}
 #endif
 
 // An NEE candidate of the path at `surface`: the light `index` at its point `uv` (PickTorchLight's packed word, taken as it is: a
@@ -763,7 +776,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
 #else
   if (ctx.GetBounceDepth() + 1u <= ctx.GetMaxPathBounce()) {
 #endif
-    pt_whole_light += PtRestcvFinite(light * ctx.GetPathThroughput());
+    PtAddWhole(light * ctx.GetPathThroughput());
   }
 #endif
 #if defined(PT_BODY_POINTS)
@@ -940,6 +953,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetContinuationRay(segment);
       if (!ctx.AnalyzePathReconnectibilityBeforeTrace()) break;
     }
+#if defined(PT_RESTCV) && PT_RESTCV_PARTS == 2
+    if (primary) {
+      pt_matte_share = mirrored ? 0.f : 1.f;
+      if (shiny && !mirrored) {
+        const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray_sample.outDirection);
+        const float3 both = shares.matte + shares.shine;
+        pt_matte_share = select(both > 0.f, shares.matte / both, 1.f);
+      }
+    }
+#endif
     if (shiny) ctx.MultiplyPathThroughput(ctx.GetContinuationRayBrdfOverPdf());
 #if defined(PT_BODY_POINTS)
     // The surface this ray left is the path's kept point: the light arrives there from the ray's way (the condition under which the
@@ -978,14 +1001,18 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         } else {
           const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
           const float3 both = shares.matte + shares.shine;
-          sky = select(both > 0.f, (shares.matte * matte_sky + shares.shine * sky) / both, 0.f);
+          const float3 sent = shares.matte * matte_sky + shares.shine * sky;
+          sky = select(both > 0.f, sent / both, 0.f);
+#if defined(PT_RESTCV) && PT_RESTCV_PARTS == 2
+          pt_matte_share = select(sent > 0.f, shares.matte * matte_sky / sent, 1.f);
+#endif
         }
       } else {
         open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
       if (open && any(sky > 0.f)) {
 #if defined(PT_RESTCV)
-        pt_whole_light += PtRestcvFinite(sky * ctx.GetPathThroughput());
+        PtAddWhole(sky * ctx.GetPathThroughput());
 #endif
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
@@ -1132,6 +1159,86 @@ float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_Path
   if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
   return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), surface.position);
 }
+
+// The light a shiny pixel gets by a path as its two parts: `matte` still with the base colour in it, `shine` with its Fresnel. The split goes by
+// what each lobe makes of that light (a sky's vertex: of its own sky); a mirror's own draw is all shine.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:49-74, :56-61 (the direction of a path that
+// joins later is drawn again from its own numbers).
+void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, float3 light, out float3 matte, out float3 shine, out float3 direction, out bool mirrored) {
+  direction = normalize(EyePlace(reservoir.translatedWorldPosition) - surface.position);
+  mirrored = false;
+  if (reservoir.rcVertexLength > 2u) {
+    RTXDI_RandomSamplerState numbers = RTXDI_GetRngForShading(reservoir);
+    RTXDI_BrdfRaySampleProperties drawn;
+    PtDraw(surface, numbers, direction, drawn);
+    mirrored = drawn.IsDelta();
+  }
+  if (mirrored) {
+    matte = 0.f;
+    shine = light;
+  } else {
+    PtShares shares = PtSharesOf(surface, lobes, direction);
+    if (PtEndsInSky(reservoir)) {
+      float3 matte_sky;
+      float3 shine_sky;
+      PtSkies(surface, direction, matte_sky, shine_sky);
+      shares.matte *= matte_sky;
+      shares.shine *= shine_sky;
+    }
+    const float3 both = shares.matte + shares.shine;
+    matte = select(both > 0.f, light * shares.matte / both, 0.f);
+    shine = select(both > 0.f, light * shares.shine / both, 0.f);
+  }
+}
+
+#if defined(PT_RESTCV) || defined(PT_COLOUR)
+// `light`, what `path` brings to `surface` (its own, or one it was moved to), for the colours of rt_pt_restcv.hlsli: 0 the matte part, 1 the
+// shine. Their sum is `light`: what neither lobe claims stays matte.
+void PtParts(RAB_Surface surface, RTXDI_PTReservoir path, float3 light, out float3 parts[PT_RESTCV_PARTS]) {
+  parts[0] = light;
+#if PT_RESTCV_PARTS == 2
+  parts[1] = 0.f;
+#if !defined(MUTANT_RESTCV_WHOLE_MATTE)  // tests only: the whole light in the Light Bounce
+  if (PtShines(surface) && any(light != 0.f)) {
+    float3 matte;
+    float3 direction;
+    bool mirrored;
+    PtSplit(surface, PtLobesOf(surface), path, light, matte, parts[1], direction, mirrored);
+    parts[0] = light - parts[1];
+  }
+#endif
+#endif
+}
+// A colour taken over from another surface may hold a part this one has no lobe for: what is left of it there after its path's light was taken
+// away. Its mean is 0, but only in the sum with the other part, which it joins.
+void PtPartsOnto(RAB_Surface surface, inout float3 parts[PT_RESTCV_PARTS]) {
+#if PT_RESTCV_PARTS == 2
+  if (PtShines(surface)) {
+    parts[1] += select(surface.albedo > 0.f, 0.f, parts[0]);
+    parts[0] = select(surface.albedo > 0.f, parts[0], 0.f);
+  } else {
+    parts[0] += parts[1];
+    parts[1] = 0.f;
+  }
+#endif
+}
+// The shine's strength without a direction, for light that came from many: the one at the view's own angle, x the lobe's mean weight.
+// src: ReSTCV ShadingData.slang:142-148 getSpecularAlbedo (the lobe's mean over all directions at the view's angle), here this lobe's own mean;
+// spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/ShadingHelpers.hlsli:119-122 DemodulateSpecular (F0 alone, no direction).
+float3 PtShineStrength(RAB_Surface surface, PtLobes lobes) {
+  const float n_dot_v = saturate(lobes.view.z);
+  return lobes.mirror ? lobes.mirrored : (MaterialShineBounces(lobes.alpha, n_dot_v, surface.specular_f0) * lobes.mirrored * LobeMeanWeight(n_dot_v, lobes.alpha));
+}
+// What the ratio of two surfaces is made of: the base colour and the shine's mean strength, one for both colours.
+// src: ReSTCV SpatialReuse.cs.slang:356, :427 with its ShadingData.slang:149-157 getAlbedo.
+float3 PtRestcvRate(RAB_Surface surface) {
+  float3 rate = PtLobeColour(surface);
+#if !defined(MUTANT_RESTCV_RATE_MATTE)  // tests only: the base colours alone
+  if (PtShines(surface)) rate += PtShineStrength(surface, PtLobesOf(surface));
+#endif
+  return rate;
+}
+#endif
 
 #else
 #error "ReSTIR PT's bridge: the unified mode's builds only (-D UNIFIED_PT)"

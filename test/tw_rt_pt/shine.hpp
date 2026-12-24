@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,19 +38,32 @@
 
 namespace tw_rt_pt {
 
+// What the shine reads beside the scene: a sky of 2 and the lobe's mean weight.
+struct ShineInputs {
+  ComPtr<ID3D12Resource> environment, lobe_weight;
+
+  bool Create(Gpu* gpu) {
+    environment = gpu->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
+    for (uint32_t side = 0; side < 6; ++side) gpu->Fill(environment.Get(), side, twos.data(), 8);
+    namespace table = twattila::dlaa_helper::lobe_weight;
+    lobe_weight = gpu->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
+    gpu->Fill(lobe_weight.Get(), 0, table::TEXELS.data(), 2);
+    return gpu->Execute();
+  }
+  void Bind(Picture* picture) const {
+    picture->added["environment"] = {.resource = environment.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+    picture->added["reflect_lobe_weight"] = {.resource = lobe_weight.Get(), .format = DXGI_FORMAT_R16_UNORM};
+  }
+};
+
 class ShineTest {
  public:
   ShineTest(Gpu* gpu, std::string repository, std::string include) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)) {}
 
   void Run() {
     // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
-    environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
-    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
-    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
-    namespace table = twattila::dlaa_helper::lobe_weight;
-    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
-    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
-    if (!gpu_->Execute()) return Check(false, "Shine: the cube");
+    if (!inputs_.Create(gpu_)) return Check(false, "Shine: the cube");
     SumsAgree();
     Judge({.name = "a closed room", .room = true});
     Judge({.name = "a closed room, Game's Look", .room = true, .whole = false});
@@ -67,7 +81,28 @@ class ShineTest {
     MatteKernels();
   }
 
+  // Another reuse in the module's place (tw_rt_pt_reuse): `prepare` each chain on its picture, then `frame` for WholeFrame, by its number.
+  // `limit`: of the light. `mean_strength`: the Game's Look is without the strength at the view's own angle, not each path's.
+  struct Reuse {
+    std::function<bool(Picture*, Chain*)> prepare;
+    std::function<bool(Picture*, Chain*, uint32_t, const PictureCamera&)> frame;
+    double limit = LIMIT;
+    bool mean_strength = false;
+  };
+  void RunWith(const Reuse& reuse) {
+    reuse_ = reuse;
+    if (!inputs_.Create(gpu_)) return Check(false, "Shine: the cube");
+    Judge({.name = "a closed room", .room = true});
+    Judge({.name = "a closed room, Game's Look", .room = true, .whole = false});
+    Judge({.name = "open ground under two skies"});
+    Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
+    TellsItsDistance();
+  }
+
  private:
+  bool Prepare(Picture* picture, Chain* chain) const { return reuse_.prepare == nullptr || reuse_.prepare(picture, chain); }
+  bool Frame(Picture* picture, Chain* chain, uint32_t number) const { return (reuse_.frame == nullptr) ? chain->WholeFrame(CameraAt(number)) : reuse_.frame(picture, chain, number, CameraAt(number)); }
+
   using Vector = std::array<double, 3>;
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;
@@ -90,6 +125,7 @@ class ShineTest {
     double matte = 0.;  // without the base colour
     double shine = 0.;
     double look = 0.;  // the Game's Look: without the lobe's strength
+    double look_mean = 0.;  // without its strength at the view's own angle
   };
 
   static double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
@@ -160,6 +196,7 @@ class ShineTest {
     sent.matte /= count;
     sent.shine = mirror ? fresnel(v[2]) : (sent.shine / count);
     sent.look = mirror ? 1. : (sent.look / whole_lobe);
+    sent.look_mean = mirror ? 1. : (sent.shine / (bounces * fresnel(v[2]) * whole_lobe / count));
     return sent;
   }
 
@@ -195,15 +232,18 @@ class ShineTest {
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
     }
-    picture->added = {{"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    inputs_.Bind(picture);
     return at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN);
   }
   static void Set(const Case& at, Chain* chain) {
     chain->frame.lobes = true;
     chain->frame.shine_whole = at.whole;
-    chain->frame.sky_first = !at.room;  // the room at the preset's own cut
+    chain->frame.sky_first = !at.room;
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain->frame);
     chain->frame.arm = PtArm::UNBIASED;
+    if (at.room) {
+      chain->frame.minimum_throughput = 0.05f;  // NVIDIA's cut, which a dark tile's own draw must not take (MUTANT_SHINE_PRESET_CUT): the presets' is below it since
+    }
   }
 
   static size_t RegionOf(const Row4& position) {
@@ -243,9 +283,10 @@ class ShineTest {
     while (seeds < most) {
       Chain chain(&picture);
       Set(at, &chain);
+      if (!Prepare(&picture, &chain)) return Check(false, "Shine, " + at.name + ": the reuse");
       chain.Restart(500'000 + (seeds * 8));
       for (uint32_t number = 0; number < FRAMES; ++number) {
-        if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, " + at.name + ": the passes");
+        if (!Frame(&picture, &chain, number)) return Check(false, "Shine, " + at.name + ": the passes");
       }
       const std::vector<Row4> positions = picture.Positions();
       const std::vector<Row4> bounce = picture.Bounce();
@@ -267,7 +308,7 @@ class ShineTest {
             sent = SentBy({normals[pixel][0], normals[pixel][1], normals[pixel][2]}, view, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), 100);
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
             const double light = at.room ? (roughness[pixel] == 0 ? 2. : 1.) : 2.;
-            sent.shine = light * (at.whole ? sent.shine : sent.look);
+            sent.shine = light * (at.whole ? sent.shine : (reuse_.mean_strength ? sent.look_mean : sent.look));
           }
           of[pixel].push_back(region);
           if (region < 4 && view[1] > 0.70710678) {
@@ -315,7 +356,7 @@ class ShineTest {
       ++seeds;
       if (at.mutant.empty() && seeds >= 16 && seeds % 16 == 0
           && std::ranges::all_of(regions, [](const Region& region) {
-               return (!(region.matte[0] > 0.) || MeanOf(region.matte).error * 3. <= LIMIT * region.expected.matte) && (!(region.expected.shine > 0.) || MeanOf(region.shine).error * 3. <= LIMIT * region.expected.shine);
+               return (!(region.matte[0] > 0.) || MeanOf(region.matte).error * 3. <= reuse_.limit * region.expected.matte) && (!(region.expected.shine > 0.) || MeanOf(region.shine).error * 3. <= reuse_.limit * region.expected.shine);
              })) {
         break;
       }
@@ -335,9 +376,9 @@ class ShineTest {
         const Mean mean = MeanOf(shine ? seen.shine : seen.matte);
         const double share = mean.value / expected;
         const double error = mean.error / expected;
-        const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, LIMIT, seen.pixels, seeds);
+        const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, reuse_.limit, seen.pixels, seeds);
         if (at.mutant.empty()) {
-          Check(std::abs(share - 1.) <= LIMIT && error * 3. <= LIMIT, text);
+          Check(std::abs(share - 1.) <= reuse_.limit && error * 3. <= reuse_.limit, text);
           continue;
         }
         std::printf("     %s\n", text.c_str());
@@ -346,7 +387,7 @@ class ShineTest {
           caught += (std::abs(share - 0.5) <= 0.02 + (3. * error)) ? 1 : 0;
         } else if ((at.mutant == "MUTANT_SHINE_SKY_APART" || at.mutant == "MUTANT_SHINE_SKY_REPLAY_2") && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
           ++looked_at;
-          caught += (share - (3. * error) > 1. + LIMIT) ? 1 : 0;
+          caught += (share - (3. * error) > 1. + reuse_.limit) ? 1 : 0;
         } else if (at.mutant == "MUTANT_F0_NO_GAMMA" && shine && region >= STEEP) {
           ++looked_at;
           caught += (share > 3.) ? 1 : 0;
@@ -473,9 +514,10 @@ class ShineTest {
       for (uint32_t seed = 0; seed < 4; ++seed) {
         Chain chain(&picture);
         Set(at, &chain);
+        if (!Prepare(&picture, &chain)) return Check(false, "Shine, the distance told: the reuse");
         chain.Restart(500'000 + (seed * 8));
         for (uint32_t number = 0; number < FRAMES; ++number) {
-          if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, the distance told: the passes");
+          if (!Frame(&picture, &chain, number)) return Check(false, "Shine, the distance told: the passes");
         }
         const std::vector<Row4> positions = picture.Positions();
         const std::vector<float> distances = picture.HitDistance();
@@ -596,7 +638,8 @@ class ShineTest {
   Gpu* gpu_;
   std::string repository_;
   std::string include_;
-  ComPtr<ID3D12Resource> environment_, lobe_weight_;
+  ShineInputs inputs_;
+  Reuse reuse_;
 };
 
 }  // namespace tw_rt_pt

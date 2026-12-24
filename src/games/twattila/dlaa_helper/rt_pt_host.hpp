@@ -61,8 +61,7 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 // (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); t: its own pass over
 // time too (rt_pt_pair_temporal.hlsl) in the place of RTXDI's; c: the pixel shows the light of all the paths it weighed. "": the
 // shipped passes as they are. v: the pixel shows ReSTCV's colour (rt_pt_restcv.hlsli) instead of c's, row P-1.
-// No pairs with the shine (PT_LOBES): their passes never write a moved path's hit distance, and `colour` puts the shine into the
-// matte light as well.
+// With the shine (PT_LOBES) c's and v's light is two colours, matte and shine (rt_pt_restcv.hlsli).
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -93,8 +92,9 @@ inline constexpr std::array<PtReuse, 17> PT_REUSES = {{
     {.word = "pair3tc", .neighbours = 1, .partners = 3, .over_time = true, .colour = true},
     {.word = "pair3tv", .neighbours = 1, .partners = 3, .over_time = true, .colour = true, .restcv = true},
 }};
-inline constexpr uint32_t PT_PAIR_SLOT_BYTES = 20;  // rt_pt_pair.hlsli PtPairSlot
-inline constexpr uint32_t PT_RESTCV_BYTES = 24;     // a pixel's two colours (rt_pt_restcv.hlsli)
+// Without and with the shine: rt_pt_pair.hlsli PtPairSlot; a pixel's colours (rt_pt_restcv.hlsli), this frame's and the last one's.
+inline constexpr std::array<uint32_t, 2> PT_PAIR_SLOT_BYTES = {20, 24};
+inline constexpr std::array<uint32_t, 2> PT_RESTCV_BYTES = {24, 48};
 
 // ReSTCV's weight of a pixel's own colour beside its three partners' this frame, from the `variance` of a colour it keeps from frame to
 // frame (a new path's is 1). A restart begins at 1.5 times the history's length; its test of surfaces leaves 0.8 of the partners.
