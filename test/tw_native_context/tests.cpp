@@ -38,13 +38,13 @@
 //    static draw against now's. Update's loading-screen test (Host::scene_release) from the draw paths: the static draw
 //    captured, or marked drawn (MarkDrawn), before each of 100 presents: kept; CONTROL no draw: let go at the 30th.
 // 6. Trace's light pick (rt_core.hpp, ALPK: each light scored once, the scores with their places partial_sorted, lights_last
-//    put in that order when the helper does not take the trace) against the old pick (29eeab5c's, copied below: partial_sort of the lights, both sides of every
+//    left in its own order) against the old pick (29eeab5c's, copied below: partial_sort of the lights, both sides of every
 //    comparison scored): 1600 frames of 0..32768 lights (whole-metre places and few reaches and colours for equal scores,
 //    earlier lights again with their colour turned, zeros, -0, NaN, a signalling NaN, inf, huge, tiny, negative), Light
 //    Count 0..256, Torch and Fire Shadow Range, the Light Bounce's shadows-only cut and 32 cap; each frame traced twice
 //    (the helper never takes it: the second from lights_last as the first left it): the lights, colours, kinds, b9's
-//    constants and lights_last to the bit. CONTROLS (frames apart): nth_element, the picks by place with lights_last in
-//    its own order, ties flipped (>=). Cost (printed): the old pick against now's at 300-9576 lights, 32-128 picked.
+//    constants to the bit, and lights_last in its own order. CONTROLS (frames apart): nth_element, lights_last in the
+//    pick's order, ties flipped (>=). Cost (printed): the old pick against now's at 300-9576 lights, 32-128 picked.
 // 7. rt_scene::AmbientReplaced (lock-free: what its writers published) against AmbientReplacedNow (under the lock) after
 //    each of 30000 writes of what it reads: Update with random rows (the rays' AO and Path-Traced Ambient among them) or
 //    the same rows (a new frame), a trace taken (Trace's own taken branch: a stand-in helper thread answers its request
@@ -120,7 +120,7 @@ struct PickedLights {
 
 // The light pick of Trace before ALPK (rt_core.hpp at 29eeab5c), its sort step given: `sort(candidates, count, score)`
 // returns the first `count` and leaves `candidates` as lights_last stays (the old one: partial_sort of the lights, both
-// sides of every comparison scored). `bounced`: the path-traced Light Bounce ran the frame before.
+// sides of every comparison scored; since a refused trace is not tried again in its frame, lights_last keeps its own order). `bounced`: the path-traced Light Bounce ran the frame before.
 template <typename Sort>
 static PickedLights PickLights(std::vector<core::LocalLight>* lights_last, const core::Settings& settings, const core::Camera& camera,
                                bool bounced, uint32_t light_tile_row, Sort&& sort) {
@@ -1210,22 +1210,20 @@ int main() {
                         [&](const core::LocalLight& a, const core::LocalLight& b) { return score(a) > score(b); });
       return std::vector<core::LocalLight>(candidates->begin(), candidates->begin() + static_cast<ptrdiff_t>(count));
     };
-    // CONTROLS (each must differ somewhere): nth_element, then the first `count` sorted; the plan's form, the picks by the
-    // scores' places with lights_last left in its own order; ties flipped (>=).
+    // `sort` with lights_last left in its own order, as Trace leaves it.
+    const auto in_own_order = [](const auto& sort) {
+      return [&sort](std::vector<core::LocalLight>* candidates, size_t count, const auto& score) {
+        std::vector<core::LocalLight> sorted = *candidates;
+        return sort(&sorted, count, score);
+      };
+    };
+    // CONTROLS (each must differ somewhere): nth_element, then the first `count` sorted; lights_last left in the pick's order (old_sort itself); ties
+    // flipped (>=).
     const auto nth_sort = [](std::vector<core::LocalLight>* candidates, size_t count, const auto& score) {
       const auto by_score = [&](const core::LocalLight& a, const core::LocalLight& b) { return score(a) > score(b); };
       std::nth_element(candidates->begin(), candidates->begin() + static_cast<ptrdiff_t>(count), candidates->end(), by_score);
       std::sort(candidates->begin(), candidates->begin() + static_cast<ptrdiff_t>(count), by_score);
       return std::vector<core::LocalLight>(candidates->begin(), candidates->begin() + static_cast<ptrdiff_t>(count));
-    };
-    const auto order_kept_sort = [](std::vector<core::LocalLight>* candidates, size_t count, const auto& score) {
-      std::vector<std::pair<float, uint32_t>> ranks;
-      for (uint32_t index = 0; index < candidates->size(); ++index) ranks.emplace_back(score((*candidates)[index]), index);
-      std::partial_sort(ranks.begin(), ranks.begin() + static_cast<ptrdiff_t>(count), ranks.end(),
-                        [](const auto& a, const auto& b) { return a.first > b.first; });
-      std::vector<core::LocalLight> chosen;
-      for (size_t rank = 0; rank < count; ++rank) chosen.push_back((*candidates)[ranks[rank].second]);
-      return chosen;
     };
     const auto ties_flipped_sort = [](std::vector<core::LocalLight>* candidates, size_t count, const auto& score) {
       std::partial_sort(candidates->begin(), candidates->begin() + static_cast<ptrdiff_t>(count), candidates->end(),
@@ -1373,7 +1371,7 @@ int main() {
       }
       std::vector<core::LocalLight> old_last = frame.lights;
       for (const core::Camera& camera : frame.cameras) {
-        const PickedLights old_picked = PickLights(&old_last, frame.settings, camera, frame.bounced, bridge.rt_light_tile_row, old_sort);
+        const PickedLights old_picked = PickLights(&old_last, frame.settings, camera, frame.bounced, bridge.rt_light_tile_row, in_own_order(old_sort));
         const auto [new_picked, new_last] = trace(camera);
         const bool same = same_picks(new_picked, old_picked) && same_lights(new_last, old_last)
                           && (!old_picked.written || std::memcmp(new_picked.constants.data(), old_picked.constants.data(), CONSTANT_BYTES) == 0);
@@ -1401,7 +1399,7 @@ int main() {
         std::vector<core::LocalLight> other_last = frame.lights;
         bool same = true;
         for (const core::Camera& camera : frame.cameras) {
-          const PickedLights old_picked = PickLights(&old_last, frame.settings, camera, frame.bounced, 0, old_sort);
+          const PickedLights old_picked = PickLights(&old_last, frame.settings, camera, frame.bounced, 0, in_own_order(old_sort));
           const PickedLights other_picked = PickLights(&other_last, frame.settings, camera, frame.bounced, 0, sort);
           same = same && same_picks(old_picked, other_picked);
         }
@@ -1409,19 +1407,18 @@ int main() {
       }
       return frames;
     };
-    const size_t nth_differs = differing(nth_sort);
-    const size_t order_kept_differs = differing(order_kept_sort);
-    const size_t ties_flipped_differs = differing(ties_flipped_sort);
+    const size_t nth_differs = differing(in_own_order(nth_sort));
+    const size_t reordered_differs = differing(old_sort);
+    const size_t ties_flipped_differs = differing(in_own_order(ties_flipped_sort));
     std::printf("6 the light pick: %zu frames of 0..32768 lights (count 0..256, ranges, shadows-only lights left out), each traced twice "
                 "in the frame, %zu picks (%zu tied neighbours among them, %zu lights with a zero, NaN or inf): lights, colours, kinds, b9 "
-                "and lights_last the old pick's, to the bit; CONTROLS frames apart: nth_element %zu, lights_last in its own order %zu, "
+                "the old pick's, to the bit, and lights_last in its own order; CONTROLS frames apart: nth_element %zu, lights_last in the pick's order %zu, "
                 "ties flipped %zu\n",
-                cases.size(), compared, ties, specials, nth_differs, order_kept_differs, ties_flipped_differs);
+                cases.size(), compared, ties, specials, nth_differs, reordered_differs, ties_flipped_differs);
     CHECK(ties > 1000 && specials > 1000);
-    CHECK(nth_differs > 0 && order_kept_differs > 0 && ties_flipped_differs > 0);
+    CHECK(nth_differs > 0 && reordered_differs > 0 && ties_flipped_differs > 0);
 
-    // Cost: the old pick against Trace's (Trace with the lights less Trace with one; both from the same lights each run;
-    // taken: less the reorder a trace not taken adds).
+    // Cost: the old pick against Trace's (Trace with the lights less Trace with one; both from the same lights each run).
     const auto median = [](std::vector<double> values) {
       std::ranges::sort(values);
       return values[values.size() / 2];
@@ -1436,7 +1433,6 @@ int main() {
         std::vector<double> old_ms;
         std::vector<double> new_ms;
         std::vector<double> one_ms;
-        std::vector<double> reorder_ms;
         for (int run = 0; run < 21; ++run) {
           std::vector<core::LocalLight> old_last = lights;
           const auto old_start = std::chrono::steady_clock::now();
@@ -1455,21 +1451,10 @@ int main() {
           };
           new_ms.push_back(timed_trace(lights));
           CHECK(runtime.light_ranks.size() == lights.size());  // the pick ran (one light's ranks before it)
-          // The not-taken trace's part (all of them here): lights_last put in the pick's order, as Trace does it.
-          {
-            const std::unique_lock lock(runtime.mutex);
-            std::vector<core::LocalLight> ranked;
-            ranked.reserve(lights.size());
-            const auto start = std::chrono::steady_clock::now();
-            for (const auto& rank : runtime.light_ranks) ranked.push_back(lights[rank.index]);
-            reorder_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-          }
           one_ms.push_back(timed_trace({lights[0]}));
         }
-        const double now_ms = median(new_ms) - median(one_ms);
-        std::printf("6 %5zu lights, %3u picked: the old pick %.4f ms, now %.4f ms taken, %.4f ms not taken (Trace %.4f less Trace with one "
-                    "light %.4f, its reorder %.4f; medians)\n",
-                    light_count, picks, median(old_ms), now_ms - median(reorder_ms), now_ms, median(new_ms), median(one_ms), median(reorder_ms));
+        std::printf("6 %5zu lights, %3u picked: the old pick %.4f ms, now %.4f ms (Trace %.4f less Trace with one light %.4f; medians)\n",
+                    light_count, picks, median(old_ms), median(new_ms) - median(one_ms), median(new_ms), median(one_ms));
       }
     }
     bridge.width = kept_size.first;
