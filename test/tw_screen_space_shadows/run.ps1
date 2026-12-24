@@ -6,8 +6,9 @@
 # on the hardware GPU at 4K (this tree's Bend passes without the skips against them as shipped); it needs the gate id
 # (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the cases
 # alone a shared one, tw_run_on_card.ps1's; -NoLock: the caller holds it). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
-# case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
-# NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
+# case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (what casts
+# near the sun's screen point: the far plane, NearLightShare) the same way, with its builds (near_cso, rebuilt planted faults
+# among them); -Rim (amd64): case 19 alone (pixels without a ray, the dispatch list's builds list1_ to list3_); -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
 # -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipBefore4K (amd64): case 14 alone
 # at 4K against 50ba8be34's, the same way.
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
@@ -23,7 +24,7 @@
 # that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the arch build's embeds the test includes;
 # t2_includes.txt). -TrimRows (off by default; only with -BlockSkipGpu): the timed run takes only the rows
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight, [switch]$Rim,
       [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipBefore4K, [switch]$OwnerGpu,
       [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
@@ -32,8 +33,8 @@ if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
 if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
-$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms -or $BlockSkipBefore4K
-if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K, -LightForms and -BlockSkipBefore4K read 4K maps: amd64' }
+$gpuTests = $GpuCases -or $NearLight -or $Rim -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms -or $BlockSkipBefore4K
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -Rim, -WritesDiagnosis, -BlockSkip4K, -LightForms and -BlockSkipBefore4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
@@ -82,13 +83,15 @@ foreach ($shader in @('sss_distance.cs_5_0', 'sss_distance_cascades.cs_5_0')) {
 # changes sss_bend's and sss00-02's bytes too: case 1 and case 8 hold them to the bit at 100% / Shogun 2's step 1.
 # X30: sss_blur and sss_soft read the depth at infinity (t3); case 12 holds sss_blur against bc423ef9d's. The block skip
 # and the FarFade skip (bend_sss_gpu.hlsli): case 14 compares sss_bend's output with 50ba8be34's.
+# sss_setup's dispatch list has a pixel of room more than Bend's (case 19): case 1 takes list1_sss_setup (below).
 # sss_debug: drawn at the display's size where the upscaler runs before the tone mapper (141aac04c).
 $allowed = @('sss_setup', 'sss_depth', 'sss_depth_ms', 'sss_bend', 'sss_blur', 'sss_soft', 'sss_debug', 'sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')
 if (($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw "Plain shader bytes changed: $($changed -join ', ')" }
 # Case 14 (the block skip and the FarFade skip; sss_e2's case 11, rebased): the Bend passes as 50ba8be34 (the atn-mods
 # tip it was rebased on) had them (old_) and from this tree (new_), Auto Thickness's without R-620's round the same bytes
 # (both skips compiled out there; unround_: BEND_SSS_TEST_UNROUNDED); this tree's with both skips and the round compiled
-# out (noskip_: BEND_SSS_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass;
+# out (noskip_: BEND_SSS_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass (Shogun 2's: this tree's own passes, whose
+# cascades changed since, around 50ba8be34's march; so the 5c2c5042f line below);
 # this tree's test builds: each pixel's writes summed with the skips (wnew_: BEND_SSS_TEST_WRITES, u7) and without
 # (wref_), the skips counted (count_: BEND_SSS_TEST_COUNTERS), Rev 0's sign-blind block test (signed_), margins -1e-3
 # (margin3_) and -0.25 (wmargin25_), every block skipped (skipall_, wskipall_), all with the block skip on every ray
@@ -101,6 +104,19 @@ New-Item -ItemType Directory -Force -Path $e2Before | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $e2Before
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+# This tree's Shogun 2 passes around an older commit's march (bend_sss_gpu.hlsli alone from `$Older`'s tree).
+$shogunAround = {
+  param([string]$Older, [string]$Name)
+  $root = Join-Path $testBuild $Name
+  if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -Confirm:$false }
+  New-Item -ItemType Directory -Force -Path (Join-Path $root 'src\games\twattila') | Out-Null
+  Copy-Item -LiteralPath (Join-Path $repairRoot 'src\shaders') -Destination (Join-Path $root 'src') -Recurse
+  Copy-Item -LiteralPath (Join-Path $repairRoot 'src\games\twshogun2completeedition') -Destination (Join-Path $root 'src\games') -Recurse
+  Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.h*') -Destination (Join-Path $root 'src\games\twattila')
+  Copy-Item -LiteralPath (Join-Path $Older 'src\games\twattila\bend_sss_gpu.hlsli') -Destination (Join-Path $root 'src\games\twattila') -Force
+  $root
+}
+$e2Shogun = & $shogunAround $e2Before 'shogun_50ba8be34'
 $e2Shaders = Join-Path $testBuild 'e2_cso'
 New-Item -ItemType Directory -Force -Path $e2Shaders | Out-Null
 $bend = [ordered]@{
@@ -117,18 +133,23 @@ $counters = @('/D', 'BEND_SSS_TEST_COUNTERS')
 $unrounded = @('/D', 'BEND_SSS_TEST_UNROUNDED')
 $noSkip = @('/D', 'BEND_SSS_NO_SKIP') + $unrounded
 # R-621's one writer a pixel (the yield) left out (the default forms have no `precise`): Bend's writes as before it, the
-# bytes the checks below hold against the older commits.
-$before621 = @('/D', 'BEND_SSS_ALL_WRITES')
+# bytes the checks below hold against the older commits; with it the far plane casting as in Bend's march and theirs (case 17:
+# this tree's sky and backdrop cast nothing).
+$farCasts = @('/D', 'BEND_SSS_TEST_FAR_CASTS')
+$before621 = @('/D', 'BEND_SSS_ALL_WRITES') + $farCasts
 $writes = @('/D', 'BEND_SSS_TEST_WRITES')
 $everyRay = @('/D', 'BEND_SSS_TEST_SKIP_QUADS=0')
 # Shogun 2 ships without the block skip (its sss.hlsli); the skip-logic builds below put it back in its passes.
 $shogunSkip = @('/D', 'BEND_SSS_TEST_SHOGUN2_SKIP')
 $builds = @(
-  @{ Prefix = 'old_'; Root = $e2Before; Names = $bend.Keys; Defines = @() },
+  @{ Prefix = 'old_'; Root = $e2Before; Names = @($bend.Keys | Where-Object { $_ -notlike 's2_*' }); Defines = @() },
+  @{ Prefix = 'old_'; Root = $e2Shogun; Names = @($bend.Keys | Where-Object { $_ -like 's2_*' }); Defines = @() },
   @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
   # Against old_: without R-620's round, which 50ba8be34 has not. An average halfway between two codes is the driver's
   # choice there (0.5: the RTX 5090 writes 127, a software device 128; D3D11 allows 0.6 ULP), not the skips'.
+  # newf_: with the far plane casting too, as 50ba8be34's; newu_ beside new_ shows the round alone.
   @{ Prefix = 'newu_'; Root = $repairRoot; Names = $bend.Keys; Defines = $unrounded },
+  @{ Prefix = 'newf_'; Root = $repairRoot; Names = $bend.Keys; Defines = $unrounded + $farCasts },
   @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip + $before621 },
   @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded + $before621 },
   # --block-skip-gpu's reference: both skips out, R-620's round in (the skips' times alone).
@@ -231,6 +252,15 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect -Fo (Join-Path $beforeShaders 'sss_lights_f6408aa1.cso') (Join-Path $lightsBefore 'src\games\twattila\sss_lights.cs_5_0.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'fxc failed: f6408aa1 sss_lights' }
+# The dispatch list's builds (sss_dispatch.hlsli BEND_SSS_TEST_LIST): list1_ Bend's own list, which cases 1 and 9 hold against
+# the older commits' and case 19 plants as a fault; list2_ without the pixel of room, list3_ without the cut.
+foreach ($list in 1, 2, 3) {
+  foreach ($shader in @('sss_setup', 'sss_lights_reach')) {
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /D "BEND_SSS_TEST_LIST=$list" `
+      -Fo (Join-Path $beforeShaders "list${list}_$shader.cso") (Join-Path $repairRoot "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: list${list}_$shader" }
+  }
+}
 # Case 11 (O-SS5): sss_bend and sss_bend_extended_find as bc423ef9d had them (before O-SS5: a sample a render pixel; control
 # C and W1's today) and this tree's steps shaders (below 100%) with BEND_SSS_STEP_CONTROL 1, 2, 4, 5 (sss_bend_steps) and 3
 # (the find variant): the W tests' CONTROLS.
@@ -256,13 +286,15 @@ New-Item -ItemType Directory -Force -Path $aprimeBefore | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $aprimeBefore
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+$aprimeShogun = & $shogunAround $aprimeBefore 'shogun_5c2c5042f'
 $plainChanged = @()
 foreach ($shader in @('twattila\sss_bend', 'twattila\sss_bend_extended', 'twattila\sss_bend_extended_auto', 'twattila\sss_bend_extended_auto_find',
                       'twattila\sss_bend_extended_find', 'twshogun2completeedition\shaders\sss00_0x34ECD06E',
                       'twshogun2completeedition\shaders\sss01_0x1B529672', 'twshogun2completeedition\shaders\sss02_0x78E88E1D')) {
   $name = Split-Path -Leaf $shader
   $outputs = @()
-  foreach ($side in @(@{ Root = (Join-Path $aprimeBefore 'src\games'); Out = (Join-Path $beforeShaders "${name}_5c2c5042f.cso"); Defines = @() },
+  $older = if ($shader -like 'twshogun2*') { $aprimeShogun } else { $aprimeBefore }
+  foreach ($side in @(@{ Root = (Join-Path $older 'src\games'); Out = (Join-Path $beforeShaders "${name}_5c2c5042f.cso"); Defines = @() },
                       @{ Root = (Join-Path $repairRoot 'src\games'); Out = (Join-Path $beforeShaders "${name}_noskip.cso"); Defines = $noSkip + $before621 })) {
     $defines = $side.Defines
     & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $side.Out (Join-Path $side.Root "$shader.cs_5_0.hlsl") | Out-Null
@@ -300,8 +332,11 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $allWrites = @('/D', 'BEND_SSS_ALL_WRITES')
 $precise = @('/D', 'BEND_SSS_PRECISE_POSITIONS')
-# allu_: all_ without R-620's round, for the compares with commits older than it (case 1's fc24dbce, 11's W1; newu_'s reason).
-$r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites }, @{ Prefix = 'allu_'; Defines = $allWrites + $unrounded })
+# The add-on's own build defines (the light forms need them).
+$built = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec')
+# allu_: all_ without R-620's round and with the far plane casting, for the compares with commits older than them (case 1's
+# fc24dbce, 11's W1; newf_'s reason).
+$r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites }, @{ Prefix = 'allu_'; Defines = $allWrites + $unrounded + $farCasts })
 if ($GpuCases) {
   $dispatchWrites = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES')
   $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'prc_'; Defines = $precise }, @{ Prefix = 'allp_'; Defines = $allWrites + $precise },
@@ -310,9 +345,64 @@ if ($GpuCases) {
                    @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
                    @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') })
 }
+if ($Rim) {
+  # Case 19: the shipped forms, and every writer's writes counted per dispatch.
+  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'dwall_'; Defines = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES') + $allWrites })
+}
 if ($NearLight) {
-  # Case 17 (R-689): the shipped forms and NearLightShare 0 (near0_).
-  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'near0_'; Defines = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0') })
+  # Case 17's builds of the plain march (both tiers): NearLightShare 0.5 (s5) or 0 (s0), the far plane casting nothing (as
+  # shipped) or as in Bend's march (casts_); nofade_: without FarFade (Shogun 2's: there the sky's compare alone keeps the sky
+  # out); the planted faults, this tree's text with one place changed: near_plane_ (the sky's compare asks the near plane's
+  # depth), no_border_ (what stands past FarFade.y casts again), sss_setup with the light's depth 1 (light1_). And the torch
+  # forms, Softer's and the shipped setup.
+  $nearShaders = Join-Path $testBuild 'near_cso'
+  if (Test-Path -LiteralPath $nearShaders) { Remove-Item -LiteralPath $nearShaders -Recurse -Force -Confirm:$false }
+  New-Item -ItemType Directory -Force -Path $nearShaders | Out-Null
+  $noFade = @{ File = 'sss_bend.cs_5_0.hlsl'; Old = 'dp.FarFade = float2(0.4f, 0.6f);'; New = 'dp.FarFade = 0.f;' }
+  $trees = @(
+    @{ Name = 'nofade'; Changes = @($noFade) },
+    @{ Name = 'near_plane'; Changes = @($noFade, @{ File = 'bend_sss_gpu.hlsli'; Old = 'if (abs(inParameters.FarDepthValue - depths.x) < 1e-7'; New = 'if (abs(inParameters.NearDepthValue - depths.x) < 1e-7' }) },
+    @{ Name = 'no_border'; Changes = @(@{ File = 'bend_sss_gpu.hlsli'; Old = '&& inParameters.LightCoordinate.z - 1 > inParameters.FarFade.y * (inParameters.LightCoordinate.z - depths.x)))'; New = '&& false))' }) },
+    @{ Name = 'light1'; Changes = @(@{ File = 'sss_setup.cs_5_0.hlsl'; Old = '(projection._m23 == 0) ? 0 : (projection._m22 / projection._m23)'; New = '1.f' }) }
+  )
+  $roots = @{ '' = $repairRoot }
+  foreach ($tree in $trees) {
+    $root = Join-Path $testBuild "planted_$($tree.Name)"
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -Confirm:$false }
+    New-Item -ItemType Directory -Force -Path (Join-Path $root 'src\games\twattila'), (Join-Path $root 'src\shaders') | Out-Null
+    Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.h*') -Destination (Join-Path $root 'src\games\twattila')
+    Copy-Item -Path (Join-Path $repairRoot 'src\shaders\*') -Destination (Join-Path $root 'src\shaders') -Recurse
+    foreach ($change in $tree.Changes) {
+      $file = Join-Path $root "src\games\twattila\$($change.File)"
+      $text = [IO.File]::ReadAllText($file)
+      if (($text.Length - $text.Replace($change.Old, '').Length) -ne $change.Old.Length) { throw "planted $($tree.Name): its text is not there once in $($change.File)" }
+      [IO.File]::WriteAllText($file, $text.Replace($change.Old, $change.New))
+    }
+    $roots[$tree.Name] = $root
+  }
+  $share0 = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0')
+  $nearBuilds = @()
+  foreach ($tier in @('', '_short')) {
+    $nearBuilds += @(
+      @{ Out = "s5_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = @() }, @{ Out = "s0_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $share0 },
+      @{ Out = "casts_s5_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $farCasts },
+      @{ Out = "casts_s0_sss_bend$tier"; Tree = ''; Shader = "sss_bend$tier"; Defines = $farCasts + $share0 },
+      @{ Out = "nofade_casts_s5_sss_bend$tier"; Tree = 'nofade'; Shader = "sss_bend$tier"; Defines = $farCasts },
+      @{ Out = "nofade_s0_sss_bend$tier"; Tree = 'nofade'; Shader = "sss_bend$tier"; Defines = $share0 },
+      @{ Out = "near_plane_s0_sss_bend$tier"; Tree = 'near_plane'; Shader = "sss_bend$tier"; Defines = $share0 },
+      @{ Out = "no_border_s5_sss_bend$tier"; Tree = 'no_border'; Shader = "sss_bend$tier"; Defines = @() },
+      @{ Out = "no_border_s0_sss_bend$tier"; Tree = 'no_border'; Shader = "sss_bend$tier"; Defines = $share0 },
+      @{ Out = "s5_sss_bend_extended_find$tier"; Tree = ''; Shader = "sss_bend_extended_find$tier"; Defines = @() },
+      @{ Out = "casts_s5_sss_bend_extended_find$tier"; Tree = ''; Shader = "sss_bend_extended_find$tier"; Defines = $farCasts },
+      @{ Out = "s5_sss_bend_lights$tier"; Tree = ''; Shader = "sss_bend_lights$tier"; Defines = @() },
+      @{ Out = "casts_s5_sss_bend_lights$tier"; Tree = ''; Shader = "sss_bend_lights$tier"; Defines = $farCasts })
+  }
+  $nearBuilds += @{ Out = 'light1_sss_setup'; Tree = 'light1'; Shader = 'sss_setup'; Defines = @() }
+  foreach ($build in $nearBuilds) {
+    $defines = $built + $build.Defines
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $nearShaders "$($build.Out).cso") (Join-Path $roots[$build.Tree] "src\games\twattila\$($build.Shader).cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: near_cso $($build.Out)" }
+  }
 }
 if ($OwnerGpu) {
   # The speed gate (fxc spreads any `precise` over the march loops, kab2_1204): before R-621, the default (the march
@@ -331,12 +421,23 @@ foreach ($build in $r621Builds) {
   }
 }
 foreach ($name in @('sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')) {
-  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @allWrites -Fo (Join-Path $r621Shaders "all_$name.cso") (Join-Path $repairRoot "src\games\twshogun2completeedition\shaders\$name.cs_5_0.hlsl") | Out-Null
+  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @before621 -Fo (Join-Path $r621Shaders "all_$name.cso") (Join-Path $repairRoot "src\games\twshogun2completeedition\shaders\$name.cs_5_0.hlsl") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: all_$name" }
 }
 # sss_upsample's R8 occlusion takes R-620's round: without it (BEND_SSS_TEST_UNROUNDED) df50b413d's bytes; with it others.
+# This tree's pass around sss_view.hlsli as before R-2826 (a213382b8 gave it NVIDIA's normal on purpose).
+$upsampleNow = Join-Path $testBuild 'upsample_now'
+if (Test-Path -LiteralPath $upsampleNow) { Remove-Item -LiteralPath $upsampleNow -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory -Force -Path (Join-Path $upsampleNow 'src\games\twattila\svgf') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repairRoot 'src\shaders') -Destination (Join-Path $upsampleNow 'src') -Recurse
+Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.h*') -Destination (Join-Path $upsampleNow 'src\games\twattila')
+Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\svgf\*.h*') -Destination (Join-Path $upsampleNow 'src\games\twattila\svgf')
+& git -C $repairRoot archive --output=$archive 'a213382b8^' src/games/twattila/sss_view.hlsli
+if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleNow
+if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $upsample = @()
-foreach ($side in @(@{ Root = $upsampleBefore; Defines = @() }, @{ Root = $repairRoot; Defines = $unrounded }, @{ Root = $repairRoot; Defines = @() })) {
+foreach ($side in @(@{ Root = $upsampleBefore; Defines = @() }, @{ Root = $upsampleNow; Defines = $unrounded }, @{ Root = $upsampleNow; Defines = @() })) {
   $defines = $side.Defines
   $out = Join-Path $r621Shaders "upsample_$($upsample.Count).cso"
   & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $side.Root 'src\games\twattila\sss_upsample.cs_5_0.hlsl') | Out-Null
@@ -357,12 +458,11 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
 if ($LightForms -or $LightFormsTime) {
-  # Case 18's builds (as the add-on's: /DNDEBUG, /Gec): own_ the shipped light forms, np_ without the cull with the
+  # Case 18's builds (with $built): own_ the shipped light forms, np_ without the cull with the
   # groupshared past the rows read poisoned, npf_ that with L3's first-hit exit; the mutants on the four plain block-skip
   # forms (both tiers, 100% and *_steps); sss_lights_reach's mutants.
   $lightShaders = Join-Path $testBuild 'light_cso'
   New-Item -ItemType Directory -Force -Path $lightShaders | Out-Null
-  $built = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec')
   $noCull = @('/D', 'BEND_SSS_TEST_NO_CULL', '/D', 'BEND_SSS_TEST_LDS_POISON')
   $allForms = Get-ChildItem (Join-Path $repairRoot 'src\games\twattila') -Filter 'sss_bend_lights*.cs_5_0.hlsl' | ForEach-Object { $_.Name -replace '\.cs_5_0\.hlsl$', '' }
   if ($allForms.Count -ne 20) { throw "expected 20 light forms, found $($allForms.Count)" }
@@ -451,6 +551,7 @@ if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu -and $arguments.Count -eq 1) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
+if ($Rim) { $arguments += '--rim' }
 if ($LightForms) { $arguments += '--light-forms-gpu' }
 if ($LightFormsTime) { $arguments += '--light-forms-time' }
 if ($Shares) { $arguments += '--shares' }

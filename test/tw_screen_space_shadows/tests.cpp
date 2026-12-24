@@ -74,6 +74,11 @@
 //     same in 8 runs; CONTROLS (must fail): every writer's build, two mutants (TestOneWriter). The pinned comparisons of
 //     cases 1-15 hold the old shaders' race where Bend's waves wrote a pixel twice (case 14: BEND_SSS_ALL_WRITES's
 //     writes builds); run.ps1's byte checks take BEND_SSS_ALL_WRITES (Bend's bytes). Both forms: the default and Precise.
+// 17. What casts near the sun's screen point (--near-light: the hardware GPU at 3840 x 2160, amd64): the sky, the border
+//     past the screen and what stands past FarFade cast nothing, and NearLightShare 0.5 against Bend's 0 (TestNearLight).
+// 19. No pixel of the picture without a ray (--rim: the hardware GPU at 3840 x 2160, amd64): the dispatch list with the sun
+//     or a torch just outside the picture (TestRim). The pinned comparisons of cases 1 and 9 take Bend's own list on this
+//     tree's side (run.ps1's list1_), those of cases 1, 8, 11 and 14 the march whose far plane casts, as in theirs.
 // --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
@@ -679,12 +684,14 @@ static void TestRowsOff(const std::string& before_folder) {
   for (const float softness : {0.f, 2.f}) {
     sss::Settings settings = Defaults();
     settings.softness = softness;
-    // fc24dbce's passes in place of the module's own (the module's bindings; its Bend every writer's), in turns.
+    // fc24dbce's passes in place of the module's own (the module's bindings; its Bend every writer's, its sss_setup with
+    // Bend's own list), in turns.
     const auto load = [&](const char* name) { return LoadCso(before_folder + "\\" + name + ".cso"); };
     REQUIRE(sss::internal::Prepare(device.Get(), frame.camera.width, frame.camera.height));
     UseEveryWriter(before_folder, "allu_");
-    const std::array<ComPtr<ID3D11ComputeShader>, 4> module_shaders = {objects.depth_copy, objects.setup, objects.bend, objects.blur};
+    const std::array<ComPtr<ID3D11ComputeShader>, 4> module_shaders = {objects.depth_copy, load("list1_sss_setup"), objects.bend, objects.blur};
     const std::array<ComPtr<ID3D11ComputeShader>, 4> before_shaders = {load("sss_depth"), load("sss_setup"), load("sss_bend"), load("sss_blur")};
+    const ComPtr<ID3D11ComputeShader> module_setup = objects.setup;
     // S1: both groupshared tiers (BendShader picks either by the count).
     const ComPtr<ID3D11ComputeShader> module_bend_short = objects.bend_short;
     std::vector<std::vector<uint8_t>> ours;
@@ -705,7 +712,7 @@ static void TestRowsOff(const std::string& before_folder) {
         arguments[run % 2] = ReadBuffer<uint8_t>(objects.arguments.Get());
       }
       objects.depth_copy = module_shaders[0];
-      objects.setup = module_shaders[1];
+      objects.setup = module_setup;
       objects.bend = module_shaders[2];
       objects.bend_short = module_bend_short;
       objects.blur = module_shaders[3];
@@ -1444,6 +1451,8 @@ static void TestBattleLights(const std::string& before) {
   };
   const auto first_draws = std::span<const LightInstance>(battle).first(102 * 40);
   const Outputs whole = run(battle);
+  // The pick with Bend's own dispatch list, as f6408aa1's (this tree's has a pixel of room more: case 19).
+  objects.lights.shader = LoadCso(before + "\\list1_sss_lights_reach.cso");
   Outputs now = run(first_draws);
   // R-817: the pick is sss_lights_reach (Attila's embedded light forms read its R_j): the z of the header (the session's
   // largest reach) and of each dispatch's second entry (its R_j) is f6408aa1's 0.
@@ -2468,7 +2477,7 @@ static void TestBlockSkip(const std::string& before_folder, SkipForm form) {
   test_pixels = static_cast<size_t>(width) * height;
   // The GPU's form (SHOULD-1, 4K): against this tree's passes without the skips (ref_, R-620's round in), the same
   // `precise` positions and one writer a pixel (R-621), so the outputs vary only where the owned passes write a pixel
-  // twice a frame; against 50ba8be34's (old_, newu_ beside it), which vary where its waves wrote a pixel twice (wall_'s
+  // twice a frame; against 50ba8be34's (old_, newf_ beside it: the far plane casts there), which vary where its waves wrote a pixel twice (wall_'s
   // writes).
   const std::string against = before ? "against 50ba8be34's" : "against this tree's without the skips";
   const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
@@ -2486,7 +2495,8 @@ static void TestBlockSkip(const std::string& before_folder, SkipForm form) {
     soft_reach = LoadCso((folder / "sss_soft_reach.cso").string());
   }
   const BendPasses shipped_passes = LoadBendPasses(folder, "new_");
-  const BendPasses fresh = before ? LoadBendPasses(folder, "newu_") : shipped_passes;
+  const BendPasses fresh = before ? LoadBendPasses(folder, "newf_") : shipped_passes;
+  const BendPasses unrounded = LoadBendPasses(folder, "newu_");
   const BendPasses old = LoadBendPasses(folder, before ? "old_" : "ref_");
   const BendPasses counted = LoadBendPasses(folder, "count_");
   const BendPasses counted_shipped = LoadBendPasses(folder, "countk_");
@@ -2716,7 +2726,7 @@ static void TestBlockSkip(const std::string& before_folder, SkipForm form) {
     const std::vector<uint32_t> shipped_words = writes(skip_case, written_shipped);
     CompareWrites(skip_case.name + ", writes (BlockSkipQuads) " + against, shipped_words, reference, true, frames, before);
     if (before && skip_case.lights.empty()) {
-      ties += CompareRounded(skip_case.name, RunSkipCase(skip_case, shipped_passes).occlusion, RunSkipCase(skip_case, fresh).occlusion, shipped_words);
+      ties += CompareRounded(skip_case.name, RunSkipCase(skip_case, shipped_passes).occlusion, RunSkipCase(skip_case, unrounded).occlusion, shipped_words);
     }
     CompareSkipCase(skip_case, fresh, old, against.c_str(), true, before ? WrittenTwice(writes(skip_case, written_all), frames) : twice);
     const SkipCounts counts = CountSkips(counters, [&] { RunSkipCase(skip_case, counted); });
@@ -2898,7 +2908,7 @@ static void TestBlockSkipShogun2(const std::string& before_folder, SkipForm form
   SkipCounts total_shipped;
   for (const auto& pass : PASSES) {
     const auto old = LoadCso((folder / (std::string(before ? "old_" : "ref_") + pass.name + ".cso")).string());
-    const auto fresh = LoadCso((folder / (std::string(before ? "newu_" : "new_") + pass.name + ".cso")).string());
+    const auto fresh = LoadCso((folder / (std::string(before ? "newf_" : "new_") + pass.name + ".cso")).string());
     const auto counted = LoadCso((folder / (std::string("count_") + pass.name + ".cso")).string());
     const auto counted_shipped = LoadCso((folder / (std::string("countk_") + pass.name + ".cso")).string());
     const auto written = LoadCso((folder / (std::string("wnew_") + pass.name + ".cso")).string());
@@ -4293,96 +4303,459 @@ static void TestLitOutput(const std::string& before_folder) {
   lights::internal::light_reach_floor = true;
 }
 
-// 17. NearLightShare (R-689, osa_ RF9; numbers for ATN) on the hardware GPU at 3840 x 2160, 100%: Bend's sun march leaves
-// out samples nearer the light's screen point than 0.5 of the pixel's own distance (bend_sss_gpu.hlsli: the divide by
-// the distance magnifies the depth's error there; ATN's stripes along the 64-pixel rings, Attila). The module's plain
-// passes (own_) against the same with 0 (near0_: BEND_SSS_NEAR_LIGHT_SHARE=0, Bend's own) on case 14's box scene, the
-// sun behind the camera (its point on the ground) and in front (in the sky), Length 240 and 960: within 2 x Length
-// screen pixels of the point (where the cut can reach), the surface pixels whose shadow (over half) differs from the
-// CPU's ray-traced one, as shadows the truth lacks and shadows missed, and the pixels the two forms write apart.
-// CONTROL (must differ): the two forms apart in some pixels.
+// 17. What casts near the sun's screen point (R-2923; NearLightShare: R-689) on the hardware GPU at 3840 x 2160, 100%. A
+// sample nearer the light's point meets a caster at z / far of the pixel's own distance to it: Bend's march took the far
+// plane there for a wall wherever it is finite (the sky, the border past the screen), and the ground fell in shadow in
+// lines. Forms (run.ps1's near_cso): S NearLightShare 0.5, the far plane casting (as before the cure); C 0.5 with the cure
+// (as shipped); N 0 (Bend's) with it; P 0 without. A camera 2 m over the ground, tilted 5 degrees, its depth rounded to 24
+// bits as the games', far planes 1298.4 m and 5174.4 m (a tenth of a land and a sea battle's, as every length here), the
+// CPU's ray-traced shadow for the truth. The sun stands over the horizon in every scene (checked). Bars:
+//   B1 C is S to the bit nearer than 0.3 of the far plane, in every scene and Length (beyond 137 px of the light's point,
+//      where a pixel can have two writers);
+//   B2 open ground: wrong shadow (over 0.1 on lit ground) at most S's + 0.1 points, the change from a row to the next at
+//      most S's + 0.05 points: C and N;
+//   B3 CONTROL: P's wrong shadow on land at Length 1920 over S's by five times B2's room;
+//   B4 a campaign map (far 50.1 m, its backdrop at 37.7 m): the ground darkened by at most 0.1%: C and N;
+//   B5 a wall 1.2 m high 12 m away: N finds 95% of its shadow at Length 1920, and nowhere less than S;
+//   B6 the sun behind the camera: the four the same to the bit;
+//   B7 torches (32): the lit bits of the torch form with and without the cure the same.
+// Numbers only (B8): hills that hide a low sun, where 0 brings faint lines (Bend's own limit: too few samples meet the
+// caster; why 0.5 stays), and Softer's march. PLANTED FAULTS (must fail): the sky's compare asks the near plane's depth (B2;
+// without FarFade, as Shogun 2 marches: with it the border keeps the sky out too), sss_setup hands over the light's depth 1
+// (B4), no border at FarFade.y (B4, both shares).
 static void TestNearLight(const std::string& before_folder) {
-  std::printf("17. NearLightShare 0.5 against 0 (R-689) on the hardware GPU at 3840 x 2160\n");
+  std::printf("17. what casts near the sun's screen point, on the hardware GPU at 3840 x 2160\n");
   REQUIRE(sizeof(void*) == 8);
   MakeDevice();
   constexpr UINT WIDTH = 3840;
   constexpr UINT HEIGHT = 2160;
-  const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
-  const auto load = [&](const std::string& name) { return LoadCso((folder / name).string()); };
-  const std::array<std::array<ComPtr<ID3D11ComputeShader>, 2>, 2> forms = {{{load("own_sss_bend.cso"), load("own_sss_bend_short.cso")},
-                                                                            {load("near0_sss_bend.cso"), load("near0_sss_bend_short.cso")}}};
+  constexpr float TILT = 5.f;
+  constexpr float LAND = 1298.4f;
+  constexpr float SEA = 5174.4f;
+  constexpr float CAMPAIGN = 50.1f;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "near_cso";
+  using Tiers = std::array<ComPtr<ID3D11ComputeShader>, 2>;
+  const auto load = [&](const std::string& name) {
+    return Tiers{LoadCso((folder / (name + ".cso")).string()), LoadCso((folder / (name + "_short.cso")).string())};
+  };
+  const Tiers form_s = load("casts_s5_sss_bend");
+  const Tiers form_c = load("s5_sss_bend");
+  const Tiers form_n = load("s0_sss_bend");
+  const Tiers form_p = load("casts_s0_sss_bend");
   auto& objects = sss::internal::runtime.objects;
-  const std::vector<Box> boxes = SkipBoxScene();
-  const Camera camera = MakeCamera(WIDTH, HEIGHT);
+  const bool embeds = std::ranges::equal(__sss_bend, ReadFile((folder / "s5_sss_bend.cso").string()))
+                      && std::ranges::equal(__sss_bend_short, ReadFile((folder / "s5_sss_bend_short.cso").string()));
+  std::printf("   the module's embedded plain march is C: %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  CHECK(embeds);
+
+  // The sun `elevation` degrees up, `azimuth` right of the camera's heading; the frame with its depth as a 24-bit buffer
+  // holds it, what lies on or past the far plane the sky.
+  const auto make_frame = [&](std::span<const Box> boxes, float elevation, float azimuth, float far_plane) {
+    const float up = elevation * 3.14159265f / 180.f;
+    const float aside = azimuth * 3.14159265f / 180.f;
+    Frame frame = MakeFrame(WIDTH, HEIGHT, boxes, {-std::cos(up) * std::sin(aside), -std::sin(up), -std::cos(up) * std::cos(aside)}, 0.f, TILT, far_plane);
+    CHECK(-frame.sun[1] > std::sin(1.f * 3.14159265f / 180.f));
+    for (size_t pixel = 0; pixel < frame.picture.depth.size(); ++pixel) {
+      float& depth = frame.picture.depth[pixel];
+      depth = std::min(static_cast<float>(std::round(static_cast<double>(depth) * 16777215.0) / 16777215.0), 1.f);
+      if (depth == 1.f) frame.picture.hit[pixel] = -2;
+    }
+    frame.depth = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, frame.picture.depth.data(), WIDTH * 4);
+    return frame;
+  };
+  std::array<float, 2> light = {};
+  const auto march = [&](const Frame& frame, float samples, const Tiers& form, ID3D11ComputeShader* setup = nullptr) {
+    sss::Settings settings = Defaults();
+    settings.samples = samples;
+    REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+    const ComPtr<ID3D11ComputeShader> module_setup = objects.setup;
+    objects.bend = form[0];
+    objects.bend_short = form[1];
+    if (setup != nullptr) objects.setup = setup;
+    RunFrame(frame, settings);
+    objects.setup = module_setup;
+    const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+    light = {parameters[0], parameters[1]};
+    return ReadView<uint8_t>(objects.occlusion_srv.Get());
+  };
+  const auto ray_traced = [](const Frame& frame, std::span<const Box> boxes) {
+    const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
+    std::vector<uint8_t> shadowed(frame.picture.hit.size());
+    for (size_t pixel = 0; pixel < shadowed.size(); ++pixel) {
+      float distance = 0.f;
+      shadowed[pixel] = (frame.picture.hit[pixel] == -1 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) ? 1 : 0;
+    }
+    return shadowed;
+  };
+  // Shares of the ground's pixels in percent: shadow over 0.1 on lit ground, the occlusion's mean and its mean change from a
+  // row to the next; of the truly shadowed ones, found (over a half) and faint (0.1 to a half).
+  struct Shares {
+    double wrong = 0.0;
+    double darkened = 0.0;
+    double rows = 0.0;
+    double shadowed = 0.0;
+    double found = 0.0;
+    double faint = 0.0;
+  };
+  const auto measure = [&](const Frame& frame, const std::vector<uint8_t>& truth, const std::vector<uint8_t>& occlusion) {
+    size_t ground = 0;
+    size_t pairs = 0;
+    size_t lit = 0;
+    Shares shares;
+    for (size_t pixel = 0; pixel < occlusion.size(); ++pixel) {
+      if (frame.picture.hit[pixel] != -1) continue;
+      ++ground;
+      const double value = occlusion[pixel] / 255.0;
+      shares.darkened += value;
+      if (truth[pixel] == 0) {
+        ++lit;
+        shares.wrong += (value > 0.1) ? 1.0 : 0.0;
+      } else {
+        shares.shadowed += 1.0;
+        shares.found += (value > 0.5) ? 1.0 : 0.0;
+        shares.faint += (value > 0.1 && value <= 0.5) ? 1.0 : 0.0;
+      }
+      const size_t below = pixel + WIDTH;
+      if (below < occlusion.size() && frame.picture.hit[below] == -1) {
+        ++pairs;
+        shares.rows += std::abs(value - (occlusion[below] / 255.0));
+      }
+    }
+    REQUIRE(ground > 100000 && pairs > 0);
+    const auto percent = [](double sum, double of) { return (of > 0.0) ? 100.0 * sum / of : 0.0; };
+    return Shares{.wrong = percent(shares.wrong, static_cast<double>(lit)),
+                  .darkened = percent(shares.darkened, static_cast<double>(ground)),
+                  .rows = percent(shares.rows, static_cast<double>(pairs)),
+                  .shadowed = percent(shares.shadowed, static_cast<double>(ground)),
+                  .found = percent(shares.found, shares.shadowed),
+                  .faint = percent(shares.faint, shares.shadowed)};
+  };
+  // The surface pixels nearer than `within` of the far plane's distance, beyond the near-light rest, where `a` and `b` differ.
+  const auto apart = [&](const Frame& frame, const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, float within) {
+    size_t count = 0;
+    for (size_t pixel = 0; pixel < a.size(); ++pixel) {
+      if (a[pixel] == b[pixel] || frame.picture.hit[pixel] == -2) continue;
+      const float x = static_cast<float>(pixel % WIDTH) + 0.5f - light[0];
+      const float y = static_cast<float>(pixel / WIDTH) + 0.5f - light[1];
+      if (std::max(std::abs(x), std::abs(y)) <= 138.f) continue;
+      count += (Project(frame.camera, frame.picture.position[pixel])[3] < within) ? 1 : 0;
+    }
+    return count;
+  };
+  const auto print = [&](const char* scene, float samples, const char* form, const Shares& shares) {
+    std::printf("   %s, Length %.0f, %-28s wrong on lit ground %6.3f%%, row to row %6.3f, darkened %6.3f%%; of the true shadow (%.0f%% of the ground) "
+                "found %.1f%%, faint %.1f%%\n",
+                scene, samples, form, shares.wrong, shares.rows, shares.darkened, shares.shadowed, shares.found, shares.faint);
+  };
+  const auto b2 = [](const Shares& form, const Shares& before) { return form.wrong <= before.wrong + 0.1 && form.rows <= before.rows + 0.05; };
+
+  enum class Kind17 { OPEN, WALL, HILL, CAMPAIGN_MAP };
   struct Scene {
     const char* name;
-    Vector sun;
+    std::vector<Box> boxes;
+    float elevation;
+    float azimuth;
+    float far_plane;
+    Kind17 kind;
   };
-  const std::array<Scene, 2> scenes = {{{"sun behind (its point on the ground)", SunAt(camera, 0.1f, -0.3f, true)}, {"sun in view", SunAt(camera, 0.1f, 0.3f, false)}}};
-  size_t control = 0;
+  const auto slab = [](float z, float height) { return std::vector<Box>{{.low = {-1000.f, -2.f, z}, .high = {1000.f, height - 2.f, z + 0.3f}}}; };
+  const std::vector<Scene> scenes = {{"land, open, sun 8", {}, 8.f, 0.f, LAND, Kind17::OPEN},
+                                     {"land, open, sun 15", {}, 15.f, 0.f, LAND, Kind17::OPEN},
+                                     {"land, open, sun 8 off the screen", {}, 8.f, 60.f, LAND, Kind17::OPEN},
+                                     {"sea, open, sun 8", {}, 8.f, 0.f, SEA, Kind17::OPEN},
+                                     {"wall 1.2 m at 12 m, sun 8", slab(12.f, 1.2f), 8.f, 0.f, LAND, Kind17::WALL},
+                                     {"hill 6 m at 60 m, sun 3.2", slab(60.f, 6.f), 3.2f, 0.f, LAND, Kind17::HILL},
+                                     {"hill 20 m at 200 m, sun 3.2", slab(200.f, 20.f), 3.2f, 0.f, LAND, Kind17::HILL},
+                                     {"hill 20 m at 200 m, sun 6", slab(200.f, 20.f), 6.f, 0.f, LAND, Kind17::HILL},
+                                     {"campaign, backdrop at 37.7 m, sun 8", slab(37.7f, 30.f), 8.f, 0.f, CAMPAIGN, Kind17::CAMPAIGN_MAP}};
+  const auto light1_setup = LoadCso((folder / "light1_sss_setup.cso").string());
   for (const Scene& scene : scenes) {
-    const Frame frame = MakeFrame(WIDTH, HEIGHT, boxes, scene.sun);
-    const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
-    std::vector<uint8_t> truth(frame.picture.hit.size());
-    for (size_t pixel = 0; pixel < truth.size(); ++pixel) {
-      float distance = 0.f;
-      truth[pixel] = (frame.picture.hit[pixel] != -2 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) ? 1 : 0;
-    }
-    for (const float samples : {240.f, 960.f}) {
-      sss::Settings settings = Defaults();
-      settings.samples = samples;
-      std::array<std::vector<uint8_t>, 2> occlusion;
-      std::array<float, 2> light = {};
-      for (size_t form = 0; form < forms.size(); ++form) {
-        REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
-        objects.bend = forms[form][0];
-        objects.bend_short = forms[form][1];
-        RunFrame(frame, settings);
-        occlusion[form] = ReadView<uint8_t>(objects.occlusion_srv.Get());
-        const auto parameters = ReadBuffer<float>(objects.parameters.Get());
-        light = {parameters[0], parameters[1]};
-      }
-      const float reach = 2.f * samples;
-      size_t surface = 0;
-      std::array<size_t, 2> false_shadows = {};
-      std::array<size_t, 2> missed = {};
-      // The pixels the two forms write apart beyond the near-light rest (137 px, Chebyshev: R-621's racy pixels
-      // there), and of those the ones each form shadows as the CPU does; the rest's apart alone.
-      size_t apart = 0;
-      size_t apart_rest = 0;
-      std::array<size_t, 2> right = {};
-      for (UINT y = 0; y < HEIGHT; ++y) {
-        for (UINT x = 0; x < WIDTH; ++x) {
-          const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
-          const float dx = static_cast<float>(x) + 0.5f - light[0];
-          const float dy = static_cast<float>(y) + 0.5f - light[1];
-          if (frame.picture.hit[pixel] == -2 || ((dx * dx) + (dy * dy)) > reach * reach) continue;
-          ++surface;
-          for (size_t form = 0; form < forms.size(); ++form) {
-            const bool shadowed = occlusion[form][pixel] > 127;
-            false_shadows[form] += (shadowed && truth[pixel] == 0) ? 1 : 0;
-            missed[form] += (!shadowed && truth[pixel] != 0) ? 1 : 0;
-          }
-          if (occlusion[0][pixel] == occlusion[1][pixel]) continue;
-          if (std::max(std::abs(dx), std::abs(dy)) <= 137.f) {
-            ++apart_rest;
-            continue;
-          }
-          ++apart;
-          for (size_t form = 0; form < forms.size(); ++form) right[form] += ((occlusion[form][pixel] > 127) == (truth[pixel] != 0)) ? 1 : 0;
+    const Frame frame = make_frame(scene.boxes, scene.elevation, scene.azimuth, scene.far_plane);
+    const auto truth = ray_traced(frame, scene.boxes);
+    for (const float samples : {240.f, 480.f, 960.f, 1920.f}) {
+      const auto before = march(frame, samples, form_s);
+      const auto shipped = march(frame, samples, form_c);
+      const Shares s = measure(frame, truth, before);
+      const Shares c = measure(frame, truth, shipped);
+      const Shares n = measure(frame, truth, march(frame, samples, form_n));
+      const Shares p = measure(frame, truth, march(frame, samples, form_p));
+      print(scene.name, samples, "S 0.5, far casts", s);
+      print(scene.name, samples, "C 0.5 (shipped)", c);
+      print(scene.name, samples, "N 0", n);
+      print(scene.name, samples, "P 0, far casts", p);
+      const size_t near_apart = apart(frame, before, shipped, 0.3f * scene.far_plane);
+      const size_t all_apart = apart(frame, before, shipped, 1e30f);
+      std::printf("   B1 C against S: %zu pixels apart nearer than 0.3 of the far plane (bar 0), %zu in all; light at (%.0f, %.0f)\n", near_apart, all_apart,
+                  light[0], light[1]);
+      CHECK(near_apart == 0);
+      switch (scene.kind) {
+        case Kind17::OPEN:
+          CHECK(b2(c, s));
+          CHECK(b2(n, s));
+          if (samples == 1920.f && scene.far_plane == LAND && scene.azimuth == 0.f) CHECK(p.wrong >= s.wrong + 0.5);  // B3, CONTROL
+          break;
+        case Kind17::WALL:
+          CHECK(n.found >= s.found);
+          if (samples == 1920.f) CHECK(n.found >= 95.0);
+          break;
+        case Kind17::CAMPAIGN_MAP: {
+          CHECK(c.darkened <= 0.1);
+          CHECK(n.darkened <= 0.1);
+          if (samples != 1920.f) break;
+          const Shares no_border = measure(frame, truth, march(frame, samples, load("no_border_s5_sss_bend")));
+          const Shares no_border_0 = measure(frame, truth, march(frame, samples, load("no_border_s0_sss_bend")));
+          const Shares light1 = measure(frame, truth, march(frame, samples, form_n, light1_setup.Get()));
+          print(scene.name, samples, "FAULT no border, 0.5", no_border);
+          print(scene.name, samples, "FAULT no border, 0", no_border_0);
+          print(scene.name, samples, "FAULT the light's depth 1", light1);
+          CHECK(no_border.darkened > 0.1);
+          CHECK(no_border_0.darkened > 0.1);
+          CHECK(light1.darkened > 0.1);
+          break;
         }
+        case Kind17::HILL: break;
       }
-      control += apart;
-      std::printf("   %s, Length %.0f: light at (%.0f, %.0f); of %zu surface pixels within %.0f px, against the CPU's shadow (occluders only: "
-                  "no back faces): 0.5 (shipped) %zu shadows the truth lacks, %zu missed; 0 %zu, %zu; the two apart in %zu beyond 137 px (0.5 as the "
-                  "CPU in %zu of them, 0 in %zu), %zu within (the near-light rest)\n",
-                  scene.name, samples, light[0], light[1], surface, reach, false_shadows[0], missed[0], false_shadows[1], missed[1], apart, right[0],
-                  right[1], apart_rest);
+      if (&scene != scenes.data()) continue;
+      // Without FarFade (Shogun 2's march): the sky's compare alone.
+      const Shares nofade_s = measure(frame, truth, march(frame, samples, load("nofade_casts_s5_sss_bend")));
+      const Shares nofade_n = measure(frame, truth, march(frame, samples, load("nofade_s0_sss_bend")));
+      const Shares near_plane = measure(frame, truth, march(frame, samples, load("near_plane_s0_sss_bend")));
+      print(scene.name, samples, "no FarFade, 0.5, far casts", nofade_s);
+      print(scene.name, samples, "no FarFade, 0", nofade_n);
+      print(scene.name, samples, "FAULT asks the near plane", near_plane);
+      CHECK(b2(nofade_n, nofade_s));
+      if (samples == 1920.f) CHECK(!b2(near_plane, nofade_s));
+      // Softer's march (numbers).
+      std::array<std::vector<uint8_t>, 2> softer;
+      for (size_t side = 0; side < softer.size(); ++side) {
+        const Tiers find = load(side == 0 ? "casts_s5_sss_bend_extended_find" : "s5_sss_bend_extended_find");
+        REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+        objects.bend_extended[2] = find[0];
+        objects.bend_extended_short[2] = find[1];
+        sss::Settings settings = Defaults();
+        settings.samples = samples;
+        settings.sun_disk = 0.5f;
+        RunFrame(frame, settings);
+        softer[side] = ReadView<uint8_t>(objects.occlusion_srv.Get());
+      }
+      std::printf("   Softer's march with the cure against without (numbers): %zu pixels apart nearer than 0.3 of the far plane, %zu in all\n",
+                  apart(frame, softer[0], softer[1], 0.3f * scene.far_plane), apart(frame, softer[0], softer[1], 1e30f));
     }
   }
-  std::printf("   (The extended forms keep NearLightShare 0.5 from SetDefaults at run time: not measured here, the same cut.)\n");
-  std::printf("   CONTROL the two forms apart beyond the near-light rest in %zu pixels (must be > 0)\n", control);
-  CHECK(control > 0);
+
+  // B6 and B7: case 14's box scene, the sun behind the camera; its 32 torches.
+  {
+    const std::vector<Box> boxes = SkipBoxScene();
+    const Frame frame = make_frame(boxes, 30.f, 215.f, LAND);
+    for (const float samples : {240.f, 1920.f}) {
+      const auto s = march(frame, samples, form_s);
+      const auto dark = std::ranges::count_if(s, [](uint8_t value) { return value > 127; });
+      const std::array<size_t, 3> others = {apart(frame, march(frame, samples, form_c), s, 1e30f), apart(frame, march(frame, samples, form_n), s, 1e30f),
+                                            apart(frame, march(frame, samples, form_p), s, 1e30f)};
+      std::printf("   B6 the sun behind the camera, Length %.0f: %td pixels shadowed; apart from S: C %zu, N %zu, P %zu (bar 0)\n", samples, dark, others[0],
+                  others[1], others[2]);
+      CHECK(dark > 1000);
+      CHECK(others[0] == 0 && others[1] == 0 && others[2] == 0);
+    }
+    const std::vector<LightInstance> torches = SkipTorches();
+    for (const float samples : {480.f, 1920.f}) {
+      std::array<std::vector<uint32_t>, 2> lit;
+      for (size_t side = 0; side < lit.size(); ++side) {
+        const Tiers march_form = load(side == 0 ? "casts_s5_sss_bend_lights" : "s5_sss_bend_lights");
+        use_light_forms = [&] {
+          objects.lights.forms[0] = march_form[0];
+          objects.lights.forms[4] = march_form[1];
+        };
+        sss::Settings settings = Defaults();
+        settings.samples = samples;
+        REQUIRE(LightFrames(frame, std::span<const LightInstance>(torches), 32, 0.f, 0, settings));
+        lit[side] = ReadView<uint32_t>(objects.lights.mask_uav.Get());
+      }
+      use_light_forms = nullptr;
+      size_t bits_apart = 0;
+      size_t shadowed = 0;
+      for (size_t pixel = 0; pixel < lit[0].size(); ++pixel) {
+        bits_apart += (lit[0][pixel] != lit[1][pixel]) ? 1 : 0;
+        shadowed += (lit[0][pixel] != UINT32_MAX) ? 1 : 0;
+      }
+      std::printf("   B7 32 torches, Length %.0f: %zu pixels with a torch's shadow, %zu with other bits with the cure (bar 0)\n", samples, shadowed, bits_apart);
+      CHECK(shadowed > 1000);
+      CHECK(bits_apart == 0);
+    }
+  }
+  objects = {};
+}
+
+// 19. No pixel without a ray (R-2922) on the hardware GPU at 3840 x 2160: sss_dispatch.hlsli's list against Bend's own,
+// which rounded the light's pixel where the rays cut it off, and left no room for a ray's lean between two of its blocks: with
+// the light just outside the picture a whole outermost line of pixels could stay without one. A frame of ground alone
+// (no sky: its pixels are not marched), the sun's point at four places outside; every writer's writes counted (dwall_). Bars:
+// each surface pixel written by the add-on's list, there and with case 16's two suns (but the light's own pixel). PLANTED
+// FAULTS (must fail): Bend's list (list1_; over 1000 pixels at the first two places), no room (list2_; over 100 at the
+// fourth), no cut (list3_; over 500 at the first). A pixel written once by either list has the same occlusion. A torch left
+// of the picture whose reach comes into it: every pixel of its rectangle; Bend's list leaves its last column out (over 100).
+static void TestRim(const std::string& before_folder) {
+  std::printf("19. no pixel without a ray, on the hardware GPU at 3840 x 2160\n");
+  REQUIRE(sizeof(void*) == 8);
+  MakeDevice();
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
+  const auto before = std::filesystem::path(before_folder);
+  const auto forms = before.parent_path() / "r621_cso";
+  const auto load = [](const std::filesystem::path& path) { return LoadCso(path.string()); };
+  const std::array<ComPtr<ID3D11ComputeShader>, 3> lists = {load(before / "list1_sss_setup.cso"), load(before / "list2_sss_setup.cso"),
+                                                            load(before / "list3_sss_setup.cso")};
+  const bool embeds = std::ranges::equal(__sss_setup, ReadFile((before.parent_path() / "after_cso" / "sss_setup.cso").string()));
+  std::printf("   the module's embedded sss_setup is this tree's: %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  CHECK(embeds);
+  auto& objects = sss::internal::runtime.objects;
+  const CounterBuffer counters = MakeCounterBuffer(16 + (4 * static_cast<UINT>(PIXELS)));
+  const auto totals = [&](auto work) {
+    const auto words = TestWords(counters, work);
+    std::vector<uint32_t> written(PIXELS);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      for (size_t word = 0; word < 4; ++word) {
+        const uint32_t pair = words[16 + (4 * pixel) + word];
+        written[pixel] += (pair & 0xFFFFu) + (pair >> 16);
+      }
+    }
+    return written;
+  };
+  // A frame with sss_setup `setup` (null: the module's) and the march `bend`, its short tier `bend_short`.
+  const auto run = [&](const Frame& frame, ID3D11ComputeShader* setup, const ComPtr<ID3D11ComputeShader>& bend, const ComPtr<ID3D11ComputeShader>& bend_short) {
+    REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+    const ComPtr<ID3D11ComputeShader> module_setup = objects.setup;
+    if (setup != nullptr) objects.setup = setup;
+    objects.bend = bend;
+    objects.bend_short = bend_short;
+    RunFrame(frame, Defaults());
+    objects.setup = module_setup;
+  };
+  const auto every_writer = load(forms / "dwall_sss_bend.cso");
+  const auto every_writer_short = load(forms / "dwall_sss_bend_short.cso");
+  const auto shipped = load(forms / "own_sss_bend.cso");
+  const auto shipped_short = load(forms / "own_sss_bend_short.cso");
+
+  struct Place {
+    const char* name;
+    float x;
+    float y;
+    float tilt;
+    bool boxes;
+    std::array<size_t, 3> least;  // the planted lists' pixels without a ray, more than these (0: numbers only)
+  };
+  constexpr std::array<Place, 6> PLACES = {{{"1.2 px left", -1.000625f, 0.199815f, 75.f, false, {1000, 0, 500}},
+                                            {"65.2 px left", -1.033958f, 0.199815f, 75.f, false, {1000, 0, 0}},
+                                            {"63.7 px right", 1.033177f, 0.199815f, 75.f, false, {}},
+                                            {"127.2 px above", -0.199896f, 1.117778f, 75.f, false, {0, 100, 0}},
+                                            {"case 16's sun far right", 3.f, 0.2f, 25.f, true, {}},
+                                            {"case 16's sun in view", 0.1f, 0.3f, 25.f, true, {}}}};
+  const std::vector<Box> box_scene = SkipBoxScene();
+  for (const Place& place : PLACES) {
+    const Camera camera = MakeCamera(WIDTH, HEIGHT, place.tilt);
+    const Frame frame = MakeFrame(WIDTH, HEIGHT, place.boxes ? std::span<const Box>(box_scene) : std::span<const Box>(), SunAt(camera, place.x, place.y, false),
+                                  0.f, place.tilt);
+    const auto sky = static_cast<size_t>(std::ranges::count(frame.picture.hit, -2));
+    CHECK(place.boxes || sky == 0);
+    // The light's place wanted, and as sss_setup gives it: within 0.1 px, or the place tests nothing.
+    const std::array<float, 2> wanted = {(place.x + 1.f) * 0.5f * WIDTH, (1.f - place.y) * 0.5f * HEIGHT};
+    std::array<float, 2> light = {};
+    const auto without_ray = [&](ID3D11ComputeShader* setup, std::vector<uint32_t>* written) {
+      *written = totals([&] { run(frame, setup, every_writer, every_writer_short); });
+      const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+      light = {parameters[0], parameters[1]};
+      size_t count = 0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        const bool own = static_cast<float>(pixel % WIDTH) == std::floor(light[0]) && static_cast<float>(pixel / WIDTH) == std::floor(light[1]);
+        count += ((*written)[pixel] == 0 && frame.picture.hit[pixel] != -2 && !own) ? 1 : 0;
+      }
+      return count;
+    };
+    std::vector<uint32_t> written;
+    std::vector<uint32_t> bend_written;
+    std::vector<uint32_t> ignored;
+    const size_t ours = without_ray(nullptr, &written);
+    const std::array<size_t, 3> planted = {without_ray(lists[0].Get(), &bend_written), without_ray(lists[1].Get(), &ignored), without_ray(lists[2].Get(), &ignored)};
+    run(frame, nullptr, shipped, shipped_short);
+    const auto occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
+    run(frame, lists[0].Get(), shipped, shipped_short);
+    const auto bend_occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
+    size_t once_apart = 0;
+    size_t apart = 0;
+    size_t twice = 0;
+    size_t bend_twice = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      twice += (written[pixel] > 1) ? 1 : 0;
+      bend_twice += (bend_written[pixel] > 1) ? 1 : 0;
+      if (occlusion[pixel] == bend_occlusion[pixel]) continue;
+      ++apart;
+      once_apart += (written[pixel] == 1 && bend_written[pixel] == 1) ? 1 : 0;
+    }
+    std::printf("   sun %s: light at (%.3f, %.3f), %zu sky pixels; surface pixels without a ray: the add-on's list %zu (bar 0); PLANTED Bend's %zu, no room "
+                "%zu, no cut %zu; written more than once %zu (Bend's list %zu); occlusion apart from Bend's list's in %zu pixels, %zu of them written once by "
+                "both (bar 0)\n",
+                place.name, light[0], light[1], sky, ours, planted[0], planted[1], planted[2], twice, bend_twice, apart, once_apart);
+    CHECK(std::abs(light[0] - wanted[0]) < 0.1f && std::abs(light[1] - wanted[1]) < 0.1f);
+    CHECK(ours == 0);
+    CHECK(once_apart == 0);
+    for (size_t list = 0; list < planted.size(); ++list) CHECK(place.least[list] == 0 || planted[list] > place.least[list]);
+  }
+
+  // A torch 65.2 px left of the picture, 3 m ahead, its reach 0.3 m; the torch march every writer's extended form (the light
+  // mode writes each pixel its waves meet; its writes counted, the sun's march's not).
+  {
+    constexpr float TILT = 75.f;
+    constexpr float DISTANCE = 3.f;
+    constexpr float REACH = 0.3f;
+    const Camera camera = MakeCamera(WIDTH, HEIGHT, TILT);
+    const Frame frame = MakeFrame(WIDTH, HEIGHT, {}, BOX_SUN, 0.f, TILT);
+    const Vector view = {((-65.2f / WIDTH * 2.f) - 1.f) * TAN_HALF_Y * WIDTH / HEIGHT * DISTANCE, 0.199815f * TAN_HALF_Y * DISTANCE, DISTANCE};
+    LightInstance torch = {.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {0.f, 0.f, 0.f, REACH}};
+    for (int j = 0; j < 3; ++j) torch.light[j] = (view[0] * camera.view[j][0]) + (view[1] * camera.view[j][1]) + (view[2] * camera.view[j][2]);
+    // The rectangle its reach covers as sss_lights makes it: its box's corners and a pixel round them.
+    std::array<float, 2> low = {1e30f, 1e30f};
+    std::array<float, 2> high = {-1e30f, -1e30f};
+    for (int corner = 0; corner < 8; ++corner) {
+      const auto clip = Project(camera, {torch.light[0] + ((corner & 1) != 0 ? REACH : -REACH), torch.light[1] + ((corner & 2) != 0 ? REACH : -REACH),
+                                         torch.light[2] + ((corner & 4) != 0 ? REACH : -REACH)});
+      const std::array<float, 2> pixel = {((clip[0] / clip[3] * 0.5f) + 0.5f) * WIDTH, (0.5f - (clip[1] / clip[3] * 0.5f)) * HEIGHT};
+      for (int axis = 0; axis < 2; ++axis) {
+        low[axis] = std::min(low[axis], pixel[axis]);
+        high[axis] = std::max(high[axis], pixel[axis]);
+      }
+    }
+    const auto edge = [](float value, UINT size) { return static_cast<UINT>(std::clamp(value, 0.f, static_cast<float>(size))); };
+    const std::array<UINT, 4> inside = {edge(std::floor(low[0]) - 1.f, WIDTH), edge(std::floor(low[1]) - 1.f, HEIGHT), edge(std::ceil(high[0]) + 1.f, WIDTH),
+                                        edge(std::ceil(high[1]) + 1.f, HEIGHT)};
+    REQUIRE(inside[0] == 0 && inside[2] > 100 && inside[3] > inside[1] + 100);
+    const auto every_light_writer = load(forms / "dwall_sss_bend_extended.cso");
+    const auto every_light_writer_short = load(forms / "dwall_sss_bend_extended_short.cso");
+    const auto torch_without_ray = [&](const ComPtr<ID3D11ComputeShader>& pick) {
+      use_light_forms = [&] {
+        objects.bend_extended[0] = every_light_writer;
+        objects.bend_extended_short[0] = every_light_writer_short;
+        UseTodayLightForms();
+        if (pick) objects.lights.shader = pick;
+      };
+      const auto written = totals([&] { REQUIRE(LightFrames(frame, std::span(&torch, 1), 4)); });
+      use_light_forms = nullptr;
+      size_t count = 0;
+      for (UINT y = inside[1]; y < inside[3]; ++y) {
+        for (UINT x = inside[0]; x < inside[2]; ++x) count += (written[(static_cast<size_t>(y) * WIDTH) + x] == 0) ? 1 : 0;
+      }
+      return count;
+    };
+    REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+    const size_t ours = torch_without_ray(nullptr);
+    const auto coordinate = ReadBuffer<std::array<float, 4>>(objects.lights.coordinates.Get())[0];
+    const size_t planted = torch_without_ray(load(before / "list1_sss_lights_reach.cso"));
+    std::printf("   a torch at (%.3f, %.3f), its rectangle to (%u, %u): pixels without a ray: the add-on's list %zu (bar 0), PLANTED Bend's %zu\n", coordinate[0],
+                coordinate[1], inside[2], inside[3], ours, planted);
+    CHECK(std::abs(coordinate[0] + 65.2f) < 0.1f);
+    CHECK(ours == 0);
+    CHECK(planted > 100);
+  }
   objects = {};
 }
 #endif
@@ -6134,6 +6507,11 @@ int main(int argc, char** argv) {
   }
   if (mode == "--near-light") {
     TestNearLight(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--rim") {
+    TestRim(argv[1]);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
