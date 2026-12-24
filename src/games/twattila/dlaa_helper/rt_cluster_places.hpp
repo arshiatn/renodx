@@ -114,7 +114,8 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
 
 // What a request asks for, counted before anything grows or is placed [NV: vk_animated_clusters 497b6d0
 // renderer_raytrace_clusters.cpp:836-851, :900-903, the sum of all sizes, then the room, then the addresses]. An upper bound:
-// what a full pool leaves out later is counted too.
+// what a full pool or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit). Captured grass is
+// counted from the first capture on that may find no room for its UVs.
 struct RequestCount {
   struct Blocks {
     uint64_t known = 0;
@@ -122,9 +123,8 @@ struct RequestCount {
   };
   uint64_t templated = 0;
   uint64_t built = 0;     // the draws' from triangles
-  uint64_t captured = 0;  // the captures', from triangles too, but for `drawn_grass`
-  uint64_t drawn_grass = 0;
-  uint64_t masked_triangles = 0;  // of all alpha-tested draws and captures
+  uint64_t captured = 0;  // the captures', from triangles too
+  uint64_t masked_triangles = 0;  // of the alpha-tested draws, then of the captures up to the one being counted
   Blocks placed = {};             // the templated draws' without a still copy
   Blocks swaying = {};            // and those' with one
 
@@ -142,15 +142,12 @@ struct RequestCount {
     }
   }
 
-  // `drawn`: alpha-tested grass, in no cluster while its UVs find room.
-  void AddCapture(uint32_t triangles, uint32_t cluster_triangles, bool drawn) {
-    (drawn ? drawn_grass : captured) += (triangles + cluster_triangles - 1) / cluster_triangles;
-  }
-
-  // The clusters from triangles, in a slot with room for `uvs` UVs: grass captured as drawn that finds none there loses its alpha
-  // test and becomes clusters.
-  [[nodiscard]] constexpr uint64_t FromTriangles(uint64_t uvs) const {
-    return built + captured + ((masked_triangles * 3 <= uvs) ? 0 : drawn_grass);
+  // `grass`: alpha-tested, in no cluster while its UVs find room in the slot's `uvs`; without them it loses its alpha test and
+  // becomes clusters. The UVs go out in the captures' order behind the draws', so what was asked up to it (`masked_triangles`, its own
+  // among them) says whether it can miss them.
+  void AddCapture(uint32_t triangles, uint32_t cluster_triangles, bool grass, uint64_t uvs) {
+    if (grass && masked_triangles * 3 <= uvs) return;
+    captured += (triangles + cluster_triangles - 1) / cluster_triangles;
   }
 };
 
@@ -164,15 +161,25 @@ struct ClusterRuns {
 inline constexpr uint32_t CLUSTER_STEP = 8192;
 
 // `rooms` for what was wanted: a run filled past 3/4 gets half again its room or a third more than it wanted, in steps of
-// CLUSTER_STEP. Both together stay within `limit`, and neither shrinks.
+// CLUSTER_STEP. `limit` is one for both runs, first come, first served: past it the templates' instances get what they want, the
+// clusters from triangles what is left, and neither keeps room it doesn't want from the other [NV: vk_tessellated_clusters 6cebbf7
+// cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726, triangle_tess_template_instantiate.comp.glsl:143-153: "both template
+// instantiation and transient build count against same upper limit", one counter]. A run that has room keeps a step of it: NvAPI
+// is asked about no batch of 0.
 inline constexpr ClusterRuns GrownRooms(const ClusterRuns& rooms, uint64_t templated_wanted, uint64_t built_wanted, uint32_t limit) {
-  const auto grown = [limit](uint32_t room, uint64_t wanted, uint32_t other) {
-    if (wanted * 4 <= uint64_t{room} * 3) return room;
-    const uint64_t step = std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3);
-    return static_cast<uint32_t>(std::min<uint64_t>((step + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit - other));
+  const auto steps = [](uint64_t clusters) { return (clusters + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP; };
+  const auto grown = [&steps](uint32_t room, uint64_t wanted) {
+    return (wanted * 4 <= uint64_t{room} * 3) ? uint64_t{room} : steps(std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3));
   };
-  const uint32_t templated = grown(rooms.templated, templated_wanted, rooms.built);
-  return {.templated = templated, .built = grown(rooms.built, built_wanted, templated)};
+  uint64_t templated = grown(rooms.templated, templated_wanted);
+  uint64_t built = grown(rooms.built, built_wanted);
+  if (templated + built > limit) {
+    const uint64_t needed = std::max<uint64_t>(std::min(rooms.templated, CLUSTER_STEP),
+                                               std::min<uint64_t>(steps(templated_wanted), limit - std::min(limit, CLUSTER_STEP)));
+    templated = std::min(templated, limit - std::min(built, limit - needed));
+    built = std::min(built, limit - templated);
+  }
+  return {.templated = static_cast<uint32_t>(templated), .built = static_cast<uint32_t>(built)};
 }
 
 // Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the
@@ -219,18 +226,6 @@ struct ClusterBudget {
     assert(instance_bytes != 0);
     if (!Fits(used, instance_bytes, kept_free)) return 0;
     return static_cast<uint32_t>(std::min<uint64_t>((mapped - used - kept_free) / instance_bytes, instances));
-  }
-
-  // The bytes of the clusters built from triangles, placed before the template instances: all this request's need, or when both runs
-  // together need more than is mapped behind `front`, the same share of its need as the other run gets. `templated_need`: of the
-  // draws without a still copy (a plant stands still before a soldier is left out). [OURS OP-371: RTXMG lowers the detail of everything by
-  // one scale from the last build's load (update_tess_rate.hlsl); we have no detail to lower, so both runs leave clusters out by
-  // that load.]
-  [[nodiscard]] constexpr uint64_t KeptForBuilt(uint64_t templated_need, uint64_t built_need, uint64_t front = 0) const {
-    const uint64_t room = mapped - std::min(front, mapped);
-    const uint64_t needed = templated_need + built_need;
-    if (needed <= room) return built_need;
-    return static_cast<uint64_t>(static_cast<double>(built_need) * (static_cast<double>(room) / static_cast<double>(needed)));
   }
 
   // Clusters built from triangles that fit from `built_start` on: `wanted`, or fewer, but the `admitted` ones Fits let in
@@ -288,7 +283,7 @@ struct PlaceFaults {
 };
 
 // `places`: byte offsets in clas_ (one before it wraps around, so it is past the budget). A cluster's end counts the larger of
-// its two sizes. The run built from triangles is one more entry: its start, and its whole answer twice (under 4 GB).
+// its two sizes. The run built from triangles is one more entry: its start, and its whole answer twice (at most 32 bits of it).
 inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<const uint32_t> real_sizes,
                                  std::span<const uint32_t> asked_sizes, uint64_t budget_bytes) {
   assert(places.size() == real_sizes.size() && places.size() == asked_sizes.size());
