@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -123,7 +124,8 @@ int Run(const std::filesystem::path& folder, const std::filesystem::path& out) {
   uint32_t wrong = 0;
   for (const std::filesystem::path& path : TraceRequests(folder)) {
     const File request(path);
-    bridge::Shared shared = {};
+    const auto block = std::make_unique<bridge::Shared>();  // over 1 MB: no room on the stack
+    bridge::Shared& shared = *block;
     recording::TextureHeader texture = {};
     std::span<const uint8_t> texels;
     request.Chunks([&](uint32_t kind, std::string_view name, std::span<const uint8_t> bytes) {
