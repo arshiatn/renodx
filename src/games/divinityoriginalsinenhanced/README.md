@@ -1,53 +1,67 @@
 # Divinity: Original Sin Enhanced Edition — RenoDX
 
-HDR for the D3D11 game (`EoCApp.exe`, 64-bit). Build target `divinityoriginalsinenhanced` (amd64): rebuild the add-on
-and every shader together, the shader-data layout (`shared.h`) is shared by all of them.
+**HDR for Divinity: Original Sin Enhanced Edition**
 
-## Rendering modes
+- Real HDR output: fire, spells, sun and snow keep their brightness instead of stopping at SDR white.
+- Two looks: **HDR (Extended)** keeps the game's own look and carries it on above white. **HDR (PsychoV35)** (Recommended
+  button) has smoother highlights and more settings. **SDR** is the game as it was.
+- Every level keeps its own colors and contrast.
+- **Hue Clip Emulation** and **Highlight Saturation Shift** keep fire yellow-orange and the sky blue-cyan as in SDR. Fire too
+  pale? Lower Highlight Saturation Shift. Fire too yellow? Lower Hue Clip Emulation.
+- **VFX Brightness**: make fire and torches, glows, spells, smoke, blood and light shafts brighter. 1 = the game's own.
+- **Peak**, **Paper White** (how bright the game is) and **UI** (how bright menus and text are) are separate.
 
-| Value | Menu name | What it does |
-| --- | --- | --- |
-| 0 | SDR (Native) | The game's own curve, grade and fade. |
-| 1 | HDR (UC2 Extended / PsychoV30) | The earlier mode: UC2 Extended with Musa's PsychoV30 (`twattila/psycho_test30.hlsli`, one copy with Divinity 2 and Attila). |
-| 2 | HDR (UC2 Extended / Pragmap) | The earlier mode with Pragmap's fire / candle boosts. |
-| 3 | HDR (Extended) | Default and Reset. The game's curve extended past white, then the game's grade once after it (`GradeAfterCurve`: a colour past white graded at its brightest channel's 1 and scaled back; Smooth Grade Shoulder (Experimental, off): a smooth shoulder from 0.8 instead, up to 0.033 OkLab near white), Hue Clip Emulation 70. |
-| 4 | HDR (PsychoV35) | Recommended. Musa's PsychoV35 on the game's mid gray, then the grade. |
+**Setup:** turn on HDR in Windows, set Peak to your display's peak, leave the game's Gamma Correction at its default.
+Without an HDR monitor press **SDR (monitors without HDR)**.
 
-With Output SDR every HDR mode fits the picture into the display's range instead of clipping bright parts: HDR (Extended)
-is then the game's own curve (Hue Clip Emulation has nothing to do there).
+The D3D11 game (`EoCApp.exe`, 64-bit). Build target `divinityoriginalsinenhanced` (amd64): the add-on and every shader are
+built together, the shader-data layout (`shared.h`) is shared by all of them.
 
-## Presets
+## The picture
 
-All four keep Peak, Paper White, UI, Settings Mode and Output (SDR also sets Output SDR).
+One shader tone maps the game, 0x30A1D40D (`shaders/tonemap00_0x30A1D40D.ps_5_0.hlsl`, `tone_mapper.hlsli`): Hable's curve with the
+level's A, B and D, gamma 2.2, the level's colour matrix and its pull toward a target colour, the game's fade.
 
-- **Recommended**: HDR (PsychoV35) with less bloom.
-- **Reset**: every image row at its default, HDR (Extended).
-- **SDR (monitors without HDR)**: SDR (Native) and Output SDR (restart if it was HDR).
-- **PsychoV30 (earlier Recommended)**: HDR (UC2 Extended / PsychoV30) with less bloom and the brazier / candle boosts.
+| Rendering Mode | What it does |
+| --- | --- |
+| SDR | The game's own instructions, cut at 1 as its 8-bit target did. |
+| HDR (Extended) | First start and Reset. The same curve carried on above its knee (UC2 Extended), Hue Clip Emulation and Highlight Saturation Shift, the grade, a Neutwo shoulder per channel from Paper White to Peak. Gray under mid gray is the game's in every level. |
+| HDR (PsychoV35) | Recommended. Musa's PsychoV35 after the same pair, fitted to the level's curve each frame: mid gray, the slope there, the game's value 3 stops under it (Shadow Contrast) and Extended's at white (Highlight Contrast); the player's rows multiply that. Then the grade. |
 
-## Rows
+- The grade is made for 0 to 1: it reads a copy scaled into that range by the largest channel (C-infinity roll-off, nothing under mid
+  gray moves) and the same scale is undone after it.
+- The pair (ShortFuse's): bright colors take the hue the game's per-channel curve gives them (90) and half of its paling (.50),
+  from mid gray to white. Together they are the closest to the SDR picture: about 2 degrees of hue off, 22 without them.
+  The hue's reference is not cut at 1: the cut makes the hue jump where all channels reach the curve's white.
+- From the tone mapper to the swap chain's pass the frame is the game's own: gamma 2.2, 1 = Paper White. CombineUI (0x20163A55)
+  brings the interface to UI's brightness; SMAA's edge search reads the picture cut at 1, so it finds the game's edges.
+- The pictures after the tone mapper and the light shafts' own were RGBA8, the only places that cut a colour at 1. Each draw of the
+  picture gets RGBA16F targets instead (view cloning, asked for by the draw, never by size). Copies into the game's 8-bit
+  textures (a save's picture) are cut at 1.
 
-- General: Peak (follows your display's own peak until you move it, also when Windows HDR comes on later; hidden with
-  Output SDR), Paper White, UI, Rendering Mode. Page 1 says to keep the game's Gamma Correction at 1: no shader of
-  the game reads it (its value goes to a renderer method as 1 / value; the tone map encodes a fixed 1 / 2.2).
-- Extended: Hue Clip Emulation. PsychoV30 / Pragmap rows only in their modes (Advanced).
-- Extra: Bloom, VFX Brightness (Experimental, 1 the game's, HDR; restart after first moving it from 1: the effects'
-  colour x the row, `vfx_brightness.hpp`: 244 unlit effect shaders patched as the game creates them, the slider minus 1
-  at cb7.x on their draws, the add-on's fire and particle shaders by shared.h; the effects that read the scene's colour
-  (refraction, heat haze, shields, water: 21) and those lit by the sun's shadows and SSAO (effect surfaces: 49) are
-  left out), Ground Marker Brightness (1 the game's, HDR, the same restart; the 14 marker shaders, target / range / selection /
-  perception, at cb7.y; the lists from the census by `test/tw_d1_vfx/vfx_hashes.py`), Vignette, Godrays. Game-Specific: UI, Player Light Intensity (lights with shadows: point and spot
-  shadow passes), Local Light Intensity (lights without), Sun Shadow Softness (Experimental: the PCSS light size x
-  the row, Ultra shadows), Smooth Grade Shoulder (Experimental, off; Extended and PsychoV35), Game's Screen-Space
-  Reflections (Experimental, off, restart: writes the settings object's SSR byte at swap chain creation, see Engine
-  facts; only in the exe those addresses were read from).
-- Output (restart): Auto (default: HDR10 with Windows HDR on, else SDR), HDR10, scRGB, SDR. Decided again at every
-  new swap chain (`twattila/output_encoding.hpp`).
-- Tools (Advanced): Trace One Frame (`tw_frame_trace.txt`), Time Each Pass (One Frame) (`divinity_pass_timing.txt`).
+## Page
+
+- **HDR & Effects**: Peak (follows your display's own peak until you move it), Paper White, UI, Rendering Mode, Gamma Correction (On: gamma
+  2.2, which the game encodes with; Off: 2.0), Hue Clip Emulation and Highlight Saturation Shift (both HDR modes), PsychoV35's rows, Bloom,
+  Vignette, Depth of Field, the VFX Brightness rows, Sun Shadow Softness (Experimental: the PCSS light size x the row, Ultra
+  shadows), Game's Screen-Space Reflections (Experimental, off, restart: see Engine facts), Output (Auto: HDR10 with Windows HDR on, else
+  SDR; HDR10; scRGB; SDR), Trace One Frame (`tw_frame_trace.txt`), Time Each Pass (`divinity_pass_timing.txt`).
+- **Reset to default** (HDR Extended), **Recommended** (HDR PsychoV35) and **SDR (monitors without HDR)** set the image rows and
+  leave Peak, Paper White, UI, Gamma Correction and Output.
+- The interface's own pictures, portraits and inventory are SDR and stay so. Videos play at the UI row's or the picture's brightness: which draw
+  plays them is not known yet.
+
+## VFX Brightness (`vfx_rows.hpp`, `vfx_patch.hpp`, `vfx_draws.hpp`)
+
+326 of the game's pixel shaders in seven rows, each patched in its own compiled code when a row first needs it: the effect's light times
+the row, before the height fog where the shader takes fog off it; opacity, fog and the other targets stay. A row at 1 draws with
+the game's own shader. The particle shaders every effect shares (0x93AEBB93, 0x9FCDCFED, 0xF1B70091, 0x7447EBA3) follow Fire &
+Torches when their texture is one of ten fire textures, known by the CRC-32 of its bytes. Nine clamps that cut an effect's light at 1
+with nothing after them that needs it (a blood ripple, a water ward, a frost shard and others) are open in the HDR modes; the game's 117 others
+shape the look and stay. Brighter surfaces that glow (lava, crystals) also light the ray-traced bounce.
 
 The game makes a new swap chain 2-4 times a start and at each window-mode change: `twattila/device_loss.hpp` lets the
-last flip chain go first (`release_flip_chains_before_recreate`) and handles a removed device. LightVolume's SMAA
-passes and the scene's float targets are upgraded with view cloning and the hot swap.
+last flip chain go first (`release_flip_chains_before_recreate`) and handles a removed device.
 
 ## Graphics (Settings Mode)
 
@@ -121,23 +135,12 @@ range).
 
 ## Tests (offline, on the graphics card)
 
-- `test/tw_divinity1/run.ps1`: the tone map 0x30A1D40D against the game's bytes: SDR (Native) exact, Extended and
-  PsychoV35 on the game's mid gray (control: mode 1's curve on a curve), Smooth Grade Shoulder on (slope, the stock
-  below 0.8) with a hard-knee control, the row off bit-equal to the tone map before it (a6762afab^; control: the row on);
-  Output SDR: Extended within 1 / 255 of the game's bytes, every HDR mode's grey rising up to the game's white 11.2.
-  Pragmap's colours follow Paper White (control: the tone map before, the same picture at every Paper White).
-  Output scRGB: SDR (Native) through the swap chain's shader within one step of the game's 8-bit target, Paper White its
-  white; Extended and PsychoV35 the same light in scRGB as in HDR10, none past Peak.
-  Part 7, the V35 fit: PsychoV35's Contrast / Shadows / Saturation / Highlight Contrast minimax-fitted to the game's
-  SDR below white (grey 0.05 - 1 and 1 - 15 nits, OkLab chroma at equal lightness 1 - 30 nits) with R1's traced save
-  constants (level A), PsychoV35's highlights kept within 15 % at 1000 / 203 (20 % at 2500 / 275). A fit within 5 %
-  would ship as shared.h DIVINITY_V35_* (Reset and Recommended start from them); none reaches it, so they stay Musa's
-  own (1). WARP: the best 1.29 / 1.42 / 0.76 / 0.81 misses by 20.6 % (10 % guard 28.9 %, 20 % guard 22.2 %); with
-  Shadow Contrast (below mid gray only) as a fifth, seeded from the four's best, 1.27 / 1.44 / 0.78 / 0.81 / 1.15
-  misses by 18.3 % (10 % guard 16.0 %, 20 % guard 17.1 %; grey 0.05 - 1 nits x0.82..x1.18 and chroma 1 - 30 nits x0.83); Musa's
-  own misses by 148.4 % (grey x2.07..x2.48 at 0.05 - 1 nits, x1.13..x2.01 at 1 - 15 nits, chroma x0.86 at 1 - 30
-  nits); the menu's Musa's own x3.28..x6.85 / x1.14..x2.96. Controls: Musa's own must miss by over 5 %, Extended is
-  the game's grey (0.00 %).
+- `test/tw_divinity1/run.ps1`: the compiled tone mapper's own instructions in plain arithmetic on every level's grade (110
+  different ones): SDR the game's output, Extended's gray under mid gray, PsychoV35's shadows within 2.75 8-bit codes, the pair's
+  hue and saturation, no jump along a ramp, every edge value within Peak; the patched effect shaders against the game's (gain 1 bit for
+  bit, linear, opacity and other targets kept, the opened clamps); the fire textures; the tone mapper on the graphics card against
+  the arithmetic. Each with a planted fault that must fail. `same_bytes.py`: every other game's shaders that share a file with
+  this one, byte for byte against another tree.
 - `test/tw_d1_rays/run.ps1`: the helper's inputs and the rays' replacements, the game's sun pass reading them: the motion
   and the rays' positions within 0.002 px, the colour's round trip, the guides against its own normal decode, the shadow
   mask and the AO (over the SSAO result, and at full size) giving its light, Path-Traced Ambient's sky texels against
@@ -145,18 +148,13 @@ range).
   zeroed, the bounce's apply against the pass's ambient (2.4e-7), under a denoiser its own texel at Full and the same
   spread as without one at Half; the scene's walls, trees, copies and moved things (`capture_tests.cpp`); the rays' sun and
   AO in its light with the in-game ones off (`switch_tests.cpp`); each with a control that must fail.
-- `test/tw_d1_post/run.ps1`: 21 replaced passes Vanilla exact against the game's census bytes, each with a wrong copy
-  that must fail; the light rows at 2 give twice the game's light. The PCSS sun shadows (0x8F114E47) also with R1 save
+- `test/tw_d1_post/run.ps1`: the 7 other replaced passes Vanilla exact against the game's census bytes, each with a wrong copy
+  that must fail. The PCSS sun shadows (0x8F114E47) also with R1 save
   T1's traced PerShadow / PerView (`pcss_r1_cb0.txt`, `pcss_r1_cb12.txt`; the cascades' projection, not in the trace,
   orthographic from their widths and far planes). Its output stays one value with them too: the harness's
   interpolants (not the game's view rays) put every pixel's receiver in front of the cascades, so the filter's branch
   is still not reached offline (the game's vertex shader and a traced GBuffer1 would be needed).
-- `test/tw_d1_vfx/run.ps1`: VFX and Ground Marker Brightness's patch on each of the 258 effect / marker shaders' census
-  bytes: the program the game's plus its row's brightness (D3DDisassemble), and on WARP the game's bits with cb7
-  unbound, both rows at 1 and the other row alone at 2, rgb x 2 with its own row alone at 2; controls: a pixel drawn,
-  the colour changed at 2.
 - `test/tw_d1_swapchain`, `test/tw_device_loss`, `test/tw_output_encoding`: the window's chains, device loss, Output.
-- `test/tw_psychov30_nan/run.ps1`: PsychoV30's NaN / infinity guards live against a copy without them.
 
 The census (`tools/nontw/divinity1/census`, the game's shaders from its .pak files and exe) stays outside the repo.
 
@@ -175,13 +173,9 @@ The Steam exe, 21,605,888 bytes, SHA-256 f7c759e7...33d88, ASLR on (addresses at
 
 ## Frame facts (R1's traces: the menu and the Act 2 / 3 save)
 
-- Upgraded RGBA8 targets: the tone map's and EoCFog's outputs, SMAA's edges and weights (each read only by a replaced,
-  Vanilla-exact pass) and the back buffer. In the save the half-size SSAO targets were RGBA16F (in the menu RGBA8):
+- In the save the half-size SSAO targets were RGBA16F (in the menu RGBA8):
   DeferredSSAO (0x385DCF3C) writes unsaturated, its blurs (0x0524EF64, 0xB887004F) saturate, so the sun pass and the
   forward materials see the game's range at 16-bit precision. The G-buffer, the shadow mask and the UI layer stay RGBA8.
-- Clamps: the 9 census candidates did not draw in R0 or R1. The 7 material emissive clamps are authored in the
-  material graphs, bloom 0x921AE8C3's saturate is in its source, DOF 0x95B9D5E8 saturates only its CoC: the
-  developers' look, left as it is.
 - Tone map (0x30A1D40D): the ColorMatrix is a saturation matrix with weights 0.3086 / 0.6094 / 0.0820 (save 1.1, menu
   1.14); Params A / B / D and PPHDRExposure's (min, max) are atmospheres.tsv's: the save's ThePrisonGardenOfStoneKing
   Sunny (A 0.22, B 0.18, D 0.2, exposure 1 / 1.5), the menu's Menuscreen_Cyseal (A 0.48, B 0.14, D 0.62, 0.85 / 1.5).
@@ -192,5 +186,5 @@ The Steam exe, 21,605,888 bytes, SHA-256 f7c759e7...33d88, ASLR on (addresses at
 
 ## Credits
 
-RenoDX, PsychoV30, PsychoV35 and Hue Clip Emulation by ShortFuse. This mod uses Musa's custom PsychoV30 and
-PsychoV35. UC2 Extended by Musa and DabVeed. Divinity: Original Sin Enhanced Edition by ATN.
+RenoDX, PsychoV, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse. PsychoV35 is Musa's custom one. UC2 Extended by
+Musa and Jon. Divinity: Original Sin Enhanced Edition by ATN.
