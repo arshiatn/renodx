@@ -1465,6 +1465,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     give_ray_regeneration(scene.get());
 #endif
     const bool initialized = scene_live && !stalled_scene && scene->Initialize(adapter.Get(), folder, details, other_upscaler());
+    // "D3D12 buffers failed" and the like: the half gigabyte and more it made before goes back to a game that is short of it. scene_tried
+    // stays: not made again before the idle release.
+    if (scene_live && !stalled_scene && !initialized && scene->Failed() && scene->Queue() != nullptr && !scene->Removed()) {
+      auto given_up = new_scene();
+      given_up->GiveUp(scene->Status());
+      if (const std::string reports = scene->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
+      LogWithTime(std::format("[TW ray tracing] Off, its memory given back: {}.", scene->Status()).c_str());
+      scene = std::move(given_up);
+    }
     const auto initialize_ms = ms_since(started);
     scene_open = initialized && scene->Open(*shared, version, replayable);
     rays_starting = scene_open;

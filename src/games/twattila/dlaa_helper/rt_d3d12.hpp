@@ -3374,6 +3374,11 @@ class RtScene12 {
   // Its alpha-tested dynamic corners a request (rt_dynamic_uvs).
   [[nodiscard]] uint32_t DynamicUvs() const { return dynamic_uvs_; }
 
+  // A part it can not run without could not be made (its status says which): it stays off, but holds what was made before it.
+  [[nodiscard]] bool Failed() const { return failed_; }
+  // Off for good with another scene's failure, nothing made: that one's memory can go.
+  void GiveUp(std::string status) { Fail(std::move(status)); }
+
   // The queue its requests go to (main.cpp's frame boundaries for Nsight Graphics).
   [[nodiscard]] ID3D12CommandQueue* Queue() const { return queue_.Get(); }
 
