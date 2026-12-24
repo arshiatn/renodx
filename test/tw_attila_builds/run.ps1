@@ -8,7 +8,7 @@
 # the same game bytes): every build and the captures must be there.
 # -GameShaders: the game's dumped csos (default the game's pack), only read. -Built: the add-on's compiled shaders (default
 # build32\<game>.include\embed after a renodx-<game>.addon32 build). -VfxBrightness / -FogStrength: their floats in b13
-# (default the game's shared.h: Attila 14 / 87, Thrones 89 / 71). -OutDir: where the test exe is built and run (ATN's
+# (default the game's shared.h: Attila 14 / 88, Thrones 89 / 71). -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\. An amd64 exe (the GPU reads the game's 32-bit bytes the same;
 # 4K draws need more than a 32-bit address space).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
@@ -22,7 +22,7 @@ $attila = ($Game -eq 'twattila')
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
 if ($Built -eq '') { $Built = Join-Path $repairRoot "build32\$Game.include\embed" }
 if ($VfxBrightness -lt 0) { $VfxBrightness = if ($attila) { 14 } else { 89 } }
-if ($FogStrength -eq -2) { $FogStrength = if ($attila) { 87 } else { 71 } }
+if ($FogStrength -eq -2) { $FogStrength = if ($attila) { 88 } else { 71 } }
 $testRoot = Join-Path $repairRoot 'test\tw_attila_builds'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) 'tw_attila_builds_test_amd64'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

@@ -509,7 +509,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "Balanced recommendation intended to work across all weather and lighting conditions. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 2.3f, 1.0f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 2.3f, 1.0f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -518,7 +518,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "Recommendation for daytime scenes and dry weather. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 4.4f, 2.f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.4f, 2.f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -527,7 +527,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "Recommendation for fog, snow, and nighttime scenes. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 1.8f, 0.7f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 1.8f, 0.7f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{

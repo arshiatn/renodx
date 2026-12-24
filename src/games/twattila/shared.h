@@ -44,6 +44,7 @@ struct ShaderInjectData {
   // Auto-exposure controls are appended so every existing injection offset
   // remains unchanged.
   float auto_exposure_highlight_protection;  // Modded Auto Exposure: 0 the game's, 1 on
+  float auto_exposure_highlight_headroom_stops;  // read no more (its Sensitivity row is gone): recordings hold the later fields by place
 
   float lensflare;
 
