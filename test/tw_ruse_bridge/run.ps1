@@ -12,9 +12,10 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Fault: the test built over the add-on's headers with one line
+# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
-# back, unlit, levels, gate, scissor, samples, depth: with -Sprites, s5, s7, s2, s8, s6, s6, s6). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# back, unlit, levels, gate, scissor, samples, depth: with -Sprites, s5, s7, s2, s8, s6, s6, s6;
+# swapped, shift, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -32,7 +33,8 @@ param(
   [switch]$Options,
   [switch]$Light,
   [switch]$Sprites,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera', 'samples', 'depth', 'basic')][string]$Fault = '',
+  [switch]$Motion,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera', 'samples', 'depth', 'basic', 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -105,6 +107,7 @@ if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
 if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
 if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
+if ($Motion) { $tests = @(, @('motion.cpp', 'ruse_motion.exe')) }
 $suffix = ''
 $faultInclude = @()
 if ($Fault) {
@@ -112,6 +115,7 @@ if ($Fault) {
   $tests = @(, $(switch ($Fault) {
         { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
+        { $_ -in 'swapped', 'shift', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -135,6 +139,35 @@ if ($Fault -and -not $RunOnly) {
     'basic' { "      .reuse_balanced = 2,`n", '' }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
+    'swapped' { "const UINT now = redraw.first;`n      const UINT before = redraw.first + redraw.window;", "const UINT before = redraw.first;`n      const UINT now = redraw.first + redraw.window;" }
+    'shift' { '{static_cast<float>(shift_x), static_cast<float>(shift_y)}', '{shift_x * 0.f, shift_y * 0.f}' }
+    'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
+    'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
+    'inverse' { 'if (state.scene_rows_frame != state.frame || !Invert(', 'if (true || !Invert(' }
+    'game_rows' { 'frame != UINT32_MAX && frame + 1 == state.frame) {', 'false && frame != UINT32_MAX) {' }
+    # One walk in draw order: each draw its equal, else the nearest of its mesh not taken yet.
+    'walk' { "    if (same == past_of_identity.end()) {`n", @'
+    if (same == past_of_identity.end() || pasts[same->second].taken) {
+      Past* nearest = nullptr;
+      double nearest_distance = MATCH_REACH;
+      for (Past& candidate : pasts) {
+        if (candidate.taken || candidate.draw->mesh_key != draw.mesh_key || draw.shader->model < 0) continue;
+        const float* now = state.constants.data() + draw.constants + (draw.shader->model * 4);
+        const float* then = state.previous_constants.data() + candidate.draw->constants + (draw.shader->model * 4);
+        const double distance = std::hypot(double{now[3]} - then[3], double{now[7]} - then[7], double{now[11]} - then[11]);
+        if (distance > nearest_distance) continue;
+        nearest = &candidate;
+        nearest_distance = distance;
+      }
+      if (nearest != nullptr) {
+        nearest->taken = true;
+        units.push_back({.draw = &draw, .past = nearest->draw});
+        continue;
+      }
+
+'@.Replace("`r`n", "`n") }
+    'blended' { '(state.blended && !(state.motion && shader->model >= 0))', 'state.blended' }
+    'reach' { 'constexpr double MATCH_REACH = 1000.0;', 'constexpr double MATCH_REACH = 5000.0;' }
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
   }
   $faultRoot = Join-Path $testBuild "fault_$Fault"
@@ -189,6 +222,14 @@ if ($Sprites) {
   Invoke-GpuJob 'tw_ruse_bridge sprites under the rays'' light' shared {
     & (Join-Path $testBuild "ruse_sprites$suffix.exe") $Census $made
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. sprites test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 3 -NeedRamGb 2
+  return
+}
+
+if ($Motion) {
+  Invoke-GpuJob 'tw_ruse_bridge motion of units' shared {
+    & (Join-Path $testBuild "ruse_motion$suffix.exe") $Census
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. motion test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   } -NeedVramGb 3 -NeedRamGb 2
   return
 }
