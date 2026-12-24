@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 namespace gpu {
 
@@ -61,7 +63,7 @@ class Device {
     if (dxc == nullptr) Fail("no dxcompiler.dll in " + dxc_folder);
     const auto create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc, "DxcCreateInstance"));
     Check(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_)), "DxcUtils");
-    Check(create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler_)), "DxcCompiler");
+    Check(tw_test::CreateCompiler(create, dxc_folder, &compiler_), "DxcCompiler");
     Check(utils_->CreateDefaultIncludeHandler(&includes_), "include handler");
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     if (adapter == nullptr) Fail("no adapter");
@@ -155,7 +157,7 @@ class Device {
   template <typename T>
   std::vector<T> Read(ID3D12Resource* source, size_t count) {
     std::vector<T> values(count);
-    const ComPtr<ID3D12Resource> readback = Buffer(count * sizeof(T), D3D12_HEAP_TYPE_READBACK);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device.Get(), count * sizeof(T), D3D12_HEAP_TYPE_READBACK);
     list->CopyBufferRegion(readback.Get(), 0, source, 0, count * sizeof(T));
     Finish();
     void* mapped = nullptr;
@@ -171,7 +173,7 @@ class Device {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    const ComPtr<ID3D12Resource> readback = Buffer(total, D3D12_HEAP_TYPE_READBACK);
+    const ComPtr<ID3D12Resource> readback = pool_.Buffer(device.Get(), total, D3D12_HEAP_TYPE_READBACK);
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
@@ -366,6 +368,7 @@ class Device {
   }
 
   ComPtr<IDxcUtils> utils_;
+  tw_test::ResourcePool pool_;
   ComPtr<IDxcCompiler3> compiler_;
   ComPtr<IDxcIncludeHandler> includes_;
   ComPtr<ID3D12CommandQueue> queue_;
