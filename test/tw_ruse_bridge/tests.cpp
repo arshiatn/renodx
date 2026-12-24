@@ -3001,12 +3001,15 @@ int main(int argc, char** argv) {
             const size_t texel = ((static_cast<size_t>(y) * guide_desc.Width) + x) * 4;
             bool right = true;
             double along = 0;
+            double squared = 0;
             for (size_t channel = 0; channel < 3; ++channel) {
               right = right && std::abs(albedo[texel + channel] - (255.0 * std::pow(ALBEDO[channel] / 255.0, 2.2))) <= 1.0;
-              along += static_cast<double>(Half(normals, texel + channel)) * NORMAL[channel];
+              const auto read = static_cast<double>(Half(normals, texel + channel));
+              along += read * NORMAL[channel];
+              squared += read * read;
             }
             albedo_right += right ? 1 : 0;
-            normal_right += (std::acos(std::clamp(along, -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3) ? 1 : 0;
+            normal_right += (std::acos(std::clamp(along / std::sqrt(squared), -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3) ? 1 : 0;  // unit: a half's step is length too, and acos takes it for a turn
           }
         }
         std::printf("A sprite under the paths: %zu pixels, the ambient out of %zu, albedo right %zu, normal right %zu\n", pixels, taken_out, albedo_right, normal_right);

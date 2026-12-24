@@ -7,7 +7,7 @@
 //    moving, jitter on, at 3840 x 2160 and at 1920 x 1080: the motion texture against each pixel's answer in doubles.
 //    Moving: two boxes of one mesh 600 units apart whose draw order swaps, a box drawn twice (and a new one of its mesh 700
 //    beside it, drawn last), three soldiers of one mesh in a row of which the first is gone, a soldier 80 m from the camera, a
-//    soldier that stands and moves its bones, a blended box that writes the depth, a box behind a wall. Standing: the
+//    soldier that stands and moves its bones (200 m), a blended box that writes the depth, a box behind a wall. Standing: the
 //    ground, the wall, a box whose sun view changes, a soldier with another draw's bones above its own. A box that jumps
 //    1,400 units. Third frame: all stand, a third box of the first mesh comes in 600 beside, drawn first. Fourth: the
 //    camera stands too.
@@ -15,6 +15,8 @@
 //    pixels, the near soldier 0.1; b. standing ones, the jumped and the new box: the camera's motion in bits, and counted;
 //    c. the hidden box shows nowhere; d. behind the last frame's camera 0; the camera's own motion within 0.02 px and a
 //    step, 0 in bits everywhere with a camera that stands (the game's last-frame matrix 10 float steps off, as recorded).
+//    The 0.05 comes from float sums at 200 m (0.023 to 0.039 there, near.py); at 120 m right code reaches 0.042 fused,
+//    0.065 not fused: green there on a card that fuses.
 // 14c. The cost once, no bar: the trace's 1,806 draws, 152 moving; the same with 300 soldiers of one mesh; 83 buffer writes.
 // 14d. The frame's first draw with another camera (half the near plane): the camera's motion as the game's c4-c7 give it, and
 //    the game's c0-c3 in the frame after it; one such draw between the others: counted, nothing else changes. Everything
@@ -377,7 +379,7 @@ int main(int argc, char** argv) {
     things.push_back({.id = ROW_2, .mesh = 2, .shader = SKINNED, .matrix = matrix_at(-1400 + dx, 1000 + dy, 12000, 1.1), .bone = walk});
     things.push_back({.id = ROW_3, .mesh = 2, .shader = SKINNED, .matrix = matrix_at(-800 + dx, 1000 + dy, 12000, 1.1), .bone = walk});
     things.push_back({.id = NEAR_SOLDIER, .mesh = 3, .shader = SKINNED, .matrix = matrix_at(1000 + dx, 1900 + dy, 8000, 0.4 + (0.05 * t)), .bone = walk});
-    things.push_back({.id = STANDING_LIMBS, .mesh = 4, .shader = SKINNED, .matrix = matrix_at(3000, 1000, 12000, 2.0), .bone = bone_at(0.5 * t, 0.f, 0.f)});
+    things.push_back({.id = STANDING_LIMBS, .mesh = 4, .shader = SKINNED, .matrix = matrix_at(5000, 1667, 20000, 2.0), .bone = bone_at(0.5 * t, 0.f, 0.f)});
     things.push_back({.id = SUN_BOX, .mesh = 5, .shader = SUNLIT, .matrix = matrix_at(-7000, 3500, 12000, 0.1)});
     things.push_back({.id = STANDING_SOLDIER, .mesh = 6, .shader = SKINNED, .matrix = matrix_at(-5000, 3500, 12000, 0.9), .bone = bone_at(0.3, 5.f, 5.f)});
     things.push_back({.id = WALL, .mesh = 7, .matrix = matrix_at(4500, 1000, 9000, 0.0, 8.0)});

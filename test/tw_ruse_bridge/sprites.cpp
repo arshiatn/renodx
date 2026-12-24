@@ -1038,7 +1038,10 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
   std::printf("as shipped:\n");
   CHECK(run({.shaders = shipped}, true).empty());
 
-  // A device reset (its objects gone as addon.cpp OnDestroyGameSwapchain lets them go: nothing unbound first), then s2 again.
+  // A device reset (its objects gone as addon.cpp OnDestroyGameSwapchain lets them go), then s2 again.
+  // As a present leaves them: ResetEx keeps what is bound, and the released state forgets it.
+  rays::CloseSpriteLayers(host);
+  rays::BindGuides(host, false);
   rays::ReleaseHost();
   D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = DISPLAY_WIDTH, .BackBufferHeight = DISPLAY_HEIGHT, .BackBufferFormat = D3DFMT_A8R8G8B8, .BackBufferCount = 1,
                                       .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = devices.window, .Windowed = TRUE};
