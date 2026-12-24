@@ -338,7 +338,9 @@ size; then:
   2240x1260, Performance 1920x1080, Ultra Performance 1280x720; Custom: the nearest step. The view fills its buffer
   (the output-size draws read buffer UVs) and both axes have exactly the same scale (the custom-scale shimmer seen in
   Shogun 2). r.ScreenPercentage gets the exact size minus a quarter pixel (UE renders ceil(size x percentage / 100)).
-  Unusual aspect ratios without a unit of 5% or finer round each side on its own.
+  Displays without a unit of 5% or finer (1366x768, 4K at 175% Windows scaling: 2194x1234) take the closest size that one
+  percentage makes a multiple of 4 on both sides. Performance and Ultra Performance round up: below 1/2 (1/3) the
+  upscalers refuse. A few window sizes near 2:1 have no such size: the post-processing stays at the render size there.
 - TAA dispatches count only at the mode's input size (the screen size for DLAA): scene captures and the frames before
   a new render scale applies stay the game's.
 - Jitter (v51 only: r.TemporalAASamples 8 x (output / input)^2, at most 127; replaced in v52, below).

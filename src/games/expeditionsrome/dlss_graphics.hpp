@@ -29,7 +29,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -94,13 +93,13 @@ constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Off (game TAA)", .name = "Off", .minimum_scale = 0, .maximum_scale = 0},
     {.label = "Native AA (100%)", .name = "Native AA", .minimum_scale = 1, .maximum_scale = 1, .live_percentage = 100},
     // Live: UE renders ceil(size * percentage / 100); 66.66 and 33.33 give exactly 2560x1440 and 1280x720 at 4K.
-    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 66.66f},
-    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58},
-    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50},
+    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .62f, .maximum_scale = .71f, .live_percentage = 66.66f},
+    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .54f, .maximum_scale = .62f, .live_percentage = 58},
+    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .56f, .live_percentage = 50},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
-    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .32f, .maximum_scale = .35f, .live_percentage = 33.33f},
+    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .39f, .live_percentage = 33.33f},
     // Not an NVIDIA SDK mode: the common 77%.
-    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
+    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .73f, .maximum_scale = .81f, .live_percentage = 77},
 }};
 
 // UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
@@ -570,6 +569,9 @@ struct Frame {
   uint64_t frame = 0;
   uint32_t width = 0;
   uint32_t height = 0;
+  // The TAA output's texture: the size above, or that rounded up to 4 pixels (Unreal's buffers), the picture at its top left.
+  uint32_t target_width = 0;
+  uint32_t target_height = 0;
   uint32_t source_width = 0;
   uint32_t source_height = 0;
   uint32_t render_width = 0;
@@ -686,7 +688,8 @@ inline bool Evaluate(Frame* frame, bool replace) {
       || render_width > frame->source_width || render_height > frame->source_height
       || std::floor(render_width) != render_width || std::floor(render_height) != render_height
       || taa[19][0] != frame->source_width || taa[19][1] != frame->source_height
-      || taa[20][0] != width || taa[20][1] != height || taa[22][0] != width || taa[22][1] != height
+      // The history's texture (the last output's: the shader samples it at uv x c20.xy - 0.5), then the picture in it.
+      || taa[20][0] != frame->target_width || taa[20][1] != frame->target_height || taa[22][0] != width || taa[22][1] != height
       || taa[23] != std::array<float, 4>{0, 0, width, height}
       || taa[24][0] != 0 || taa[24][1] != 0
       || !std::isfinite(taa[26][2]) || !std::isfinite(taa[26][3])
@@ -943,7 +946,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
       context->CSSetShaderResources(0, 4, merge_inputs);
       context->CSSetUnorderedAccessViews(0, 1, merge_outputs, nullptr);
       context->Dispatch((frame->width + 7) / 8, (frame->height + 7) / 8, 1);
-      context->CopyResource(frame->target.Get(), runtime.merged.resource.Get());
+      context->CopySubresourceRegion(frame->target.Get(), 0, 0, 0, 0, runtime.merged.resource.Get(), 0, nullptr);
     }
   }
   runtime.performance.End(context);
@@ -1146,7 +1149,12 @@ constexpr auto OnCommand = [](Context& command) -> renodx::utils::command_action
       || uav.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || FAILED(target_resource.As(&frame->target))) return unsupported_texture();
   D3D11_TEXTURE2D_DESC target_desc = {};
   frame->target->GetDesc(&target_desc);
-  if (target_desc.Width != frame->width || target_desc.Height != frame->height || target_desc.MipLevels != 1
+  // A screen that does not divide by 4 (4K at 175% Windows scaling, 2194x1234: 2196x1236). The game's own pass writes nothing
+  // past the picture either (its shader tests c23.zw).
+  frame->target_width = target_desc.Width;
+  frame->target_height = target_desc.Height;
+  if ((target_desc.Width != frame->width && target_desc.Width != (frame->width + 3) / 4 * 4)
+      || (target_desc.Height != frame->height && target_desc.Height != (frame->height + 3) / 4 * 4) || target_desc.MipLevels != 1
       || target_desc.ArraySize != 1 || target_desc.SampleDesc.Count != 1
       || target_desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT
       || frame->target == frame->resources[0]) return unsupported_texture();
@@ -1397,32 +1405,12 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 
-  // The mode's render size: whole units of the output's aspect ratio, sides in buffer multiples (16:9 at 4K: 64x36,
-  // 60 steps), nearest to its scale. UE renders ceil(size * percentage / 100): the percentage written is a quarter
-  // pixel below the exact size. 0: the game's own.
+  // The mode's render size (engine_scale.hpp RenderPercentage). 0: the game's own.
   float render_percentage = 0.f;
   if (mode != AAMode::OFF && width != 0 && height != 0) {
-    const float scale = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage) / 100.f;
-    const uint32_t multiple = buffer_multiple.load();
-    const uint32_t divisor = std::gcd(width, height);
-    const uint32_t units = std::lcm(multiple / std::gcd(multiple, width / divisor), multiple / std::gcd(multiple, height / divisor));
-    const uint32_t unit_width = width / divisor * units;
-    const uint32_t unit_height = height / divisor * units;
-    std::array<uint32_t, 2> render_size = {width, height};
-    if (scale < 1.f && unit_height * 20 <= height) {
-      const auto count = std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(height / unit_height))), 1u, height / unit_height);
-      render_size = {count * unit_width, count * unit_height};
-    } else if (scale < 1.f) {
-      // No unit of 5% or finer (unusual aspect ratios): each side on its own.
-      const auto side = [&](uint32_t size) {
-        return std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(size) / static_cast<float>(multiple))) * multiple, multiple, size);
-      };
-      render_size = {side(width), side(height)};
-    }
-    render_percentage = (render_size == std::array<uint32_t, 2>{width, height}
-                   ? 100.f
-                   : 100.f * std::min(static_cast<float>(render_size[0]) / static_cast<float>(width), static_cast<float>(render_size[1]) / static_cast<float>(height))
-                         - 25.f / static_cast<float>(std::max(width, height)));
+    const float percentage = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage);
+    render_percentage = talesofarise::engine_scale::RenderPercentage(width, height, percentage / 100.f, buffer_multiple.load(),
+                                                            mode == AAMode::DLSS_PERFORMANCE || mode == AAMode::DLSS_ULTRA_PERFORMANCE);
   }
 
   // Live render scale: find r.ScreenPercentage once, then keep it at the mode's value.

@@ -48,8 +48,8 @@ read Experimental (no game run has shown them here yet).
 Windows display scaling above 100%: "ExpeditionsRome-Win64-Shipping.exe" (`ExpeditionsRome\Binaries\Win64`) ->
 Properties -> Compatibility -> Change high DPI settings -> Override high DPI scaling behavior, scaled by Application.
 Without it the game renders at the scaled size (4K at 175%: 2194x1234). HDR works there since 2026-12-22 (Unreal rounds
-its buffers up to 4 pixels, 2196x1236, which the add-on now takes for the picture's shape: 1366x768 too); DLSS may still say
-"Stock TAA: unsupported source/output texture layout".
+its buffers up to 4 pixels, 2196x1236, which the add-on now takes for the picture's shape: 1366x768 too); DLSS, FSR and XeSS
+start there too (built only, not run in game), at the smaller size.
 
 Launch options: Direct3D 11 only. With `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in
 ReShade.log.

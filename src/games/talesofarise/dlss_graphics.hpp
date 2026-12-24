@@ -32,7 +32,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -100,14 +99,14 @@ struct ModeSettings {
 constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Off (game TAA)", .name = "Off", .minimum_scale = 0, .maximum_scale = 0},
     {.label = "Native AA (100%)", .name = "Native AA", .minimum_scale = 1, .maximum_scale = 1, .live_percentage = 100},
-    {.label = "Quality (67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 200.f / 3.f},
-    {.label = "Balanced (58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58},
-    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50},
+    {.label = "Quality (67%)", .name = "Quality", .minimum_scale = .62f, .maximum_scale = .71f, .live_percentage = 200.f / 3.f},
+    {.label = "Balanced (58%)", .name = "Balanced", .minimum_scale = .54f, .maximum_scale = .62f, .live_percentage = 58},
+    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .56f, .live_percentage = 50},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
-    {.label = "Ultra Performance (33%)", .name = "Ultra Performance", .minimum_scale = .32f, .maximum_scale = .35f, .live_percentage = 100.f / 3.f},
+    {.label = "Ultra Performance (33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .39f, .live_percentage = 100.f / 3.f},
     // [OURS, as Custom: ATN keeps both. NVIDIA's form: the modes its optimal-settings query offers (programming guide
     // 3.2.1); DLSS also "processes arbitrary input buffer sizes" there.] The common 77%.
-    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
+    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .73f, .maximum_scale = .81f, .live_percentage = 77},
 }};
 
 // UE 4.21 main-scene TAA compute passes at the render size: t0 depth, t1 scene color, t2 history, t3 velocity,
@@ -450,7 +449,7 @@ struct LiveScale {
 } live;
 constexpr uint32_t MAX_LIVE_RETRIES = 5;
 // UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
-// are whole units of the output's aspect ratio in those multiples: the view fills its buffer (the output-size
+// (engine_scale.hpp RenderPercentage) are whole units of the output's aspect ratio in those multiples: the view fills its buffer (the output-size
 // post-processing samples the buffer's UVs) and both axes get exactly the same scale (no custom-scale shimmer).
 std::atomic<uint32_t> buffer_multiple = 4;
 
@@ -1296,7 +1295,8 @@ bool Evaluate(Frame* frame, bool replace) {
       context->CSSetShaderResources(0, 2, merge_inputs);
       context->CSSetUnorderedAccessViews(0, 1, merge_outputs, nullptr);
       context->Dispatch((frame->width + 7) / 8, (frame->height + 7) / 8, 1);
-      context->CopyResource(frame->target.Get(), runtime.merged.resource.Get());
+      // A region: the game's target may be padded (1366x768 in 1368x768), and a whole copy between two sizes does nothing.
+      context->CopySubresourceRegion(frame->target.Get(), 0, 0, 0, 0, runtime.merged.resource.Get(), 0, nullptr);
     } else if (evaluated && direct) {
       // DLAA replacing an RGBA16F output: the upscaled frame is the TAA output (its alpha the helper's, as NVIDIA's was).
       runtime.performance.Mark(context);
@@ -2521,32 +2521,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
   }
 
-  // The mode's render size: whole units of the output's aspect ratio, sides in buffer multiples (16:9 at 4K: 64x36,
-  // 60 steps), nearest to its scale. UE renders ceil(size * percentage / 100): the percentage written is a quarter
-  // pixel below the exact size. 0: the game's own.
+  // The mode's render size (engine_scale.hpp RenderPercentage). 0: the game's own.
   float desired = 0.f;
   if (mode != AAMode::OFF && width != 0 && height != 0) {
-    const float scale = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage) / 100.f;
-    const uint32_t multiple = buffer_multiple.load();
-    const uint32_t divisor = std::gcd(width, height);
-    const uint32_t units = std::lcm(multiple / std::gcd(multiple, width / divisor), multiple / std::gcd(multiple, height / divisor));
-    const uint32_t unit_width = width / divisor * units;
-    const uint32_t unit_height = height / divisor * units;
-    std::array<uint32_t, 2> render_size = {width, height};
-    if (scale < 1.f && unit_height * 20 <= height) {
-      const auto count = std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(height / unit_height))), 1u, height / unit_height);
-      render_size = {count * unit_width, count * unit_height};
-    } else if (scale < 1.f) {
-      // No unit of 5% or finer (unusual aspect ratios): each side on its own.
-      const auto side = [&](uint32_t size) {
-        return std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(size) / static_cast<float>(multiple))) * multiple, multiple, size);
-      };
-      render_size = {side(width), side(height)};
-    }
-    desired = (render_size == std::array<uint32_t, 2>{width, height}
-                   ? 100.f
-                   : 100.f * std::min(static_cast<float>(render_size[0]) / static_cast<float>(width), static_cast<float>(render_size[1]) / static_cast<float>(height))
-                         - 25.f / static_cast<float>(std::max(width, height)));
+    const float percentage = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage);
+    desired = talesofarise::engine_scale::RenderPercentage(width, height, percentage / 100.f, buffer_multiple.load(),
+                                                            mode == AAMode::DLSS_PERFORMANCE || mode == AAMode::DLSS_ULTRA_PERFORMANCE);
   }
   const auto rendered = [&](uint32_t size) { return static_cast<uint32_t>(std::ceil(static_cast<float>(size) * (desired / 100.f))); };
 
