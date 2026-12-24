@@ -37,7 +37,7 @@
 // sun's screen position). Softer Away from the Caster as Attila's: the extended march (sss_bend_extended_find) finds each
 // shadowed pixel's caster (the depth's view positions by the jittered projection's inverse at c17) and writes its penumbra,
 // sss_soft widens the shadow by it. Below 100% Resolution Scale the march takes Attila's steps form (sss_bend_steps: one
-// sample a screen pixel [OURS, Attila's O-SS5: Bend counts depth texels, so Length would reach further on screen the lower
+// sample a screen pixel [as Community Shaders' DynamicRes; Bend counts depth texels, so Length would reach further on screen the lower
 // the render scale]). That form reads the render in the corner of a depth of the screen's size (sss_depth's copy: this
 // game's depth is only as large as its render). The Debug View (sss_debug) over the tone mapper's output (addon.cpp's tone mapper
 // hook, with the rays'). In the addon's own context state; the game's is put back after.
@@ -405,7 +405,9 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
   target->GetDesc(&desc);
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
-  if (objects.drawn_frame != frame || objects.debug_frame == frame || desc.Width != objects.width || desc.Height != objects.height
+  // Behind an upscaler before the tone mapper the picture has the display's size.
+  const bool render_size = desc.Width == objects.width && desc.Height == objects.height;
+  if (objects.drawn_frame != frame || objects.debug_frame == frame || !(render_size || (dlaa::PlacedBefore() && dlaa::Evaluated()))
       || desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.MipLevels != 1
       || (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS)) {
     return false;
@@ -414,8 +416,10 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
     D3D11_TEXTURE2D_DESC debug_desc = desc;
+    debug_desc.Width = objects.width;
+    debug_desc.Height = objects.height;
     debug_desc.Usage = D3D11_USAGE_DEFAULT;
-    debug_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    debug_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
     debug_desc.CPUAccessFlags = 0;
     debug_desc.MiscFlags = 0;
     const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
@@ -436,7 +440,11 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
     native->CSSetConstantBuffers(2, 1, objects.settings.GetAddressOf());
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
   }
-  native->CopyResource(target, objects.debug_texture.Get());
+  if (render_size) {
+    native->CopyResource(target, objects.debug_texture.Get());
+  } else {
+    dlaa::Stretch(native, objects.debug_texture.Get(), target);
+  }
   objects.debug_frame = frame;
   return true;
 }

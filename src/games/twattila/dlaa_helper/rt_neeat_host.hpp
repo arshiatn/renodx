@@ -70,12 +70,10 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // with its mean light as the grey, 0.2 / 0.7 / 0.8 / 2.6 / 3.2 % with ten times that, 1.9 / 4.0 / 19 / 37 / 76 % with RTXPT's
 // automatic exposure, whose grey is 0.044 of it there (much of that floor is black).
 // SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
-// [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
+// [OURS OP-045: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
-// [OURS: every pixel traces. NVIDIA's presets trace 3 of 4 (Performance and Ultra Performance: 1 of 2), the others get no
-// noisy light and the traced ones more by as much (SampleUI.cpp:54-83 SubSamp, Shaders/Misc/SubSampling.h), but only without
-// ReSTIR (SampleUI.h:165). There the path is skipped with its torches; here the first surface's torches are a pass of their
-// own beside paths that trace every pixel. So our rows have less noise and take longer than NVIDIA's.]
+// Every pixel traces, NVIDIA's rule beside ReSTIR GI: its presets' share of traced pixels (SampleUI.cpp:54-83 SubSamp) counts
+// without ReSTIR alone [NV: SampleUI.h:165].
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
@@ -113,10 +111,18 @@ struct NeeatResource {
   uint32_t height;
 };
 
+// One half of the weights' room: the halves take turns (NeeatState), for the longest list there is.
+inline constexpr uint32_t NEEAT_WEIGHTS_ROOM = MAX_LISTED_TORCHES + 1;
+
 // What the caller makes for a render size, NVIDIA's sizes and formats [NV: LBC:280-430]. The sky's (u10, t12) and the two
 // debug outputs (u125, u126) stay null views: no sky is in the list (NeeatState), and nothing is drawn for DebugDrawType 0.
-inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height) {
+// `lights`: the longest list the caller sends, the room of the buffers that hold it: NVIDIA's own 2 M (NEEAT_MAX_LIGHTS) make
+// 228 MB of them, 32,768 make 5. Its shaders ask none of these sizes: they go by the frame's counts and offsets.
+inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height, uint32_t lights = MAX_LISTED_TORCHES) {
   using Kind = NeeatResource::Kind;
+  // NVIDIA's sums [NV: NEEATBaker.hlsli:33-37, LightsBaker.hlsl:1171: 1/256 of the proxies' buffer kept free above their budget].
+  const uint32_t proxies = std::min<uint32_t>(lights * RTXPT_LIGHTING_OPTIMAL_PROXIES_PER_LIGHT / 128 * 129, RTXPT_LIGHTING_MAX_SAMPLING_PROXIES);
+  const uint32_t jobs = lights + ((proxies + LLB_MAX_PROXIES_PER_TASK - 1) / LLB_MAX_PROXIES_PER_TASK);
   const uint32_t half_width = (width + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
   const uint32_t half_height = (height + RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE - 1) / RTXPT_NEEAT_EARLY_FEEDBACK_TILE_SIZE;
   const uint32_t tiles = ((width + RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE - 1) / RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE + 1)
@@ -124,15 +130,15 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
   const uint32_t vote_rows = height * LLB_PREPROCESS_PINGPONG_SLICES;
   return {
       {"u_controlBuffer", 0, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::NEEAT::ControlData), 1, 0},
-      {"u_lightsBuffer", 1, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfo), NEEAT_MAX_LIGHTS, 0},
-      {"u_lightsExBuffer", 2, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfoEx), NEEAT_MAX_LIGHTS, 0},
-      {"u_scratchBuffer", 3, Kind::RAW, DXGI_FORMAT_R32_TYPELESS, 4, LLB_SCRATCH_BUFFER_SIZE / 4, 0},
-      {"u_scratchList", 4, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, NEEAT_MAX_LIGHTS + 1, 0},
-      {"u_lightWeights", 5, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, 2 * RTXPT_LIGHTING_WEIGHTS_COUNT_HALF, 0},
-      {"u_historyRemapCurrentToPast", 6, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, NEEAT_MAX_LIGHTS + 1, 0},
-      {"u_historyRemapPastToCurrent", 7, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, NEEAT_MAX_LIGHTS + 1, 0},
-      {"u_perLightProxyCounters", 8, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, NEEAT_MAX_LIGHTS + 1, 0},
-      {"u_lightSamplingProxies", 9, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, RTXPT_LIGHTING_MAX_SAMPLING_PROXIES, 0},
+      {"u_lightsBuffer", 1, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfo), lights, 0},
+      {"u_lightsExBuffer", 2, Kind::STRUCTURED, DXGI_FORMAT_UNKNOWN, sizeof(nvidia::PolymorphicLightInfoEx), lights, 0},
+      {"u_scratchBuffer", 3, Kind::RAW, DXGI_FORMAT_R32_TYPELESS, 4, jobs * static_cast<uint32_t>(sizeof(nvidia::NEEAT::SamplingProxyBuildProcTask) / 4), 0},
+      {"u_scratchList", 4, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_lightWeights", 5, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, 2 * (lights + 1), 0},
+      {"u_historyRemapCurrentToPast", 6, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_historyRemapPastToCurrent", 7, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_perLightProxyCounters", 8, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, lights + 1, 0},
+      {"u_lightSamplingProxies", 9, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, proxies, 0},
       {"u_feedbackTotalWeight", 11, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, vote_rows},
       {"u_feedbackCandidates", 12, Kind::TEXTURE, DXGI_FORMAT_R32_UINT, 4, width, vote_rows},
       {"u_feedbackTotalWeightScratch", 13, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
@@ -141,10 +147,10 @@ inline std::vector<NeeatResource> NeeatResources(uint32_t width, uint32_t height
       {"u_feedbackCandidatesBlended", 16, Kind::TEXTURE, DXGI_FORMAT_R32_UINT, 4, half_width, half_height},
       {"u_historyDepth", 17, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
       {"u_localSamplingBuffer", 18, Kind::TYPED, DXGI_FORMAT_R32_UINT, 4, tiles * RTXPT_LIGHTING_LOCAL_PROXY_COUNT, 0},
-      {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, RTXPT_LIGHTING_WEIGHTS_COUNT_HALF, 0},
+      {"u_lightWeightsBoost", 19, Kind::TYPED, DXGI_FORMAT_R32_FLOAT, 4, lights + 1, 0},
       // rt_neeat_inputs.hlsl's.
       {"t_depthBuffer", 10, Kind::TEXTURE, DXGI_FORMAT_R32_FLOAT, 4, width, height},
-      {"t_motionVectors", 11, Kind::TEXTURE, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, width, height},
+      {"t_motionVectors", 11, Kind::TEXTURE, DXGI_FORMAT_R16G16_FLOAT, 4, width, height},
   };
 }
 
@@ -178,25 +184,38 @@ struct NeeatView {
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
   // The light that the picture shows as middle grey: 0.18 / the exposure the tone mapper multiplies the scene by [NV: RTXPT
-  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp). 0, not
+  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp; its
+  // tone mapper takes the black off first, which this grey leaves out). 0, not
   // known yet: no filter in that frame.
   float middle_grey;
 };
+
+// torch_falloff.hlsli's numbers of the same names.
+inline constexpr float TORCH_FIT_SMOOTH = 0.0131040977f;
+inline constexpr float TORCH_FIT_LINEAR = 0.0256234743f;
 
 // A torch's record in NVIDIA's list, a point light [NV: PolymorphicLight.hlsli:267-328 PointLight, :845-895 its colour's
 // packing: 8 bits a channel of the brightest, that one as a 16-bit logarithm]. NEE-AT reads its place and its power alone;
 // the light itself is the game's.
 // A torch with a size too: RTXPT makes a sphere light of it, whose power, all that is read, is the same (:88-260).
-// [OURS: the flux. RTXPT's point light gives flux / distance^2 for ever; the game's torch ends at its reach. So the flux
+// [OURS OP-026: the flux. RTXPT's point light gives flux / distance^2 for ever; the game's torch ends at its reach. So the flux
 // with which RTXPT's light, over the ball of that reach, gives as much in all as the game's: colour x reach^2 x 1/30 (the
 // smooth fall-off's integral of (1 - x)^2 x^2) or 1/12 (the linear one's of (1 - x) x^2), x pi, which the game's diffuse
 // light leaves out.]
+// A real torch (RT_LIGHT_REAL) has no end: pi x its light at 1 metre, NVIDIA's flux of a point light (:267-328). The game's
+// diffuse scale (0.004) stays out of both: only shares and ratios of the power are read (LightsBaker.hlsl:218-226, :909,
+// :1035-1118) and every light in the list is a torch. With fires or the sky in it, whose power is in the lit scene's unit, it
+// has to go in.
 // Black where a value is not finite: no chance in any list.
-inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std::array<float, 3>& colour, bool linear_falloff) {
+inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std::array<float, 3>& colour, uint32_t kind) {
   nvidia::PolymorphicLightInfo info = {};
   info.ColorTypeAndFlags = static_cast<uint32_t>(nvidia::PolymorphicLightType::kPoint) << nvidia::kPolymorphicLightTypeShift;
   info.Direction2 = 0x00004248u;  // the cone's outer angle, pi, as a half: open on all sides
-  const float scale = 3.14159265f * light.reach * light.reach * (linear_falloff ? 1.f / 12.f : 1.f / 30.f);
+  const bool linear_falloff = (kind & dlaa_bridge::RT_LIGHT_LINEAR) != 0;
+  const bool real = (kind & dlaa_bridge::RT_LIGHT_REAL) != 0;
+  const float game_share = (linear_falloff ? 1.f / 12.f : 1.f / 30.f);
+  const float real_share = (linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH);
+  const float scale = 3.14159265f * light.reach * light.reach * (real ? real_share : game_share);
   const std::array<float, 3> flux = {std::max(colour[0], 0.f) * scale, std::max(colour[1], 0.f) * scale, std::max(colour[2], 0.f) * scale};
   const bool finite = std::isfinite(light.place[0]) && std::isfinite(light.place[1]) && std::isfinite(light.place[2])
                       && std::isfinite(flux[0]) && std::isfinite(flux[1]) && std::isfinite(flux[2]);
@@ -220,7 +239,7 @@ class NeeatState {
   // The next trace's lists. Starts over (no votes, the lists by power alone) after a gap in `trace`, a late part that did
   // not run, another size, or a trace without torches; the caller's Forget (a lost device, new buffers) does too.
   // [NV: LBC:1074-1083 a gap and ResetFeedback, :404 textures made again.]
-  // [OURS: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
+  // [OURS OP-045: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
     // The torches alone, never LISTED_LIGHTS: room counted as black torches makes every torch's part of the list coarser.
@@ -286,8 +305,8 @@ class NeeatState {
     constants.DepthDisocclusionThreshold = settings.disocclusion_ratio;
     constants.EnableMotionReprojection = last_control_.LastFrameTemporalFeedbackAvailable;
     constants.ReservoirHistoryDropoff = settings.vote_keep;
-    constants.CurrentWeightsBufferOffset = odd_ ? 0 : RTXPT_LIGHTING_WEIGHTS_COUNT_HALF;
-    constants.HistoricWeightsBufferOffset = odd_ ? RTXPT_LIGHTING_WEIGHTS_COUNT_HALF : 0;
+    constants.CurrentWeightsBufferOffset = odd_ ? 0 : NEEAT_WEIGHTS_ROOM;
+    constants.HistoricWeightsBufferOffset = odd_ ? NEEAT_WEIGHTS_ROOM : 0;
     constants.EnvMapParams.Transform = {{{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}}};
     constants.EnvMapParams.InvTransform = constants.EnvMapParams.Transform;
     constants.EnvMapParams.ColorMultiplier = {1.f, 1.f, 1.f};

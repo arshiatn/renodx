@@ -25,6 +25,11 @@
 #define TW_AA_FRAME_LINEAR 0
 #endif
 
+// 1: the result goes back into a scene whose format holds no negative values (Rome Remastered's aa_scene_finish).
+#ifndef TW_AA_POSITIVE
+#define TW_AA_POSITIVE 0
+#endif
+
 Texture2D<float4> t_dlaa : register(t0);
 Texture2D<float4> t_current : register(t1);
 Texture2D<float2> t_motion : register(t2);
@@ -71,13 +76,15 @@ void main(uint2 pixel : SV_DispatchThreadID)
       const float depth = t_depth.Load(int3(input, 0));
       const float drawn_depth = t_drawn_depth.Load(int3(input, 0));
       const uint2 object_motion = t_object_motion.Load(int3(input, 0));
+      // -2 or less: drawn, without a motion of its own (dxbc.hpp STANDING_WORD).
+      const bool moves = drawn_depth != 0.f && drawn_depth > -2.f;
       // Not known (the stored depth negative: the camera's motion) half as bright.
       colour = scene;
-      if (drawn_depth != 0.f && MotionDepthMatches(drawn_depth, depth)) {
+      if (moves && MotionDepthMatches(drawn_depth, depth)) {
         colour = max(MotionColour(t_drawn_motion.Load(int3(input, 0))), 0.2500449f) * (drawn_depth < 0.f ? 0.5f : 1.f);
       } else if (MotionTexelWritten(object_motion) && MotionDepthMatches(MotionTexelDepth(object_motion), depth)) {
         colour = max(MotionColour(MotionTexelMotion(object_motion)), float3(0.3f, 0.25f, 0.1f)) * (MotionTexelDepth(object_motion) < 0.f ? 0.5f : 1.f);
-      } else if (drawn_depth != 0.f || MotionTexelWritten(object_motion)) {
+      } else if (moves || MotionTexelWritten(object_motion)) {
         colour = float3(0.40000334f, 0.f, 0.f);
       }
     }
@@ -91,10 +98,17 @@ void main(uint2 pixel : SV_DispatchThreadID)
   }
   // [OURS: the square of aa_dlaa_prepare's root (upscaler_feed.hpp SquareRootFeed), sign kept.]
   if (g_dlaa_debug.w != 0.f) dlaa *= abs(dlaa);
+#if TW_AA_POSITIVE
+  const float3 linear_color = max(mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
+                                               -0.1245505f, 1.1328999f, -0.0083494f,
+                                               -0.0181508f, -0.1005789f, 1.1187297f),
+                                      dlaa), 0.f);
+#else
   const float3 linear_color = mul(float3x3(1.6604910f, -0.5876411f, -0.0728499f,
                                            -0.1245505f, 1.1328999f, -0.0083494f,
                                            -0.0181508f, -0.1005789f, 1.1187297f),
                                   dlaa);
+#endif
   t_rw_result[pixel] = float4(((TW_AA_FRAME_LINEAR || AaFrameLinear()) ? linear_color
                                                   : (AaFrameGamma22() ? AaEncodeFrame22(linear_color) : (sign(linear_color) * sqrt(abs(linear_color))))),
                               current.a);

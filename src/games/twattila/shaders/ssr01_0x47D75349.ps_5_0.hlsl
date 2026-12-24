@@ -196,8 +196,10 @@ void main(
   r1.w = r2.z * r1.w;
   r2.z = r2.w + -r2.x;
   r1.w = r1.w * r2.z + r2.x;
+  // For the second blur (reflections_blur_y): this pass's factor without its occlusion, and whether the chain counts here.
+  if (SsrNvidiaBound()) o2 = float2(r1.w, rt_reflected ? 0.f : 1.f);
   r2.x = cmp(0 < r1.w);
-  if (r2.x != 0 && !rt_reflected) {
+  if (r2.x != 0 && !rt_reflected && !SsrNvidiaBound()) {
     r2.x = g_depth_falloff_range.y + -r3.z;
     r2.z = g_depth_falloff_range.y + -g_depth_falloff_range.x;
     r2.x = saturate(r2.x / r2.z);

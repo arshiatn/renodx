@@ -65,6 +65,7 @@ constexpr std::array CONTROLS = {
     Control{"pose_now", "if (past.y != 0u && past.y != SOLDIER_OPEN) {", "if (false) {"},
     Control{"next_record", "asfloat(soldier_then[(past.x - 1u) * 4u + row])", "asfloat(soldier_then[past.x * 4u + row])"},
     Control{"place_of_depth", "      place = Weighted(hit.corners.now, hit.weights) + Origin(now);\n", ""},
+    Control{"one_channel", "SOLDIER_MARK = 2.f;", "SOLDIER_MARK = 2.f;"},  // the shader without the view depth on targets with it
     Control{"no_jitter", " - motion_game_jitter.xy;", ";"},
     Control{"no_base", "(uint)((int)index + (int)draw[1].x)", "index"},
     Control{"every_dispatch", "if ((draw[1].w >> DRAW_DISPATCH_SHIFT) == soldier_dispatch)", "if (true)"},
@@ -317,6 +318,7 @@ struct Scene {
   bool by_primitive = false;
   bool in_two = false;  // half of the draws come after the frame's first reader
   bool with_depth = false;  // SOLDIER_WITH_DEPTH: the rays' channels in the targets
+  bool two_channels = false;  // with_depth: the motion's target as the player has it (R32G32_FLOAT), without the view depth's change
   bool as_the_game = false;  // the raster's sums in float32 from the map's origin, as the game's vertex shader's
   int timed = 0;  // the pixels' pass alone this many times in the last frame: Seen::milliseconds, nothing else judged
   double away = 1.;  // times the recorded battle's place (0.92 km from the origin)
@@ -460,13 +462,15 @@ Place3 Skinned(const Mesh& mesh, const Vertex& vertex, const std::vector<std::ar
 
 std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control*>& changes, uint32_t frames) const {
   // Compiled once for each set of changes: it takes most of a run's time.
-  static std::map<std::pair<bool, std::vector<const Control*>>, std::vector<uint8_t>> compiled;
-  auto& pixels_code = compiled[{scene.with_depth, changes}];
-  if (pixels_code.empty()) {
-    pixels_code = Compile((scene.with_depth ? "#define SOLDIER_WITH_DEPTH\n" : "") + ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl", "cs_5_0", changes);
+  static std::map<std::vector<const Control*>, std::array<std::vector<uint8_t>, 2>> compiled;
+  auto& pixels_code = compiled[changes];
+  for (size_t with_depth = 0; with_depth < 2 && pixels_code[with_depth].empty(); ++with_depth) {
+    pixels_code[with_depth] = Compile((with_depth != 0 ? "#define SOLDIER_WITH_DEPTH\n" : "") + ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl",
+                                      "cs_5_0", changes);
   }
+  const bool one_channel = std::ranges::any_of(changes, [](const Control* change) { return std::string_view(change->name) == "one_channel"; });
   sm::Passes passes;
-  Check(sm::MakePasses(device.Get(), {.lists = lists, .past = past, .corners = corners, .pixels = pixels_code}, &passes), "passes");
+  Check(sm::MakePasses(device.Get(), {.lists = lists, .past = past, .corners = corners, .pixels = pixels_code[0], .pixels_depth = pixels_code[one_channel ? 0 : 1]}, &passes), "passes");
   sm::Records records;
   sm::BonePages pages;
 
@@ -512,7 +516,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     return camera;
   };
 
-  const DXGI_FORMAT motion_format = (scene.with_depth ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+  const DXGI_FORMAT motion_format = (scene.with_depth && !scene.two_channels ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
   const DXGI_FORMAT depth_format = (scene.with_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
   std::array<Target, 2> motions = {MakeTarget(scene.width, scene.height, motion_format, true), MakeTarget(scene.width, scene.height, motion_format, true)};
   std::array<Target, 2> depths = {MakeTarget(scene.width, scene.height, depth_format, true), MakeTarget(scene.width, scene.height, depth_format, true)};
@@ -725,7 +729,14 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     std::vector<float> depth;
     std::vector<std::array<float, 2>> channels;  // the rays': the view depth's change and the view depth
     std::vector<uint32_t> drawn_normals;
-    if (scene.with_depth) {
+    if (scene.two_channels) {
+      motion = ReadTarget<std::array<float, 2>>(motions[current]);
+      for (const auto& [word, view_depth] : ReadTarget<std::array<float, 2>>(depths[current])) {
+        depth.push_back(word);
+        channels.push_back({OTHER_MOTION[2], view_depth});
+      }
+      drawn_normals = ReadTarget<uint32_t>(normals);
+    } else if (scene.with_depth) {
       const auto wide_motion = ReadTarget<std::array<float, 4>>(motions[current]);
       const auto wide_depth = ReadTarget<std::array<float, 2>>(depths[current]);
       for (size_t pixel = 0; pixel < wide_motion.size(); ++pixel) {
@@ -829,7 +840,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.moved += (motion[pixel][0] != 0.f || motion[pixel][1] != 0.f ? 1 : 0);
       if (!scene.with_depth) continue;
       const double view_depth = Dot(view.current[3], places[0]);
-      const std::array<double, 2> far_off = {std::fabs(channels[pixel][0] - (Dot(view.previous[3], places[1]) - view_depth)), std::fabs(channels[pixel][1] - view_depth)};
+      const std::array<double, 2> far_off = {scene.two_channels ? 0. : std::fabs(channels[pixel][0] - (Dot(view.previous[3], places[1]) - view_depth)), std::fabs(channels[pixel][1] - view_depth)};
       now.further_apart += (far_off[0] > 1e-3 ? 1 : 0);
       now.far_apart += (far_off[1] > 1e-3 ? 1 : 0);
       now.worst_far = std::max({now.worst_far, far_off[0], far_off[1]});
@@ -940,6 +951,9 @@ int main(int argc, char** argv) try {
   Scene near_depth = near_primitive;
   near_depth.name = "among them, the triangle's own number, with the rays' channels";
   near_depth.with_depth = true;
+  Scene as_drawn = primitive_depth;
+  as_drawn.name = "battle, the triangle's own number, the player's pair with the view depth";
+  as_drawn.two_channels = true;
   Scene still = battle;
   still.name = "nothing moves";
   still.still = true;
@@ -990,7 +1004,7 @@ int main(int argc, char** argv) try {
   if (first) {
     for (Scene* scene : {&battle, &near_by, &in_two, &with_depth, &game_vertex, &game_near_vertex, &game_far_vertex}) scene->by_primitive = true;
   }
-  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
+  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
   Bar(rest.known > rest.pixels * 9 / 10 && rest.moved == 0, Say("B-ZERO: %zu of the known are not exactly 0 (0)", rest.moved));

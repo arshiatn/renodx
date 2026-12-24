@@ -19,7 +19,7 @@ $libraries = @('/link', '/OPT:REF', '/OPT:ICF', $detours, 'user32.lib', 'advapi3
 # One fault each, planted in a copy of reflex.hpp: old text, new text, ...
 $source = [IO.File]::ReadAllText("$repairRoot\src\games\twattila\reflex.hpp").Replace("`r`n", "`n")
 $faults = [ordered]@{
-  marking_needs_nvapi   = @("    state.running = false;`n    if (wanted != 0) {", "    state.running = false;`n    state.marking = false;`n    if (wanted != 0) {")
+  marking_needs_nvapi   = @("    state.running = false;`n    if (wanted != 0 ||", "    state.running = false;`n    state.marking = false;`n    if (wanted != 0 ||")
   late_flash            = @('if (pinger.active && (message', 'if ((message', "    internal::pinger.clicked = false;`n    internal::pinger.pinged", "    internal::pinger.pinged")
   flash_to_old_driver   = @(' || (type == TRIGGER_FLASH && !state.driver_flash)', '')
   flash_after_the_start = @("  if (pinger.clicked.exchange(false)) {`n    Mark(TRIGGER_FLASH);`n  }`n  Mark(RENDERSUBMIT_START);`n", "  Mark(RENDERSUBMIT_START);`n  if (pinger.clicked.exchange(false)) {`n    Mark(TRIGGER_FLASH);`n  }`n")
@@ -38,6 +38,7 @@ $faults = [ordered]@{
   ping_thread_not_asked = @('if (GetCurrentThreadId() == pinger.present_thread)', 'if (true)')
   late_ping_not_taken   = @('const bool pinged_late = pinger.pinged_here.exchange(false);', 'const bool pinged_late = false;')
   test_present_counts   = @('!std::exchange(state.in_present, false) || ', '')
+  limit_needs_reflex    = @('const uint32_t wanted_limit = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : frame_limit);', 'const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);')
   no_line_in_the_log    = @('if (marking && !dlaa_bridge::OnNvidia())', 'if (false)')
 }
 function Copy-Header([string]$text, [string]$name) {

@@ -55,10 +55,10 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
     to_world = float3x4(asfloat(scene_instances[set].Load4(desc)), asfloat(scene_instances[set].Load4(desc + 16u)), asfloat(scene_instances[set].Load4(desc + 32u)));
     record = scene_instances[set].Load(desc + 48u) & 0xFFFFFFu;
   }
-  const uint at = (records[record].y + hit.y) * 36u;
-  const float3 v0 = asfloat(position_pool.Load3(at));
-  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
-  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record, hit.y, v0, v1, v2);
   const float2 barycentrics = float2(hit.z & 0xFFFFu, hit.z >> 16) / 65535.f;
   precise const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   precise const float3 place = mul(to_world, float4(object_position, 1.f));

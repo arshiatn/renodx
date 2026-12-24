@@ -17,7 +17,8 @@ Texture2D<float4> t_rt_fog_lights : register(t44);
 Texture2D<float4> t_rt_fog_positions : register(t45);
 
 // What the fog in full shadow keeps of its sun-lit colour (the sky's light it scatters), where that colour holds both.
-// [OURS: a look number. The game's fog has one colour for both lights, and no SDK shadows a game's own fog.]
+// A look number (OP-164): the game's fog has one colour for both lights. NVIDIA's forest sample, which has them apart, keeps 0.2 of
+// the sun's and dims the sky's by up to 0.35 [NV: dx12_forest_ray_tracing fog_common.h:369-395]; it comes with that sample's march.
 #ifndef RT_FOG_SHADE
 #define RT_FOG_SHADE 0.35f
 #endif

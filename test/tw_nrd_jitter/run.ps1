@@ -1,4 +1,4 @@
-# NRD's cameraJitter in pictures (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_lean_conf, as build.ps1's) through
+# NRD's cameraJitter in pictures (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's) through
 # dlaa_helper/nrd_d3d12.hpp. The bars must hold with the header as it is; with the jitter turned at every caller's (the
 # mutant, dlaa_helper's sign wrong) J2 must fail. amd64.
 # The runs hold a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). Never on WARP.
@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_lean_conf' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_8f54396' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_jitter' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
@@ -27,13 +27,14 @@ if (-not $NoCompile) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $testBuild
-  $text = [IO.File]::ReadAllText((Join-Path $helper 'nrd_d3d12.hpp')).Replace("`r`n", "`n")
+  $text = [IO.File]::ReadAllText((Join-Path (Split-Path $helper) 'nrd_settings.hpp')).Replace("`r`n", "`n")
   $before = '(x_shear * 0.5f) + drawn_jitter[0]'
-  if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "nrd_d3d12.hpp must say once: $before" }
+  if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "nrd_settings.hpp must say once: $before" }
   foreach ($build in @(@('nrd_jitter', $text), @('mutant', $text.Replace($before, '(x_shear * 0.5f) - drawn_jitter[0]')))) {
-    New-Item -ItemType Directory -Force -Path "$testBuild\$($build[0])" | Out-Null
-    [IO.File]::WriteAllText("$testBuild\$($build[0])\nrd_d3d12.hpp", $build[1])
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I "$testBuild\$($build[0])" -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:$($build[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
+    New-Item -ItemType Directory -Force -Path "$testBuild\$($build[0])\dlaa_helper" | Out-Null
+    Copy-Item -LiteralPath (Join-Path $helper 'nrd_d3d12.hpp') -Destination "$testBuild\$($build[0])\dlaa_helper" -Force
+    [IO.File]::WriteAllText("$testBuild\$($build[0])\nrd_settings.hpp", $build[1])
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I "$testBuild\$($build[0])\dlaa_helper" -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:$($build[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
     if ($LASTEXITCODE -ne 0) { throw 'NRD jitter test compile failed' }
   }
 }

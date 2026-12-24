@@ -47,7 +47,7 @@ for name, kernel in (("PLACE", "rt_place"), ("KEPT_BOXES", "rt_kept_boxes")):
 
 core = (games / "twattila/rt_core.hpp").read_text(encoding="utf-8")
 for name, old, new in (
-    ("1 the turn of 4 frames", "!corners_wanted && shader.layout == nullptr && !seen.all_draws", "!corners_wanted && (shader.layout == nullptr || test_fault == 1) && !seen.all_draws"),
+    ("1 the turn of 4 frames", "!corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws", "!corners_wanted && !once_wanted && (shader.layout == nullptr || test_fault == 1) && !seen.all_draws"),
     ("2 a frame late", "    if (build_texels != 0) {\n      runtime.placements.push_back(", "    if (build_texels != 0 && test_fault != 2) {\n      runtime.placements.push_back("),
     ("3 a cut from 25 m", "> KEPT_MOVE_LIMIT;", "> ((test_fault == 3) ? 25.f : KEPT_MOVE_LIMIT);"),
     ("4 a cut by a turn", "(kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)", "((kept_cut || test_fault == 4) ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)"),

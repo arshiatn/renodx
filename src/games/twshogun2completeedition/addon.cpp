@@ -44,6 +44,7 @@
 #include "../twattila/device_loss.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/lighting_settings.hpp"
+#include "../twattila/noise.h"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
 #include "../twattila/rt_core.hpp"
@@ -218,6 +219,7 @@ struct AaSliders {
   float reflex = 0.f;              // off, on, on + boost (frame generation: always on)
   float frame_limit = 0.f;         // rendered frames per second (0: none)
   float hud_recomposition = 1.f;
+  float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float frame_preset = 0.f;      // the driver's, A, B, C
   float frame_debug_view = 0.f;  // off, the HUD-less image, the UI layer
   float texture_lod_bias = 2.f;  // off, matched, sharper (NVIDIA's), sharpest
@@ -309,7 +311,6 @@ renodx::utils::settings::Setting engine_values_status;
 struct RaySliders {
   float sun_shadows = 0.f;
   float sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
-  float leaf_light = 0.f;
   float coloured_shadows = 0.f;
   float sprite_shadows = 1.f;
   float far_tree_shadows = 1.f;
@@ -385,8 +386,7 @@ twattila::rt_scene::Settings RaySettings() {
   twattila::rt_scene::Settings rays;
   rays.sun_shadows = on(rows.sun_shadows);
   rays.sun_softness = std::clamp(rows.sun_softness, 0.f, 3.f);
-  rays.leaf_light = on(rows.leaf_light);
-  rays.coloured_shadows = rays.leaf_light && on(rows.coloured_shadows);
+  rays.coloured_shadows = on(rows.coloured_shadows);
   rays.sprite_shadows = on(rows.sprite_shadows);
   rays.far_tree_shadows = on(rows.far_tree_shadows);
   rays.casters_out_of_view = rays.sun_shadows && on(rows.units_out_of_view);
@@ -478,12 +478,11 @@ twattila::rt_scene::Settings RaySettings() {
 float sss_coloured = 0.f;
 // Between the reflections' HiZ and their resolve (the generic mip passes there are theirs; render thread).
 bool reflection_passes = false;
-// GT-VBAO's Temporal Smoothing, Temporal Edge Fix and Denoiser (Experimental; Attila's keys ssao_temporal / ssao_edge_fix
-// / ssao_denoise): twattila/ao_filter.hpp on the AO the sun light draws read, as Warhammer II's.
+// GT-VBAO's Temporal Smoothing and Denoiser (Attila's keys ssao_temporal / ssao_denoise): NVIDIA's filter and history
+// (twattila/ao_filter.hpp with a TileAo) on the AO the sun light draws read.
 struct AoFilterRows {
-  float temporal = 0.f;
-  float edge_fix = 0.f;
-  float denoise = 0.f;
+  float temporal = 1.f;
+  float denoise = 1.f;
 } ao_filter_rows;
 std::atomic_bool ao_filter_on = false;  // a row on with GT-VBAO (present thread; the sun draws read it)
 // renodx-twshogun2completeedition_dlss.addon64 (the DLSS add-on, part of this one now) still next to this one: it would
@@ -494,7 +493,7 @@ bool game_hooks_attached = false;  // the game's DLSS, render scale and engine v
 // The AO filter at the sun light draws: their AO at gbuffer_slot - 2 (t_ssao: t5, the campaign map's t7), the G-buffer depth at
 // gbuffer_slot + 3 (t10, t12) and camera_VS_PS at b0, read from the game's bytes (camera_position at 0, view_projection at 160,
 // inv_view_projection at 480; shaders/sss.hlsli's layout), copied into Attila's layout for the filter's shaders.
-constexpr std::array<twattila::frame_history::CameraRun, 8> CAMERA_LAYOUT = {{
+constexpr std::array<twattila::frame_history::CameraRun, 9> CAMERA_LAYOUT = {{
     {.destination = 0, .source = 0, .bytes = 12},       // camera_position
     {.destination = 16, .source = 32, .bytes = 192},    // view, projection, view_projection (c2-c13)
     {.destination = 208, .source = 288, .bytes = 64},   // inv_view (c18)
@@ -502,6 +501,7 @@ constexpr std::array<twattila::frame_history::CameraRun, 8> CAMERA_LAYOUT = {{
     {.destination = 420, .source = 576, .bytes = 12},   // g_inverse_focal_length, g_vertical_fov (c36)
     {.destination = 432, .source = 592, .bytes = 16},   // screen_size (c37)
     {.destination = 448, .source = 568, .bytes = 4},    // g_texel_offset (c35.z)
+    {.destination = 452, .source = 680, .bytes = 8},    // g_camera_jitter (c42.zw; ao_filter.hlsli camera_jitter)
     {.destination = 464, .source = 608, .bytes = 16},   // g_viewport_dimensions (c38)
 }};
 constexpr auto AO_FILTER_DRAWS = [] {
@@ -642,8 +642,7 @@ const Values GRAPHICS_RESET = {
 const Values AO_DEFAULTS = {
     {"AmbientOcclusion", 1.f}, {"AmbientOcclusionStrength", 1.f}, {"AmbientOcclusionRadius", 12.5f}, {"AmbientOcclusionThickness", 0.1f},
     {"AmbientOcclusionQuality", 2.f}, {"AmbientOcclusionDirections", 0.f}, {"AmbientOcclusionResolution", 0.f},
-    {"AmbientOcclusionAutoThickness", 1.f}, {"AmbientOcclusionExactDepth", 0.f}, {"ssao_temporal", 0.f}, {"ssao_edge_fix", 0.f},
-    {"ssao_denoise", 0.f},
+    {"AmbientOcclusionAutoThickness", 1.f}, {"AmbientOcclusionExactDepth", 0.f}, {"ssao_temporal", 1.f}, {"ssao_denoise", 1.f},
 };
 const Values GI_DEFAULTS = {
     {"LightBounceStrength", 0.f}, {"LightBounceRadius", 20.f}, {"LightBounceResolution", 2.f}, {"LightBounceQuality", 3.f},
@@ -666,10 +665,10 @@ const Values RAYS_OFF = {
 const Values RAYS_OWN_KEYS = {
     {"RayTracedLightBounce", 1.f},      {"PathTracing", 1.f},          {"LightBounceStrength", 1.f},     {"RayTracedAmbientOcclusion", 1.f},
     {"RayTracedLocalLights", 1.f},      {"RayTracedUnitsOutOfView", 1.f}, {"RayTracedLeafMicromaps", 1.f},
+    {"RayTracedSmokeQuality", 3.f},  // no shadow map of the smoke here: rays at every step
 };
 const Values RAYS_RESET = {
     {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
-    {"RayTracedLeafLight", 0.f},
     {"RayTracedColouredShadows", 0.f},
     {"RayTracedSpriteShadows", 1.f},
     {"RayTracedFarTreeShadows", 1.f},
@@ -832,7 +831,8 @@ void BuildRuntimeData() {
     if (!bitmask_ao) return true;
     if (!tw::line_sweep_ao::OnCollect(cmd_list, true, false, 0, 0)) return false;
     tw::line_sweep_ao::DispatchInstead(cmd_list, __ao_bitmask_collect, &shader_injection, sizeof(shader_injection), false,
-                                       __ao_upsample_collect, shader_injection.ssao_resolution != 0.f);
+                                       __ao_upsample_collect, shader_injection.ssao_resolution != 0.f, 13,
+                                       ao_filter_on.load(std::memory_order_relaxed));
     tw::line_sweep_ao::OnCollectDone(cmd_list);
     return false;
   };
@@ -1719,7 +1719,8 @@ void BuildRuntimeData() {
              "Motion Vectors: the motion the upscaler gets over the picture (colour: direction, brighter: faster).", {"Off", "Motion Vectors"}, {},
              HelperUpscaling),
       choice("HelperFrameGeneration", &aa_sliders.frame_generation, 0.f, "Frame generation (Experimental)", aa_section,
-             "Frames shown per rendered frame (the RenoDX helper presents). Turn the game's VSync off; windowed or borderless.\n"
+             "Frames shown per rendered frame (the RenoDX helper presents). Windowed or borderless.\n"
+             "V-Sync works with it; off: less input lag.\n"
              "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc.",
              {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"}, {}, helper),
       twattila::graphics_page::Note("Frame generation pauses while this menu is open.", aa_section, twattila::graphics_page::NOTICE_TINT,
@@ -1728,7 +1729,12 @@ void BuildRuntimeData() {
              "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR. Their files next to renodx-tw-dlaa64.exe.",
              {"Auto", "DLSS", "FSR", "XeSS"}, {}, generation_rows),
       choice("FrameGenerationHudRecomposition", &aa_sliders.hud_recomposition, 1.f, "HUD recomposition", aa_section,
-             "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).", off_on, {}, generation_rows),
+             "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).", off_on, {},
+             [generation_rows] { return generation_rows() && twattila::dlaa_bridge::FrameGenerationBackend() != twattila::dlaa_bridge::FG_BACKEND_XESS; }),
+      choice("FrameGenerationHudRecompositionXess", &aa_sliders.hud_recomposition_xess, 0.f, "HUD recomposition", aa_section,
+             "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+             "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.", off_on, {},
+             [generation_rows] { return generation_rows() && twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS; }),
       choice("FrameGenerationPreset", &aa_sliders.frame_preset, 0.f, "Frame generation preset", aa_section,
              "NVIDIA's presets. A: HUD recomposition off. B: on. C (Lite): lighter, lower quality.\n"
              "Saved in the NVIDIA driver profile of renodx-tw-dlaa64.exe; applies after restarting the game.",
@@ -1750,11 +1756,11 @@ void BuildRuntimeData() {
           .section = aa_section,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "Needs Reflex or frame generation on. 0: off.",
+                     "0: off.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
-          .is_enabled = [] { return aa_sliders.reflex != 0.f || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
+          .is_enabled = [] { return twattila::dlaa_bridge::OnNvidia() || (HelperUpscaling() && aa_sliders.frame_generation != 0.f); },
           .is_visible = [] {
             return twattila::dlaa_bridge::OnNvidia() || twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS;
           },
@@ -2059,16 +2065,10 @@ void BuildRuntimeData() {
              off_on, ao_on),
       choice("AmbientOcclusionExactDepth", &shader_injection.ssao_exact_depth, 0.f, "Exact Depth Samples (Experimental)", ao_section,
              twattila::lighting_settings::EXACT_DEPTH_TOOLTIP, off_on, ao_on),
-      choice("ssao_temporal", &ao_filter_rows.temporal, 0.f, "Temporal Smoothing (Experimental)", ao_section,
-             "Averages the last frames: much less noise. Off: the noise stands still.", off_on, ao_on),
-      choice("ssao_edge_fix", &ao_filter_rows.edge_fix, 0.f, "Temporal Edge Fix (Experimental)", ao_section,
-             "Keeps Temporal Smoothing's old shading off outlines (no thin halos).\n"
-             "Outlines can shimmer a little more.",
-             off_on, [] { return shader_injection.ssao_mode != 0.f && ao_filter_rows.temporal != 0.f; }),
-      choice("ssao_denoise", &ao_filter_rows.denoise, 0.f, "Denoiser (Experimental)", ao_section,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
-             "Not used under Ray Reconstruction.",
-             off_on, ao_on),
+      choice("ssao_temporal", &ao_filter_rows.temporal, 1.f, "Temporal Smoothing", ao_section,
+             "Averages the last frames: less noise.\nNot used under Ray Reconstruction at Full resolution.", off_on, ao_on),
+      choice("ssao_denoise", &ao_filter_rows.denoise, 1.f, "Denoiser", ao_section,
+             "Smooths the noise along surfaces, never across edges.\nNot used under Ray Reconstruction at Full resolution.", off_on, ao_on),
       twattila::graphics_page::EmptyLine(ao_section),
       new Setting{
           .value_type = SettingValueType::BUTTON,
@@ -2238,11 +2238,8 @@ void BuildRuntimeData() {
                  "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
                  "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
                  sun),
-      ray_toggle("RayTracedLeafLight", &rt_sliders.leaf_light, "Light through leaves",
-                 "Leaves let some sunlight through ray-traced shadows (where they reach past the game's).", sun),
       ray_choice("RayTracedColouredShadows", &rt_sliders.coloured_shadows, 0.f, "Coloured shadows (Experimental)", off_on,
-                 "Sunlight through sails, banners and cloth takes their colour where you can see them.",
-                 [] { return rt_sliders.sun_shadows != 0.f && rt_sliders.leaf_light != 0.f; }),
+                 "Some sunlight passes through sails, banners and cloth, in their colour where you can see them.", sun),
       ray_choice("RayTracedSpriteShadows", &rt_sliders.sprite_shadows, 1.f, "Sprite soldier shadows (Experimental)", off_on,
                  "The flat far soldiers' ray-traced shadows keep their shape as the camera turns.", sun),
       ray_choice("RayTracedFarTreeShadows", &rt_sliders.far_tree_shadows, 1.f, "Far tree shadows (Experimental)", off_on,
@@ -2263,10 +2260,10 @@ void BuildRuntimeData() {
       ray_choice("RayTracedSmokeShadows", &rt_sliders.smoke_shadows, 0.f, "Ray-traced smoke shadows (Experimental)", off_on,
                  "Smoke and dust dim the ray-traced sunlight they drift through (restart the game).", sun),
       ray_choice("RayTracedSmokeQuality", &rt_sliders.smoke_quality, 1.f, "Smoke shadow quality", {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},
-                 "Higher: fewer holes and less flicker in thick smoke, slower there.", sun),
+                 "Higher: more of the smoke casts a shadow, slower in thick smoke.", sun),
       ray_choice("RayTracedSmokeFastBuild", &rt_sliders.smoke_fast_build, 0.f, "Faster smoke shadow build (Experimental)", off_on,
-                 "Smoke shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke). In thick smoke a "
-                 "sun ray may count other particles: slightly different smoke shadows.",
+                 "Smoke shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke). "
+                 "The shadows stay the same.",
                  sun),
       ray_amount("RayTracedGrassShadowRange", &rt_sliders.grass_shadow_range, 0.f, "Grass shadow range (Experimental)", 0.f, 200.f, "%.0f m",
                  "Past this distance grass casts no ray-traced shadows (on itself or the ground): faster over fields. 0 m: everywhere.", sun),
@@ -2512,20 +2509,31 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   // GT-VBAO not under the rays' AO or Path-Traced AO, where they run (one AO method, as Attila's rt_ambient_alone: the sun
   // draws read the rays' AO in place of the game's, rt_sun.hlsli RtInPlace; the paths' blocked rays are the occlusion of
-  // the ambient they replace). The game's own AO stays the fallback while nothing is traced. Its Temporal Smoothing (its
-  // noise moving each frame) and Denoiser (twattila/ao_filter.hpp), as Warhammer II's.
+  // the ambient they replace). The game's own AO stays the fallback while nothing is traced. Its Temporal Smoothing and
+  // Denoiser (twattila/ao_filter.hpp) and their noise as Attila's (twattila/ao_pass.hpp Update, its sources there): white noise
+  // for Ray Reconstruction at Full resolution, without a filter or history of ours; else the 4 x 4 tile, its turns while the
+  // history settles them.
   auto rays = RaySettings();
   bitmask_ao = shader_injection.ssao_mode >= 1.f && !(ray_tracing_installed && (rays.ambient_occlusion || rays.path_ambient));
-  const bool ao_temporal = bitmask_ao && ao_filter_rows.temporal != 0.f;
-  const bool ao_denoise = bitmask_ao && ao_filter_rows.denoise != 0.f;
+  const bool ao_white_noise =
+      bitmask_ao && twattila::dlaa_bridge::bridge.reconstructing && shader_injection.ssao_resolution == 0.f;
+  const bool ao_temporal = bitmask_ao && !ao_white_noise && ao_filter_rows.temporal != 0.f;
+  const bool ao_denoise = bitmask_ao && !ao_white_noise && ao_filter_rows.denoise != 0.f;
   static uint32_t ao_frame = 0;
-  shader_injection.ssao_frame = ao_temporal ? static_cast<float>(++ao_frame % 64) : 0.f;
+  ++ao_frame;
+  shader_injection.ssao_frame = 0.f;
+  if (ao_white_noise) {
+    shader_injection.ssao_frame = -static_cast<float>(1u + (ao_frame % (1u << 20)));
+  } else if (ao_temporal) {
+    shader_injection.ssao_frame = static_cast<float>(1u + (ao_frame % TILE_TURNS));
+  }
   ao_filter_on.store(ao_temporal || ao_denoise, std::memory_order_relaxed);
   if (!ao_temporal && !ao_denoise) {
     twattila::frame_history::render_width.store(0u, std::memory_order_relaxed);
     twattila::frame_history::render_height.store(0u, std::memory_order_relaxed);
   }
-  twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .edge_fix = ao_filter_rows.edge_fix != 0.f, .denoise = ao_denoise});
+  twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .denoise = ao_denoise},
+                              {.take = tw::line_sweep_ao::TakeResult, .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f)});
   // The helper's frame generation and upscaler (the bridge: what it serves this frame, upscaling.hpp), Reflex; Ray
   // Reconstruction with a ray-traced effect only. Without the helper (the HDR-only download): the game's DLSS alone.
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
@@ -2544,7 +2552,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .reflex_boost = reflex == 2,
       .frame_limit = frame_limit,
       .preset = static_cast<uint32_t>(std::clamp(aa_sliders.frame_preset, 0.f, 3.f)),
-      .hud_recomposition = aa_sliders.hud_recomposition != 0.f,
+      .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
+                                ? aa_sliders.hud_recomposition_xess
+                                : aa_sliders.hud_recomposition)
+                           != 0.f,
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.frame_debug_view, 0.f, 2.f)),
       .sdr_output = !IsHdrOutput(),
   });
@@ -2869,6 +2880,7 @@ void ConfigureAddon() {
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   // 4: NVIDIA Reflex On (R-2016). 5: the rays in place of the shadow maps and the casters they then need (ATN 12-18).
+  // 6: the ambient occlusion's Temporal Smoothing and Denoiser on (NVIDIA's filter in place of a fixed average).
   // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and they
   // clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
@@ -2876,6 +2888,7 @@ void ConfigureAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
                                               "RayTracedUnitsOutOfView", "RayTracedUntracedCasters"});
+  twattila::graphics_page::ClearSavedRows(6, {"ssao_temporal", "ssao_denoise"});
   // DLSS preset L (ATN 12-18): a saved K (the old default) or E (gone) cleared once; L and M were never a default, so a saved
   // one is the player's choice.
   twattila::graphics_page::ClearSavedRows(1, {"Preset"}, "DlssPresetRevision", [](const std::string& preset) {
@@ -2952,10 +2965,10 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twshogun2::upscaling::OnDestroyDevice);
   // One line for a run's log (2026-11-14 data run): the options the shaders and the ray tracing read.
   renodx::utils::log::i(std::format(
-      "[Shogun 2] Options: AO mode {} (temporal {}, edge fix {}, denoiser {}), Light Bounce strength {}, SSR resolution {}, SSS "
+      "[Shogun 2] Options: AO mode {} (temporal {}, denoiser {}), Light Bounce strength {}, SSR resolution {}, SSS "
       "samples {} stability {}, shadow map stability {}, sun shadow softness {}; ray tracing {} (sun {}, AO {}, GI {}, reflections "
       "{}, point lights {}, paths {})",
-      shader_injection.ssao_mode, ao_filter_rows.temporal != 0.f, ao_filter_rows.edge_fix != 0.f, ao_filter_rows.denoise != 0.f,
+      shader_injection.ssao_mode, ao_filter_rows.temporal != 0.f, ao_filter_rows.denoise != 0.f,
       shader_injection.light_bounce_strength, shader_injection.ssr_resolution, shader_injection.sss_samples, shader_injection.sss_stability,
       shader_injection.shadow_map_stability, shader_injection.sun_shadow_softness, (ray_tracing_installed ? "installed" : "not installed"),
       rays.sun_shadows, rays.ambient_occlusion, rays.light_bounce, rays.reflections, rays.local_lights, rays.path_tracing));

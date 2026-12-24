@@ -34,8 +34,14 @@
 //        LastPictureShift the texel that holds the point for >= 99.9 % both ways, LastPixel too (at the origin: far from it the
 //        matrix alone does not tell the float32 rest, J1r's control). CONTROL, planted: the whole jitter in the projection:
 //        <= 80 % for the camera with it in the matrix. (Bars written before its first run, 12-22.)
-//   J2 and J2e are test\tw_nrd_settings's, E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, V1 / V2 / N1 steps V's and N's.
-// tests.exe <this folder> <twattila folder> [require]
+//   V1   the view depth each draw writes (step V, R-2381; dxbc.hpp AddSurfaceTargets, rt_positions_eye): a mesh of tilted triangles,
+//        its float32 corners in the map's frame, drawn into a 24-bit depth with a pixel shader the add-on patched, its places made by the
+//        tree's shader, against the triangle's own plane in doubles; and in the same run RTXDI FullSample's way (its functions read from the SDK
+//        and compiled as they stand): at most 1.25 x her error, along the ray and off the plane, at 99.9 % of the pixels. CONTROLS: the 24-bit
+//        depth alone (printed at 3 to 30 m; must miss at 30 to 300 m), clip z where the view depth belongs (planted, must miss
+//        everywhere), a plant's mark (the same places to the bit).
+//   J2 and J2e are test\tw_nrd_settings's, E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, N1 step N's.
+// tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli>]
 #include <windows.h>
 
 #include <d3d11.h>
@@ -334,16 +340,20 @@ struct Drawn {
   std::array<float, 4> texel_one = {};
 };
 
-Drawn Positions(ID3D11ComputeShader* shader, const Constants& constants) {
+// `inputs`: the depth and what the draws wrote, instead of the textures' depth; `own_constants` instead of `constants`.
+Drawn Positions(ID3D11ComputeShader* shader, const Constants& constants, const std::optional<std::array<ID3D11ShaderResourceView*, 2>>& inputs = std::nullopt,
+                ID3D11Buffer* own_constants = nullptr) {
   context->UpdateSubresource(textures.constants.Get(), 0, nullptr, &constants, 0, 0);
   constexpr std::array<float, 4> JUNK = {-7.f, -7.f, -7.f, -7.f};
   context->ClearUnorderedAccessViewFloat(textures.positions_view.Get(), JUNK.data());
   context->ClearUnorderedAccessViewFloat(textures.sun_view.Get(), JUNK.data());
   const std::array<ID3D11UnorderedAccessView*, 2> outputs = {textures.positions_view.Get(), textures.sun_view.Get()};
   context->CSSetShader(shader, nullptr, 0);
-  context->CSSetShaderResources(0, 1, textures.depth_view.GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, 2> views = inputs.value_or(std::array<ID3D11ShaderResourceView*, 2>{textures.depth_view.Get(), nullptr});
+  ID3D11Buffer* const buffer = (own_constants != nullptr ? own_constants : textures.constants.Get());
+  context->CSSetShaderResources(0, 2, views.data());
   context->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
-  context->CSSetConstantBuffers(0, 1, textures.constants.GetAddressOf());
+  context->CSSetConstantBuffers(0, 1, &buffer);
   context->Dispatch(W / 8, H / 8, 1);
   context->ClearState();
   context->CopyResource(textures.positions_read.Get(), textures.positions.Get());
@@ -504,6 +514,251 @@ void TestPlaces(const fs::path& here, const fs::path& twattila_folder, bool with
   const auto sea = RunCell(arms, 0.0, BANDS[1], true);
   for (const size_t arm : judged) Bar(sea[arm].place <= E1J[1], std::format("SEA {}: {:.3g} m (bar 1e-4)", arms[arm].name, sea[arm].place));
   Bar(sea[NO_SEA].place > E1J[1], std::format("CONTROL SEA left out: {:.3g} m misses", sea[NO_SEA].place));
+}
+
+// V1. The mesh: a triangle over each 48-pixel square of the picture, its corners at view depths of their own.
+void TestViewDepth(const fs::path& here, const fs::path& twattila_folder, const fs::path& helpers) {
+  namespace dxbc = twattila::dxbc;
+  constexpr UINT SQUARE = 48;
+  constexpr UINT FACES = (W / SQUARE) * (H / SQUARE);
+  constexpr int DRAWN_FRAMES = 2;
+  const std::string sdk = ReadText(helpers);
+  const std::string hers = FunctionText(sdk, "GetMotionVector") + FunctionText(sdk, "ViewDepthToWorldPos");
+  Bar(hers.find("o_viewDepth = clipPos.w;") != std::string::npos && hers.find("viewPos.xyz *= viewDepth;") != std::string::npos, "V1 RTXDI's functions are in " + helpers.string());
+  const auto code_of = [&](const char* part, const char* target) {
+    Includes includes;
+    includes.functions = hers;
+    includes.kept.reserve(4);
+    const std::array<D3D_SHADER_MACRO, 2> macros = {{{part, "1"}, {nullptr, nullptr}}};
+    const std::string text = ReadText(here / "view_depth.hlsl");
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> messages;
+    const HRESULT result = D3DCompile(text.data(), text.size(), "view_depth.hlsl", macros.data(), &includes, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(),
+                                      messages.GetAddressOf());
+    Require(SUCCEEDED(result), std::string(part) + ": " + (messages ? static_cast<const char*>(messages->GetBufferPointer()) : "not compiled"));
+    const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+    return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
+  };
+  const auto pixel_shader = [](const std::vector<uint8_t>& code) {
+    ComPtr<ID3D11PixelShader> shader;
+    Require(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "a pixel shader");
+    return shader;
+  };
+  const auto vertex_shader = [](const std::vector<uint8_t>& code) {
+    ComPtr<ID3D11VertexShader> shader;
+    Require(SUCCEEDED(device->CreateVertexShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "a vertex shader");
+    return shader;
+  };
+  const auto game_vertex_code = code_of("GAME_VS", "vs_5_0");
+  const auto game_pixel_code = code_of("GAME_PS", "ps_5_0");
+  const auto game_vertex = vertex_shader(game_vertex_code);
+  const auto her_vertex = vertex_shader(code_of("HERS_VS", "vs_5_0"));
+  const auto her_places_code = code_of("HERS_CS", "cs_5_0");
+  ComPtr<ID3D11ComputeShader> her_places;
+  Require(SUCCEEDED(device->CreateComputeShader(her_places_code.data(), her_places_code.size(), nullptr, her_places.GetAddressOf())), "her places");
+  const auto tree_places = Compile(twattila_folder / "rt_positions_eye.cs_5_0.hlsl");
+  struct Way {
+    const char* name;
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    ComPtr<ID3D11ComputeShader> places;
+    bool from_eye = true;
+    bool with_own = true;
+  };
+  enum : size_t { TREE, PLANT, STORED, CLIP_Z, HERS };
+  const std::array<Way, 5> ways = {{{"the draw's own", game_vertex, pixel_shader(dxbc::AddSurfaceTargets(game_pixel_code, false)), tree_places},
+                                    {"a plant's", game_vertex, pixel_shader(dxbc::AddSurfaceTargets(game_pixel_code, true)), tree_places},
+                                    {"the 24-bit depth alone", game_vertex, pixel_shader(dxbc::AddSurfaceTargets(game_pixel_code, false)), tree_places, true, false},
+                                    {"clip z in its place", game_vertex, pixel_shader(code_of("CLIP_Z_PS", "ps_5_0")), tree_places},
+                                    {"RTXDI's", her_vertex, pixel_shader(code_of("HERS_PS", "ps_5_0")), her_places, false}}};
+  struct Target {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> view;
+  };
+  const auto make_target = [](DXGI_FORMAT format) {
+    Target made;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, made.texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, made.target.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, made.view.GetAddressOf())), "a target");
+    return made;
+  };
+  const Target numbers = make_target(DXGI_FORMAT_R32_UINT);
+  const Target own = make_target(DXGI_FORMAT_R32G32_FLOAT);
+  ComPtr<ID3D11Texture2D> numbers_read;
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_target;
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  ComPtr<ID3D11DepthStencilState> depth_less;
+  ComPtr<ID3D11RasterizerState> both_sides;
+  ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11Buffer> vertices;
+  ComPtr<ID3D11Buffer> constants;
+  struct DrawConstants {
+    std::array<float, 16> rows;
+    std::array<float, 16> world_to_clip;
+    std::array<float, 16> clip_to_view;
+    std::array<float, 16> view_to_world;
+    std::array<float, 4> size;
+  };
+  constexpr D3D11_TEXTURE2D_DESC READ = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING,
+                                         .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  constexpr D3D11_TEXTURE2D_DESC DEPTH = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS, .SampleDesc = {.Count = 1},
+                                          .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
+  constexpr D3D11_DEPTH_STENCIL_VIEW_DESC DEPTH_TARGET = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC DEPTH_VIEW = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  constexpr D3D11_DEPTH_STENCIL_DESC LESS = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS};
+  constexpr D3D11_RASTERIZER_DESC BOTH = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  constexpr D3D11_INPUT_ELEMENT_DESC PLACE = {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32_FLOAT};
+  constexpr D3D11_BUFFER_DESC VERTICES = {.ByteWidth = FACES * 36, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+  constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(DrawConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  Require(SUCCEEDED(device->CreateTexture2D(&READ, nullptr, numbers_read.GetAddressOf())) && SUCCEEDED(device->CreateTexture2D(&DEPTH, nullptr, depth.GetAddressOf()))
+              && SUCCEEDED(device->CreateDepthStencilView(depth.Get(), &DEPTH_TARGET, depth_target.GetAddressOf()))
+              && SUCCEEDED(device->CreateShaderResourceView(depth.Get(), &DEPTH_VIEW, depth_view.GetAddressOf()))
+              && SUCCEEDED(device->CreateDepthStencilState(&LESS, depth_less.GetAddressOf())) && SUCCEEDED(device->CreateRasterizerState(&BOTH, both_sides.GetAddressOf()))
+              && SUCCEEDED(device->CreateInputLayout(&PLACE, 1, game_vertex_code.data(), game_vertex_code.size(), layout.GetAddressOf()))
+              && SUCCEEDED(device->CreateBuffer(&VERTICES, nullptr, vertices.GetAddressOf())) && SUCCEEDED(device->CreateBuffer(&CONSTANTS, nullptr, constants.GetAddressOf())),
+          "V1's objects");
+  const auto transposed = [](const Matrix& rows) {
+    Matrix columns = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) columns[(column * 4) + row] = rows[(row * 4) + column];
+    }
+    return columns;
+  };
+  for (const double metres : DISTANCES) {
+    for (size_t band = 0; band < BANDS.size(); ++band) {
+      std::array<std::array<std::vector<double>, 2>, ways.size()> errors;  // along the ray, off the plane
+      size_t plant_apart = 0;
+      size_t other_faces = 0;
+      for (int frame = 0; frame < DRAWN_FRAMES; ++frame) {
+        const Pose pose = PoseAt(metres, frame);
+        const Seen seen = See(pose);
+        const auto& eye = seen.camera.position;
+        const Matrix rows = Doubles(seen.uploaded);
+        const Matrix from_eye = FromEye(seen.uploaded, eye);
+        const Matrix inverse = Inverse(from_eye);
+        // The corners: on the picture round the square, each at a depth of its own; in the map's frame, as float32.
+        std::vector<std::array<float, 3>> corners;
+        for (UINT face = 0; face < FACES; ++face) {
+          const double x = ((face % (W / SQUARE)) + 0.5) * SQUARE;
+          const double y = ((face / (W / SQUARE)) + 0.5) * SQUARE;
+          const double view_z = std::exp(Uniform(std::log(BANDS[band][0]), std::log(BANDS[band][1])));
+          const double turn = Uniform(0.0, 6.283185307179586);
+          for (int corner = 0; corner < 3; ++corner) {
+            const double angle = turn + (corner * 2.0943951023931953);
+            const double w = view_z * Uniform(0.85, 1.15);
+            const double ndc_x = ((x + (72.0 * std::cos(angle))) / W * 2.0) - 1.0;
+            const double ndc_y = 1.0 - ((y + (72.0 * std::sin(angle))) / H * 2.0);
+            // clip z of w: rows 2 and 3 are parallel but for their last elements.
+            constexpr double SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+            const auto place = Apply(inverse, {ndc_x * w, ndc_y * w, (SCALE * w) - (SCALE * NEAR_PLANE), w});
+            corners.push_back({static_cast<float>(place[0] + eye[0]), static_cast<float>(place[1] + eye[1]), static_cast<float>(place[2] + eye[2])});
+          }
+        }
+        context->UpdateSubresource(vertices.Get(), 0, nullptr, corners.data(), 0, 0);
+        // Her matrices: the same projection with its jitter, the view turned and moved apart (row vectors), each rounded once.
+        const Matrix projection = [&] {
+          constexpr double SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+          return Matrix{X_SCALE, 0, seen.camera.jitter_clip[0], 0, 0, Y_SCALE, seen.camera.jitter_clip[1], 0, 0, 0, SCALE, -SCALE * NEAR_PLANE, 0, 0, 1, 0};
+        }();
+        const double cy = std::cos(pose.yaw), sy = std::sin(pose.yaw), cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+        const Matrix view_to_world = {cy, -sy * sp, sy * cp, pose.eye[0], 0, cp, sp, pose.eye[1], -sy, -cy * sp, cy * cp, pose.eye[2], 0, 0, 0, 1};
+        const DrawConstants draw = {.rows = seen.uploaded, .world_to_clip = Floats(transposed(rows)), .clip_to_view = Floats(transposed(Inverse(projection))),
+                                    .view_to_world = Floats(transposed(view_to_world)), .size = {float(W), float(H), 1.f / float(W), 1.f / float(H)}};
+        const Constants tree_constants = EyeConstants(*TreeRows(seen.camera), eye, true, false);
+        std::array<std::vector<std::array<float, 4>>, ways.size()> places;
+        std::vector<uint32_t> faces;
+        for (size_t index = 0; index < ways.size(); ++index) {
+          const Way& way = ways[index];
+          constexpr std::array<float, 4> NONE = {};
+          context->UpdateSubresource(constants.Get(), 0, nullptr, &draw, 0, 0);
+          context->ClearRenderTargetView(numbers.target.Get(), NONE.data());
+          context->ClearRenderTargetView(own.target.Get(), NONE.data());
+          context->ClearDepthStencilView(depth_target.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+          std::array<ID3D11RenderTargetView*, 8> targets = {numbers.target.Get()};
+          targets[dxbc::MOTION_DEPTH_TARGET] = own.target.Get();
+          constexpr UINT STRIDE = 12;
+          constexpr UINT OFFSET = 0;
+          constexpr D3D11_VIEWPORT VIEWPORT = {.Width = W, .Height = H, .MaxDepth = 1.f};
+          context->IASetInputLayout(layout.Get());
+          context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          context->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+          context->VSSetShader(way.vertex.Get(), nullptr, 0);
+          context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+          context->PSSetShader(way.pixel.Get(), nullptr, 0);
+          context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+          context->RSSetState(both_sides.Get());
+          context->RSSetViewports(1, &VIEWPORT);
+          context->OMSetDepthStencilState(depth_less.Get(), 0);
+          context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_target.Get());
+          context->Draw(FACES * 3, 0);
+          context->ClearState();
+          const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view.Get(), (way.with_own ? own.view.Get() : nullptr)};
+          places[index] = Positions(way.places.Get(), tree_constants, inputs, (way.from_eye ? nullptr : constants.Get())).places;
+          context->CopyResource(numbers_read.Get(), numbers.texture.Get());
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          Require(SUCCEEDED(context->Map(numbers_read.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the faces");
+          std::vector<uint32_t> drawn;
+          for (UINT y = 0; y < H; y += GRID) {
+            const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const std::byte*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+            for (UINT x = 0; x < W; x += GRID) drawn.push_back(row[x]);
+          }
+          context->Unmap(numbers_read.Get(), 0);
+          if (index == TREE) {
+            faces = drawn;
+          }
+          size_t at = 0;
+          for (UINT y = 0; y < H; y += GRID) {
+            for (UINT x = 0; x < W; x += GRID, ++at) {
+              // Two faces at one depth: either order is right, its own plane judges it.
+              other_faces += (drawn[at] != faces[at] ? 1u : 0u);
+              if (drawn[at] == 0) continue;
+              std::array<Vector, 3> plane = {};
+              for (size_t corner = 0; corner < 3; ++corner) {
+                for (size_t axis = 0; axis < 3; ++axis) plane[corner][axis] = double{corners[((drawn[at] - 1) * 3) + corner][axis]} - double{eye[axis]};
+              }
+              const auto cross = [](const Vector& a, const Vector& b) { return Vector{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; };
+              const auto dot = [](const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+              const auto less = [](const Vector& a, const Vector& b) { return Vector{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+              Vector normal = cross(less(plane[1], plane[0]), less(plane[2], plane[0]));
+              const double length = std::sqrt(dot(normal, normal));
+              for (double& axis : normal) axis /= length;
+              const auto far_point = Apply(inverse, {((x + 0.5) / W * 2.0) - 1.0, 1.0 - ((y + 0.5) / H * 2.0), 0.5, 1.0});
+              Vector ray = {far_point[0] / far_point[3], far_point[1] / far_point[3], far_point[2] / far_point[3]};
+              const double reach = std::sqrt(dot(ray, ray));
+              for (double& axis : ray) axis /= reach;
+              const double hit = dot(normal, plane[0]) / dot(normal, ray);
+              const auto& got = places[index][at];
+              Vector off = {};
+              for (size_t axis = 0; axis < 3; ++axis) off[axis] = double{got[axis]} - (way.from_eye ? 0.0 : double{eye[axis]}) - (ray[axis] * hit);
+              const double along = std::abs(dot(off, ray));
+              const double off_plane = std::abs(dot(off, normal));
+              errors[index][0].push_back(std::isfinite(along) ? along : 1e30);
+              errors[index][1].push_back(std::isfinite(off_plane) ? off_plane : 1e30);
+            }
+          }
+        }
+        for (size_t at = 0; at < places[TREE].size(); ++at) plant_apart += (places[TREE][at] != places[PLANT][at] ? 1u : 0u);
+      }
+      const std::string where = std::format("{:4.0f} m from the origin, {:.0f} to {:.0f} m away", metres, BANDS[band][0], BANDS[band][1]);
+      std::array<std::array<double, 2>, ways.size()> worst = {};
+      for (size_t index = 0; index < ways.size(); ++index) {
+        for (size_t kind = 0; kind < 2; ++kind) worst[index][kind] = Quantile(&errors[index][kind], 0.999);
+        std::printf("       V1 %s, %s: %.3g m along the ray, %.3g m off the plane\n", ways[index].name, where.c_str(), worst[index][0], worst[index][1]);
+      }
+      const auto holds = [&](size_t way) { return worst[way][0] <= 1.25 * worst[HERS][0] && worst[way][1] <= 1.25 * worst[HERS][1]; };
+      Bar(holds(TREE), std::format("V1  {}: {:.2f} x RTXDI's along the ray, {:.2f} x off the plane (bar 1.25; {} pixels, {} of another face)", where, worst[TREE][0] / worst[HERS][0],
+                                   worst[TREE][1] / worst[HERS][1], errors[TREE][0].size(), other_faces));
+      Bar(plant_apart == 0, std::format("V1  a plant's mark changes no place, {}: {} apart", where, plant_apart));
+      if (band == 1) {
+        Bar(!holds(STORED), std::format("CONTROL V1 the 24-bit depth alone misses, {}: {:.1f} x along the ray", where, worst[STORED][0] / worst[HERS][0]));
+      }
+      Bar(!holds(CLIP_Z), std::format("PLANTED V1 clip z in its place misses, {}: {:.0f} x along the ray", where, worst[CLIP_Z][0] / worst[HERS][0]));
+    }
+  }
 }
 
 // functions.hlsl's records.
@@ -837,7 +1092,7 @@ void TestBothWays(ID3D11ComputeShader* shader) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc >= 3, "tests.exe <this folder> <twattila folder> [require]");
+  Require(argc >= 3, "tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli>]");
   const fs::path here = argv[1];
   const fs::path twattila_folder = argv[2];
   const bool require_tree = argc > 3 && std::string(argv[3]) == "require";
@@ -864,6 +1119,9 @@ int main(int argc, char** argv) try {
   // The cutting itself: a function the tree has today comes out whole.
   Bar(FunctionText(camera_text, "UnshearedScreen").find("float2(width, height);") != std::string::npos && FunctionText(camera_text, "NotThere").empty(), "a function is cut out of rt_camera.hlsli whole");
   TestPlaces(here, twattila_folder, rows_there && shader_there);
+  if (argc > 4) {
+    TestViewDepth(here, twattila_folder, argv[4]);
+  }
   TestFunctions("text", Compile(here / "functions.hlsl", "#define EYE_FUNCTIONS 1\n" + ReadText(here / "design_text.hlsl")).Get());
   if (functions_there) {
     TestFunctions("tree", Compile(here / "functions.hlsl", functions).Get());

@@ -13,7 +13,8 @@
 //           `planar` (bool), `start_place` (float4, StartPlace's), and its own locals (toward_sun, normal, offset, sun_part, edge_on, unselfed, sheets, sheet,
 //           sun_unlit, sun_visibility, blocker_distance, tint_out): a second body in the same scope needs braces around one
 //           of them.
-// Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
+// Includers: rt_trace (the hybrid), rt_pt_primary (the unified path tracing mode) and rt_late_sun (LATE_SURFACE: from `late`, a
+// LateSurface of rt_late_surface.hlsli, in place of the screen's positions; water is in no ray tracing structure).
 // Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
 // before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
 // text form keeps it byte-equal.
@@ -25,7 +26,11 @@
   // The depth's normal: the AO's at every pixel (below). R-061: the AO took the triangle's normal where the sun's part
   // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
   // EDGE_ON_PER_METRE widens). ours: one normal source for the AO; the sun keeps the exact one.
+#if defined(LATE_SURFACE)
+  const float3 depth_normal = late.normal;  // the triangle's own
+#else
   const float3 depth_normal = SurfaceNormal(int2(id.xy), position);
+#endif
   float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
@@ -42,11 +47,17 @@
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
   // rays toward the sun from the camera's side, through itself. Without it the sheet traces as any surface (the control's
   // pixels turned away from the sun ask too while the scene holds a sheet, sun_side below: A-51, bug4.md (e)).
+#if defined(LATE_SURFACE)
+  const bool unselfed = late_layer == LATE_SOLID && (flags & SHEETS_UNSELFED) != 0u;  // water is no sheet; a sail's edge lies on one
+#else
   const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
 #else
-  const bool sheets = sun_part && unselfed;
+  // Before the rays only for SIGMA's facing test below. Else after a ray that met cloth near its start (the rays' loop): the
+  // same picture, no search where no cloth stands in the way. Interim (OP-058): it goes with the soft shadow edge of R-2638.
+  const bool sheets = sun_part && unselfed && (flags & SHEETS_MET) != 0u && (flags & NRD_SUN) != 0u;
 #endif
   // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
   // one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
@@ -73,8 +84,13 @@
       }
     }
   }
+#if defined(LATE_SURFACE)
+  const bool planar = true;
+  const float4 start_place = position;
+#else
   const bool planar = Planar(int2(id.xy), position, normal);
   const float4 start_place = StartPlace(position);
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS) || defined(PT_ORIGIN_DUMP)
   const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
 #endif
@@ -94,11 +110,12 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. [OURS: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
+  // behind trace. [OURS OP-277: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
   // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
   bool sun_unlit = false;
+#if !defined(LATE_SURFACE)  // the ray would meet the bed under the water, not the water; its shading is the game's own draw
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float3 shading_normal = guide_normals[id.xy].xyz;
     if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && !(near_grass && ShowsGrass(position))) {
@@ -114,6 +131,7 @@
       }
     }
   }
+#endif
   if (sun_unlit) sun_visibility = 0.f;
 #define SUN_TRACED (sun_part && !sun_unlit)
 #else
@@ -131,7 +149,8 @@
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
   if (SUN_TRACED) {
-    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
+    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged
+    // [Cook, Porter, Carpenter 1984, distributed ray tracing].
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
     const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
@@ -148,6 +167,9 @@
 #endif
     float2 sum = 0.f;
     float3 tint_sum = 0.f;
+#if !defined(CONTROL_SUN_START_TWO_STEPS)
+    bool sheet_asked = false;  // once a pixel
+#endif
     [loop]
     for (uint ray = 0u; ray < rays; ++ray) {
       sun_tint = 1.f;
@@ -199,7 +221,11 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+#if defined(LATE_SURFACE)
+      const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
+#else
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+#endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
@@ -225,6 +251,11 @@
                                                               : PixelSunStart(start_place, depth_normal, toward) + spot;
 #endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      if (unselfed && !sheets && sun_sheet_near) {
+        if (!sheet_asked) sheet = ShownSheet(position);
+        sheet_asked = true;
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+      }
 #endif
       if (asks && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
@@ -269,9 +300,15 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      // The smoke apart where the sun still comes through; a far tree's or sprite soldier's card there is a blocker with its
+      // distance.
+      if (asks && result.x > 0.f) {
+        float stopped_at;
+        result.x *= SmokeTransmittance(start, toward, 1.0e4f, filtered, uint3(id.x | (id.y << 16u), frame, DIM_SMOKE + ray), stopped_at,
+                                       ((flags & RECONSTRUCTED) != 0u) ? SMOKE_FAINT : 0.f,
+                                       Random(uint4(id.xy, frame, DIM_SUN_DISK + 3072u + ray)));
+        if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
+      }
       sum += result;
       tint_sum += result.x * sun_tint;
     }
@@ -280,7 +317,11 @@
     blocker_distance = sum.y / rays;
   }
   if ((flags & PART_AMBIENT) == 0u) {
+#if defined(LATE_SURFACE)
+    tint[id.xy] = float4(tint_out, 1.f);  // also without Coloured Shadows: alpha is the answer
+#else
     if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
+#endif
     if (filtered) {
       sun_rays[id.xy] = float2(sun_visibility, blocker_distance);
     } else {

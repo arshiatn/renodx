@@ -34,8 +34,21 @@
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
-//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
-//    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
+//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone;
+//    q. a set's first pose (R-2514): its first instance's places, by the set's own vertices.
+//    r. a ground tile drawn in several passes is in once, each of its places kept (R-2910); s. cards keep their part of the cut-outs'
+//    room a frame later, grass and leaves share the rest, nothing taken off them while all of it fits; t. a card turned to the sun gives the game its texture back; u. with a
+//    world part the soldiers' share is three quarters of what lies before it.
+//    v. a grass mesh's doubled triangles go (KeepTrianglesOnce, R-2797): Falcor 2's rule on made cases, and on recorded meshes where
+//    RENODX_TW_GRASS_MESHES names files of them (';' between; a number of meshes, then each one's corners, instances and float4 corners);
+//    w. the same through the game's own layout, index and vertex buffers, in both formats 28 bytes hold, and not where the bytes are not
+//    the drawn vertices, the layout is not known or the card may write the buffer; a write into the vertices makes the set again.
+//    x. the mesh's still copy captured once more with the set's list, one time, in a frame with room for it, and anew after other grass was
+//    written into its vertices; y. in the frame it is captured in, the mesh's other draws are placed, none rests; z. the same where the grass
+//    does not sway (its row off, a helper without compact draws).
+//    A. swaying trunks (R-2602) beside what the two fullest recorded frames hold, more of them than their room: no other draw is left out
+//    that is in without them (bar written before any data).
+//    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
 // tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; small [letters: those cases
@@ -54,6 +67,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -65,6 +79,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <string>
@@ -364,7 +379,8 @@ static LeftOutRun RunLeftOut(ID3D11Device* device, ID3D11DeviceContext* immediat
 
 // Part 11's scene shaders, by their place in the list.
 enum SmallShader : size_t {
-  SOLDIERS_AT, SPRITES_AT, DRAWN_GRASS_AT, TERRAIN_AT, SHEETS_AT, NO_MASK_AT, STATIC_AT, PATCHES_AT, PLACED_GRASS_AT, PLACED_LEAVES_AT, SMALL_SHADERS
+  SOLDIERS_AT, SPRITES_AT, DRAWN_GRASS_AT, TERRAIN_AT, SHEETS_AT, NO_MASK_AT, STATIC_AT, PATCHES_AT, PLACED_GRASS_AT, PLACED_LEAVES_AT,
+  PLACED_TRUNKS_AT, STILL_TRUNKS_AT, SMALL_SHADERS
 };
 
 // 11. The small forms of draws left out, and what is asked of the rays. The cases that failed, by their letters.
@@ -392,10 +408,14 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
                                     "  o = 0.f; w = float4(p.xyz + float3(1000.f * i, 0.f, 0.f), 1.f); }", "vs_5_0");
   const auto rows_blob = Compile("void main(float4 p : POSITION, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {\n"
                                  "  o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 1000.f * i); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = p; }", "vs_5_0");
+  // A trunk's facts (rt_plant_facts_*): upright, its sway weight half.
+  const auto facts_blob = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) {\n"
+                                  "  o = 0.f; w = float4(p.xyz, (4095.f * 4096.f) + 2048.f); }", "vs_5_0");
   const auto pixel_blob = Compile("float4 main() : SV_Target { return 0.f; }", "ps_5_0");
   const auto span_of = [](ID3DBlob* blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
   const auto capture = span_of(capture_blob.Get());
   const auto rows = span_of(rows_blob.Get());
+  const auto facts = span_of(facts_blob.Get());
   const std::array<core::SceneShader, SMALL_SHADERS> shaders = {{
       {.hash = 0x5EED0020, .capture_shader = capture, .dynamic = true},
       {.hash = 0x5EED0021, .capture_shader = capture, .dynamic = true, .sun_facing = true},
@@ -407,6 +427,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       {.hash = 0x5EED0027, .terrain = true, .dynamic = true, .tessellated = true},
       {.hash = 0x5EED0028, .capture_shader = capture, .rows_shader = rows, .foliage = true, .grass = true},
       {.hash = 0x5EED0029, .capture_shader = capture, .rows_shader = rows, .foliage = true},
+      {.hash = 0x5EED002A, .capture_shader = capture, .rows_shader = rows, .upright_rows_shader = rows, .rest_shaders = {capture, capture}, .plant_facts_shader = facts, .sways = true},
+      {.hash = 0x5EED002B, .capture_shader = capture, .rows_shader = rows, .upright_rows_shader = rows, .rest_shaders = {capture, capture}, .plant_facts_shader = facts},
   }};
   scene_shaders = shaders;
   core::Settings settings = {.sun_shadows = true, .grass_sway = true, .debug_log = true, .sprite_shadows = true};
@@ -466,7 +488,9 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   const auto sorted_set = [&](const Mesh& mesh) {
     std::vector<uint32_t> indices = mesh.indices;
     bridge_api::SortTriangles(indices, corners_of(indices));
-    return bridge_api::MakeClusterSet(indices);
+    std::vector<std::array<float, 3>> places;
+    for (const auto& [x, y, z, w] : points) places.push_back({x, y, z});
+    return bridge_api::MakeClusterSet(indices, places);
   };
 
   const auto vertices = buffer(points.data(), points.size() * 16, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
@@ -605,9 +629,29 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     }
     bool full_captures = true;
     for (size_t index = 0; index < soldiers.size(); ++index) {
-      full_captures = full_captures && is_set(soldiers[index], sets[index]) && sets[index].data != bridge_api::MakeClusterSet(soldiers[index].indices).data;
+      const auto unsorted = bridge_api::MakeClusterSet(soldiers[index].indices);
+      const size_t triangles_end = (size_t{unsorted.clusters} * 16) + (size_t{unsorted.triangles} * 3);
+      full_captures = full_captures && is_set(soldiers[index], sets[index])
+                      && !std::ranges::equal(std::span(sets[index].data).first(triangles_end), std::span(unsorted.data).first(triangles_end));
       if (const auto* entry = held(soldiers[index]); entry != nullptr) captured_sets[index] = entry->data;
     }
+    // q. Behind each set's triangles its first pose (v70): the first instance's corner of the mesh vertex each place streams, bit for bit.
+    size_t places = 0;
+    size_t wrong_places = 0;
+    bool whole = true;
+    for (size_t index = 0; index < soldiers.size(); ++index) {
+      const bridge_api::RtClusterSet sent = {.vertices = static_cast<uint32_t>(sets[index].remap.size()), .clusters = sets[index].clusters,
+                                             .triangles = sets[index].triangles};
+      const size_t pose_bytes = sets[index].remap.size() * 12;
+      const bool sized = captured_sets[index].size() == bridge_api::ClusterSetBytes(sent, bridge_api::VERSION) && captured_sets[index].size() > pose_bytes;
+      whole = whole && sized;
+      for (size_t place = 0; sized && place < sets[index].remap.size(); ++place) {
+        const uint8_t* pose = captured_sets[index].data() + (captured_sets[index].size() - pose_bytes) + (place * 12);
+        wrong_places += (std::memcmp(pose, points[sets[index].remap[place]].data(), 12) != 0) ? 1u : 0u;
+        ++places;
+      }
+    }
+    expect('q', whole && places != 0 && wrong_places == 0, std::format("the sets' first poses: {} places, {} wrong, their sizes {}", places, wrong_places, whole));
     fresh();
     int frames = 0;
     size_t captured = 0;
@@ -860,7 +904,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         {"dynamic texels", [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS, all},
         {"triangles", [] { runtime.dynamic_triangles = bridge_api::RT_DYNAMIC_TRIANGLES; }, MISSING_TRIANGLES, all},
         {"clusters", [] { runtime.dynamic_clusters = bridge_api::RT_DYNAMIC_CLUSTERS; }, MISSING_CLUSTERS, all},
-        {"grass corners", [] { runtime.grass_vertices = runtime.alpha_corners / 2; }, MISSING_GRASS_SHARE, {4}},
+        {"grass corners", [] { runtime.grass_vertices = runtime.grass_share; }, MISSING_GRASS_SHARE, {4}},
         {"units' three quarters", [] { runtime.unit_triangles = bridge_api::RT_DYNAMIC_TRIANGLES / 4 * 3; }, MISSING_UNIT_SHARE, {0, 1, 2, 5, 7}},  // the terrain's own dynamic draws too, as before
         {"texels, triangles and units", [] {
            runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES;
@@ -962,7 +1006,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     constexpr std::array CASES = {
         Full{"room", PLACED_GRASS_AT, [] {}, SCENE_IN},
         Full{"room (leaves)", PLACED_LEAVES_AT, [] {}, SCENE_IN},
-        Full{"the grass's corners", PLACED_GRASS_AT, [] { runtime.grass_vertices = runtime.alpha_corners / 2; }, MISSING_GRASS_SHARE},
+        Full{"the grass's corners", PLACED_GRASS_AT, [] { runtime.grass_vertices = runtime.grass_share; }, MISSING_GRASS_SHARE},
         Full{"the leaves' share", PLACED_LEAVES_AT, [] { runtime.tree_vertices = MAX_TREE_VERTICES; }, MISSING_TREE_SHARE},
         Full{"dynamic texels", PLACED_GRASS_AT, [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS},
         Full{"triangles", PLACED_GRASS_AT, [] { runtime.dynamic_triangles = bridge_api::RT_DYNAMIC_TRIANGLES; }, MISSING_TRIANGLES},
@@ -970,6 +1014,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         Full{"list of compact draws", PLACED_GRASS_AT, [] { runtime.compact.assign(bridge_api::RT_COMPACT_DRAWS, {}); }, MISSING_COMPACT_LIST},
         Full{"list of placements", PLACED_GRASS_AT, [] { runtime.placements.assign(bridge_api::RT_PLACEMENTS, {}); }, MISSING_PLACEMENT_LIST},
         Full{"no opacity mask's slice", PLACED_GRASS_AT, [] { runtime.atlas_slices.clear(); runtime.free_slices.clear(); }, MISSING_MASK},
+        Full{"room (trunks), no opacity mask's slice", PLACED_TRUNKS_AT, [] { runtime.atlas_slices.clear(); runtime.free_slices.clear(); }, SCENE_IN},
+        Full{"the trunks' room", PLACED_TRUNKS_AT, [] { runtime.trunk_vertices = MAX_TRUNK_VERTICES; }, MISSING_TREE_SHARE},
+        Full{"the leaves' share, a trunk", PLACED_TRUNKS_AT, [] { runtime.tree_vertices = MAX_TREE_VERTICES; runtime.tree_corners = runtime.tree_share; }, SCENE_IN},
+        Full{"the trunks' room, a leaf", PLACED_LEAVES_AT, [] { runtime.trunk_vertices = MAX_TRUNK_VERTICES; }, SCENE_IN},
+        Full{"dynamic texels, a trunk", PLACED_TRUNKS_AT, [] { runtime.dynamic_vertices = MAX_DYNAMIC_VERTICES; }, MISSING_TEXELS},
     };
     for (const Full& full : CASES) {
       fresh();
@@ -1007,6 +1056,132 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       expect('l', good, std::format("placed plants, {}: {} triangles asked of {}, {} so answered; its set made {}, swaying {}", full.name, asked.triangles, planted.triangles,
                                     answer.triangles, ready, swayed));
     }
+  }
+
+  // l, too: trunks the wind does not move, and ones whose facts are not read, ask for nothing; their still copy stays (placed, or in its turn).
+  for (const bool read : {true, false}) {
+    fresh();
+    const Mesh trunk = make_mesh(100, 63);
+    for (uint32_t frame = 0; frame < PLACE_TURNS * 8; ++frame) {
+      draw(PLACED_TRUNKS_AT, trunk, 6);
+      runtime.known[runtime.last_key].frame = runtime.frame;
+      present();
+    }
+    for (auto& [key, plant] : runtime.plants) {
+      plant.sway = read ? 0.f : plant.sway;
+      plant.read = read;
+    }
+    draw(PLACED_TRUNKS_AT, trunk, 6);
+    const auto* entry = held(trunk);
+    expect('l', entry != nullptr && entry->remap && runtime.plants.size() == 1 && runtime.compact.empty() && runtime.scene.asked[SCENE_REST].draws == 0
+                    && runtime.known[runtime.last_key].frame == runtime.frame,
+           std::format("a trunk {}: {} swaying copies, its still copy drawn {}", read ? "no wind moves" : "whose facts are not read", runtime.compact.size(),
+                       runtime.known[runtime.last_key].frame == runtime.frame));
+  }
+
+  // A. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the
+  // frame's counts in four parts a kind, a small draw of its own at the end of each part asking whether it is in; all the trunks first.
+  {
+    struct Load {
+      const char* name;
+      size_t shader;
+      uint32_t texels;
+      uint32_t triangles;
+      uint32_t clusters;
+    };
+    struct Recorded {
+      const char* name;
+      std::array<Load, 5> loads;
+    };
+    constexpr std::array FRAMES = {
+        Recorded{"stress_test_log2_battle", {{{"terrain", SHEETS_AT, 309000, 370000, 3064}, {"leaves", PLACED_LEAVES_AT, 463000, 182000, 4891},
+                                              {"grass", DRAWN_GRASS_AT, 525000, 175000, 6044}, {"soldiers", SOLDIERS_AT, 21549000, 25153000, 243546},
+                                              {"the rest", SHEETS_AT, 1610000, 536000, 6347}}}},
+        Recorded{"grass_ground", {{{"terrain", SHEETS_AT, 1206000, 1351000, 11045}, {"leaves", PLACED_LEAVES_AT, 1227000, 469000, 12460},
+                                   {"grass", DRAWN_GRASS_AT, 16628000, 5543000, 169888}, {"soldiers", SOLDIERS_AT, 5060000, 5715000, 64110},
+                                   {"the rest", SHEETS_AT, 710000, 240000, 2913}}}},
+    };
+    constexpr UINT PARTS = 4;
+    constexpr UINT TRUNK_DRAWS = 48;
+    constexpr UINT TRUNK_INSTANCES = 100;
+    const Mesh trunk = make_mesh(1500, 70);
+    std::vector<Mesh> asking;
+    for (uint32_t mesh = 0; mesh < std::size(FRAMES[0].loads) * PARTS; ++mesh) asking.push_back(make_mesh(20 + mesh, 71 + mesh));
+    ComPtr<ID3D11Resource> mask_resource;
+    mask.srv->GetResource(&mask_resource);
+    const uint32_t uvs_before = std::exchange(shared->rt_dynamic_uvs, bridge_api::RT_DYNAMIC_UVS);  // as on a card of over 20 GB
+    for (const Recorded& recorded : FRAMES) {
+      std::array<std::vector<bool>, 2> in;  // without swaying trunks, with them
+      std::array<uint32_t, 2> trunk_texels = {};
+      uint64_t trunks_missing = 0;
+      uint64_t offered = 0;
+      for (const size_t arm : {size_t{0}, size_t{1}}) {
+        const size_t trunk_shader = (arm == 0) ? STILL_TRUNKS_AT : PLACED_TRUNKS_AT;
+        fresh();
+        for (uint32_t frame = 0; frame <= PLACE_TURNS * 8; ++frame) {
+          const bool judged = frame == PLACE_TURNS * 8;
+          runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
+          runtime.free_slices.clear();
+          runtime.atlas_slices.clear();
+          runtime.atlas_slices.emplace(twattila::rt_scene::internal::AtlasKey(mask_resource.Get(), 3), std::pair{mask_resource, 5u});
+          for (UINT each = 0; each < (judged ? TRUNK_DRAWS : 1u); ++each) {
+            draw(trunk_shader, trunk, TRUNK_INSTANCES);
+            runtime.known[runtime.last_key].frame = runtime.frame;
+          }
+          if (judged) {
+            trunk_texels[arm] = runtime.trunk_vertices;
+            if (arm == 1) {
+              trunks_missing = runtime.scene.missing[MISSING_TREE_SHARE][SCENE_REST].draws;
+              offered = uint64_t{held(trunk)->vertices} * TRUNK_INSTANCES * TRUNK_DRAWS;
+            }
+          }
+          for (size_t kind = 0; kind < recorded.loads.size(); ++kind) {
+            const Load& load = recorded.loads[kind];
+            for (UINT part = 0; part < PARTS; ++part) {
+              const Mesh& mesh = asking[(kind * PARTS) + part];
+              if (judged) {
+                const auto triangles = static_cast<uint32_t>(mesh.indices.size() / 3);
+                const uint32_t part_texels = (load.texels / PARTS) - (triangles * 3);  // the draw's own at most
+                const uint32_t part_triangles = (load.triangles / PARTS) - triangles;
+                const uint32_t part_clusters = (load.clusters / PARTS) - 2;
+                runtime.captured_vertices += part_texels;
+                runtime.dynamic_vertices += part_texels;
+                runtime.dynamic_triangles += part_triangles;
+                runtime.dynamic_clusters += part_clusters;
+                if (load.shader == SOLDIERS_AT) {
+                  runtime.unit_vertices += part_texels;
+                  runtime.unit_triangles += part_triangles;
+                  runtime.unit_clusters += part_clusters;
+                } else if (load.shader == DRAWN_GRASS_AT) {
+                  runtime.grass_vertices += part_triangles * 3;
+                } else if (load.shader == PLACED_LEAVES_AT) {
+                  runtime.tree_vertices += part_texels;
+                  runtime.tree_corners += part_triangles * 3;
+                }
+              }
+              const auto draws_in = [] {
+                uint64_t draws = 0;
+                for (const auto& sum : runtime.scene.in) draws += sum.draws;
+                return draws;
+              };
+              const uint64_t before = draws_in();
+              draw(load.shader, mesh, 1);
+              if (load.shader == PLACED_LEAVES_AT) runtime.known[runtime.last_key].frame = runtime.frame;
+              if (judged) in[arm].push_back(draws_in() == before + 1);
+            }
+          }
+          present();
+        }
+      }
+      const auto lost = std::ranges::count(in[1], false);
+      const auto lost_before = std::ranges::count(in[0], false);
+      const bool room = trunk_texels[0] == 0 && trunk_texels[1] <= MAX_TRUNK_VERTICES && trunk_texels[1] + (offered / TRUNK_DRAWS) > MAX_TRUNK_VERTICES && trunks_missing != 0;
+      expect('A', lost_before == 0 && lost == 0 && trunk_texels[1] != 0,
+             std::format("{}: of {} draws of the others {} left out without swaying trunks, {} with them; trunks {:.2f} M texels in of {:.2f} M, {} trunk draws stand still", recorded.name,
+                         in[1].size(), lost_before, lost, trunk_texels[1] / 1e6, offered / 1e6, trunks_missing));
+      expect('l', room, std::format("{}: the trunks fill their room and no more", recorded.name));
+    }
+    shared->rt_dynamic_uvs = uvs_before;
   }
 
   // m. A mesh whose set takes 5 frames (its making held back to the third), the report's lines and the profile's row.
@@ -1140,6 +1315,610 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     expect('p', same_sets == 1 && mask_sets == 2 && cut_sets == 2 && same_still == 1 && cut_still == 2,
            std::format("one index range drawn twice: {} set with one mask (1), {} with two (2), {} with two cut-offs (2); still: {} mesh with one cut-off (1), {} with two (2)",
                        same_sets, mask_sets, cut_sets, same_still, cut_still));
+  }
+
+  // r, s, t, u: scene shaders of their own.
+  {
+    enum : size_t { TILES, GROUND, CARDS, SOLDIER, GRASS, OWN_SHADERS };
+    std::array<core::SceneShader, OWN_SHADERS> own = {shaders[TERRAIN_AT], shaders[TERRAIN_AT], shaders[SPRITES_AT], shaders[SOLDIERS_AT], shaders[DRAWN_GRASS_AT]};
+    own[TILES].drawn_in_passes = true;
+    own[GROUND].hash = 0x5EED002A;
+    own[CARDS].foliage = true;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      ++bridge_api::bridge.rt_atlas_generation;
+      scene_shaders = own;
+      runtime.objects = {};
+      PrepareDevice(device);
+      runtime.objects.context = immediate;
+    }
+    const Mesh tile = make_mesh(120, 71);
+    const uint32_t triangles = static_cast<uint32_t>(tile.indices.size() / 3);
+    const auto instance_rows = buffer(std::array<float, 256>{}.data(), 1024, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> pass_targets;
+    for (auto& target : pass_targets) device->CreateRenderTargetView(colour.Get(), nullptr, &target);
+    // A pass's draws of the tile: its own target, its instances in other bytes of the buffer for every draw.
+    UINT rows_at = 0;
+    const auto pass = [&](size_t target, size_t shader, const std::vector<UINT>& draws) {
+      immediate->OMSetRenderTargets(1, pass_targets[target].GetAddressOf(), depth_view.Get());
+      for (const UINT instances : draws) {
+        rows_at += 16;
+        immediate->IASetVertexBuffers(1, 1, instance_rows.GetAddressOf(), &STRIDE, &rows_at);
+        draw(shader, tile, instances);
+      }
+    };
+    struct Frame {
+      const char* name;
+      std::vector<std::pair<size_t, std::vector<UINT>>> passes;
+      uint32_t instances = 0;  // in the scene
+      size_t shader = TILES;
+      bool full_first = false;  // no room in the first pass
+    };
+    const std::vector<Frame> frames = {
+        {"depth, then material", {{0, {2}}, {1, {2}}}, 2},
+        {"the campaign map's three passes", {{0, {2}}, {1, {2}}, {2, {2}}}, 2},
+        {"two places, each in both passes", {{0, {2, 2}}, {1, {2, 2}}}, 4},
+        {"a place more in the second pass", {{0, {2}}, {1, {2, 2}}}, 4},
+        {"another number of instances", {{0, {2}}, {1, {3}}}, 5},
+        {"the second pass alone", {{1, {2}}}, 2},
+        {"no room in the first pass", {{0, {2}}, {1, {2}}, {2, {2}}}, 2, TILES, true},
+        {"CONTROL a shader not said to come in passes", {{0, {2}}, {1, {2}}}, 4, GROUND},
+    };
+    bool good = true;
+    std::string wrong;
+    for (const Frame& frame : frames) {
+      fresh();
+      for (int repeat = 0; repeat < 6; ++repeat) {  // in its small form too, once the set is made
+        for (size_t index = 0; index < frame.passes.size(); ++index) {
+          if (frame.full_first && index < 2) {  // the third pass finds what the second one left
+            runtime.dynamic_triangles = (index == 0) ? bridge_api::RT_DYNAMIC_TRIANGLES : 0u;
+          }
+          pass(frame.passes[index].first, frame.shader, frame.passes[index].second);
+        }
+        if (runtime.dynamic_triangles != frame.instances * triangles) {
+          good = false;
+          wrong += std::format("; {}, frame {}: {} triangles, not {}", frame.name, repeat, runtime.dynamic_triangles, frame.instances * triangles);
+        }
+        present();
+      }
+    }
+    expect('r', good, std::format("a tile of {} triangles in one, two and three passes, {} cases of 6 frames{}", triangles, frames.size(), wrong));
+    immediate->OMSetRenderTargets(1, targets.data(), depth_view.Get());
+
+    // The shares after a frame of 500 cards in which grass and leaves asked for so many corners.
+    constexpr UINT QUADS = 500;
+    constexpr uint32_t CARD_CORNERS = QUADS * 6;
+    const Mesh card = make_mesh(1, 72);
+    const uint32_t half = bridge_api::DynamicUvs() / 2;
+    struct Asked {
+      uint32_t grass;
+      uint32_t trees;
+      std::array<uint32_t, 2> shares;  // grass's, the leaves' and soldiers'
+    };
+    const std::array<Asked, 5> asked = {{
+        {0, 0, {half, half}},
+        {half * 2, half - CARD_CORNERS, {half, half - (CARD_CORNERS / 2)}},  // all of it fits but the grass past its half: nothing is taken off it
+        {half - 2500, half * 2, {half - (CARD_CORNERS / 2), half - 500}},
+        {half + 1000, half - 2000, {half - 1000, half - (CARD_CORNERS / 2)}},
+        {UINT32_MAX, UINT32_MAX, {half - (CARD_CORNERS / 2), half - (CARD_CORNERS / 2)}},
+    }};
+    bool shared = true;
+    std::string shares;
+    for (const Asked& row : asked) {
+      fresh();
+      draw(CARDS, card, QUADS);
+      runtime.grass_asked = row.grass;
+      runtime.tree_asked = row.trees;
+      shared = shared && runtime.dynamic_triangles == QUADS * 2;
+      present();
+      shared = shared && std::array{runtime.grass_share, runtime.tree_share} == row.shares;
+      shares += std::format("; {} / {} less than half", half - runtime.grass_share, half - runtime.tree_share);
+      present();
+      shared = shared && runtime.grass_share == half && runtime.tree_share == half;
+    }
+    runtime.capture_corners = runtime.grass_asked = runtime.tree_asked = UINT32_MAX;
+    present();
+    shared = shared && runtime.grass_share == half / 2 && runtime.tree_share == half / 2;
+    // What asks is counted, in or left out.
+    fresh();
+    draw(GRASS, card, QUADS);
+    runtime.grass_vertices = runtime.grass_share;
+    draw(GRASS, tile, 1);
+    const bool counted = runtime.grass_asked == CARD_CORNERS + (triangles * 3);
+    expect('s', shared && counted,
+           std::format("half of {} cut-out corners each for grass and leaves; after {} cards, by what each asked for{}; what asks counted: {}", half * 2, QUADS, shares, counted));
+
+    const auto game_texture = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0.25f);
+    fresh();
+    immediate->VSSetShaderResources(own[CARDS].sun_slot, 1, game_texture.srv.GetAddressOf());
+    draw(CARDS, card, QUADS);
+    ComPtr<ID3D11ShaderResourceView> left;
+    immediate->VSGetShaderResources(own[CARDS].sun_slot, 1, &left);
+    expect('t', !runtime.captures.empty() && left == game_texture.srv, std::format("the game's vertex texture after a card turned to the sun: {}", left == game_texture.srv ? "its own" : (left ? "ours" : "none")));
+    ID3D11ShaderResourceView* no_view = nullptr;
+    immediate->VSSetShaderResources(own[CARDS].sun_slot, 1, &no_view);
+
+    std::array<size_t, 2> soldiers_in = {};
+    for (const bool world_part : {false, true}) {
+      fresh();
+      world_captures = world_part;
+      runtime.unit_vertices = WORLD_BASE / 4 * 3;
+      draw(SOLDIER, soldiers[0], 1);
+      soldiers_in[world_part ? 1 : 0] = runtime.captures.size();
+      world_captures = false;
+    }
+    expect('u', soldiers_in[0] == 1 && soldiers_in[1] == 0,
+           std::format("soldiers at three quarters of the texels before the world part: {} more in with no world part, {} with one", soldiers_in[0], soldiers_in[1]));
+    scene_shaders = shaders;
+  }
+
+  // v. The rule alone.
+  using Indices = std::vector<uint32_t>;
+  using Content = std::vector<bridge_api::VertexContent>;
+  const auto vertex_of = [](float x, float y, float z, float u, float v, uint32_t weight) {
+    return bridge_api::VertexContent{std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), std::bit_cast<uint32_t>(u), std::bit_cast<uint32_t>(v), weight};
+  };
+  const auto once = [](Indices* indices, std::vector<std::array<float, 4>>* corners, const Content& vertex) {
+    Content content;
+    for (const uint32_t index : *indices) content.push_back(vertex[index]);
+    return bridge_api::KeepTrianglesOnce(indices, corners, content);
+  };
+  {
+    const Content vertex = {vertex_of(0, 0, 0, 0, 0, 0), vertex_of(1, 0, 0, 0, 0, 0), vertex_of(0, 1, 0, 0, 0, 0),
+                            vertex_of(0, 0, 0, 0, 0, 0), vertex_of(1, 0, 0, 0, 0, 0), vertex_of(0, 1, 0, 0, 0, 0),
+                            vertex_of(0, 0, 0, 0.5f, 0, 0), vertex_of(0, 1, 0, 0, 0, 7), vertex_of(NAN, 0, 0, 0, 0, 0)};
+    struct Case {
+      const char* name;
+      Indices indices;
+      Indices kept;
+      uint32_t same_winding = 0;
+    };
+    const std::vector<Case> cases = {
+        {"front, back, front, back", {0, 1, 2, 3, 5, 4, 4, 5, 3, 2, 1, 0}, {0, 1, 2, 4, 5, 3}, 1},
+        {"one winding twice", {0, 1, 2, 4, 5, 3}, {0, 1, 2, 4, 5, 3}, 1},
+        {"front and back, turned", {0, 1, 2, 5, 4, 3}, {0, 1, 2}},
+        {"back first", {3, 5, 4, 0, 1, 2}, {3, 5, 4}},
+        {"another UV", {0, 1, 2, 6, 5, 4}, {0, 1, 2, 6, 5, 4}},
+        {"another weight", {0, 1, 2, 3, 7, 4}, {0, 1, 2, 3, 7, 4}},
+        {"two equal corners", {0, 3, 1, 0, 1, 3}, {0, 3, 1, 0, 1, 3}},
+        {"no number", {8, 1, 2, 8, 2, 1}, {8, 1, 2, 8, 2, 1}},
+    };
+    std::string wrong;
+    for (const Case& each : cases) {
+      Indices kept = each.indices;
+      std::vector<std::array<float, 4>> corners;
+      for (const uint32_t index : kept) corners.push_back({static_cast<float>(index)});
+      const uint32_t same_winding = once(&kept, &corners, vertex);
+      const bool together = std::ranges::equal(kept, corners, {}, {}, [](const std::array<float, 4>& corner) { return static_cast<uint32_t>(corner[0]); });
+      if (kept != each.kept || !together || same_winding != each.same_winding) wrong += std::format("; {}", each.name);
+    }
+    expect('v', wrong.empty(), std::format("each triangle once, {} made cases, wrong: {}", cases.size(), wrong.empty() ? "none" : wrong.substr(2)));
+
+    std::array<char, 1024> files = {};
+    GetEnvironmentVariableA("RENODX_TW_GRASS_MESHES", files.data(), static_cast<DWORD>(files.size()));
+    for (const auto part : std::views::split(std::string_view(files.data()), ';')) {
+      if (part.empty()) continue;
+      const std::string path(part.begin(), part.end());
+      std::ifstream file(path, std::ios::binary);
+      const auto number = [&file] {
+        uint32_t value = 0;
+        file.read(reinterpret_cast<char*>(&value), 4);
+        return value;
+      };
+      const uint32_t meshes = number();
+      bool half = file.good() && meshes != 0;
+      std::array<uint64_t, 2> clusters = {};
+      std::array<double, 2> areas = {};
+      for (uint32_t mesh = 0; mesh < meshes; ++mesh) {
+        const uint32_t count = number();
+        const uint32_t instances = number();
+        std::vector<std::array<float, 4>> corners(count);
+        file.read(reinterpret_cast<char*>(corners.data()), std::streamsize{16} * count);
+        half = half && file.good();
+        if (!half) break;
+        Indices list(count);
+        std::iota(list.begin(), list.end(), 0u);
+        Content content;
+        for (const auto& [x, y, z, uv] : corners) content.push_back(vertex_of(x + 0.f, y + 0.f, z + 0.f, uv, 0.f, 0));
+        Indices sorted = list;
+        bridge_api::SortTriangles(sorted, corners);
+        Indices kept = list;
+        auto kept_corners = corners;
+        const uint32_t same_winding = once(&kept, &kept_corners, content);
+        bridge_api::SortTriangles(kept, kept_corners);
+        const std::array made_sets = {bridge_api::MakeClusterSet(sorted), bridge_api::MakeClusterSet(kept)};
+        half = half && made_sets[1].triangles * 2 == made_sets[0].triangles && same_winding == 0;
+        for (size_t form = 0; form < made_sets.size(); ++form) {
+          const auto& set = made_sets[form];
+          clusters[form] += uint64_t{set.clusters} * instances;
+          for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
+            std::array<uint32_t, 4> entry = {};
+            std::memcpy(entry.data(), set.data.data() + (size_t{cluster} * 16), 16);
+            std::array<double, 3> low = {1e30, 1e30, 1e30};
+            std::array<double, 3> high = {-1e30, -1e30, -1e30};
+            for (uint32_t place = entry[0]; place < entry[0] + entry[1]; ++place) {
+              for (size_t axis = 0; axis < 3; ++axis) {
+                low[axis] = std::min<double>(low[axis], corners[set.remap[place]][axis]);
+                high[axis] = std::max<double>(high[axis], corners[set.remap[place]][axis]);
+              }
+            }
+            const std::array<double, 3> size = {high[0] - low[0], high[1] - low[1], high[2] - low[2]};
+            areas[form] += 2.0 * instances * ((size[0] * size[1]) + (size[1] * size[2]) + (size[2] * size[0]));
+          }
+        }
+      }
+      expect('v', half && areas[1] <= areas[0] * 0.8,
+             std::format("{} recorded grass meshes: exactly half the triangles each {}; clusters {} -> {}, their boxes' area x {:.3f}", meshes, half, clusters[0], clusters[1],
+                         areas[1] / areas[0]));
+    }
+  }
+
+  // w, x. Placed grass as the game draws it: 28 bytes a vertex in a buffer of more, a base vertex, a first index; every blade twice, front and
+  // back, each with vertices of its own.
+  {
+    // The capture packs the UV as rt_capture.hlsli's RtWorldUv does.
+    const auto grass_code_blob = Compile("float4 main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0) : SV_Position { return p + uv.xyxy + c; }", "vs_5_0");
+    const auto grass_capture_blob = Compile(
+        "uint Half(float value) { const uint bits = asuint(value); const uint sign = (bits >> 16) & 0x8000; const int exponent = int((bits >> 23) & 0xFF) - 112;\n"
+        "  if (exponent <= 0) return sign; if (exponent >= 31) return sign | 0x7C00; return sign | (uint(exponent) << 10) | ((bits >> 13) & 0x3FF); }\n"
+        "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 w : TEXCOORD0) {\n"
+        "  o = 0.f; w = float4(p.xyz + float3(1000.f * i, 0.f, 0.f), asfloat(Half(uv.x) | (Half(uv.y) << 16))); }", "vs_5_0");
+    const auto grass_rows_blob = Compile(
+        "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {\n"
+        "  o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 1000.f * i); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = p; }", "vs_5_0");
+    std::array<core::SceneShader, 1> own = {shaders[PLACED_GRASS_AT]};
+    own[0].hash = 0x5EED002B;
+    own[0].capture_shader = span_of(grass_capture_blob.Get());
+    own[0].rows_shader = span_of(grass_rows_blob.Get());
+    {
+      const std::unique_lock lock(runtime.mutex);
+      ++bridge_api::bridge.rt_atlas_generation;
+      scene_shaders = own;
+      runtime.objects = {};
+      PrepareDevice(device);
+      runtime.objects.context = immediate;
+    }
+    constexpr UINT VERTEX_BYTES = 28;
+    constexpr UINT BUFFER_OFFSET = 36;
+    constexpr UINT BASE_VERTEX = 3;
+    constexpr UINT LOWEST = 5;
+    constexpr UINT FIRST_INDEX = 6;
+    struct Field {
+      Mesh mesh;  // its indices without the ones before its range
+      ComPtr<ID3D11Buffer> vertices;
+      ComPtr<ID3D11InputLayout> layout;
+      Content content;
+      std::vector<std::array<float, 4>> corners;  // by vertex, as captured
+      std::vector<uint8_t> bytes;                 // of `vertices`
+    };
+    const auto grow = [&](bool half_place, bool half_uv, uint32_t seed, D3D11_USAGE usage = D3D11_USAGE_DEFAULT, UINT bind = D3D11_BIND_VERTEX_BUFFER) {
+      Field field;
+      const Indices fronts = shuffled(90, seed);
+      field.content.assign(LOWEST, vertex_of(-9, -9, -9, 9, 9, 9));
+      std::vector<Indices> triangles;
+      for (size_t at = 0; at < fronts.size(); at += 3) {
+        for (const bool back : {false, true}) {
+          auto& triangle = triangles.emplace_back();
+          for (size_t corner = 0; corner < 3; ++corner) {
+            const auto& [x, y, z, w] = points[fronts[at + (back ? 2 - corner : corner)]];
+            triangle.push_back(static_cast<uint32_t>(field.content.size()));
+            // The second pair's back sways another way: both stay.
+            field.content.push_back(vertex_of(x, y, z, x / 64.f, -z / 64.f, static_cast<uint32_t>(y * 100.f) + ((at == 3 && back) ? 1u : 0u)));
+          }
+        }
+      }
+      for (size_t left = triangles.size(); left > 1; --left) {
+        seed = (seed * 1664525u) + 1013904223u;
+        std::swap(triangles[left - 1], triangles[(seed >> 8) % left]);
+      }
+      Indices all(FIRST_INDEX, 0u);
+      for (const Indices& triangle : triangles) {
+        field.mesh.indices.insert(field.mesh.indices.end(), triangle.begin(), triangle.end());
+      }
+      all.insert(all.end(), field.mesh.indices.begin(), field.mesh.indices.end());
+      field.mesh.buffer = buffer(all.data(), all.size() * 4, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT);
+      // The bytes: -0 for every second vertex's x of 0 (the capture above adds to x alone, so it comes out as 0).
+      std::vector<uint8_t> bytes(BUFFER_OFFSET + ((BASE_VERTEX + field.content.size() + 1) * VERTEX_BYTES), 0xA5);
+      const auto half = [](float value) {
+        const auto bits = std::bit_cast<uint32_t>(value);
+        return static_cast<uint16_t>(((bits >> 16) & 0x8000u) | ((bits << 1) == 0 ? 0u : ((((bits >> 23) & 0xFFu) - 112u) << 10) | ((bits >> 13) & 0x3FFu)));
+      };
+      for (size_t vertex = 0; vertex < field.content.size(); ++vertex) {
+        const auto& content = field.content[vertex];
+        std::vector<uint8_t> packed;
+        const auto put = [&packed](const auto& value) {
+          const auto* first = reinterpret_cast<const uint8_t*>(&value);
+          packed.insert(packed.end(), first, first + sizeof(value));
+        };
+        for (size_t axis = 0; axis < (half_place ? 4u : 3u); ++axis) {
+          float value = (axis == 3 ? 1.f : std::bit_cast<float>(content[axis]));
+          if (value == 0.f && axis == 0 && vertex % 2 != 0) value = -0.f;
+          if (half_place) {
+            put(half(value));
+          } else {
+            put(value);
+          }
+        }
+        const std::array<float, 2> uv = {std::bit_cast<float>(content[3]), std::bit_cast<float>(content[4])};
+        for (const float value : uv) {
+          if (half_uv) {
+            put(half(value));
+          } else {
+            put(value);
+          }
+        }
+        for (const uint32_t other : {uint32_t(vertex * 77), uint32_t(vertex * 99)}) put(other);  // its normals, the front's not the back's
+        put(uint32_t{(content[5] << 24) | static_cast<uint32_t>(vertex)});
+        std::ranges::copy(packed, bytes.begin() + static_cast<ptrdiff_t>(BUFFER_OFFSET + ((BASE_VERTEX + vertex) * VERTEX_BYTES)));
+        field.corners.push_back({std::bit_cast<float>(content[0]), std::bit_cast<float>(content[1]), std::bit_cast<float>(content[2]),
+                                 std::bit_cast<float>(uint32_t{half(uv[0])} | (uint32_t{half(uv[1])} << 16))});
+      }
+      field.vertices = buffer(bytes.data(), bytes.size(), bind, usage);
+      field.bytes = std::move(bytes);
+      // -0 is 0 to the rule.
+      for (auto& content : field.content) {
+        for (uint32_t& word : content) word = (word == 0x80000000u ? 0u : word);
+      }
+      const DXGI_FORMAT place_format = (half_place ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32_FLOAT);
+      const DXGI_FORMAT uv_format = (half_uv ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+      const std::array<D3D11_INPUT_ELEMENT_DESC, 5> elements = {{
+          {"POSITION", 0, place_format, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
+          {"TEXCOORD", 0, uv_format, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
+          {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
+          {"NORMAL", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
+          {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      }};
+      device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), grass_code_blob->GetBufferPointer(), grass_code_blob->GetBufferSize(), &field.layout);
+      std::vector<reshade::api::input_element> told;
+      for (const auto& element : elements) {
+        told.push_back({.semantic = element.SemanticName, .semantic_index = element.SemanticIndex, .format = static_cast<reshade::api::format>(element.Format),
+                        .buffer_binding = element.InputSlot, .offset = element.AlignedByteOffset});
+      }
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = static_cast<uint32_t>(told.size()), .data = told.data()};
+      OnInitGrassLayout(cmd_list->get_device(), {}, 1, &subobject, {reinterpret_cast<uint64_t>(field.layout.Get())});
+      return field;
+    };
+    // The set with each triangle once (or the game's), made here from the mesh as drawn; its list of kept triangles.
+    const auto kept_of = [&](const Field& field, bool all) {
+      std::vector<std::array<float, 4>> corners;
+      for (const uint32_t index : field.mesh.indices) corners.push_back(field.corners[index]);
+      Indices kept = field.mesh.indices;
+      if (!all) {
+        once(&kept, &corners, field.content);
+      }
+      bridge_api::SortTriangles(kept, corners);
+      return kept;
+    };
+    const auto set_of = [&](const Field& field, bool all) {
+      std::vector<std::array<float, 3>> places;
+      for (const auto& [x, y, z, w] : field.corners) places.push_back({x, y, z});
+      return bridge_api::MakeClusterSet(kept_of(field, all), places);
+    };
+    ComPtr<ID3D11Resource> mask_resource;
+    mask.srv->GetResource(&mask_resource);
+    const auto draw_field = [&](const Field& field, UINT instances) {
+      runtime.atlas_generation = bridge_api::bridge.rt_atlas_generation;
+      runtime.free_slices.clear();
+      runtime.atlas_slices.clear();
+      runtime.atlas_slices.emplace(AtlasKey(mask_resource.Get(), 3), std::pair{mask_resource, 5u});
+      immediate->IASetInputLayout(field.layout.Get());
+      immediate->IASetVertexBuffers(0, 1, field.vertices.GetAddressOf(), &VERTEX_BYTES, &BUFFER_OFFSET);
+      immediate->IASetIndexBuffer(field.mesh.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+      immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      action::CommandContext<action::DrawIndexedArguments> command = {
+          .cmd_list = cmd_list, .arguments = {.index_count = static_cast<uint32_t>(field.mesh.indices.size()), .instance_count = instances,
+                                              .first_index = FIRST_INDEX, .vertex_offset = static_cast<int32_t>(BASE_VERTEX)}};
+      Capture(command, scene_shaders[0]);
+    };
+    // As after a trace that took the frame's captures.
+    const auto take = [&] {
+      for (const auto& capture : runtime.captures) {
+        auto& known = runtime.known[capture.key];
+        known.frame = runtime.frame;
+        known.triangles = capture.vertex_count / 3;
+      }
+    };
+    const auto settle = [&](const Field& field) {
+      for (uint32_t frame = 0; frame < PLACE_TURNS * 10; ++frame) {
+        draw_field(field, 6);
+        take();
+        present();
+      }
+    };
+    for (const bool half_place : {true, false}) {
+      const Field field = grow(half_place, !half_place, half_place ? 81 : 82);
+      const auto set = set_of(field, false);
+      fresh();
+      settle(field);
+      const auto* entry = held(field.mesh);
+      const uint32_t pairs = static_cast<uint32_t>(field.mesh.indices.size() / 6);
+      const bool halved = entry != nullptr && entry->once == ONCE_DONE && set.triangles == pairs + 1 && is_set(field.mesh, set);
+      const uint32_t in_set = (entry != nullptr ? entry->triangles : 0u);
+      // Writes beside its vertices, then into one of them.
+      const uint64_t first_byte = BUFFER_OFFSET + (uint64_t{BASE_VERTEX + LOWEST} * VERTEX_BYTES);
+      const reshade::api::resource written = {reinterpret_cast<uint64_t>(field.vertices.Get())};
+      const auto marked = [&] { return held(field.mesh) != nullptr && held(field.mesh)->rewritten_frame != 0; };
+      OnUpdateIndicesCommand(cmd_list, nullptr, written, 0, first_byte);
+      const bool missed = !marked();
+      OnUpdateIndicesCommand(cmd_list, nullptr, written, first_byte + (VERTEX_BYTES * 7), 4);
+      const bool heard = marked();
+      settle(field);
+      const bool again = !marked() && is_set(field.mesh, set);
+      expect('w', halved && missed && heard && again,
+             std::format("grass vertices with {}: {} triangles, {} in its set, {} asked for; a write beside its vertices heard {}, into them {}, the set made again {}",
+                         half_place ? "half places and float UVs" : "float places and half UVs", pairs * 2, in_set, set.triangles, !missed, heard, again));
+    }
+    enum Wrong : size_t { OTHER_BYTES, NO_LAYOUT, CARD_WRITES, WRONGS };
+    constexpr std::array<GrassOnce, WRONGS> SAID = {ONCE_OTHER_BYTES, ONCE_NO_LAYOUT, ONCE_BUFFER_REFUSED};
+    for (size_t wrong = 0; wrong < WRONGS; ++wrong) {
+      const Field field = grow(true, false, static_cast<uint32_t>(83 + wrong), D3D11_USAGE_DEFAULT,
+                               D3D11_BIND_VERTEX_BUFFER | (wrong == CARD_WRITES ? D3D11_BIND_STREAM_OUTPUT : 0));
+      const auto handle = reinterpret_cast<uint64_t>(field.layout.Get());
+      if (wrong == OTHER_BYTES) grass_layouts.known.at(handle).uv = 16;
+      if (wrong == NO_LAYOUT) grass_layouts.known.erase(handle);
+      fresh();
+      settle(field);
+      const auto* entry = held(field.mesh);
+      const bool good = entry != nullptr && entry->once == SAID[wrong] && is_set(field.mesh, set_of(field, true));
+      expect('w', good, std::format("grass {}: its triangles as the game has them {}", std::array{"bytes that are not the drawn vertices", "of an unknown layout", "in a buffer the card may write"}[wrong], good));
+    }
+    // Grass in a dynamic buffer is no placed mesh: captured every frame from the buffer's bytes of that frame, with all the game's triangles, so a
+    // write (other grass over the same indices) leaves nothing of the old one and no half set.
+    {
+      const Field field = grow(true, false, 88, D3D11_USAGE_DYNAMIC);
+      const Field later = grow(true, false, 89, D3D11_USAGE_DYNAMIC);
+      const auto set = set_of(field, true);
+      fresh();
+      settle(field);
+      const auto as_drawn = [&](const Field& drawn) {
+        draw_field(field, 6);
+        const auto* entry = held(field.mesh);
+        bool right = entry != nullptr && entry->once == ONCE_NOT_YET && !entry->kept && is_set(field.mesh, set) && runtime.captures.empty() && runtime.placements.empty()
+                     && runtime.compact.size() == 1 && runtime.compact[0].instances == 6;
+        if (right) {
+          const auto corners = read(runtime.objects.captured.Get(), runtime.compact[0].first_vertex, set.remap.size() * 6);
+          for (size_t corner = 0; corner < corners.size(); ++corner) {
+            auto wanted = drawn.corners[set.remap[corner % set.remap.size()]];
+            wanted[0] += 1000.f * static_cast<float>(corner / set.remap.size());
+            right = right && std::memcmp(&corners[corner], &wanted, 16) == 0;
+          }
+        }
+        take();
+        present();
+        return right;
+      };
+      const bool before = as_drawn(field);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      const bool written = later.bytes.size() == field.bytes.size() && later.bytes != field.bytes
+                           && SUCCEEDED(immediate->Map(field.vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+      if (written) {
+        std::memcpy(mapped.pData, later.bytes.data(), later.bytes.size());
+        immediate->Unmap(field.vertices.Get(), 0);
+      }
+      const bool after = written && as_drawn(later);
+      expect('w', before && after,
+             std::format("grass in a dynamic buffer: captured every frame with all of its {} triangles {}, after the game wrote it anew as well {}", set.triangles, before, after));
+    }
+    // x. The still copy: once its set is made, captured one time more with the set's own list, in the first of the frame's draws, and not
+    // while there is no room for it (its placed copies go on).
+    {
+      const Field field = grow(true, false, 87);
+      const Indices kept = kept_of(field, false);
+      fresh();
+      uint32_t whole = 0;         // captures with the game's list
+      uint32_t once_captured = 0;  // with the kept one
+      uint32_t held_back = 0;     // frames without room for it, both draws placed
+      bool corners_right = true;
+      bool swaying = false;
+      for (uint32_t frame = 0; frame < PLACE_TURNS * 12; ++frame) {
+        const auto* before = held(field.mesh);
+        const bool no_room = before != nullptr && before->remap && held_back < 6;
+        if (no_room) runtime.captured_vertices = MAX_VERTICES - 100;
+        runtime.camera_moving = true;  // placed every frame
+        draw_field(field, 6);
+        const size_t after_first = runtime.captures.size();
+        draw_field(field, 4);
+        if (no_room && runtime.captures.empty() && runtime.placements.size() == 2) ++held_back;
+        corners_right = corners_right && runtime.captures.size() == after_first;
+        for (const auto& capture : runtime.captures) {
+          if (capture.vertex_count == field.mesh.indices.size()) {
+            ++whole;
+          } else {
+            ++once_captured;
+            corners_right = corners_right && capture.vertex_count == kept.size() && capture.instances == 6 && runtime.placements.size() == 1;
+            const auto corners = read(runtime.objects.captured.Get(), capture.first_vertex, capture.vertex_count);
+            for (size_t corner = 0; corner < std::min(corners.size(), kept.size()); ++corner) {
+              corners_right = corners_right && std::memcmp(&corners[corner], &field.corners[kept[corner]], 16) == 0;
+            }
+          }
+        }
+        swaying = runtime.compact.size() == 2 && runtime.placements.size() == 2;
+        ComPtr<ID3D11Buffer> bound;
+        DXGI_FORMAT bound_format = DXGI_FORMAT_UNKNOWN;
+        UINT bound_offset = 0;
+        immediate->IAGetIndexBuffer(&bound, &bound_format, &bound_offset);
+        corners_right = corners_right && bound == field.mesh.buffer;
+        take();
+        present();
+      }
+      runtime.camera_moving = false;
+      expect('x', whole == 1 && once_captured == 1 && held_back == 6 && corners_right && swaying,
+             std::format("a still grass copy of {} corners: captured {} times whole, {} times with its {} kept ones (right {}), {} frames without room placed as before, "
+                         "swaying at the end {}", field.mesh.indices.size(), whole, once_captured, kept.size(), corners_right, held_back, swaying));
+    }
+    // y, z. A mesh of two draws a frame, the camera at rest, y: no room for its swaying copies: the instances of both in the rays in every frame
+    // (as the helper has them: a mesh captured anew leaves what it kept of its other draws behind). z: with the grass's sway off, and with a
+    // helper that takes no compact draws.
+    for (const auto& [letter, sway, compact_draws] : {std::tuple{'y', true, 1u}, std::tuple{'z', false, 1u}, std::tuple{'z', true, 0u}}) {
+      const Field field = grow(true, false, 91);
+      settings.grass_sway = sway;
+      shared->rt_compact_ok = compact_draws;
+      fresh();
+      std::array<uint32_t, 2> captured = {};  // whole, with the kept list
+      uint32_t missing = 0;                   // frames without the second draw's instances
+      bool second_in = false;
+      bool swayed = false;
+      for (uint32_t frame = 0; frame < PLACE_TURNS * 20; ++frame) {
+        if (letter == 'y') {
+          runtime.grass_vertices = runtime.grass_share;
+        }
+        draw_field(field, 6);
+        draw_field(field, 4);
+        const bool placed_now = std::ranges::find(runtime.placements, 4u, &bridge_api::RtPlacement::instances) != runtime.placements.end();
+        second_in = placed_now || (second_in && runtime.captures.empty());
+        missing += (second_in ? 0u : 1u);
+        for (const auto& capture : runtime.captures) ++captured[capture.vertex_count == field.mesh.indices.size() ? 0 : 1];
+        swayed = swayed || !runtime.compact.empty();
+        take();
+        present();
+      }
+      settings.grass_sway = true;
+      shared->rt_compact_ok = 1;
+      expect(letter, captured == std::array{1u, 1u} && missing == 0 && !swayed,
+             std::format("still grass (sway {}, compact draws {}), the camera at rest: captured {} times whole, {} times with each triangle once, {} frames without its second "
+                         "draw's instances", sway, compact_draws, captured[0], captured[1], missing));
+    }
+    // x. Other grass written over the same indices: the still copy is captured whole again, then once more with the new list.
+    for (const bool moving_camera : {true, false}) {
+      const Field field = grow(true, false, 92);
+      const Field later = grow(true, false, 93);
+      Field mixed = field;
+      mixed.content = later.content;
+      mixed.corners = later.corners;
+      fresh();
+      std::vector<std::array<float, 4>> last;
+      std::array<uint32_t, 2> captured = {};
+      const auto run = [&](uint32_t frames) {
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+          runtime.camera_moving = moving_camera;
+          draw_field(field, 6);
+          for (const auto& capture : runtime.captures) {
+            ++captured[capture.vertex_count == field.mesh.indices.size() ? 0 : 1];
+            last = read(runtime.objects.captured.Get(), capture.first_vertex, capture.vertex_count);
+          }
+          take();
+          present();
+        }
+      };
+      const auto same = [&](const Field& wanted) {
+        const Indices kept = kept_of(wanted, false);
+        bool right = last.size() == kept.size();
+        for (size_t corner = 0; right && corner < kept.size(); ++corner) right = std::memcmp(&last[corner], &wanted.corners[kept[corner]], 16) == 0;
+        return right;
+      };
+      run(60);
+      const bool before = same(field);
+      immediate->UpdateSubresource(field.vertices.Get(), 0, nullptr, later.bytes.data(), 0, 0);
+      OnUpdateIndicesCommand(cmd_list, nullptr, {reinterpret_cast<uint64_t>(field.vertices.Get())}, 0, UINT64_MAX);
+      run(60);
+      runtime.camera_moving = false;
+      expect('x', before && same(mixed) && is_set(field.mesh, set_of(mixed, false)),
+             std::format("camera moving {}: still copy right before {}, after other grass was written {}, its set {}; captures whole {}, once {}", moving_camera, before, same(mixed),
+                         is_set(field.mesh, set_of(mixed, false)), captured[0], captured[1]));
+    }
+    immediate->IASetInputLayout(layout.Get());
+    immediate->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+    scene_shaders = shaders;
   }
 #endif
 

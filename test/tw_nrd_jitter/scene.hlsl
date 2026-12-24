@@ -5,7 +5,7 @@
 
 // tests.cpp's picture: a wall with merlons, thin poles, a hanging slab and a ball on flat ground in the sun, drawn as the
 // game draws it: each pixel shows the point `drawn_jitter` (over the picture, x right, y down) beside its middle's. What the
-// helper's fronts hand NRD (rt_nrd_front.hlsl: view depth, normal, SIGMA's penumbra and translucency, REBLUR's normalized hit
+// helper's fronts hand NRD (rt_nrd_front.hlsl: view depth, normal, SIGMA's penumbra and translucency, REBLUR's compressed hit
 // distance), one ray a pixel each, and the motion without the jitter; with `truth` the same two signals' mean over `rays`
 // rays from the same points instead.
 #include "NRD.hlsli"
@@ -24,6 +24,9 @@ cbuffer View : register(b0) {
   uint seed;
   uint rays;  // a square number with `truth`
   uint truth;
+  float3 walker;       // the middle of a soldier who walks along x before the wall
+  float walker_step;   // metres since last frame; 0: nobody walks
+  uint materials;      // the walker is 3 and the wall and the ground, a sail and grass, 2 (material_id.hpp); else everything is 0
 };
 
 RWTexture2D<float> sun_view_z : register(u0);
@@ -32,18 +35,22 @@ RWTexture2D<float> penumbra : register(u2);
 RWTexture2D<unorm float4> translucency : register(u3);
 RWTexture2D<float> ambient_view_z : register(u4);
 RWTexture2D<unorm float4> ambient_normal_roughness : register(u5);
-RWTexture2D<unorm float> ambient_signal : register(u6);
+RWTexture2D<float> ambient_signal : register(u6);
 RWTexture2D<float2> motion : register(u7);
-RWTexture2D<float2> expected : register(u8);  // the sun's open share, the mean normalized hit distance; -1: the sky
+RWTexture2D<float2> expected : register(u8);  // the sun's open share, half the mean compressed hit distance; -1: the sky
 
 static const float SKY_VIEW_Z = 1.0e7f;
 static const float PI = 3.14159265f;
 static const uint BOXES = 32u;
 static const float4 BALL = float4(3.2f, 1.5f, 8.5f, 1.5f);
 static const float NONE = 1.0e6f;
+static uint met = 0u;  // Nearest's: the box, BOXES the walker, past it the ball and the ground
 
 void BoxOf(uint index, out float3 middle, out float3 half_size) {
-  if (index == 0u) {  // the wall
+  if (index == BOXES) {
+    middle = walker;
+    half_size = float3(0.3f, 0.9f, 0.15f);
+  } else if (index == 0u) {  // the wall
     middle = float3(0.f, 2.5f, 14.f);
     half_size = float3(16.f, 2.5f, 0.6f);
   } else if (index == 1u) {  // the slab
@@ -72,6 +79,7 @@ float Nearest(float3 origin, float3 direction, out float3 normal) {
   if (direction.y < 0.f && origin.y > 0.f) {
     nearest = -origin.y / direction.y;
     normal = float3(0.f, 1.f, 0.f);
+    met = BOXES + 1u;
   }
   const float3 to_ball = origin - BALL.xyz;
   const float along = dot(to_ball, direction);
@@ -81,11 +89,12 @@ float Nearest(float3 origin, float3 direction, out float3 normal) {
     if (distance > 0.f && distance < nearest) {
       nearest = distance;
       normal = normalize(to_ball + direction * distance);
+      met = BOXES + 2u;
     }
   }
   const float3 inverse = 1.f / select(abs(direction) < 1e-7f, 1e-7f, direction);
   [loop]
-  for (uint index = 0u; index < BOXES; ++index) {
+  for (uint index = 0u; index < BOXES + ((walker_step > 0.f) ? 1u : 0u); ++index) {
     float3 middle;
     float3 half_size;
     BoxOf(index, middle, half_size);
@@ -97,6 +106,7 @@ float Nearest(float3 origin, float3 direction, out float3 normal) {
     if (enter > 0.f && enter < nearest && enter < min(leaves.x, min(leaves.y, leaves.z))) {
       nearest = enter;
       normal = -sign(direction) * float3(enters >= enter);
+      met = index;
     }
   }
   return nearest;
@@ -125,6 +135,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   float3 normal;
   const float distance = Nearest(eye.xyz, normalize(ray), normal);
   const float depth = distance / length(ray);
+  const bool walks = met == BOXES;
+  const float material = (materials == 0u) ? 0.f : (walks ? 3.f : ((met == 0u || met == BOXES + 1u) ? 2.f : 0.f));
   if (distance >= NONE || depth > 400.f) {
     if (truth != 0u) {
       expected[id.xy] = -1.f;
@@ -180,13 +192,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     const float3 direction = normalize(tangent * (sqrt(lobe.x) * cos(2.f * PI * lobe.y)) + bitangent * (sqrt(lobe.x) * sin(2.f * PI * lobe.y))
                                        + normal * sqrt(1.f - lobe.x));
-    hit_share += min(Nearest(start, direction, unused), reach) / reach;
+    const float hit = Nearest(start, direction, unused);
+    hit_share += hit / (hit + reach);
   }
   if (truth != 0u) {
-    expected[id.xy] = float2(open, hit_share) / (float)count;
+    expected[id.xy] = float2(open, hit_share) / (float)count + float2(walks ? 4.f : 0.f, 0.f);
     return;
   }
-  const float4 packed = NRD_FrontEnd_PackNormalAndRoughness(normal, 1.f, 0.f);
+  const float4 packed = NRD_FrontEnd_PackNormalAndRoughness(normal, 1.f, material);
   const float occluder = (open > 0.f) ? NRD_FP16_MAX : blocker;
   sun_view_z[id.xy] = depth;
   sun_normal_roughness[id.xy] = packed;
@@ -194,9 +207,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, open);
   ambient_view_z[id.xy] = depth;
   ambient_normal_roughness[id.xy] = packed;
-  ambient_signal[id.xy] = hit_share;
+  ambient_signal[id.xy] = 2.f * hit_share;
   const float4 shown = float4(position, 1.f);
   const float3 now = float3(dot(shown, now_rows[0]), dot(shown, now_rows[1]), dot(shown, now_rows[3]));
-  const float3 last = float3(dot(shown, last_rows[0]), dot(shown, last_rows[1]), dot(shown, last_rows[3]));
+  const float4 before = shown - float4(walks ? walker_step : 0.f, 0.f, 0.f, 0.f);
+  const float3 last = float3(dot(before, last_rows[0]), dot(before, last_rows[1]), dot(before, last_rows[3]));
   motion[id.xy] = (last.xy / last.z - now.xy / now.z) * float2(0.5f, -0.5f) * float2(size);
 }

@@ -18,8 +18,8 @@
 //   REFLECT light x the share that met (a: its hit distance, -1 left out) / the specular occlusion; TORCHES diffuse / specular;
 //   u0 depth R32F, u1 motion RGBA16F, u2 normals, u3 specular albedo, u4 diffuse albedo (R10G10B10A2), u5 the first signal, u6
 //   the second.
-// Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t45
-//   sun_rays (TRACE), t46 the packed normals (the material type); u0 / u1 what the game reads of the first / second signal.
+// Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t46
+//   the packed normals (the material type); u0 / u1 what the game reads of the first / second signal.
 //   REFLECT's two signals together only with the game's environment in the rays' light: else no pixel is marked -1 and the
 //   occlusion would be lost, so the light alone (as rt_d3d12.hpp asks NRD for it).
 // Check: finish's t40-t44 and t46; u0 the RrgTile buffer (structured).

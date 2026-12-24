@@ -144,6 +144,10 @@ class ProxyFrameGeneration12 {
       }
       const xell_sleep_params_t sleep_mode = {.bLowLatencyMode = 1};
       xell_.mode(xell_context_, &sleep_mode);
+      // Test switch: Xe Low Latency's own times of its last 64 frames in the log, once every 64 presents.
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_XELL_REPORT", nullptr, 0) != 0) {
+        load(xell_library_, &xell_.reports, "xellGetFramesReports");
+      }
 #else
       return Fail("XeSS Frame Generation is not in this helper's build");
 #endif
@@ -160,6 +164,7 @@ class ProxyFrameGeneration12 {
   bool Open(const dlaa_bridge::Shared& shared, uint32_t version) {
     Close();
     if (!device_) return false;
+    version_ = version;
     const auto open = [&](uint64_t handle, REFIID id, void** object) {
       return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), id, object));
     };
@@ -167,6 +172,7 @@ class ProxyFrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
+        || (version >= 71 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -175,6 +181,7 @@ class ProxyFrameGeneration12 {
     }
     motion_xy_.Open(device_.Get(), motion_.Get());
     own_motion_xy_.Open(device_.Get(), own_motion_.Get());
+    haze_xy_.Open(device_.Get(), haze_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, "distortion field's");
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;
@@ -209,8 +216,10 @@ class ProxyFrameGeneration12 {
     depth_.Reset();
     motion_xy_.Close();
     own_motion_xy_.Close();
+    haze_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
+    haze_.Reset();
     fence_.Reset();
   }
 
@@ -250,11 +259,23 @@ class ProxyFrameGeneration12 {
     if (++test_presents == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
     }
+    bool restart = false;
+#if defined(RENODX_XESS_FG)
+    if (!xefg_error_.empty()) {
+      const std::string error = "XeSS Frame Generation: " + std::exchange(xefg_error_, {});
+      if (std::exchange(xefg_restarted_, true)) {
+        SignalOnly(value);
+        return Fail(error + ", also after a new start");
+      }
+      reshade::log::message(reshade::log::level::warning, ("[TW DLAA helper] " + error + ": a new start.").c_str());
+      restart = true;
+    }
+#endif
     const bool sdr = shared->fg_sdr != 0;
     // FSR's depth kind (UE's infinite far plane: the projection's [10] is 1; it changes at load only) from a frame with
     // inputs: one without has no camera, it keeps the chain's.
     const bool infinite_far = ((shared->fg_inputs != 0) ? (shared->fg_view_to_clip[10] == 1.f) : chain_infinite_far_);
-    if (window_.Stale(game_window) || !chain_ || chain_width_ != width_ || chain_height_ != height_ || chain_format_ != format_ || chain_sdr_ != sdr
+    if (restart || window_.Stale(game_window) || !chain_ || chain_width_ != width_ || chain_height_ != height_ || chain_format_ != format_ || chain_sdr_ != sdr
         || (backend_ == dlaa_bridge::FG_BACKEND_FSR && chain_infinite_far_ != infinite_far)) {
       window_.Hide();
       DestroyChain();
@@ -277,6 +298,16 @@ class ProxyFrameGeneration12 {
     }
     window_.Fit(window_.ClientSize());
     const uint32_t frame = shared->fg_frame_index;
+#if defined(RENODX_XESS_FG)
+    // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its simulation
+    // start at the last answer; the helper's submission of it starts now, as fg_d3d12.hpp's [Intel: XeLL developer guide
+    // :294-339, all six marks each frame, each end after its start; NV: RTX Remix d3d9_swapchain.cpp:1184, :1302-1312].
+    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
+    if (marked) {
+      xell_.marker(xell_context_, frame, XELL_SIMULATION_END);
+      xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_START);
+    }
+#endif
     // Its own GPU work not proven done on a live device: nothing is executed for this present, the game's own image shows
     // and the next present asks again (the game's GPU can be seconds behind; giving up here left frame generation off
     // until the game restarted).
@@ -323,7 +354,7 @@ class ProxyFrameGeneration12 {
     if (inputs) {
       motion = motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE);
     }
-    const bool reset = shared->reset != 0 || std::exchange(after_hidden_, false);
+    const bool reset = std::exchange(after_hidden_, false) || shared->reset != 0;
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
     last_time_ = now;
@@ -351,9 +382,20 @@ class ProxyFrameGeneration12 {
 #if defined(RENODX_FSR_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_FSR) {
       if (hudless_valid) slot.list->CopyResource(hudless_copy_.Get(), hudless_.Get());
+      // The heat haze bent the finished picture: where each of its pixels stands in the depth and the motion [AMD:
+      // frame-interpolation-api.md "Distortion Field", "2-component (R,G) texture"]. In a copy of the helper's own, as the HUD-less
+      // image: it is read at the present. COMMON after its list, so it is a shader's to read there without a barrier.
+      ffxConfigureDescFrameGenerationRegisterDistortionFieldResource distortion = {
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION_REGISTERDISTORTIONRESOURCE}};
+      if (haze_ && hudless_valid && shared->fg_haze_written != 0) {
+        if (ID3D12Resource* xy = haze_xy_.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE); xy != haze_.Get()) {
+          distortion.distortionField = ffxApiGetResourceDX12(xy, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+        }
+      }
       // Its order: configured, prepared, then the present dispatches. The ID goes up by one each present, else it resets.
       const ffxConfigureDescFrameGeneration configure = {
-          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION},
+          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION,
+                     .pNext = (distortion.distortionField.resource != nullptr ? &distortion.header : nullptr)},
           .swapChain = chain_.Get(),
           .frameGenerationCallback = [](ffxDispatchDescFrameGeneration* params, void* self) -> ffxReturnCode_t {
             auto* generation = static_cast<ProxyFrameGeneration12*>(self);
@@ -391,7 +433,8 @@ class ProxyFrameGeneration12 {
             .depth = ffxApiGetResourceDX12(depth_.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
             .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
         };
-        std::copy_n(camera, 3, prepare.cameraPosition);
+        // The world's [AMD: frame-interpolation-ml.md "Camera data": 4.0.2 uses it] (0 past an older addon's block).
+        for (size_t axis = 0; axis < 3; ++axis) prepare.cameraPosition[axis] = camera[axis] + shared->fg_world[axis];
         std::copy_n(camera + 3, 3, prepare.cameraRight);
         std::copy_n(camera + 6, 3, prepare.cameraUp);
         std::copy_n(camera + 9, 3, prepare.cameraForward);
@@ -403,7 +446,34 @@ class ProxyFrameGeneration12 {
 #endif
 #if defined(RENODX_XESS_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
-      if (inputs) {
+      // Its switches first, then the frame's inputs [Intel: basic_sample.cpp:295, :1283-1329]. A refused one is asked again at
+      // the next present; an error that is not a wrong argument needs a new start [Intel: XeSS-FG guide "Error Handling"
+      // :1136-1137; xefg_swapchain.h:475-478].
+      const auto accepted = [&](xefg_swapchain_result_t result, const char* what) {
+        if (result >= XEFG_SWAPCHAIN_RESULT_SUCCESS) return true;
+        failure_ = std::format("{} (code {})", what, static_cast<int>(result));
+        if (result != XEFG_SWAPCHAIN_RESULT_ERROR_INVALID_ARGUMENT) {
+          xefg_error_ = failure_;
+        }
+        return false;
+      };
+      // Off on frames without the inputs (menus, loading).
+      if (inputs != xefg_enabled_ && accepted(xefg_.enable(xefg_context_, inputs ? 1u : 0u), "it could not be switched on or off")) {
+        xefg_enabled_ = inputs;
+      }
+      // The HUD laid over the generated frames, where the player asks for it.
+      if (const bool composed = hudless_valid && shared->fg_ui != 0;
+          composed != xefg_composed_ && inputs
+          && accepted(xefg_.ui_state(xefg_context_, composed ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED),
+                      "its HUD recomposition was not taken")) {
+        xefg_composed_ = composed;
+      }
+      // Intel's GPUs: 3x and 4x too, Dynamic the most (this call can compile shaders: only on a change). Others: 2x.
+      const uint32_t wanted = (shared->fg_multiplier == 1 ? xefg_most_ : std::clamp(shared->fg_multiplier - 1, 1u, xefg_most_));
+      if (wanted != xefg_frames_ && accepted(xefg_.frames(xefg_context_, wanted), "its number of frames was not taken")) {
+        xefg_frames_ = wanted;
+      }
+      if (inputs && xefg_enabled_) {
         const auto tag = [&](xefg_swapchain_resource_type_t type, ID3D12Resource* resource, uint32_t tag_width, uint32_t tag_height) {
           const xefg_swapchain_d3d12_resource_data_t data = {
               .type = type,
@@ -436,25 +506,16 @@ class ProxyFrameGeneration12 {
             }
           }
         }
+        // The scene's view [Intel: xess_fg_developer_guide "Frame Constants"]: from the world, not from the matrices' origin.
+        for (size_t row = 0; row < 3; ++row) {
+          for (size_t column = 0; column < 3; ++column) {
+            constants.viewMatrix[12 + column] -= shared->fg_world[row] * constants.viewMatrix[(row * 4) + column];
+          }
+        }
         std::copy_n(shared->fg_view_to_clip, 16, constants.projectionMatrix);
         if (const xefg_swapchain_result_t tagged = xefg_.constants(xefg_context_, frame, &constants); tagged < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
           failure_ = std::format("its camera failed (code {})", static_cast<int>(tagged));
         }
-      }
-      // Off on frames without the inputs (menus, loading). The HUD laid over the generated frames as DLSS's recomposition does.
-      if (inputs != xefg_enabled_) {
-        xefg_enabled_ = inputs;
-        xefg_.enable(xefg_context_, inputs ? 1u : 0u);
-      }
-      if (const bool composed = hudless_valid && shared->fg_ui != 0; composed != xefg_composed_ && inputs) {
-        xefg_composed_ = composed;
-        xefg_.ui_state(xefg_context_, composed ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED);
-      }
-      // Intel's GPUs: 3x and 4x too, Dynamic the most (this call can compile shaders: only on a change). Others: 2x.
-      const uint32_t wanted = (shared->fg_multiplier == 1 ? xefg_most_ : std::clamp(shared->fg_multiplier - 1, 1u, xefg_most_));
-      if (wanted != xefg_frames_) {
-        xefg_frames_ = wanted;
-        xefg_.frames(xefg_context_, wanted);
       }
     }
 #endif
@@ -508,6 +569,10 @@ class ProxyFrameGeneration12 {
             status_ = std::format("XeSS Frame Generation: not generating (code {})", static_cast<int>(last.frameGenResult));
           } else {
             presented_ = std::min(static_cast<uint32_t>(last.framesPresented), 255u);
+            // Generating a whole status line after its start: a later error gets a new start again.
+            if (presents_ > 1) {
+              xefg_restarted_ = false;
+            }
             status_ = std::format("XeSS Frame Generation {}.{}.{}: {} frames presented per rendered frame{}{}{}", version.major, version.minor, version.patch,
                                   last.framesPresented, no_hudless, (xefg_composed_ ? ", HUD recomposed" : ""), started_);
           }
@@ -517,14 +582,19 @@ class ProxyFrameGeneration12 {
     }
 
 #if defined(RENODX_XESS_FG)
-    const bool marked = backend_ == dlaa_bridge::FG_BACKEND_XESS && marked_frame_ == frame;
     if (marked) {
       xell_.marker(xell_context_, frame, XELL_RENDERSUBMIT_END);
       xell_.marker(xell_context_, frame, XELL_PRESENT_START);
     }
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) xefg_.present_id(xefg_context_, frame);
 #endif
-    const HRESULT presented = TEST_PRESENT_FAILS ? E_FAIL : chain_->Present(0, tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    // The game's V-Sync, an interval of 1 at most [Intel: XeLL developer guide :107-108, :127; AMD: FidelityFX 2.4.0
+    // FrameInterpolationSwapchainDX12.cpp:691-716 presents with the interval it is given].
+    const UINT interval = (version_ >= 36 ? std::min(shared->fg_sync_interval, 1u) : 0u);
+    const HRESULT presented =
+        (TEST_PRESENT_FAILS ? E_FAIL
+                            : chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0)));
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -534,13 +604,24 @@ class ProxyFrameGeneration12 {
     }
 #if defined(RENODX_XESS_FG)
     if (marked) xell_.marker(xell_context_, frame, XELL_PRESENT_END);
-    // The next frame's sleep, simulation and submission start (the game waits for this answer).
+    if (xell_.reports != nullptr && presents_ % 64 == 0) {
+      std::array<xell_frame_report_t, 64> reports = {};
+      const xell_result_t read = xell_.reports(xell_context_, reports.data());
+      reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL report at frame {} (code {})", frame, static_cast<int>(read)).c_str());
+      for (const xell_frame_report_t& report : reports) {
+        // Copies: the packed struct's members take no reference.
+        const std::array<uint64_t, 6> times = {report.m_sim_start_ts, report.m_sim_end_ts, report.m_render_submit_start_ts,
+                                               report.m_render_submit_end_ts, report.m_present_start_ts, report.m_present_end_ts};
+        reshade::log::message(reshade::log::level::info, std::format("[TW DLAA helper] XeLL frame {} ns {} {} {} {} {} {}", uint32_t{report.m_frame_id}, times[0],
+                                                                     times[1], times[2], times[3], times[4], times[5])
+                                                             .c_str());
+      }
+    }
+    // The next frame's sleep and simulation start (the game waits for this answer).
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
       marked_frame_ = frame + 1;
       xell_.sleep(xell_context_, marked_frame_);
       xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_START);
-      xell_.marker(xell_context_, marked_frame_, XELL_SIMULATION_END);
-      xell_.marker(xell_context_, marked_frame_, XELL_RENDERSUBMIT_START);
     }
 #endif
     return SUCCEEDED(presented);
@@ -554,6 +635,7 @@ class ProxyFrameGeneration12 {
     DestroyChain();
     motion_xy_.Release();
     own_motion_xy_.Release();
+    haze_xy_.Release();
     window_.Close();
   }
 
@@ -573,7 +655,8 @@ class ProxyFrameGeneration12 {
   [[nodiscard]] const std::string& Status() const { return status_; }
   // Its chain still being made on its own thread: FreeResources and the destructor would wait for it.
   [[nodiscard]] bool Making() const { return making_.load(); }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated frame).
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most it presents here (FSR: one generated
+  // frame), V-Sync.
   [[nodiscard]] uint32_t Presented() const {
     uint32_t most = 2u;
     // Without XeSS's SDK an XeSS object never starts (Initialize fails): its most stays 2, as with the SDK before a chain
@@ -583,7 +666,7 @@ class ProxyFrameGeneration12 {
       most = std::min(xefg_most_ + 1u, 255u);
     }
 #endif
-    return presented_ | (most << 8);
+    return presented_ | (most << 8) | (synced_ ? 1u << 16 : 0u);
   }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -625,6 +708,17 @@ class ProxyFrameGeneration12 {
     if (!queue_ || !own_fence_) return;
     queue_->Signal(own_fence_.Get(), ++own_value_);
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "frame generation (FSR / XeSS)");
+  }
+
+  // HDR10 for an R10 chain that is not SDR; every other keeps the chain's default. A refusal is no failure: said once, as fg_d3d12.hpp's.
+  void SetHdr10() {
+    if (chain_format_ != DXGI_FORMAT_R10G10B10A2_UNORM || chain_sdr_) return;
+    if (const HRESULT applied = chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020); FAILED(applied) && !std::exchange(color_space_refused_, true)) {
+      reshade::log::message(reshade::log::level::warning,
+                            std::format("Frame generation: its swap chain did not take the HDR10 color space (0x{:08X}); the colors can be off.",
+                                        static_cast<uint32_t>(applied))
+                                .c_str());
+    }
   }
 
   // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
@@ -676,7 +770,7 @@ class ProxyFrameGeneration12 {
           } else {
             chain_.Attach(proxy);
             // HDR10 as the game's chain shows it; SDR keeps the chain's default (fg_d3d12.hpp). Its luminance range: the display's.
-            if (chain_format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_) chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            SetHdr10();
             ffxCreateBackendDX12Desc create_backend = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12}, .device = device_.Get()};
             ffxCreateContextDescFrameGenerationVersion version = {
                 .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION, .pNext = &create_backend.header},
@@ -714,7 +808,7 @@ class ProxyFrameGeneration12 {
           } else if (FAILED(xefg_.chain(xefg_context_, IID_PPV_ARGS(chain_.GetAddressOf())))) {
             make_error_ = "XeSS Frame Generation: no swap chain";
           } else {
-            if (chain_format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_) chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            SetHdr10();
             xefg_.properties(xefg_context_, &properties);
             xefg_most_ = std::max(properties.maxSupportedInterpolations, 1u);
             xefg_frames_ = xefg_most_;
@@ -771,6 +865,8 @@ class ProxyFrameGeneration12 {
   std::string started_;  // how long its start took, for the status line
   uint64_t presents_ = 0;
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
+  bool synced_ = false;     // the last present went out with V-Sync
+  uint32_t version_ = 0;    // the addon's bridge version
   UINT fsr_present_count_ = 0;  // at the last status line
 
   // The addon's objects, FSR's copy of the HUD-less image.
@@ -780,8 +876,10 @@ class ProxyFrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  ComPtr<ID3D12Resource> haze_;        // Shared::fg_haze (null: none)
   MotionXy motion_xy_;      // motion_ as frame generation takes it
   MotionXy own_motion_xy_;  // own_motion_ likewise
+  MotionXy haze_xy_;        // haze_ as FSR takes it
   ComPtr<ID3D12Fence> fence_;
   UINT width_ = 0;
   UINT height_ = 0;
@@ -795,6 +893,7 @@ class ProxyFrameGeneration12 {
   UINT chain_height_ = 0;
   DXGI_FORMAT chain_format_ = DXGI_FORMAT_UNKNOWN;
   bool chain_sdr_ = false;
+  bool color_space_refused_ = false;  // logged
   bool chain_infinite_far_ = false;  // its FSR generation context's DEPTH_INFINITE
   UINT tearing_ = 0;
   bool after_hidden_ = false;  // the next frame has no connection to the last one presented
@@ -834,12 +933,15 @@ class ProxyFrameGeneration12 {
     decltype(&xellSleep) sleep = nullptr;
     decltype(&xellAddMarkerData) marker = nullptr;
     decltype(&xellDestroyContext) destroy = nullptr;
+    decltype(&xellGetFramesReports) reports = nullptr;  // tests only
   } xell_;
   HMODULE xell_library_ = nullptr;
   xefg_swapchain_handle_t xefg_context_ = nullptr;
   xell_context_handle_t xell_context_ = nullptr;
   bool xefg_enabled_ = false;
   bool xefg_composed_ = false;
+  std::string xefg_error_;       // the refusal that needs a new start (empty: none)
+  bool xefg_restarted_ = false;  // started again after one, not generating for long yet
   uint32_t xefg_most_ = 1;    // generated frames per rendered frame: the GPU's most (others than Intel's: 1)
   uint32_t xefg_frames_ = 1;  // as asked
   uint32_t frame_limit_ = 0;  // Xe Low Latency's, rendered frames per second (0: none)

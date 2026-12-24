@@ -66,6 +66,15 @@ inline std::optional<std::array<UINT, 2>> PlaceNumbers(const Draw& draw, UINT nu
   return std::array<UINT, 2>{static_cast<UINT>(first_vertex) * NUMBER_BYTES, first_row * NUMBER_BYTES};
 }
 
+// Where an element of an input layout begins in its slot: `said`, or right after the element before it there (D3D11_APPEND_ALIGNED_ELEMENT) at
+// a multiple of its size, of four bytes at most. `next_offset`: the slot's, 0 before its first element.
+inline UINT ElementOffset(UINT said, UINT bytes, UINT* next_offset) {
+  const UINT unit = std::min(bytes, 4u);
+  const UINT offset = (said == D3D11_APPEND_ALIGNED_ELEMENT ? ((*next_offset + unit - 1) & ~(unit - 1)) : said);
+  *next_offset = offset + bytes;
+  return offset;
+}
+
 // NUMBER_LAYOUT's layout and the game's one it stands for, of the last soldier's draw (object_motion.hpp; compared only): who reads the bound
 // layout inside such a draw takes the game's (GameLayout), and leaves ours bound.
 inline std::atomic<ID3D11InputLayout*> number_layout = nullptr;

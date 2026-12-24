@@ -1,6 +1,7 @@
 // Bloom bright pass (stock).
 // DLSS mod: the scene is already upscaled here, the gbuffer / particle mask are still
-// render size (top-left part). The addon passes that fraction (1 = stock).
+// render size (top-left part). The addon passes that fraction (1 = stock). The same behind the addon's own upscaler before the
+// tone mapper (whole_picture_share), where the particle mask stays half a texel inside its part.
 
 #include "../shared.h"
 
@@ -92,7 +93,9 @@ void main(
 
   // Particles (stock).
   float2 uv = (g_vpos_texel_offset + v0.xy) * g_render_target_recip_size.xy;
-  float particle = g_particle_mask_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, uv * remap, 0).w;
+  float2 particle_uv = uv * remap;
+  if (SI.whole_picture_share_x > 0.f) particle_uv = min(particle_uv, remap - 0.5f * g_render_target_recip_size);
+  float particle = g_particle_mask_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, particle_uv, 0).w;
   float3 scene = g_hdr_rgb_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, uv, 0).xyz;
   strength = particle * (g_bloom_particle_strength - strength) + strength;
 

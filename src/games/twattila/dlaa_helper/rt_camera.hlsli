@@ -55,6 +55,11 @@ cbuffer Paths : register(b3) {
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
   float4 last_jitter;   // the frame before's
   float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
+#if defined(LATE_SURFACE)
+  // Behind PathConstants, in the late request's own buffer (rt_d3d12.hpp Late): rt_positions' rows, then which surfaces.
+  float4 late_unproject[4];
+  uint late_layer;  // rt_late_surface.hlsli LATE_SOLID
+#endif
 };
 
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
@@ -162,6 +167,12 @@ float4 ClipOf(float3 world, float4 registers[4]) {
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
 }
 
+// What this frame's picture is moved by past `view_projection`, at view depth `view_z` (of 1 across the picture): the pixel of a
+// place is where `view_projection` puts it plus this.
+float2 PictureShift(float view_z) {
+  return (jitter_words.xy + jitter.zw / view_z) / float2(width, height);
+}
+
 // What last frame's picture was moved by past `previous_view_projection`, at view depth `view_z` (of 1 across the picture).
 float2 LastPictureShift(float view_z) {
   return (jitter_words.zw + last_jitter.zw / view_z) / float2(width, height);
@@ -216,12 +227,30 @@ float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
 
+// Whether a pixel shows a thin card of `instances` (grass, a tree's leaves): one of theirs crosses the camera's way within
+// the surface's offsets of the pixel's place.
+static bool ShowsCard(float4 position, uint instances) {
+  const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+  const float reach = 2.f * SurfaceOffset(position.w);
+  RayDesc ray;
+  ray.Origin = position.xyz + to_camera * reach;
+  ray.Direction = -to_camera;
+  ray.TMin = 0.f;
+  ray.TMax = 2.f * reach;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+  // A card there is enough, no alpha test: the pixel passed the game's own.
+  if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // How far along the way to the camera StartPast looks (metres): more than a trunk's difference, less than a wall's thickness matters.
 static const float START_PAST_REACH = 1.5f;
 
 // A pixel the camera sees has nothing before it on that way, but a placed mesh is one instance's shape at every place: another instance's trunk
 // can stand thinner inside it (ATN's debug8: AO 0 on a trunk with a good normal, every ray hit; the same trunks without Placed Objects: none). A
-// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came.
+// start inside sees only that shape's inside. With Rays Start Past Hidden Shapes it starts past it, the way the camera came
+// [NV: UE5 Raytracing Guideline v5.4, p. 6-7: a longer trace distance where the drawn and the traced shape differ].
 float3 StartPast(float3 origin, float4 position) {
   if ((path_flags & PATH_START_PAST) == 0u) return origin;
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
@@ -240,9 +269,38 @@ float3 StartPast(float3 origin, float4 position) {
 
 #include "./rt_start_place.hlsli"
 
-// A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET (Shared.hlsli:117-118).
+// This frame's QuarterPixel (rt_scene.hlsli).
 float QuarterPixel(float3 position) {
-  return 0.25f * abs(dot(float4(position, 1.f), view_projection[3])) * 2.f / (float(height) * length(view_projection[1].xyz));
+  return QuarterPixel(position, view_projection[1], view_projection[3]);
+}
+
+// Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
+// trace's picture: a body that moved, what RTX Remix has from its objects (hasStaticObjectMotion, rtxdi_temporal_reuse.comp.slang:93).
+// From its last place its own body blocks its rays now, so they start at this trace's [NV: RTX Remix
+// RtxdiApplicationBridge.slangh:1026-1050]. [OURS OP-010: the test for it; no object is known here (R-2381).] It is still there where one
+// of the four pixels around the place has it on its plane, within half of what the start stands off it: the start's part along the
+// normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
+// No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
+// Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
+// counts as moved (0.8 % of the torches' light lost there under a moving camera).
+bool SurfaceGone(float4 place, float3 start) {
+  const float4 clip = ClipOf(place.xyz, view_projection);
+  if (!(clip.w > 0.f)) return false;
+  const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f + jitter_words.xy + jitter.zw / clip.w;
+  const int2 last = int2(width, height) - 1;
+  if (any(seen < 0.f) || any(seen > (float2)last)) return false;
+  const float3 error = normalize(sun[uint2(1, 0)].xyz - place.xyz) * DepthPlaceError(place.w);
+  const int2 nearest = int2(seen + 0.5f);
+  const int2 beside = select(seen > (float2)nearest, 1, -1);
+  for (int corner = 0; corner < 4; ++corner) {
+    const int2 at = clamp(nearest + int2(corner & 1, corner >> 1) * beside, 0, last);
+    const float4 now = positions[at];
+    if (!(now.w > 0.f)) continue;
+    const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
+    const float stands_off = min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
+    if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
+  }
+  return true;
 }
 
 // Where a ray leaves the surface a pixel shows: from the pixel's own place along `offset_direction` (the sun's direction for the
@@ -290,6 +348,10 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
 //   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
 //   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
+// Those numbers are from recordings whose places were made with the camera's inverse in float32: the whole picture 0.05 to 0.3 m
+// too deep on night1 past 600 m, 0.14 pixel sideways on day1_low. With exact places and the ground as drawn: RTXPT's 0.0433,
+// 136 000 wrongly dark, RTXDI's (1 cm) 0.0430, 820 000: what is left is the 24-bit depth itself, which the draw's own depth ends
+// (R-2381 step V).
 // [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
 // (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
 // themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
@@ -330,7 +392,7 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
       const float3 met = shown.Origin + way * first.CommittedRayT();
       const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
                                     first.CommittedObjectToWorld3x4());
-      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
+      // From the ray's length, not the triangle's corners (TriangleCorners), so four times the error.
       return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * (length(eye.xyz) + max(abs(met.x), max(abs(met.y), abs(met.z)))));
     }
   }

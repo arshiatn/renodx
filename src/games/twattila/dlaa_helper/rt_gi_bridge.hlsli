@@ -68,6 +68,7 @@ struct RAB_Surface {
   float specular;  // the specular albedo's luminance
 #if defined(GI_BIAS_RAYTRACED)
   bool moved;  // SurfaceMoved; this frame's surface alone
+  float4 place;  // where last frame showed it (its distance in w); last frame's surface alone
 #endif
 };
 typedef RAB_Surface RAB_Material;
@@ -116,7 +117,11 @@ RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
   const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
   const float4 start = surface_origins[set][texel];
-  return GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
+  RAB_Surface surface = GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
+#if defined(GI_BIAS_RAYTRACED)
+  if (previous) surface.place = KeptPosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u));
+#endif
+  return surface;
 }
 
 int2 RAB_ClampSamplePositionIntoView(int2 texel, bool previous) {
@@ -178,17 +183,31 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 // The rule of RTX Remix's direct light without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/
 // RtxdiApplicationBridge.slangh:1026-1049 RAB_GetSurfaceForTemporalBiasCorrection; pass/rtxdi/rtxdi_temporal_reuse.comp.slang:93 alone
 // sets hasStaticObjectMotion, its GI pass, restir_gi_temporal_reuse.comp.slang, does not]: a still surface asks from last frame's
-// position, a moving one from this frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15). From
+// position, a moving one from this frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15), its
+// target there too (RAB_GetGISampleTargetPdfForSurface, asked for the same history right before) [REF the same function's callers: Remix's
+// RTXDI, ResamplingFunctions.slangh:1324-1329]. From
 // this frame's position for every surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays
-// lost (part 14: 0.88 at its edge).
+// lost (part 14: 0.88 at its edge). Moved: across the view (SurfaceMoved, this pixel's), or gone from its place (SurfaceGone, the
+// history's own surface: a place just uncovered has not moved).
+static RAB_Surface gi_today;       // the pass's own texel's, set by its main
+static bool gi_history_moved;  // the history whose target was asked for last
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
-  if (surface.moved) return GiSampleVisible(surface, sample_position);
+  if (gi_history_moved) return GiSampleVisible(surface, sample_position);
   return GiSampleVisible(previous_surface, sample_position);
 }
 #endif
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
+#if defined(GI_BIAS_RAYTRACED)
+  if (surface.place.w > 0.f) {  // last frame's surface
+    gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position);
+    if (gi_history_moved) {  // this frame's place and material, last frame's normal: RTX Remix's
+      surface.position = gi_today.position;
+      surface.albedo = gi_today.albedo;
+    }
+  }
+#endif
   const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
   return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
@@ -236,6 +255,9 @@ RTXDI_RuntimeParameters GiRuntimeParameters() {
 
 // One seed rule for every helper pass (rt_rtxdi_bridge.hlsli RabSampler's).
 RTXDI_RandomSamplerState GiSampler(uint2 texel, uint dimension) {
+#if defined(NOISE_SEED_TERM)
+  dimension ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds)
+#endif
   return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(texel, frame, dimension)).y, 0u);
 }
 

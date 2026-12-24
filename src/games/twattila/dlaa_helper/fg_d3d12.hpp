@@ -24,11 +24,13 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -204,6 +206,16 @@ class FrameGeneration12 {
       preferences.pathsToPlugins = paths.data();
       preferences.numPathsToPlugins = static_cast<uint32_t>(paths.size());
       preferences.pathToLogsAndData = paths[0];
+      // Its warnings and errors into the helper's log too [NV: ProgrammingGuideDLSS_G.md :96 "highly recommended"], from its
+      // logging thread; all of its lines stay in its own file.
+      preferences.logMessageCallback = [](sl::LogType type, const char* message) {
+        if (type == sl::LogType::eInfo) return;
+        std::string line = message;
+        if (line.ends_with('\n')) {
+          line.pop_back();
+        }
+        reshade::log::message((type == sl::LogType::eError ? reshade::log::level::error : reshade::log::level::warning), line.c_str());
+      };
       // eAllowOTA and eLoadDownloadedPlugins are Streamline's default [NV: sl_core_types.h:580; ProgrammingGuide.md 2.2.5
       // :415-433].
       preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking
@@ -310,7 +322,7 @@ class FrameGeneration12 {
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 4}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 5}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 4,
@@ -324,7 +336,7 @@ class FrameGeneration12 {
       ui_signature_.Reset();
     } else {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = ui_signature_.Get(),
-                                                               .CS = {.pShaderBytecode = FG_UI, .BytecodeLength = sizeof(FG_UI)}};
+                                                               .CS = {.pShaderBytecode = std::data(FG_UI), .BytecodeLength = std::size(FG_UI)}};
       device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(ui_pipeline_.GetAddressOf()));
     }
     status_ = "Frame generation ready";
@@ -344,6 +356,7 @@ class FrameGeneration12 {
         || !open(shared.depth, IID_PPV_ARGS(depth_.GetAddressOf())) || !open(shared.motion, IID_PPV_ARGS(motion_.GetAddressOf()))
         || (version >= 36 && shared.fg_motion != 0
             && !open(shared.fg_motion, IID_PPV_ARGS(own_motion_.GetAddressOf())))
+        || (version >= 71 && shared.fg_haze != 0 && !open(shared.fg_haze, IID_PPV_ARGS(haze_.GetAddressOf())))
         || !open(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf()))) {
       Close();
       // The addon stops asking: the game's own image shows, not the window's last frame.
@@ -396,6 +409,7 @@ class FrameGeneration12 {
     own_motion_xy_.Close();
     motion_.Reset();
     own_motion_.Reset();
+    haze_.Reset();
     fence_.Reset();
     ui_.Reset();
     debug_view_.Reset();
@@ -437,6 +451,8 @@ class FrameGeneration12 {
       preset_ = shared->fg_preset;
       preset_writer_.Request(preset_);
     }
+    // On again between ReleaseIdle's steps: its next one starts from the first again.
+    collecting_since_.reset();
     if (!PrepareWindow(game_window, shared->fg_sdr != 0)) {
       SignalOnly(value);
       return false;
@@ -451,7 +467,8 @@ class FrameGeneration12 {
       reflex.idThread = GetThreadId(window_.thread.native_handle());
       set_reflex_(reflex);
     }
-    const uint32_t frame = shared->fg_frame_index;
+    const uint32_t frame = shared->fg_frame_index + index_shift_;
+    last_index_ = frame;
     sl::FrameToken* token = nullptr;
     uint32_t frame_index = frame;
     frame_token_(token, &frame_index);
@@ -554,10 +571,10 @@ class FrameGeneration12 {
       slot.list->SetComputeRootSignature(ui_signature_.Get());
       slot.list->SetPipelineState(ui_pipeline_.Get());
       slot.list->SetComputeRootDescriptorTable(0, ui_heap_->GetGPUDescriptorHandleForHeapStart());
-      // Any difference past rounding is UI, its alpha 1 (fg_ui.cs_6_0.hlsl says why): 2.5 of the swap chain format's steps
-      // (HDR10 10 bits, SDR 8).
+      // A difference past rounding is UI (fg_ui.cs_6_0.hlsl): 2.5 of the swap chain format's steps (HDR10 10 bits, SDR 8).
       const float threshold = 2.5f / (format_ == DXGI_FORMAT_R10G10B10A2_UNORM ? 1023.f : 255.f);
-      const std::array<uint32_t, 4> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u)};
+      const std::array<uint32_t, 5> constants = {width_, height_, std::bit_cast<uint32_t>(threshold), (tinted ? 1u : 0u),
+                                                 (format_ == DXGI_FORMAT_R10G10B10A2_UNORM && !chain_sdr_ ? 1u : 0u)};
       slot.list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
       slot.list->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
       barriers[0] = transition(ui_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -582,11 +599,11 @@ class FrameGeneration12 {
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
-      // [OURS: eOnlyValidNow, which SL allows for inputs that are not valid any more at the Present (it copies them in this
-      // list): the copy queue signals the add-on's next value before the Present, the add-on then writes the next frame's
-      // depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another queue than the presents'.]
-      // [NV: ProgrammingGuideDLSS_G.md 5.2 :276-279]
-      const std::array<sl::ResourceTag, 4> tags = {
+      // eOnlyValidNow, for inputs that are not valid any more at the Present (Streamline copies them in this list) [NV:
+      // ProgrammingGuideDLSS_G.md 5.2 :276-279]: the copy queue signals the add-on's next value before the Present, the add-on
+      // then writes the next frame's depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another
+      // queue than the presents'.
+      std::array<sl::ResourceTag, 5> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
@@ -597,6 +614,12 @@ class FrameGeneration12 {
         tag_count = 4;
       } else if (hudless_valid) {
         tag_count = 3;
+      }
+      // The heat haze bent the finished picture, the HUD-less image too; the depth and the motion are the straight one's [NV:
+      // ProgrammingGuideDLSS_G.md 5.1 :270]. A half-size RGBA16F in parts of the picture, the scaled motion's unit.
+      sl::Resource haze = {sl::ResourceType::eTex2d, haze_.Get(), D3D12_RESOURCE_STATE_COMMON};
+      if (haze_ && hudless_valid && shared->fg_haze_written != 0) {
+        tags[tag_count++] = sl::ResourceTag(&haze, sl::kBufferTypeBidirectionalDistortionField, sl::ResourceLifecycle::eOnlyValidNow);
       }
       Report(set_tags_(*token, VIEWPORT, tags.data(), tag_count, slot.list.Get()), "its inputs");
     }
@@ -624,12 +647,16 @@ class FrameGeneration12 {
     SetGeneration((generates ? frames - 1 : 0), shared->fg_hudless_valid != 0, dynamic, ui);
     if (presents_after_resize_ != 0) --presents_after_resize_;
     if (inputs) SetConstants(*shared, *token);
+    // DLSS-G keeps its memory while it is off: the next frame it generates from has no connection to that one, whatever a
+    // present in between already said [NV: DLSS-FG guide 310.7 Parameter_Reset "unrelated to the previous frame"].
+    if (!generates) after_hidden_ = true;
     Marker(sl::PCLMarker::eRenderSubmitEnd, token);
     Marker(sl::PCLMarker::ePresentStart, token);
     // The game's V-Sync where this DLSS-G takes it [NV: ProgrammingGuideDLSS_G.md 22.1-22.2 :1097-1127].
     const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
     const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
+    synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
       window_.Show();
@@ -655,20 +682,46 @@ class FrameGeneration12 {
   }
 
   // Off for long (main.cpp's IDLE_RELEASE): as NVIDIA's guide asks of a feature turned off in the settings, its resources
-  // freed (eRetainResourcesWhenOff keeps them through menus: MFG's video memory did not come back, ATN 2026-11-01), the
-  // window and swap chain gone too. The next present with it on makes them again. Streamline stays: stopping it here (v126)
-  // left the helper silent at the first Ray Reconstruction + ray tracing start after it (ATN's log, 2026-11-01).
-  void FreeResources() {
-    StopGenerating();
-    motion_xy_.Release();
-    own_motion_xy_.Release();
-    if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
-    chain_.Reset();
-    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
-    if (set_pcl_options_ != nullptr) {
-      set_pcl_options_(sl::PCLOptions{});
+  // freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601] (eRetainResourcesWhenOff keeps them through menus: MFG's video memory
+  // did not come back, ATN 2026-11-01), the window and swap chain gone too. The next present with it on makes them again.
+  // Streamline stays: stopping it here (v126) left the helper silent at the first Ray Reconstruction + ray tracing start
+  // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 ten seconds later).
+  // Streamline frees only inside a present [NV: ProgrammingGuide.md 2.2.2.3 :375-379], what it copied of the inputs only once
+  // unused for more than 10,000 ms (sl.common commonInterface.cpp:719-724 through the base class, so sl.chi compute.h:524's
+  // time, not generic.cpp:258's 1000): a chain closed at once left about 440 MB with it. [OURS OP-286: NVIDIA's callers go
+  // on presenting the game's picture (RTXPT Sample.cpp:2398-2421); this window lies over the game's and has none while
+  // off: nine presents of it hidden, its buffers 64 x 64 (else Streamline's copies of the old ones wait for a present after
+  // the chain that never comes).]
+  [[nodiscard]] bool ReleaseIdle() {
+    if (chain_ && IsWindow(window_.window) && !Lost()) {
+      if (collecting_since_) {
+        if (std::chrono::steady_clock::now() - *collecting_since_ < std::chrono::milliseconds(10100)) return false;
+        CollectPresents(5);
+        WaitIdle();
+        CloseChain();
+        return true;
+      }
+      // Requests that ended with it on (no Off before) left the window shown.
+      window_.Hide();
+      FreeFeature();
+      if (SUCCEEDED(chain_->ResizeBuffers(BUFFER_COUNT, 64, 64, format_, tearing_))) {
+        chain_width_ = 64;
+        chain_height_ = 64;
+        chain_format_ = format_;
+        CollectPresents(4);
+        collecting_since_ = std::chrono::steady_clock::now();
+        return false;
+      }
     }
-    window_.Close();
+    FreeResources();
+    return true;
+  }
+
+  // The same at once, without the presents that let Streamline free its copies: Streamline stops, another backend takes
+  // over, or its device or window is gone.
+  void FreeResources() {
+    FreeFeature();
+    CloseChain();
   }
 
   // The window and swap chain gone, Streamline stopped (the helper quits, or a GPU reset; its resources first: not freed, it
@@ -684,8 +737,10 @@ class FrameGeneration12 {
   }
 
   const std::string& Status() const { return status_; }
-  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take.
-  [[nodiscard]] uint32_t Presented() const { return presented_ | (std::min(max_frames_, 255u) << 8); }
+  // Shared::fg_presented: the frames it last presented per rendered frame, the most the GPU and driver take, V-Sync.
+  [[nodiscard]] uint32_t Presented() const {
+    return presented_ | (std::min(max_frames_, 255u) << 8) | (synced_ ? 1u << 16 : 0u);
+  }
   // It gave up on this device or driver (its chain could not be made, ...).
   [[nodiscard]] bool Failed() const { return failed_; }
   // A GPU reset removed its device (the helper starts Streamline again on a new one).
@@ -758,6 +813,59 @@ class FrameGeneration12 {
 
   HRESULT PresentChain(UINT interval) {
     return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
+  }
+
+  // Generation stopped, DLSS-G's resources freed and the motion's copies with them.
+  void FreeFeature() {
+    StopGenerating();
+    motion_xy_.Release();
+    own_motion_xy_.Release();
+    if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
+  }
+
+  // The swap chain and its window gone (the GPU done with them).
+  void CloseChain() {
+    collecting_since_.reset();
+    chain_.Reset();
+    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
+    if (set_pcl_options_ != nullptr) {
+      set_pcl_options_(sl::PCLOptions{});
+    }
+    window_.Close();
+  }
+
+  // `count` presents of the hidden window, each a frame of its own, for what Streamline does in a present (ReleaseIdle): the
+  // inputs' copies are let go two frames behind the PRESENT_START marker's, up to the first missing number (sl.common
+  // resourceTaggingForFrame.cpp:343-378), so the numbers follow the last present's and the add-on's go on behind them
+  // (index_shift_). The first empties the inputs' tags [NV: ProgrammingGuideDLSS_G.md 5.2 :351].
+  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of them, CONTROL_FG_RELEASE_NO_MARKERS none
+  // of their markers.
+  void CollectPresents(uint32_t count) {
+#if defined(CONTROL_FG_RELEASE_NO_PRESENTS)
+    count = 0;
+#endif
+    for (uint32_t present = 0; present < count; ++present) {
+      ++index_shift_;
+      uint32_t frame_index = ++last_index_;
+      sl::FrameToken* token = nullptr;
+      frame_token_(token, &frame_index);
+      if (present == 0 && token != nullptr) {
+        const std::array<sl::ResourceTag, 4> tags = {
+            sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
+            sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
+        };
+        Report(set_tags_(*token, VIEWPORT, tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "its empty inputs");
+      }
+#if defined(CONTROL_FG_RELEASE_NO_MARKERS)
+      token = nullptr;
+#endif
+      Marker(sl::PCLMarker::ePresentStart, token);
+      chain_->GetCurrentBackBufferIndex();
+      PresentChain(0);
+      Marker(sl::PCLMarker::ePresentEnd, token);
+    }
   }
 
   // Generation off before the window, the buffers or its resources go, by a Present of the live swap chain (the options
@@ -1028,7 +1136,8 @@ class FrameGeneration12 {
     constants.mvecScale = sl::float2(1.f / static_cast<float>(shared.width), 1.f / static_cast<float>(shared.height));
     constants.cameraPinholeOffset = sl::float2(0.f, 0.f);
     const float* camera = shared.fg_camera;
-    constants.cameraPos = sl::float3(camera[0], camera[1], camera[2]);
+    // [NV: Streamline sl_consts.h:207, "camera position in world space"] (0 past an older addon's block).
+    constants.cameraPos = sl::float3(camera[0] + shared.fg_world[0], camera[1] + shared.fg_world[1], camera[2] + shared.fg_world[2]);
     constants.cameraRight = sl::float3(camera[3], camera[4], camera[5]);
     constants.cameraUp = sl::float3(camera[6], camera[7], camera[8]);
     constants.cameraFwd = sl::float3(camera[9], camera[10], camera[11]);
@@ -1039,7 +1148,7 @@ class FrameGeneration12 {
     constants.depthInverted = sl::Boolean::eFalse;
     constants.cameraMotionIncluded = sl::Boolean::eTrue;
     constants.motionVectors3D = sl::Boolean::eFalse;
-    constants.reset = ((shared.reset != 0 || std::exchange(after_hidden_, false)) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+    constants.reset = ((std::exchange(after_hidden_, false) || shared.reset != 0) ? sl::Boolean::eTrue : sl::Boolean::eFalse);
     constants.motionVectorsJittered = sl::Boolean::eFalse;
     Report(set_constants_(constants, token, VIEWPORT), "its camera");
   }
@@ -1173,6 +1282,7 @@ class FrameGeneration12 {
   ComPtr<ID3D12Resource> depth_;
   ComPtr<ID3D12Resource> motion_;
   ComPtr<ID3D12Resource> own_motion_;  // Shared::fg_motion (null: none)
+  ComPtr<ID3D12Resource> haze_;        // Shared::fg_haze (null: none)
   MotionXy motion_xy_;      // motion_ as DLSS-G takes it
   MotionXy own_motion_xy_;  // own_motion_ likewise
   ComPtr<ID3D12Fence> fence_;
@@ -1205,6 +1315,9 @@ class FrameGeneration12 {
   UINT tearing_ = 0;
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
+  uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
+  uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
+  std::optional<std::chrono::steady_clock::time_point> collecting_since_;  // ReleaseIdle's first step done (none: not begun)
   uint32_t presents_after_resize_ = 0;  // frame generation stays off for these presents
   bool after_hidden_ = false;           // the next frame has no connection to the last one presented
   std::string failure_;                 // a failed call since the last UpdateStatus
@@ -1219,6 +1332,7 @@ class FrameGeneration12 {
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)
   bool dynamic_supported_ = false;  // Dynamic frame generation (DLSS 4.5, RTX 50)
   bool vsync_supported_ = false;
+  bool synced_ = false;  // the last present went out with V-Sync
   uint64_t presents_ = 0;
 };
 

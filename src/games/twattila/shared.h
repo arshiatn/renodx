@@ -1,6 +1,10 @@
 #ifndef SRC_TEMPLATE_SHARED_H_
 #define SRC_TEMPLATE_SHARED_H_
 
+// The lit particles (shaders/vfx00*, vfx01*) write their cover too, for FSR's masks (anti_aliasing.hpp OnMaskedParticleDraw).
+// Thrones has these files with its own shared.h: without it.
+#define TW_PARTICLE_COVER
+
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;

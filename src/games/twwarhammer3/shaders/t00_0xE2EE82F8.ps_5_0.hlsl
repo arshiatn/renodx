@@ -318,12 +318,18 @@ void main(
 
   // Threshold the float setting so a stray value cannot produce a hybrid mode.
   int hdr_mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : 2);
+  // The addon's upscaler ran before this below 100% (taa_dlss.hpp): the scene and the bloom are whole at the display's size, only the
+  // distortion and the G-buffer lie in their textures' top-left by this share.
+  const float2 whole_share = float2(SI.whole_picture_share_x, SI.whole_picture_share_y);
+  const bool whole_picture = whole_share.x > 0.f;
+  float view_overscan = whole_picture ? 1.f : overscan;
+
   // Its offsets are in texture uv: below 100% (stock too) 1 / overscan larger on the view. The same on screen as at 100%.
-  float distortion_scale = SI.uvdistort * overscan;
+  float distortion_scale = SI.uvdistort * view_overscan;
   float bloom_scale = SI.bloom;
 
   // Upscaling below 100% draws this at the render size (taa_dlss.hpp): its pixels are the scene's, nothing to scale.
-  float scene_overscan = (SI.tonemap_at_render_size != 0.f) ? 1.f : overscan;
+  float scene_overscan = (SI.tonemap_at_render_size != 0.f) ? 1.f : view_overscan;
 
   // Distortion composite (stock, offsets scaled by the slider).
   r0.xy = g_screen_size.zw * v0.xy;
@@ -331,7 +337,8 @@ void main(
   r1.xy = scene_overscan * g_screen_size.zw;
   r1.zw = float2(0.5,0.5) * r1.xy;
   r0.xy = r0.xy * scene_overscan + -r1.zw;
-  r2.xyzw = distortion_texture.SampleLevel(distortion_sampler_s, r0.xy, 0).xyzw;
+  float2 distortion_uv = whole_picture ? min(r0.xy * whole_share, whole_share - 0.5f * g_screen_size.zw) : r0.xy;
+  r2.xyzw = distortion_texture.SampleLevel(distortion_sampler_s, distortion_uv, 0).xyzw;
   r1.zw = r2.ww * -r2.xy + r2.xy;
   r1.zw = r1.zw * (0.0199999996 * distortion_scale) + r0.xy;
   r3.x = cmp(distortion_blendmode == 1);
@@ -403,6 +410,8 @@ void main(
   r0.zw = (int2)r0.zw + int2(-1,-1);
   r2.xy = max(int2(0,0), (int2)r2.xy);
   r2.xy = min((int2)r2.xy, (int2)r0.zw);
+  // Nearest [NV: DLSS Programming Guide 310.9.16 3.1.1, the G-buffer for passes behind DLSS].
+  if (whole_picture) r2.xy = (int2)((r2.xy + 0.5f) * whole_share);
   r2.zw = float2(0,0);
   r0.z = gbuffer_channel_3_texture.Load(r2.xyw).w;
   r0.z = 255 * r0.z;
@@ -414,7 +423,7 @@ void main(
   if (use_secondary) {
     r2.z = gbuffer_channel_4_texture.Load(r2.xyz).x;
     // uv runs to the overscan on both paths (stock: as if the view were its corner).
-    r2.xy = (uv / overscan) * float2(2,-2) + float2(-1,1);
+    r2.xy = (uv / view_overscan) * float2(2,-2) + float2(-1,1);
     r2.w = 1;
     r0.x = dot(r2.xyzw, inv_view_projection._m00_m10_m20_m30);
     r0.y = dot(r2.xyzw, inv_view_projection._m01_m11_m21_m31);

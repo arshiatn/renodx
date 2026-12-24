@@ -307,6 +307,53 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
   const std::string by_primitive = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::PRIMITIVE_ID));
   row(7, "AddDrawNumbersToPixel: v13.x = SV_PrimitiveID", has(by_primitive, "dcl_input_ps_sgv constant v13.x, primitive_id"));
 
+  // With the surface: the word of a draw without motion, the view depth, the normal's target; none without the position; target 5 the shader's own: refused.
+  const std::string surface_numbers = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::REGISTER, true));
+  row(7, "AddDrawNumbersToPixel, the surface too: o7.y = the position's w, o5.x = 0, before the clip",
+      has(surface_numbers, "dcl_output o7.xy") && has(surface_numbers, "dcl_output o5.x") && has(surface_numbers, "add o7.x, v0.z, l(2.000000)") && has(surface_numbers, "mov o7.y, v0.w")
+          && has(surface_numbers, "mov o5.x, l(0") && surface_numbers.find("mov o5.x") < surface_numbers.find("discard"));
+  constexpr uint32_t MOTION_REGISTER = 14;
+  const std::string surface_motion = Disassemble(dxbc::AddMotionTargets(pixel, MOTION_REGISTER, true));
+  row(7, "AddMotionTargets, the surface too: the word, the position's w, o5.x = 0, before the clip",
+      has(surface_motion, "dcl_output o7.xy") && has(surface_motion, "or r") && has(surface_motion, "movc o7.x") && has(surface_motion, "mov o7.y, v0.wwww")
+          && has(surface_motion, "mov o5.x, l(0") && surface_motion.find("movc o7.x") < surface_motion.find("discard"));
+  const std::vector<uint8_t> no_position = Compile("float4 main(float4 a : A) : SV_Target { return a; }", "ps_4_0");
+  const std::string no_position_text = Disassemble(dxbc::AddMotionTargets(no_position, MOTION_REGISTER, true));
+  row(7, "AddMotionTargets, the surface without a position: the motion's depth as before, the rest 0",
+      has(no_position_text, "div o7.x, v14.zzzz, v14.wwww") && has(no_position_text, "mov o7.y, l(0") && has(no_position_text, "mov o5.x, l(0"));
+  const std::vector<uint8_t> five_targets = Compile("void main(float4 p : SV_Position, out float4 a : SV_Target0, out float4 b : SV_Target5) { a = p; b = p; }", "ps_4_0");
+  row(7, "refused with the surface alone: target 5 taken",
+      dxbc::AddMotionTargets(five_targets, MOTION_REGISTER, true).empty() && !dxbc::AddMotionTargets(five_targets, MOTION_REGISTER).empty()
+          && dxbc::AddDrawNumbersToPixel(five_targets, dxbc::NumberSource::REGISTER, true).empty() && !dxbc::AddDrawNumbersToPixel(five_targets, dxbc::NumberSource::REGISTER).empty());
+
+  // A plant's: the view depth below 0, nothing else changes.
+  const std::string plant_numbers = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::REGISTER, true, true));
+  const std::string plant_motion = Disassemble(dxbc::AddMotionTargets(pixel, MOTION_REGISTER, true, true));
+  const auto unmarked = [](std::string text, std::string_view marked, std::string_view plain) {
+    const size_t at = text.find(marked);
+    return (at == std::string::npos ? std::string() : text.replace(at, marked.size(), plain));
+  };
+  row(7, "a plant's view depth goes out below 0, the rest as it was",
+      unmarked(plant_numbers, "mov o7.y, -v0.w", "mov o7.y, v0.w") == surface_numbers && unmarked(plant_motion, "mov o7.y, -v0.wwww", "mov o7.y, v0.wwww") == surface_motion);
+  // What stands: its word, its view depth, no motion.
+  const std::string standing = Disassemble(dxbc::AddSurfaceTargets(pixel, false));
+  row(7, "AddSurfaceTargets: the word of the position's z, the view depth its w, o5.x = 0, no o6, before the clip",
+      has(standing, "dcl_output o5.x") && has(standing, "dcl_output o7.xy") && has(standing, "and o7.x") && has(standing, "mov o5.x, l(0") && has(standing, "mov o7.y, r") && !has(standing, "o6")
+          && has(standing, "l(1.000000)") && standing.find("mov o7.y") < standing.find("discard"));
+  row(7, "AddSurfaceTargets: a plant's below 0", has(Disassemble(dxbc::AddSurfaceTargets(pixel, true)), "mov o7.y, -r"));
+  const auto with_depth = [](std::string_view depth) {
+    return Compile("float4 main(float4 p : SV_Position, float2 zw : ZW, out float d : SV_Depth) : SV_Target { " + std::string(depth) + " clip(zw.x - 0.1f); return zw.xyxy * p.x; }", "ps_4_0");
+  };
+  const std::string own_depth = Disassemble(dxbc::AddSurfaceTargets(with_depth("d = zw.x / zw.y;"), false));
+  row(7, "AddSurfaceTargets, a depth of its own: the word of it, the view depth what it is divided by",
+      has(own_depth, "div r") && has(own_depth, ", v1.x, v1.y") && has(own_depth, "mov oDepth, r") && has(own_depth, ".z, v1.y") && has(own_depth, "and o7.x") && has(own_depth, "mov o7.y, r")
+          && !has(own_depth, "div oDepth"));
+  row(7, "AddSurfaceTargets refused: a depth that is no division, one inside a block, target 5 taken, no position, no target",
+      dxbc::AddSurfaceTargets(with_depth("d = zw.x;"), false).empty() && dxbc::AddSurfaceTargets(with_depth("[branch] if (zw.x > 0.5f) d = zw.x / zw.y; else d = zw.y / zw.x;"), false).empty()
+          && dxbc::AddSurfaceTargets(five_targets, false).empty() && dxbc::AddSurfaceTargets(no_position, false).empty()
+          && dxbc::AddSurfaceTargets(Compile("void main(float4 p : SV_Position) { clip(p.x - 1.f); }", "ps_4_0"), false).empty());
+  row(7, "AddSurfaceTargets: a moving draw's patch refuses what it made", dxbc::AddMotionTargets(dxbc::AddSurfaceTargets(pixel, false), MOTION_REGISTER, true).empty());
+
   // Refused.
   const auto vertex_refused = [&](const char* name, const std::string& source) {
     const std::vector<uint8_t> code = Compile(source, "vs_4_0");

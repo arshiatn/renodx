@@ -248,6 +248,7 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
   std::printf("Byte gate (G1-G4)\n");
   size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0;
   std::unordered_set<std::string> created;  // the containers' own checksums: the packs hold the same shader many times
+  size_t surfaces = 0;
   int gate_failures = 0;
   const auto fail = [&](const std::filesystem::path& path, const std::string& reason) {
     if (gate_failures < 20) std::printf("  FAIL %s: %s\n", path.filename().string().c_str(), reason.c_str());
@@ -297,6 +298,22 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
           fail(entry.path(), "G3 CreatePixelShader refused it");
         }
         shader.Reset();
+        // G5: Attila's, with the view depth (the form its draws get, object_motion.hpp patch_pixel_shader): none refused that is patched without it.
+        if (entry.path().string().find("twattila") != std::string::npos) {
+          const auto refused = [&](const std::vector<uint8_t>& plain, const std::vector<uint8_t>& surface) {
+            shader.Reset();
+            return !plain.empty() && (surface.empty() || FAILED(device->CreatePixelShader(surface.data(), surface.size(), nullptr, shader.GetAddressOf())));
+          };
+          using twattila::dxbc::NumberSource;
+          if (refused(patched, twattila::dxbc::AddMotionTargets(code, motion_register, true))) fail(entry.path(), "G5 the motion with the view depth");
+          for (const NumberSource source : {NumberSource::REGISTER, NumberSource::PRIMITIVE_ID}) {
+            if (refused(twattila::dxbc::AddDrawNumbersToPixel(code, source), twattila::dxbc::AddDrawNumbersToPixel(code, source, true))) {
+              fail(entry.path(), "G5 the numbers with the view depth");
+            }
+          }
+          shader.Reset();
+          ++surfaces;
+        }
         if (created.size() % 64 == 0) GiveBack();
       }
       const std::vector<uint8_t> velocity_base = twattila::dxbc_base::AddVelocityTarget(code);
@@ -308,8 +325,8 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
       other_patched += (velocity.empty() ? 0 : 1) + (previous.empty() ? 0 : 1);
     }
   }
-  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu WH3 patches compared\n", files,
-              pairs, disassembled, created.size(), other_patched);
+  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu of them with the view depth, %zu WH3 patches compared\n",
+              files, pairs, disassembled, created.size(), surfaces, other_patched);
   Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0,
         "byte gate: " + std::to_string(gate_failures) + " failures (G1-G4; none = only the guard's tokens differ)");
 }

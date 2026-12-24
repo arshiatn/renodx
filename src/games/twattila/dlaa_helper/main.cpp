@@ -839,7 +839,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // (gigabytes of the GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01),
   // opened again with their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame
   // generation's resources, swap chain and window too, once its set has no textures of it: turned off in the settings,
-  // not ReShade's menu open (1.5 GB stayed; ~0.6 GB of it, Streamline and its device, still does: FreeResources).
+  // not ReShade's menu open (1.5 GB stayed; what Streamline itself holds still does: ReleaseIdle).
   // Idle leaves out the worker's runs (release_idle's wake, R-1858) and request runs longer than LONG_RUN (their tail).
   // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (tests only [OURS-12], R-1994 H1): IDLE_RELEASE in whole seconds, said once; unset:
   // 10 s; 0 or not a whole number (ReadWholeNumber): 10 s, said (0 would let every device go between two requests).
@@ -877,6 +877,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t warm_unused = 0;
   const auto held_for_first_use = [&](uint32_t feature) { return version >= 41 && (warm_unused & shared->warm_features & feature) != 0; };
   bool generation_resources = false;
+  // DLSS's release under way (ReleaseIdle's two steps): the video memory before it, its longest step.
+  std::optional<uint64_t> generation_memory_before;
+  long long generation_release_ms = 0;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
   // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
@@ -984,7 +987,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   uint32_t test_sets = 0;
   std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
-  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI) that ran last time are answered once copied (their
+  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI, v72 late light) that ran last time are answered once copied (their
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
   // the scene, wait for the worker to be done.
@@ -998,7 +1001,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
-    std::array<bool, 4> ran = {};
+    std::array<bool, 5> ran = {};
     bool busy = false;
     bool stop = false;
   } rt_work;
@@ -1013,7 +1016,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     size_t bytes = 0;
     for (uint32_t index = 0; version >= 16 && from.rt_request == 1 && index < std::min(from.rt_new_set_count, twattila::dlaa_bridge::RT_NEW_SETS); ++index) {
       const auto& set = from.rt_new_sets[index];
-      bytes = std::max(bytes, size_t{set.offset} + (size_t{set.clusters} * 16) + (size_t{set.triangles} * 3));
+      bytes = std::max(bytes, size_t{set.offset} + static_cast<size_t>(twattila::dlaa_bridge::ClusterSetBytes(set, version)));
     }
     return (cluster_data != nullptr) ? std::span(cluster_data, std::min<size_t>(bytes, twattila::dlaa_bridge::RT_CLUSTER_DATA_BYTES))
                                      : std::span<const uint8_t>();
@@ -1151,7 +1154,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool ran = false;
     scene->UseLightList(lights);
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
-    if (version >= 35 && from.rt_request == 4) {
+    if (version >= 72 && from.rt_request == 5) {
+      ran = scene->Late(from);
+    } else if (version >= 35 && from.rt_request == 4) {
       ran = scene->Di(from);
     } else if (version >= 7 && from.rt_request >= 2) {
       ran = scene->Paths(from, version, from.rt_request == 3);
@@ -1172,7 +1177,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     // Older blocks keep their index for every value (a stray 4 or more is a reflections request's there, as before v35).
-    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, version >= 35 ? static_cast<uint32_t>(rt_work.ran.size()) : 3u) - 1;
+    static_assert(std::tuple_size_v<decltype(rt_work.ran)> == 5);
+    const uint32_t kinds = (version >= 72) ? 5u : ((version >= 35) ? 4u : 3u);
+    return std::min(version >= 7 ? from.rt_request : 1u, kinds) - 1;
   };
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.
@@ -1190,7 +1197,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
     if (version >= 32) {
-      uint32_t answer = scene->DiOk();
+      uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
       if (ray_regeneration != nullptr) {
         answer |= ray_regeneration->Bits();
@@ -1769,8 +1776,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
+    // The worker's scene goes only with the worker idle (checked above; only this thread gives it work). ReSTIR PT's pipelines still being
+    // made: at a later wake, once made. Its end would wait for them, and the next request for its end, past the add-on's wait.
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    const bool unified_making = !worker_busy && scene_live && scene->MakingUnified();
+#else
+    constexpr bool unified_making = false;
+#endif
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
+        && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());
@@ -1797,8 +1811,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
     if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
-      logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
-      generation_resources = false;
+      if (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) {
+        // In two steps ten seconds apart, the second at a later wake or request: one line for both.
+        if (!generation_memory_before) {
+          generation_memory_before = video_memory_mb();
+          generation_release_ms = 0;
+        }
+        const auto started = std::chrono::steady_clock::now();
+        const bool released = generation->ReleaseIdle();
+        generation_release_ms = std::max<long long>(generation_release_ms, ms_since(started));
+        if (released) {
+          ReShadeLogMessage(nullptr, 0,
+                            std::format("[TW DLAA helper] Frame generation off for 10 s: its memory released (longest step {} ms; this process's "
+                                        "video memory {} -> {} MB).",
+                                        generation_release_ms, *generation_memory_before, video_memory_mb())
+                                .c_str());
+          log_memory("the idle release", false);
+          generation_memory_before.reset();
+          generation_resources = false;
+        }
+      } else {
+        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
+        generation_resources = false;
+      }
     }
   };
   // Whose device a GPU reset removed, once each, also with no request coming (the game stuck: ATN's freeze left no line here).
@@ -2285,6 +2320,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
+      if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
+      if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
+      if (version >= 69) {
+        keep({shared->fsr_masks[0], shared->fsr_masks[1]});
+        shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
+      }
+      if (version >= 71) keep({shared->fg_haze});
+      if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2397,6 +2440,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (shared->fg_frame != 0) {
       fg_used = now;
       generation_resources = true;
+      generation_memory_before.reset();
     }
     bool evaluated = false;
     bool answered = false;
@@ -2571,7 +2615,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
-                                          (version >= 36) ? shared->dlss_exposure_texture : 0u);
+                                          (version >= 36) ? shared->dlss_exposure_texture : 0u,
+                                          (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{});
       }
       if (super_resolution_ran) {
         release_super_resolution("FSR / XeSS took over", true);
@@ -2589,6 +2634,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
           .exposure = version >= 36 && shared->dlss_exposure_written != 0,
+          .fsr_masks = version >= 69 && shared->fsr_masks_written != 0,
       };
       std::copy_n(shared->view_to_clip, 16, upscale.view_to_clip.begin());
       evaluated = upscaler_open && upscaler->Evaluate(upscale);
@@ -2598,6 +2644,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         context->Flush();
       }
       set_status(upscaler->Status().c_str());
+      if (version >= 69) shared->fsr_inputs = upscaler->FsrInputs();
     } else if (fence && reconstruction_open && shared->ray_reconstruction != 0 && !reconstruction->Refuses(reconstruction_key())) {
       // Ray Reconstruction (D3D12): its queue waits for the addon's value and signals the next.
       twattila::dlaa_helper::Request reconstruct = {

@@ -15,17 +15,23 @@
 RWByteAddressBuffer cache_owners : register(u0, space1);  // rt_cache_fill's (~texel; a cell with one has sums), cleared here
 
 void SolveLightFit() {
+  const float count = (float)light_fit[0];
+  // The screen's mean base colour (rt_path.hlsli HitAlbedo) in every mode: the unified mode has the game's sun light from its
+  // first frame on, and a mean learned only without it left its unknown hits at UNSEEN_ALBEDO for the whole battle.
+  if (count >= 64.f) {
+    const float3 mean_base = float3(light_fit[9], light_fit[10], light_fit[11]) / (LIGHT_FIT_X * count);
+    light_kept[3] = float4(lerp(light_kept[3].rgb, mean_base, (light_kept[3].w > 0.f) ? LIGHT_FIT_BLEND : 1.f), 1.f);
+  }
+  // The game's own sun light in every mode whose add-on passes it (as NVIDIA's tracers light a hit by the scene's lights);
+  // learned from the screen only without it.
+  const float4 given = sun[uint2(SUN_LIGHT_TEXEL, 0)];
+  if (given.w != 0.f) light_kept[1] = float4(given.rgb, 1.f);
   // With Path-Traced Ambient the screen's light holds no ambient but the game's sun and sky specular toward the camera:
   // refit from it, the sun's share followed the view (ATN's log: x1.57 in 6 minutes; the harness's pedestal 24 to 36 by
-  // camera, the sun 20). With the game's sun light the sun's is that and the rest stays as learned with the game's ambient
-  // (the fill adds nothing). Without it the refit goes on: frozen as learned with the game's ambient the sun came out 4 to
-  // 11 there (one shade for all faces, the walls' less than the ground's).
-  if (SunLightGiven()) {
-    light_kept[1] = float4(sun[uint2(SUN_LIGHT_TEXEL, 0)].rgb, 1.f);
-    return;
-  }
-  const float count = (float)light_fit[0];
-  if (count < 64.f) return;
+  // camera, the sun 20). With the game's sun light the shade and the ambient cube's scale stay as learned with the game's
+  // ambient. Without it the refit goes on: frozen as learned with the game's ambient the sun came out 4 to 11 there (one
+  // shade for all faces, the walls' less than the ground's).
+  if (SunLightGiven() || count < 64.f) return;
   const float sum_x = light_fit[1] / LIGHT_FIT_X;
   const float sum_xx = light_fit[2] / LIGHT_FIT_X;
   const float3 sum_y = float3(light_fit[3], light_fit[4], light_fit[5]) / LIGHT_FIT_Y;
@@ -38,9 +44,7 @@ void SolveLightFit() {
   if (spread > 0.010000842f * count * count) slope = max((count * sum_xy - sum_x * sum_y) / spread, 0.f);
   const float3 intercept = max((sum_y - slope * sum_x) / count, 0.f);
   const float blend = (shade.w > 0.f) ? LIGHT_FIT_BLEND : 1.f;
-  light_kept[1] = float4(lerp(sunlit.rgb, slope, blend), 1.f);
-  const float3 mean_base = float3(light_fit[9], light_fit[10], light_fit[11]) / (LIGHT_FIT_X * count);
-  light_kept[3] = float4(lerp(light_kept[3].rgb, mean_base, (light_kept[3].w > 0.f) ? LIGHT_FIT_BLEND : 1.f), 1.f);
+  if (given.w == 0.f) light_kept[1] = float4(lerp(sunlit.rgb, slope, blend), 1.f);
   // With Path-Traced Ambient the screen's shade is the paths' own sky (learned from it, it would only darken): the shade
   // and the ambient cube's scale stay as learned with the game's ambient.
   if ((path_flags & PATH_KEEP_LIGHT) != 0u) return;

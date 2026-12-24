@@ -140,7 +140,7 @@ struct PtFrame {
 #endif
 };
 
-// The preset's values for the player's Bounces (1 or 2: NVIDIA's own depth, and one more).
+// The preset's values for the player's Bounces (1 to 3: NVIDIA's own depth, and one or two more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
 // maxBounceDepth 3, 3 and 4 are Bounces 1 here.
 inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
@@ -152,12 +152,7 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->disocclusion_samples = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
-    // NVIDIA's 0.1 is for paths without the first ray's sky (its direct light has it): with it every surface darker than 0.058
-    // would be black. Then its Medium preset's 0.05, under the darkest first ray here (0.04 a channel: 0.069). NVIDIA's path
-    // tracers whose first ray does bring the sky end paths at 0.01 and 0.001.
-    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:368, :386; NVIDIA-RTX RTXCR@9db7dd3:samples/pathtracer/
-    // shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; NRD-Sample@a4f1be9:Shaders/Shared.hlsli:81.
-    frame->minimum_throughput = (frame->sky_first ? 0.05f : 0.1f);
+    frame->minimum_throughput = 0.1f;
     frame->disocclusion_samples = 2;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
@@ -165,6 +160,18 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
     frame->minimum_throughput = 0.02f;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+  }
+  // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
+  // With the first ray's sky here the second surface's sky comes with the second ray, and the first surface's colour is in the
+  // throughput, as in NVIDIA's: at 0.05 the sky on the ground beside a wall is lost wherever the two colours' product is under
+  // 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which NVIDIA's path tracer whose rays bring the sky has too.
+  // (RTXPT has no such cut, only the weighted roulette.)
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:99 (the default), :104 (the sky's
+  // light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:101-109, :469-472; NVIDIA-RTX
+  // RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; RTXPT@303b408:
+  // Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-210.
+  if (frame->sky_first) {
+    frame->minimum_throughput = 0.01f;
   }
 }
 

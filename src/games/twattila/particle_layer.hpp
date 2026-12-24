@@ -58,6 +58,15 @@ static float half_resolution_row = 0.f;  // Particle Resolution: 0 full, 1 half,
 static float smoothing_row = 0.f;
 static float edges_row = 1.f;
 
+// The share of the light buffer the particles leave, drawn beside it (Attila 64: FSR's masks, anti_aliasing.hpp LayerCover and
+// LayerCoverBlend; none: null). `target`: this frame's beside `light`; `blend`: the game's particle blend with it as the second
+// target, for `pixel_shader` (null: that shader writes none). Called under this module's lock.
+struct CoverSource {
+  ComPtr<ID3D11RenderTargetView> (*target)(ID3D11DeviceContext* native, ID3D11RenderTargetView* light) = nullptr;
+  ComPtr<ID3D11BlendState> (*blend)(ID3D11DeviceContext* native, ID3D11BlendState* game, uint32_t pixel_shader) = nullptr;
+};
+static CoverSource cover_source;
+
 namespace internal {
 
 constexpr UINT CAMERA_SLOT = 0;  // camera_VS_PS in the particle shaders (vertex, geometry, pixel)
@@ -112,6 +121,7 @@ struct GameBindings {
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_ref = 0;
   ComPtr<ID3D11DepthStencilState> edge_state;  // the draw's again at the edges (null: none)
+  ComPtr<ID3D11BlendState> cover_blend;         // its blend there with `cover_source` (null: without)
   std::array<ComPtr<ID3D11Buffer>, 3> cameras;  // vertex, geometry, pixel
   ComPtr<ID3D11Buffer> layer_constants;         // the pixel stage's b8
 };
@@ -256,6 +266,18 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc
         .BackFace = STENCIL_EQUAL,
     };
     const D3D11_BUFFER_DESC dimensions = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    // The cover's (CoverSource): the composite's second output, the layer's share of the scene left.
+    composite.IndependentBlendEnable = TRUE;
+    composite.RenderTarget[1] = {
+        .BlendEnable = TRUE,
+        .SrcBlend = D3D11_BLEND_ZERO,
+        .DestBlend = D3D11_BLEND_SRC_COLOR,
+        .BlendOp = D3D11_BLEND_OP_ADD,
+        .SrcBlendAlpha = D3D11_BLEND_ZERO,
+        .DestBlendAlpha = D3D11_BLEND_ONE,
+        .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+        .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED,
+    };
     objects.failed =
         !particle_history::MakeObjects(device, &objects.history)
         || FAILED(device->CreatePixelShader(__particle_depth.data(), __particle_depth.size(), nullptr, objects.depth_shader.GetAddressOf()))
@@ -520,6 +542,11 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   game.depth_state = depth_state;
   game.stencil_ref = stencil_ref;
   game.edge_state = runtime.edges_open ? edge_state : nullptr;
+  if (game.edge_state && cover_source.blend != nullptr) {
+    game.cover_blend = cover_source.blend(native, game_blend.Get(),
+                                          renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
+                                                                                     &command.bound_state_cache));
+  }
   game.cameras[0] = camera;
   native->GSGetConstantBuffers(internal::CAMERA_SLOT, 1, game.cameras[1].ReleaseAndGetAddressOf());
   native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, game.cameras[2].ReleaseAndGetAddressOf());
@@ -546,7 +573,10 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
     post_native->PSSetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, put_back.layer_constants.GetAddressOf());
     // Full-Resolution Particle Edges: the draw again as the game drew it, at the edges alone.
     if (put_back.edge_state) {
-      post_native->OMSetRenderTargets(1, put_back.target.GetAddressOf(), runtime.objects.edges_target.Get());
+      const ComPtr<ID3D11RenderTargetView> cover = (put_back.cover_blend ? cover_source.target(post_native, put_back.target.Get()) : nullptr);
+      const std::array edge_targets = {put_back.target.Get(), cover.Get()};
+      post_native->OMSetRenderTargets((cover ? 2u : 1u), edge_targets.data(), runtime.objects.edges_target.Get());
+      if (cover) post_native->OMSetBlendState(put_back.cover_blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
       post_native->OMSetDepthStencilState(put_back.edge_state.Get(), 1);
       const auto& arguments = post.arguments;
       if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
@@ -557,6 +587,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
       }
       post_native->OMSetRenderTargets(1, put_back.target.GetAddressOf(), put_back.depth.Get());
       post_native->OMSetDepthStencilState(put_back.depth_state.Get(), put_back.stencil_ref);
+      if (cover) post_native->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
     }
     put_back = {};
   }};
@@ -590,7 +621,9 @@ constexpr auto OnLayerReader = []<typename Context>(Context& command) -> renodx:
   if constexpr (DISPATCH) native->CSGetShaderResources(0, static_cast<UINT>(compute_views.size()), compute_views.data());
   {
     const particle_history::DrawState game_state(native);
-    native->OMSetRenderTargets(1, runtime.light.GetAddressOf(), runtime.edges_open ? objects.edges_target.Get() : nullptr);
+    const ComPtr<ID3D11RenderTargetView> cover = (cover_source.target != nullptr ? cover_source.target(native, runtime.light.Get()) : nullptr);
+    const std::array targets = {runtime.light.Get(), cover.Get()};
+    native->OMSetRenderTargets((cover ? 2u : 1u), targets.data(), runtime.edges_open ? objects.edges_target.Get() : nullptr);
     particle_history::DrawFullScreen(native, objects.history, runtime.render_viewport, objects.composite_shader.Get(),
                                      {layer, nullptr, objects.depth_view.Get(), objects.scene_depth_view.Get()},
                                      {objects.history.constants.Get(), nullptr, nullptr, objects.camera.Get()},

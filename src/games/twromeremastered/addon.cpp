@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -618,14 +619,12 @@ constexpr std::array<uint32_t, 8> SHADOW_MASK_COMPUTE_SHADERS = {0x04703051, 0x3
 constexpr std::array<uint32_t, 8> SHADOW_MASK_PIXEL_SHADERS = {0x04FFC05E, 0x07775E27, 0x3F59063F, 0x674F2947,
                                                               0x72517DFF, 0x7D9E3AB5, 0x9DB159A1, 0xDA14DE2C};
 constexpr uint32_t TREE_AO_PIXEL_SHADER = 0x94FFC07C;
-// ResolveMainColor's permutations (resolve.hlsli: t00-t11): DLAA after whichever drew.
-constexpr std::array<uint32_t, 12> TONE_MAPPER_SHADERS = {0xB72063D6, 0xEC84B8D1, 0x28D6CB27, 0x0257CFFE, 0xD32CFCB5, 0x4371A094,
-                                                         0xB1E8D323, 0xFDCB3015, 0xF951F1D4, 0xEBA25E29, 0x93290942, 0x62890EAF};
+using twromeremastered::dlaa::TONE_MAPPER_SHADERS;
 // SMAA's edge detection and blending weights (one permutation each; its blend copies the frame without edges).
 constexpr std::array<uint32_t, 2> SMAA_EDGE_AND_WEIGHT_SHADERS = {0x4167F389, 0x15857D78};
 constexpr uint32_t SMAA_BLEND_SHADER = 0x3FCAE7F4;
-// The exe's upscaler below 100% Resolution Scale (VS 9F3C9B3D): DLSS's result in its place (dlaa.hpp Upscale).
-constexpr std::array<uint32_t, 4> UPSCALER_PIXEL_SHADERS = {0xF27A8C95, 0x3C19543E, 0x4770CC47, 0xC0AFE726};
+constexpr std::array<uint32_t, 2> FXAA_SHADERS = {0xEEFF2F33, 0x602CD6AB};
+using twromeremastered::dlaa::UPSCALER_PIXEL_SHADERS;
 
 float test_sun_shadows_off = 0.f;
 float test_ao_off = 0.f;
@@ -658,9 +657,8 @@ void ClearOutputToOne(reshade::api::command_list* cmd_list, bool compute, std::a
   }
 }
 
-// A post pass is about to draw: its targets are RenoDX's 16-bit clones from here.
-void UpgradePostTargets(reshade::api::command_list* cmd_list, uint32_t hash) {
-  OnPostDraw(cmd_list, hash);
+// The targets bound now are RenoDX's 16-bit clones from here.
+void ActivatePostTargets(reshade::api::command_list* cmd_list) {
   auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);
   bool changed = false;
   for (auto rtv : rtvs) {
@@ -670,6 +668,12 @@ void UpgradePostTargets(reshade::api::command_list* cmd_list, uint32_t hash) {
     renodx::mods::swapchain::FlushDescriptors(cmd_list);
     renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0});
   }
+}
+
+// A post pass is about to draw, into such targets.
+void UpgradePostTargets(reshade::api::command_list* cmd_list, uint32_t hash) {
+  OnPostDraw(cmd_list, hash);
+  ActivatePostTargets(cmd_list);
 }
 
 #define UpgradeRTVReplaceShader(value)              \
@@ -747,7 +751,7 @@ void BuildRuntimeData() {
               .crc32 = SMAA_BLEND_SHADER,
               .on_draw = [](auto* cmd_list) {
                 UpgradePostTargets(cmd_list, SMAA_BLEND_SHADER);
-                return true;
+                return !twromeremastered::dlaa::AliasLastPass(cmd_list);
               },
           },
       },
@@ -798,16 +802,18 @@ void BuildRuntimeData() {
   }
   for (const uint32_t hash : TONE_MAPPER_SHADERS) {
     // The rays' and Bend's Debug Views on the tone mapper's output: after DLAA at 100%; below it before DLSS, which
-    // upscales them as the picture (its result replaces the upscaler's, not this output).
-    custom_shaders[hash].on_drawn = [](reshade::api::command_list* cmd_list) {
+    // upscales them as the picture (its result replaces the upscaler's, not this output). Behind an upscaler before the tone
+    // mapper this output is the picture: before frame generation takes it.
+    custom_shaders[hash].on_drawn = [hash](reshade::api::command_list* cmd_list) {
+      twromeremastered::dlaa::KeepSceneExposure(cmd_list, hash);
       const auto debug_views = [cmd_list] {
         twattila::rt_scene::OnTonemapDrawn(cmd_list);
         twromeremastered::contact_shadows::OnTonemapDrawn(cmd_list);
       };
-      const bool below = twromeremastered::dlaa::RenderScale() < 1.f;
-      if (below) debug_views();
+      const bool first = twromeremastered::dlaa::RenderScale() < 1.f || twromeremastered::dlaa::PlacedBefore();
+      if (first) debug_views();
       twromeremastered::dlaa::OnToneMapped(cmd_list);
-      if (!below) debug_views();
+      if (!first) debug_views();
     };
   }
   for (const uint32_t hash : SMAA_EDGE_AND_WEIGHT_SHADERS) {
@@ -1545,6 +1551,7 @@ void ConfigureAddon() {
                                              .texts = &PAGE_TEXTS,
                                              .aa_methods = AA_METHODS,
                                              .has_scale_rows = false,
+                                             .has_dlss_input = true,
                                              .lod_bias_at_game_scale = true,
                                              .has_foliage_light = false,
                                              .rays_preset_as_attila = true,
@@ -1631,10 +1638,15 @@ bool AttachAddon() {
   // The game's swap chain rebuild in its own format, not the upgraded one (a Resolution Scale change crashed otherwise).
   twromeremastered::swap_chain_format::Install();
 
+  twromeremastered::dlaa::InstallFrameEvents();
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
 
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
+  twromeremastered::dlaa::InstallCommands([](reshade::api::command_list* cmd_list, uint32_t shader) {
+    const auto is = [shader](const auto& hashes) { return std::ranges::find(hashes, shader) != hashes.end(); };
+    if (shader == SMAA_BLEND_SHADER || is(TONE_MAPPER_SHADERS) || is(FXAA_SHADERS)) ActivatePostTargets(cmd_list);
+  });
 
   // After RenoDX, which drops these copies.
   reshade::register_event<reshade::addon_event::copy_resource>(frame_capture::OnCopyResource);
@@ -1667,10 +1679,12 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::copy_texture_region>(frame_capture::OnCopyTextureRegion);
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_capture::OnDestroyDevice);
 
+  twromeremastered::dlaa::UninstallCommands();
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
 
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
+  twattila::display_twins::UninstallEvents();
 
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();

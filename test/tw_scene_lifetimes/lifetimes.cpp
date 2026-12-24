@@ -30,7 +30,7 @@ namespace {
 enum class Word {
   BEGIN,        // a trace that builds `scene` starts; `keep`: the scene before it stays as the last trace's
   UNSUBMITTED,  // that trace's list never ran: there is no such scene
-  REQUEST,      // a request that asks `scene` and `last` (0: none): torches, bounce light, reflections
+  REQUEST,      // a request that asks `scene` and `last` (0: none): torches, late light, bounce light, reflections
   HELD,         // a thing is let go and put away until `scene` is asked no more
   BACK,         // a thing's memory is given back
   WRITE,        // this trace builds into a thing that an earlier trace built into too (a set in turns, a refit)
@@ -234,7 +234,7 @@ bool Read(std::istream& log, Objects* objects, std::string* why) {
       if (word == "held") {
         words >> event.scene;
         event.word = Word::HELD;
-        right = right && !std::exchange(held[event.thing], true);  // an id is one thing's for good, in every object
+        right = right && id != "0" && !std::exchange(held[event.thing], true);  // an id is one thing's for good, in every object; 0: never told
       } else if (word == "back") {
         words >> event.done;
         event.word = Word::BACK;
@@ -558,6 +558,12 @@ int SelfTest() {
     std::printf("%s fault %s (%s): caught in %u of 200 logs, %u times, by \"%s\"; by other rules %u (must be 0)\n", passed ? "PASS" : "FAIL", fault.name, fault.what,
                 200 - missed, caught, RULE_NAMES[fault.rule], others);
   }
+  std::stringstream untold("[life 1] begin 1 off 1 0\n[life 1] held units 0 1\n");
+  Objects objects;
+  std::string why;
+  const bool refused = !Read(untold, &objects, &why);
+  failures += refused ? 0 : 1;
+  std::printf("%s a thing put away whose making was never told is refused\n", refused ? "PASS" : "FAIL");
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;
 }

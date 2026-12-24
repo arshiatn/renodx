@@ -147,6 +147,10 @@ struct ShaderInjectData {
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
 
   float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+  // bloom00, t00: the picture is whole at the display's size, the G-buffer lies in its textures' top-left by this share (taa_dlss.hpp, below
+  // 100% before the tone mapper); 0 else.
+  float whole_picture_share_x;
+  float whole_picture_share_y;
 };
 
 #define SI shader_injection

@@ -72,13 +72,16 @@ static const uint PLACE_FOLIAGE = 1u;  // alpha-tested: not forced opaque
 static const uint PLACE_HIDDEN = 2u;   // mask 0 while drawn
 static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), kept GRASS_KEPT_FRAMES off-screen
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
+static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
 static const uint PLACE_OWN_MOTION = 8u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
-// Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested; Light Through Leaves counts them apart),
+static const uint INSTANCE_FORCE_NON_OPAQUE = 8u;  // cloth's: its geometry is not opaque anyway, a kept instance is known by it
+static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_OPAQUE;  // either: SOLID_INSTANCE's
+// Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested),
 // grass's.
 static const uint SOLID_INSTANCE = 0x01u;
 static const uint LEAF_INSTANCE = 0x04u;
@@ -107,11 +110,12 @@ static const float MAX_TRANSLATION = 2.0e5f;  // metres from the BLAS's place (b
 static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
 static const float GRASS_VIEW_MARGIN = 16.f;
-// The scratch's parts (bytes from 0: a table entry's owner, an item's slot, then the groups' and blocks' uint4s and the
-// blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the lowest item's:
-// InterlockedMax; 0 none), each item's slot + 1 (0: not placed; ITEM_UNSLOTTED: placed past a full run of the table, as
-// before without a dedupe), each group's of 64 items (its owners' bits, their count, its place in its block), each block's
-// of 64 groups (its groups counted, its owners, its place), then the blocks counted.
+// The scratch's parts (bytes from 0: a table entry's owner, an item's slot, a table entry's check, then the groups' and
+// blocks' uint4s and the blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the
+// lowest item's: InterlockedMax; 0 none), each item's slot + 1 (0: not placed; ITEM_UNSLOTTED: placed past a full run of the
+// table, as before without a dedupe), the second half of each slot's key (Insert), each group's of 64 items (its owners' bits,
+// their count, its place in its block), each block's of 64 groups (its groups counted, its owners, its place), then the
+// blocks counted.
 static const uint SCRATCH_OWNERS = 0u;
 static const uint ITEM_UNSLOTTED = 0xFFFFFFFFu;
 static const uint TABLE_FULL = 0xFFFFFFFFu;
@@ -120,8 +124,12 @@ uint ScratchItems() {
   return table_entries * 4u;
 }
 
-uint ScratchGroups() {
+uint ScratchChecks() {
   return table_entries * 8u;
+}
+
+uint ScratchGroups() {
+  return table_entries * 12u;
 }
 
 uint ScratchBlocks() {
@@ -158,55 +166,68 @@ bool MovedByNeighbours() {
 // A desc's key: its record and its place in centimetres; grass's across only, in 10 cm cells (its blades' shrink with the
 // camera's distance lifts it: a moving camera made a new key at each placement, its kept copy stayed beside the new one,
 // twice the grass in the shadows and in every ray's TLAS until it stopped, ATN's debug33).
-uint CellKey(uint record, int3 cell) {
+// 64 bits, as the keys NVIDIA's hash grid stores and compares [NV: SHaRC HashGridCommon.h:179-197, :268-285]; there the cell
+// itself, here two hashes of 32 of it (record and place take 92 bits). With one hash, 5 of 150,000 things at places by chance shared
+// another's key and were left out of the rays, and things of one mesh at one height more often: the first hash gives up to half of such
+// cells a twin a few hundred cells away, the two together none.
+uint2 CellKey(uint record, int3 cell) {
   uint key = record * 0x9E3779B1u;
   key = (key ^ asuint(cell.x)) * 0x85EBCA77u;
   key = (key ^ asuint(cell.y)) * 0xC2B2AE3Du;
   key = (key ^ asuint(cell.z)) * 0x27D4EB2Fu;
-  return (key ^ (key >> 15)) | 1u;
+  uint check = (record ^ 0x165667B1u) * 0x27D4EB2Fu;
+  check = (check ^ (check >> 15) ^ asuint(cell.x)) * 0x9E3779B1u;
+  check = (check ^ (check >> 15) ^ asuint(cell.y)) * 0x85EBCA77u;
+  check = (check ^ (check >> 15) ^ asuint(cell.z)) * 0xC2B2AE3Du;
+  return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;
 }
 
-uint PlaceKey(uint record, float3 position, bool grass) {
+uint2 PlaceKey(uint record, float3 position, bool grass) {
   return CellKey(record, grass ? int3(floor(float3(position.x, 0.f, position.z) * 10.f)) : int3(floor(position * 100.f)));
 }
 
 // Past the records' 24 bits: never a PlaceKey's record.
-uint MovedKey(uint record, int2 cell) {
+uint2 MovedKey(uint record, int2 cell) {
   return CellKey(record | 0x80000000u, int3(cell.x, 0, cell.y));
 }
 
 // Where anything but grass was placed this frame, in 5 cm cells: never a PlaceKey's or a MovedKey's record.
-uint ThingKey(int3 cell) {
+uint2 ThingKey(int3 cell) {
   return CellKey(0xC0000000u, cell);
 }
 
-bool InTable(uint key) {
-  uint slot = key & (table_entries - 1u);
+bool InTable(uint2 key) {
+  uint slot = key.x & (table_entries - 1u);
   [loop]
   for (uint probe = 0u; probe < 32u; ++probe) {
     const uint found = state.Load(STATE_TABLE + slot * 4u);
-    if (found == key) return true;
+    if (found == key.x && scratch.Load(ScratchChecks() + slot * 4u) == key.y) return true;
     if (found == 0u) return false;
     slot = (slot + 1u) & (table_entries - 1u);
   }
   return false;
 }
 
-// The key's slot in the table, put in where it was not (TABLE_FULL: a full run of the table).
-uint Insert(uint key) {
-  uint slot = key & (table_entries - 1u);
+// The key's slot in the table, put in where it was not (TABLE_FULL: a full run of the table). Its halves one after the other:
+// each is written once a frame, so whoever writes a slot's second half owns the slot, and another key with the same first half
+// goes on to the next.
+uint Insert(uint2 key) {
+  uint slot = key.x & (table_entries - 1u);
   [loop]
   for (uint probe = 0u; probe < 32u; ++probe) {
     uint previous = 0u;
-    state.InterlockedCompareExchange(STATE_TABLE + slot * 4u, 0u, key, previous);
-    if (previous == 0u || previous == key) return slot;
+    state.InterlockedCompareExchange(STATE_TABLE + slot * 4u, 0u, key.x, previous);
+    if (previous == 0u || previous == key.x) {
+      scratch.InterlockedCompareExchange(ScratchChecks() + slot * 4u, 0u, key.y, previous);
+      if (previous == 0u || previous == key.y) return slot;
+    }
     slot = (slot + 1u) & (table_entries - 1u);
   }
   return TABLE_FULL;
 }
 
 // `item` placed at `key`: the lowest item placed at a key owns it (its slot + 1 for SCRATCH_ITEMS).
-uint Claim(uint key, uint item) {
+uint Claim(uint2 key, uint item) {
   const uint slot = Insert(key);
   if (slot == TABLE_FULL) return ITEM_UNSLOTTED;
   scratch.InterlockedMax(SCRATCH_OWNERS + slot * 4u, ~item);
@@ -214,7 +235,7 @@ uint Claim(uint key, uint item) {
 }
 
 // A drawn instance (`drawn_index` of this request's): its desc, its key, its job's flags and its place (false: left out).
-bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint key, out uint job_flags,
+bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out uint job_flags,
                    out float3 position) {
   row0 = 0u;
   row1 = 0u;
@@ -266,7 +287,8 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   key = PlaceKey(record, translation, (job.w & PLACE_GRASS) != 0u);
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
-  const uint flags = INSTANCE_CULL_DISABLE | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : INSTANCE_FORCE_OPAQUE);
+  const uint flags = INSTANCE_CULL_DISABLE
+                     | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
   const bool hidden = (job.w & PLACE_HIDDEN) != 0u
                       && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
   const uint mask = hidden                          ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
@@ -283,7 +305,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
 
 // A kept instance (the last dispatch's desc `index`): its desc now, its key and what the count pass asks of it (grass, its
 // mesh undrawn, its BLAS's origin in the world); false: not kept.
-bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint key, out bool grass, out bool undrawn,
+bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out bool grass, out bool undrawn,
                   out float4 place) {
   row0 = 0u;
   row1 = 0u;
@@ -334,7 +356,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
-                         : ((((before.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
+                         : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
   tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
   return true;
 }
@@ -381,6 +403,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (index < table_entries / 4u) {
       state.Store4(STATE_TABLE + index * 16u, uint4(0u, 0u, 0u, 0u));
       scratch.Store4(SCRATCH_OWNERS + index * 16u, uint4(0u, 0u, 0u, 0u));
+      scratch.Store4(ScratchChecks() + index * 16u, uint4(0u, 0u, 0u, 0u));
     }
     if (index < block_count) scratch.Store4(ScratchBlocks() + index * 16u, uint4(0u, 0u, 0u, 0u));
     if (index >= first_instance && index < max_instances) {
@@ -414,7 +437,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint4 row1;
   uint4 row2;
   uint4 tail;
-  uint key;
+  uint2 key;
   if ((mode & MODE_MASK) == MODE_CLAIM) {
     if (item >= item_count) return;
     uint slot_word = 0u;
@@ -461,7 +484,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (InTable(ThingKey(cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)))) owner = false;
         }
       }
-      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_FORCE_OPAQUE) != 0u
+      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
           && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]

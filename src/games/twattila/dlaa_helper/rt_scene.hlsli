@@ -12,24 +12,30 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
 #include "../torch_falloff.hlsli"
+#include "./rt_corner_places.h"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
 // The passes that ask the last trace's scene (LAST_SCENE_PASS; none of them reads smoke): the host binds it at the smoke's
-// root address. A hit in it answers only whether something is there: its records, normals and UVs may be gone. Its bottom
+// root address. A hit in it answers whether something is there and whether it is opaque: its normals and UVs may be gone. Its bottom
 // levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
 // and index buffers need not.
 #define scene_previous smoke_scene
+#if defined(LAST_SCENE_PASS)
+Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass reads them now)
+#endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
 // Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
 Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
-// Per triangle at 36 x its normal's slot: its three BLAS / CLAS input vertices, fp32 x, y, z each (R-1974; a root SRV:
-// a view of it would pass D3D12's 2^27 elements).
+// A still mesh's triangles at 36 x their normal's slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+// record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
+Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
+ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
 
@@ -62,7 +68,7 @@ static const uint SUN_SHADOWS = 1u;
 static const uint AMBIENT_OCCLUSION = 2u;
 static const uint AMBIENT_QUARTER = 4u;  // one pixel of each 2 x 2 block traces (another each frame) for the block
 static const uint LOCAL_LIGHTS = 8u;     // the local lights' shadows (rt_trace.cs_6_5.hlsl)
-static const uint LEAF_LIGHT = 16u;      // leaves let a share of the sun through (rt_trace.cs_6_5.hlsl)
+static const uint CLOTH_LIGHT = 16u;     // Coloured Shadows: cloth and sails let the sun through (dlaa_bridge.h RT_LEAF_LIGHT)
 static const uint RECONSTRUCTED = 256u;  // Ray Reconstruction denoises the frame (dlaa_bridge.h RT_RECONSTRUCTED)
 static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog too (rt_fog.cs_6_5.hlsl; v18)
 // Fast Leaf Shadows (v18, dlaa_bridge.h RT_FAST_LEAVES): the rays toward the sun, the ambient's and the lights' take
@@ -93,10 +99,10 @@ static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced fo
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
-// REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [OFFICIAL: NRD
-// Include/NRDSettings.h:221-231]: both ends of the pair must equal them, this constant (the Light Bounce's writers'
-// clamp) and rt_d3d12.hpp's REBLUR settings (nrd_d3d12.hpp NrdRadianceSettings); another value at one end would split the
-// writers' clamp from REBLUR's decode (D-25).
+// REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [NV: NRD 8f54396
+// NRDSettings.h:216-226]: both ends of the pair must equal them, this constant (the Light Bounce's writers' scale) and
+// rt_d3d12.hpp's REBLUR settings (nrd_settings.hpp NrdRadianceSettings); another value at one end would split the writers'
+// distances from REBLUR's decode (D-25).
 static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 // The same with A, 3 m, in world units as a Light Bounce's or reflections' request brings it: the campaign's unit is 25 m
 // [NV: NRDSettings.h "if "unit" is not "meter", all default values must be converted"; NRD-Sample NRDSample.cpp:3759,
@@ -104,38 +110,53 @@ static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 static float3 ReblurHitDistanceParameters() {
   return float3((grass_shadow_range > 0.f) ? grass_shadow_range : REBLUR_HIT_DISTANCE_PARAMETERS.x, REBLUR_HIT_DISTANCE_PARAMETERS.yz);
 }
-// REBLUR's hit distance normalization at roughness 1 (A + |viewZ| B; C drops out there) [OFFICIAL: NRD
-// NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a library
-// (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without the clamp.
-static float ReblurHitNormalization(float3 position, float4 view_row) {
-  return REBLUR_HIT_DISTANCE_PARAMETERS.x
-         + abs(dot(float4(position, 1.f), view_row)) * REBLUR_HIT_DISTANCE_PARAMETERS.y;
-}
-// The same with the request's own A: the paths' NRD builds (rt_path.hlsli NRD_HIT_CLAMP). rt_bounce.cs_6_5.hlsl keeps the
-// one above, whose code runs under Ray Reconstruction too: on the campaign its clamp ends at 3 units, not 3 m.
+// The scale REBLUR compresses a hit distance by at roughness 1 (A + |viewZ| B with the request's A; C drops out there)
+// [NV: NRD 8f54396 NRD.hlsli:574-579], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a
+// library (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without it.
 static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
   const float3 parameters = ReblurHitDistanceParameters();
   return parameters.x + abs(dot(float4(position, 1.f), view_row)) * parameters.y;
 }
+// REBLUR's hit distance [NV: NRD 8f54396 NRD.hlsli:800-805 REBLUR_FrontEnd_CompressHitDist]: 0 to 2, 1 at `scale`, a miss
+// (1e30) 2. Each ray's first, then their mean [NV: README.md:333-373]. A ray whose distance it takes ends nowhere, whatever
+// range its light has [NV: NRD-Sample main a4f1be9 TraceOpaque.cs.hlsl:188 INF, Shared.hlsli:127].
+static float ReblurCompressed(float distance, float scale) { return 2.f * (distance / (distance + scale)); }
+static const float NRD_RAY_REACH = 1e5f;
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
-// Smoke Shadow Quality (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, two bits): the particles a sun ray counts.
-static const uint SMOKE_QUALITY_SHIFT = 19u;
+// Bits 19 and 20 both (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, value 3): the fog's smoke by rays (rt_fog.cs_6_5.hlsl).
+static const uint FOG_SMOKE_RAYS = 1572864u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
+static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by triangles of its own (its back faces culled)
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
-// The share of the sun a leaf lets through (Light Through Leaves; thin leaves pass about a quarter, each one met).
+// The share of the sun a leaf lets through where a path meets it (rt_path.hlsli, rt_reference.hlsli); it blocks the sun's
+// rays (rt_sun.hlsli SunRay) [NV: NRD-Sample Shared.hlsli:98 PT_LEAF_TRANSLUCENCY 0.25].
 static const float LEAF_TRANSMITTANCE = 0.25f;
 static const float THIN_TRANSMITTANCE = 0.35f;  // cloth and sails
+
+// Light left through see-through things on a ray at which it counts as blocked [NV: vk_gltf_renderer
+// raytracer_interface.h.slang MIN_TRANSMISSION].
+static const float LEAST_LIGHT = 0.01f;
+// What one hit on cloth or a sail of `colour` lets straight through [NV: RTXDI RAB_RTShaders.hlsli
+// ConsiderTransparentMaterial, transmission x base colour]; the root of it where a ray crosses a sheet twice [NV: RTXPT
+// BxDF.hlsli:722-725, "Use square root if we can assume the shaded object is intersected twice"].
+float3 ThinFilter(uint record_flags, float3 colour) {
+  const float3 share = THIN_TRANSMITTANCE * colour;
+  return ((record_flags & RECORD_THIN_TWICE) != 0u) ? sqrt(share) : share;
+}
 
 // Torch Light in Path-Traced GI's builds (PATH_REGIR: build.ps1 with its RTXDI copy): NVIDIA's RTXDI-Library ReGIR
 // parameters (rt_rtxdi_bridge.hlsli) after the lights, and the torch light rt_lights found at each render pixel.
 #if defined(PATH_REGIR)
 #define RTXDI_REGIR_MODE RTXDI_REGIR_ONION
 #include "Rtxdi/ReGIR/ReGIRParameters.h"
+#if defined(PATH_DI)
+#include "Rtxdi/DI/ReSTIRDIParameters.h"
+#endif
 // rgb: the listed lights' light there (LightArriving x their bits); a: 1 where the tile listed every light reaching it.
 RWTexture2D<float4> torch_irradiance : register(u75);
 #endif
@@ -155,6 +176,9 @@ cbuffer Lights : register(b4) {
   uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
+#if defined(PATH_DI)
+  RTXDI_Parameters di_settings;  // the direct-light memory's whole settings (rt_di_settings.hpp; rt_d3d12.hpp DI_SETTINGS_OFFSET)
+#endif
 #endif
 };
 
@@ -209,7 +233,10 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
-float VisibilityReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
+// rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
+// the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
+float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -282,9 +309,13 @@ float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3
   }
   LIGHT_ARRIVING(torch.place, torch.colour, linear_falloff)
 }
+// The same of a real one from `light_point`, the point of its sphere that LightPoint picked, over the point's chance.
+float3 RealListedLightArriving(ListedLight torch, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  return RealLightArriving(torch.place, torch.colour, (torch.kind & LIGHT_LINEAR) != 0u, surface, normal, light_point, direction, light_distance);
+}
 #endif
 
-// The same with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
+// b4's light with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
 // The game's light stays the centre's; a real light is the point's, over its chance.
 float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
   if (LightReal(index)) {
@@ -337,30 +368,53 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 // pass (NearestBlocker stops there too, with the nearest pass so far); the trace pass's sun, ambient and Light Through
 // Leaves rays (OCCLUDED_REACHING), the layers (TRACE_NEAREST_REACHING) and the kind-A rays outside the trace pass
 // (OCCLUDED_KIND_A) go on to FAR_CANDIDATES instead; the Light Bounce's, the paths' and the reflections' alpha-tested
-// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row).
+// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row). [OURS OP-266: both caps, until
+// R-927: RTXPT and RTXDI have none.]
 static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
 
-// The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
-// Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
-// ray kind meeting the smoke (the instance mask alone took it from 81.5 to 7.9 ms; i7s_, HANDOFF "OLD MG NUMBERS").
-static const float SMOKE_DARK = 0.05f;
-// A candidate dimming less counts against no ray's particles (corners outside the disk, rims, chords behind its start).
+// The share of the light left at which smoke counts as dark: its ray goes no further [NV: RTX Remix a437ee8 rtx_options.h:719
+// resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
+static const float SMOKE_OPAQUE = 1.f / 255.f;
+// What such a ray hands a denoiser that reads distances: shown as 0, but not 0, which without a distance is a side turned away
+// from the light (SIGMA_Common.hlsli IsBackfaced). [OURS OP-087: a mark.]
+static const float SMOKE_DARK_SHARE = 1.f / 1024.f;
+// AMD FSR Ray Regeneration's rays: its sun signal is one distance a pixel, with no place for a share (guide 2.5.8). So where the
+// denoiser reads distances a puff stops the ray with the odds of its density, the nearest that does counts: the same mean, one bit
+// a ray [NVIDIA: Falcor 2 897e642 render/intersector.slang:74-87, :220-245]. [OURS OP-264: that such a hit is AMD's distance; its own
+// sample knows no see-through surface.] Only where the rays carry the smoke: at Shadow Map (smoke_map.hpp) AMD's sun knows solid
+// things alone, and the map's share is multiplied in after its denoiser.
+#if defined(WHITE_NOISE_SITES)
+#define SMOKE_BY_CHANCE true
+#else
+#define SMOKE_BY_CHANCE false
+#endif
+// A puff's disc is clear past this share of its radius (SmokeTransmittance's fall-off).
+static const float SMOKE_CORE = 0.75f;
+// What a puff's rim may take without being asked (SmokeReach). Not SMOKE_OPAQUE's 1 / 255: the rims of 30 to 60 thin puffs on a ray
+// added up to 0.02 of the light there, to 0.005 at the most here [OURS OP-272: the number; its form is the paper's].
+static const float SMOKE_UNSEEN = 1.f / 1024.f;
+// The light under which a sun ray through smoke goes on by chance alone, where the picture's noise is taken out (Ray
+// Reconstruction): a twentieth [Pharr, Jakob, Humphreys: pbrt-v4 VolPathIntegrator::SampleLd, "Possibly terminate transmittance
+// computation using Russian roulette", Tr < 0.05].
 static const float SMOKE_FAINT = 0.05f;
 
-// The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
-// the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
-// smoke out in the hardware; Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
+// The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
+// smoke_scene): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
+// a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
+// alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
+// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
 // Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
 // met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact shade needs no sway, and these
 // blades' rays cost a quarter of the clusters', ATN's river: 4 ms of the paths): the point lights', the fog's, the Light
 // Bounce's, the paths' and the reflections' pass it (most of a frame's rays crossed whole fields of it: ATN's 2026-10-29
-// profile, a 4K harness field of 3721 patches: reflections 11 ms).
+// profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
 static const uint NO_GRASS = 0xC7u;
 static const uint NO_GRASS_SMOKE = 0xC5u;
 static const uint GRASS = 0x18u;
@@ -376,15 +430,37 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// The share of the sun's light the smoke along a ray lets through, in the smoke's own TLAS: of the first `particles` that
-// dim it at most, twice as many met at most. The sun's and the fog's rays meet the smoke apart from the rest: each particle
-// is a candidate. ATN's 2026-11-01 Constantinople profile (the sun's rays 14 -> 138 ms, the fog's 6 -> 143 ms,
-// 120K-235K particles of arrows' smoke a frame; its late traces left grass shadows flickering) was the smoke as
-// candidates of the main sun and fog rays, fixed by its own ray in helper63 (321434abd); of those frames only the
-// 194 ms was the old Mega Geometry smoke's own cluster layout (i7s_; that path stays in rt_d3d12.hpp, ATN: keep).
-// Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes from frame to
-// frame; ATN 2026-11-02).
-float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles) {
+float Random(uint4 lanes);  // below, with its hash
+
+// How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
+// rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
+// SIGGRAPH Asia 2024, 4.1 "adaptive clamping"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
+float SmokeReach(float opacity) {
+  return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_UNSEEN / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
+}
+
+// The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
+// in the smoke's own TLAS:
+// each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
+// each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +
+// RAB_RTShaders.hlsli:33-38, throughput *= 1 - opacity, never a commit; for smoke itself Falcor 759aad0
+// GridVolumeSampler.h:51, its default]. Needs
+// one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
+// The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
+// Constantinople profile, 120K-235K particles; its own ray since helper63).
+// `nearest`: the ray's denoiser reads the blocker's distance, so `stopped_at` is the nearest card's [NV: NRD README.md:526];
+// 0: nothing solid met. Smoke alone never is a blocker, dark smoke neither: the last particle's distance would follow the
+// BLAS's order [NV: RTXDI's sample above, never a commit]. By chance (SMOKE_BY_CHANCE) a puff that stops the ray is one, at its
+// square, a radius toward the light of its centre. `ray_key`: the pixel, the frame, DIM_SMOKE + the ray.
+// `faint`, `chance`: Russian roulette. A ray with less than `faint` of its light left goes on with the odds left / faint and then
+// counts as `faint`: right on average, noise of at most `faint`. 1: stochastic transparency [NVIDIA: Enderton et al., I3D 2010;
+// Falcor 2 897e642 render/intersector.slang:75-86, :227-238; vk_gltf_renderer ec55fd4 gltf_pathtrace.slang:1593-1595]. `chance` is
+// one random number a ray: it ends at the puff that takes the light below faint x chance, which has the same odds as a number a
+// puff (what the puff takes of what was left), and at the same light whatever the order of the puffs [Novak et al., SIGGRAPH 2018
+// course, regular tracking: one number a ray says where it stops; pbrt-v4 integrators.cpp:1358 the 0.05]. 0: no roulette.
+float SmokeTransmittance(float3 origin, float3 direction, float range, bool nearest, uint3 ray_key, out float stopped_at,
+                         float faint = 0.f, float chance = 0.f) {
+  stopped_at = 0.f;
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
   ray.Origin = origin;
@@ -392,40 +468,78 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE, ray);
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE | SUN_CARDS, ray);
   float transmittance = 1.f;
-  uint dimming = 0u;
-  uint met = 0u;
-  // The sun-only cards apart from the particles' count: a far tree's card is mostly clear, and a low sun's ray through a wood
-  // met more of them than the count allows before the one whose test passed (the fog's rays after 4), so it came out lit; which
-  // ones came first followed the BLAS, rebuilt each frame: far trees' shadows changing shape all the time (ATN, v40). Past
-  // MAX_CANDIDATES of them it counts as blocked, as Occluded does: the same whatever their order (D-3 keeps it here).
+  const float dark = max(SMOKE_OPAQUE, faint * chance);
+  // The sun-only cards: a far tree's card is mostly clear. Past MAX_CANDIDATES of them it counts as blocked, as Occluded does:
+  // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
       // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
-      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground).
-      const uint first = record.x + query.CandidatePrimitiveIndex() * 3u;
+      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
+      // quad from its two triangles' corners there (CORNERS): one read a puff.
+      const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 corner = UnpackUv(uv_pool[first]);
-      const float2 scale = abs(corner);
-      const float across = length((corner * (1.f - hit.x - hit.y) + UnpackUv(uv_pool[first + 1u]) * hit.x + UnpackUv(uv_pool[first + 2u]) * hit.y) / scale);
-      if (across < 1.f) {
+      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
+      const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
+      const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
+      if (across < SMOKE_CORE) {
         const float half_chord = scale.y * sqrt(1.f - across * across);
-        const float density = (scale.x - 1.f) * (1.f - smoothstep(0.25f, 1.f, across))
+        // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
+        // [OURS OP-228, kept: until the picture itself is read (R-2553)].
+        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
-        transmittance *= 1.f - density;
-        if (density > SMOKE_FAINT) ++dimming;
+        if (SMOKE_BY_CHANCE && nearest) {
+          // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
+          if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
+        } else {
+          transmittance *= 1.f - density;
+#if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
+          transmittance *= 1.f - density;
+#endif
+          if (transmittance <= dark) query.Abort();
+        }
       }
-      if (dimming >= particles || ++met >= particles * 2u || transmittance < SMOKE_DARK) query.Abort();
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
-      query.Abort();
+      if (!nearest || cards > MAX_CANDIDATES) query.Abort();
     }
   }
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    stopped_at = query.CommittedRayT();
+    return 0.f;
+  }
+  if (transmittance > dark) return max(transmittance, faint);
+  return nearest ? SMOKE_DARK_SHARE : 0.f;
+}
+
+// The light alone; by chance (`faint`, `chance`) in a form of its own: with their defaults here a call of the form before R-854,
+// whose fourth argument was a count of particles (2u), would compile and give twice the sun's light.
+float SmokeTransmittance(float3 origin, float3 direction, float range, float faint, float chance) {
+  float stopped_at;
+  return SmokeTransmittance(origin, direction, range, false, 0u, stopped_at, faint, chance);
+}
+float SmokeTransmittance(float3 origin, float3 direction, float range) { return SmokeTransmittance(origin, direction, range, 0.f, 0.f); }
+
+// Whether a sprite soldier or far tree only the sun meets (RT_SUN_ONLY) stands toward it: SmokeTransmittance without the
+// smoke, for the fog, which reads the smoke from a map (rt_smoke_map.hlsli).
+bool SunCardsBlock(float3 origin, float3 direction, float range) {
+  if ((flags & SMOKE_MET) == 0u) return false;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+  query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
+  uint cards = 0u;
+  while (query.Proceed()) {
+    if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+  }
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass
@@ -449,8 +563,8 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 
 // The nearest surface among `instances` along a ray toward the sun (alpha-tested as Occluded; its query, committed:
 // CommittedStatus says whether one was). Past MAX_CANDIDATES alpha-tested surfaces the last counts: blocked, as
-// Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
-// Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
+// Occluded's rays are. A player's rays ask it for the ambient's short way through grass alone (rt_trace.cs_6_5.hlsl);
+// the others are the tests' (CONTROL_SURFACE_LEAVES_CULLED, START_CENSUS). The trace pass's sun, ambient and Light Through
 // Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
@@ -504,10 +618,9 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 
 // REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_
 // design rev 2), one loop for two kinds of call (D-3, d3_occluded_alpha_cap.md):
-// - TRACE_NEAREST_REACHING, the nearest passed hit: the sheets' and the leaves' layers and the soft sun (rt_trace's
-//   SunRay: the call's answer is lit or not).
-// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows, Light
-//   Through Leaves' rays (LeafHit's too) and the ambient's. The first commit ends an accept-first search (DXR spec), so
+// - TRACE_NEAREST_REACHING, the nearest passed hit: the soft sun (rt_trace's SunRay: the call's answer is lit or not).
+// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows and
+//   the ambient's. The first commit ends an accept-first search (DXR spec), so
 //   there the commit-aware cut below never sees a committed hit: only the far cap acts.
 // - TRACE_SURFACE_TESTED (P14, below), with its own values: the Light Bounce's, the paths' and the reflections' rays.
 // A call with nothing committed by candidate `near_cap` + 1 goes on alpha-testing up to `far_cap`; still nothing
@@ -517,8 +630,7 @@ static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 // micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Smoke is not among them since
 // D-3 O-1 (5b625728c, rt_d3d12.hpp): every sun-alone capture is in the smoke's BLAS (SMOKE), which no caller's mask
 // includes.
-// Cost a capped call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times
-// a ray. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
+// Cost a capped call: up to 4x the alpha tests and one culled traversal. TRACE_SURFACE_TESTED's default has no cap: its cost is the scene's.
 // Cut-outs without a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a
 // distance only, after its callers set visibility; grass) keeps TRACE_NEAREST_PASSED; the grass rays,
 // SmokeTransmittance and Occluded elsewhere keep MAX_CANDIDATES. The callers' contract (S3): ray_flags never holds
@@ -890,14 +1002,45 @@ float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
 }
 
+// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit. NVIDIA's
+// lookup for skinned clusters: the instance's vertices by the cluster's own triangle indices [NV: vk_animated_clusters
+// render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices of their own; without index bytes three vertices a
+// triangle in order, as dxvk-remix surface_interaction.slangh:302-318]. A still mesh's vertices are gone after its build: its corners
+// are kept in position_pool.
+void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
+  const uint slot = records[record_index].y + primitive;
+  if (slot < CORNER_STATIC_TRIANGLES) {
+    v0 = asfloat(position_pool.Load3(slot * 36u));
+    v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
+    v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
+  } else {
+    const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
+    uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
+    if (place.y != CORNERS_IN_ORDER) {
+      // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
+      const uint at = place.y + primitive * 3u;
+      const uint2 words = cluster_sets.Load2(at & ~3u);
+      const uint shift = (at & 3u) * 8u;
+      const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
+      corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
+    }
+    v0 = scene_vertices[place.x + corner.x].xyz;
+#if defined(MUTANT_CORNERS_SWAPPED)
+    corner = corner.xzy;  // tests only
+#endif
+    v1 = scene_vertices[place.x + corner.y].xyz;
+    v2 = scene_vertices[place.x + corner.z].xyz;
+  }
+}
+
 // A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
   const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
-// RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices (the position
-// pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
+// RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices
+// (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
 // the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
@@ -914,10 +1057,10 @@ struct SurfacePoint {
 };
 
 SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
-  const uint at = (records[record_index].y + primitive) * 36u;
-  const float3 v0 = asfloat(position_pool.Load3(at));
-  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
-  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record_index, primitive, v0, v1, v2);
   const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   SurfacePoint surface_point;
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));
@@ -1046,6 +1189,28 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 
+// A quarter of a pixel at `position` (metres), by the clip rows y and w of the camera that saw it [NV: NRD-Sample_1222
+// Shared.hlsli:89-90 PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET, RaytracingShared.hlsli:56-62].
+float QuarterPixel(float3 position, float4 row_y, float4 row_w) {
+  return 0.25f * abs(dot(float4(position, 1.f), row_w)) * 2.f / (float(height) * length(row_y.xyz));
+}
+
+// Whether this frame's places are from its eye (rt_positions_eye.cs_5_0.hlsl: the camera, texel 1, is 0 then).
+bool PlacesFromEye() {
+  return all(sun[uint2(1, 0)].xyz == 0.f);
+}
+
+// Where a pixel's bounce and reflection rays leave from: a quarter of a pixel along the normal [NV: NRD-Sample_1222 GetXoffset,
+// RaytracingShared.hlsli:56-62; its mirror ray, TraceOpaque.cs.hlsl:374]. NRD-Sample's scene stands round its camera
+// (NRDSample.cpp:3925-3926). A host that still sends places from the map's origin has them through an inverse stored in float32,
+// about a depth step off for the whole frame, as much as this step (R-2609): RayOrigin there, until its places are from the eye.
+// A 24-bit depth with its near plane at 1 m rounds a place by up to d^2 / 2^25 m, more than this step beyond 4.9 km at 2160 lines, 7.4 km
+// at 1440: what faces the camera there loses light until the place itself is exact (R-2381).
+float3 BounceOrigin(float4 position, float3 normal, bool planar, float4 row_y, float4 row_w) {
+  if (OnTracedGround(position) || !PlacesFromEye()) return RayOrigin(position, normal, planar);
+  return position.xyz + normal * QuarterPixel(position.xyz, row_y, row_w);
+}
+
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
 // per pixel that is even over every few neighbours, moved each frame.
 #if defined(NOISE_SEED_TERM)
@@ -1131,7 +1296,7 @@ static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (r
 static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own reservoir merged
 static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
-static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light picked (0), a point of its disk (1, 2)
+static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of its sphere (light x 3 + 0 / 1), its pick (+ 2)
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
@@ -1143,10 +1308,10 @@ static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point 
                                                      // under RR its spots' turn (+ 2048)
 static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: its turn under RR;
                                                      // + 2 + ray x 2 + 0 / 1: R-1931's W arm, NRD_SAMPLER_ARMS)
-static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
+static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's sphere (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
-static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's;
-                                                     // under RR the pixel's, + 1 its turn)
+static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the pixel's; + 1 its
+                                                     // turn)
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)
@@ -1179,15 +1344,20 @@ static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
 // The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
 static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
 static const uint DIM_PATH_ROULETTE = 48u << 12;
+static const uint DIM_SMOKE = 57u << 12;  // SmokeTransmittance by chance (in the frame's lane's place + the ray; the last lane the puff's)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
-// Where a path hit's torch ray aims (rt_path.hlsli HitTorchLight, SHaRC's builds): two numbers, kinds k + 128 and k + 192.
+// Where a path hit's torch ray aims: two numbers, kinds k + 128 and k + 192 (rt_path.hlsli HitTorchLight, SHaRC's builds); a real
+// torch's: a sampler on kind k + 128 (PickTorchLight's points).
 static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).
 float Random(uint4 lanes) {
+#if defined(NOISE_SEED_TERM)
+  lanes.w ^= noise_seed * 0x9E3779B9u;  // a harness seed (lab builds; 0: the game's numbers)
+#endif
   return (float)(Pcg4d(lanes).y >> 8) * (1.f / 16777216.f);
 }
 

@@ -10,10 +10,10 @@
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
 // T5 What the page's line reads: getting ready, running, path tracing without it, not asked; and the log's one line once its
-//    time to get ready is over.
+//    time to get ready is over. SHaRC's cache asked where something reads it: not by ReSTIR PT without the reflections.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
-// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
+// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own three shown; at ReSTIR GI, and in
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
 // T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
 //    takes Ray Traced, the other two buttons the row's Basic.
@@ -22,7 +22,14 @@
 // T10 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
 //    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_parameters`), one of the two always.
 // T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
-//    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it.
+//    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
+//    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
+// Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
+// T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset.
+// T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
+//    stands at an old default goes, what was chosen stays, once.
+// T14 (the other games) Every ray tracing row's default and start value and the RT/PT preset's values: as before Attila 64's change
+//    (other_games_defaults.hpp).
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -37,18 +44,21 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/graphics_page.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
+#include "other_games_defaults.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace core = twattila::rt_scene;
@@ -62,6 +72,13 @@ using Draw = action::CommandContext<action::DrawArguments>;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 #define EXPECT(x) do { if (!(x)) { if (tw_unified_mutant == 0) std::printf("  line %d: %s\n", __LINE__, #x); return false; } } while (false)
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+static constexpr bool ATTILA64 = true;
+#else
+static constexpr bool ATTILA64 = false;
+#endif
+
+static std::map<std::pair<std::string, std::string>, std::string> config;  // ReShade.ini: section and key
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
@@ -71,8 +88,25 @@ __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
 }
-__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
-__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
+  const auto found = config.find({section, key});
+  if (found == config.end()) return false;
+  if (value == nullptr) {
+    *size = found->second.size();
+    return true;
+  }
+  if (found->second.size() >= *size) return false;
+  *size = found->second.copy(value, found->second.size());
+  value[*size] = '\0';
+  return true;
+}
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* section, const char* key, const char* value) {
+  if (value == nullptr) {
+    config.erase({section, key});
+  } else {
+    config[{section, key}] = value;
+  }
+}
 __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
 __declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
 __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
@@ -95,6 +129,8 @@ static std::mutex words_mutex;
 static std::vector<Words> asked;
 static std::atomic_uint32_t refused_kind = 0;  // rt_request it answers without a result (0: none)
 static std::atomic_bool paths_run = false;     // its Light Bounce answers that ReSTIR PT ran
+static std::atomic_bool no_room = false;       // its Light Bounce answers that the card has too little free memory for it
+static std::atomic_bool paused = false;        // every answer of its: off until the game restarts
 static bool torches = false;                   // the light draws' verdict (Host::torch_di_ask)
 
 struct Scene {
@@ -222,6 +258,8 @@ static void Restart(Scene* scene) {
   bridge.reconstruction_answered = true;
   bridge.shared->rt_di_ok = 0;
   paths_run.store(false);
+  no_room.store(false);
+  paused.store(false);
   torches = false;
   scene->settings = {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .local_lights = true, .torch_di = true,
                      .unified = true, .unified_quality = 2, .unified_range = 1};
@@ -270,6 +308,8 @@ static bool Rows(Scene* /*scene*/) {
     sliders.path_torch_light = on(9);
     sliders.light_bounce = 2.f;
     sliders.path_ambient = 1.f;
+    sliders.path_bounces = 1.f + on(6);
+    sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
@@ -296,7 +336,9 @@ static bool Rows(Scene* /*scene*/) {
     want.unified = true;
     want.unified_quality = std::array{1u, 0u, 2u}[set % 3];
     want.unified_range = set % 4;
+    want.path_bounces = 1u + ((set >> 2) % 3u);
     want.torch_di = true;
+    want.local_lights = true;  // also where Shadows is not Ray-Traced
     want.lights_in_bounce = false;
     want.light_ratio = false;
     want.light_ratio_follow = false;
@@ -430,11 +472,48 @@ static bool State(Scene* scene) {
   BounceFrame(scene, {.stands = false});
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == GETTING_READY);
+  scene->settings.sharc = true;
+  const auto cache_asked = [&] {
+    const Bounced frame = BounceFrame(scene, {});
+    return frame.bounce.has_value() && (frame.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u;
+  };
+  EXPECT(cache_asked());
   paths_run.store(true);
   BounceFrame(scene, {});  // its bounce runs ReSTIR PT, which the next frame reads
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == RUNS);
+  const bool for_nobody = cache_asked();
+  scene->settings.reflections = true;
+  const bool for_reflections = cache_asked();
+  scene->settings.reflections = false;
+  scene->settings.sharc = false;
+  EXPECT(!for_nobody && for_reflections);
   paths_run.store(false);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  EXPECT(core::UnifiedStateNow() == FALLS_BACK);
+  // Too little free video memory: said as long as the helper answers it, and gone with it.
+  no_room.store(true);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  const core::UnifiedState refused = core::UnifiedStateNow();
+  no_room.store(false);
+  EXPECT(refused == NO_ROOM);
+  // After a GPU reset it stays off: said at once, not as getting ready.
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64() + 60000;
+  }
+  paused.store(true);
+  BounceFrame(scene, {});
+  BounceFrame(scene, {});
+  const core::UnifiedState after_reset = core::UnifiedStateNow();
+  paused.store(false);
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.unified_ready_tick = GetTickCount64();
+  }
+  EXPECT(after_reset == PAUSED);
   BounceFrame(scene, {});
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == FALLS_BACK);
@@ -534,8 +613,9 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
-  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart"};
-  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedRange"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
+                                 "PathTracingBounces"};
+  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
     const auto found = std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key);
     if (found == rows.settings.end()) {
@@ -556,7 +636,9 @@ static bool PageInTheMode(Scene* /*scene*/) {
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   EXPECT(std::ranges::none_of(GREYED, enabled));
   EXPECT(std::ranges::none_of(HIDDEN, shown));
-  EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
+  EXPECT(std::ranges::all_of(OWN, shown) && std::ranges::all_of(OWN, enabled));
+  EXPECT(row("PathTracedUnifiedBounces").default_value == 1.f && row("PathTracedUnifiedBounces").min == 1.f && row("PathTracedUnifiedBounces").max == 3.f);
+  EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
   // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
   rows.rays.path_short_range = 1.f;
@@ -603,6 +685,9 @@ static bool SharingRows() {
   rows.rays.reflection_reuse = 2.f;
   const bool own_reflections = all(false);
   rows.rays.reflection_reuse = 0.f;
+  // Own Sky Rays: greyed with them in Attila 64, where the request drops them.
+  rows.rays.path_ambient = 1.f;
+  EXPECT((*std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key))->is_enabled() == !ATTILA64);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   const bool in_the_mode = all(true);
   page::ChooseGi(rows.bindings, page::GI_PATHS);
@@ -656,6 +741,12 @@ static bool Sharing(Scene* scene) {
     scene->settings.*row = false;
     EXPECT((read & REUSE) != 0u && ((without_reflections & REUSE) != 0u) == (row != &core::Settings::reflection_reuse));
   }
+  scene->settings.reuse_balanced = 2;
+  scene->settings.path_sky_apart = true;
+  for (const bool reconstructing : {true, false, true}) {
+    EXPECT(((word(reconstructing) & bridge_api::RT_PATH_SKY_APART) != 0u) == (!ATTILA64 || !reconstructing));
+  }
+  scene->settings.path_sky_apart = false;
   scene->settings.unified = true;
   EXPECT((word(true) & (REUSE | RECONSTRUCTED)) == (REUSE | RECONSTRUCTED));
   scene->settings.unified = false;
@@ -755,11 +846,166 @@ static bool AoRows(Scene* /*scene*/) {
   return as_read;
 }
 
+static bool NvidiaDefaults(Scene* /*scene*/) {
+  using Wanted = std::vector<std::pair<const char*, float>>;
+  PageRows& rows = Page(true, true);
+  renodx::utils::settings::settings = &rows.settings;
+  const auto as_wanted = [&](const char* when, const Wanted& wanted) {
+    bool all = true;
+    for (const auto& [key, value] : wanted) {
+      if (const float found = *(*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->binding; found != value) {
+        if (tw_unified_mutant == 0) std::printf("  %s: %s is %g, want %g\n", when, key, found, value);
+        all = false;
+      }
+    }
+    return all;
+  };
+  const auto press = [&](const char* label) {
+    for (auto* setting : rows.settings) {
+      if (setting->key.starts_with("RayTraced") && setting->binding != nullptr) {
+        *setting->binding = setting->min;  // from values no button leaves
+      }
+    }
+    (*std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
+      return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
+    }))->on_change();
+  };
+  const Wanted own = {{"RayTracedSharc", 1.f}, {"RayTracedSharcDetail", 2.f}, {"RayTracedPathSkyApart", 0.f}, {"RayTracedAORays", 1.f},
+                      {"RayTracedAOQuarter", 2.f}, {"RayTracedWaterSoft", 1.f}, {"RayTracedLightBounceRays", 1.f}};
+  const bool first_start = as_wanted("a first start", own);
+  press("Reset");
+  const bool reset = as_wanted("Reset", own);
+  press("RT/PT");
+  const bool preset = as_wanted("RT/PT", own)
+                      && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 2.f}, {"RayTracedSpecularOcclusion", 1.f}, {"RayTracedTorchDi", 0.f}});
+  press("Reset");
+  const bool again = as_wanted("Reset after RT/PT", own);
+  // What the request gets of them: one ray of the half-size form, the cache on, no own sky rays.
+  rows.rays.light_bounce = 2.f;
+  const core::Settings asked_for = core::SettingsOf(rows.rays, rows.aa, 1.f);
+  const bool sent = asked_for.ambient_half && !asked_for.ambient_quarter && asked_for.ambient_rays == 1u && asked_for.sharc && !asked_for.path_sky_apart;
+  renodx::utils::settings::settings = &Page().settings;
+  return first_start && reset && preset && again && sent;
+}
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// addon.cpp's revisions of the 64-bit add-on, cut out of it by run.ps1.
+static void RunRevisions() {
+#include "attila64_revisions.hpp"
+}
+
+static bool SavedFiles(Scene* /*scene*/) {
+  using Saved = std::map<std::string, std::string>;
+  const std::string global = renodx::utils::settings::global_name;
+  const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
+  constexpr const char* REVISION = "Attila64SettingsRevision";
+  constexpr const char* LAST = "14";
+  const auto start = [&](const char* revision, const Saved& saved) {
+    config.clear();
+    if (revision != nullptr) {
+      config[{global, REVISION}] = revision;
+    }
+    for (const auto& preset : presets) {
+      for (const auto& [key, value] : saved) {
+        config[{preset, key}] = value;
+      }
+    }
+    RunRevisions();
+  };
+  // Every preset holds exactly `wanted`, the revision is the last one, and the next start changes nothing.
+  const auto left = [&](const char* what, const Saved& wanted) {
+    std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}};
+    for (const auto& preset : presets) {
+      for (const auto& [key, value] : wanted) {
+        all[{preset, key}] = value;
+      }
+    }
+    const bool once = config == all;
+    RunRevisions();
+    const bool twice = config == all;
+    if (tw_unified_mutant == 0 && !(once && twice)) {
+      std::printf("  saved file: %s (%s start)\n", what, once ? "second" : "first");
+      for (const auto& [name, value] : config) {
+        std::printf("    [%s] %s=%s\n", name.first.c_str(), name.second.c_str(), value.c_str());
+      }
+    }
+    return once && twice;
+  };
+  bool ok = true;
+  const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
+                     {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
+  const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
+  // From every revision that was ever on a player's PC, and the one just before this block's.
+  for (const char* revision : {"4", "8", "9", "10", "12"}) {
+    start(revision, old);
+    ok = left("the old defaults", others) && ok;
+  }
+  start(nullptr, {});
+  ok = left("a new player", {}) && ok;
+  struct Case {
+    const char* what;
+    Saved saved;
+    Saved wanted;
+  };
+  for (const Case& cell : {
+           Case{"4 rays at every pixel", {{"RayTracedAORays", "4"}, {"RayTracedAOQuarter", "0"}}, {{"RayTracedAORays", "4"}, {"RayTracedAOQuarter", "0"}}},
+           Case{"4 rays, no size key", {{"RayTracedAORays", "4"}}, {{"RayTracedAORays", "4"}, {"RayTracedAOQuarter", "0"}}},
+           Case{"1 ray by hand, no size key", {{"RayTracedAORays", "1"}}, {{"RayTracedAORays", "1"}, {"RayTracedAOQuarter", "0"}}},
+           Case{"Quarter, no rays key", {{"RayTracedAOQuarter", "1"}}, {{"RayTracedAORays", "2"}, {"RayTracedAOQuarter", "1"}}},
+           Case{"2 rays at Quarter", {{"RayTracedAORays", "2"}, {"RayTracedAOQuarter", "1"}}, {{"RayTracedAORays", "2"}, {"RayTracedAOQuarter", "1"}}},
+           Case{"2 rays at every pixel", {{"RayTracedAORays", "2"}, {"RayTracedAOQuarter", "0"}}, {}},
+           Case{"the cache on", {{"RayTracedSharc", "1"}}, {{"RayTracedSharc", "1"}}},
+           Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
+           Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
+           Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
+           Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
+       }) {
+    start("10", cell.saved);
+    ok = left(cell.what, cell.wanted) && ok;
+  }
+  // The cache turned off after the change.
+  config[{presets[0], "RayTracedSharc"}] = "0";
+  RunRevisions();
+  ok = config.contains({presets[0], "RayTracedSharc"}) && ok;
+  // Each number higher than the one before it: a lower one would never run.
+  ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
+  config.clear();
+  return ok;
+}
+#else
+static bool SavedFiles(Scene* /*scene*/) { return true; }
+#endif
+
+static std::vector<OtherGamesDefault> OtherGamesNow() {
+  std::vector<OtherGamesDefault> now;
+  for (const auto& [key, value] : page::RAYS_PRESET) {
+    now.push_back({.list = "preset", .key = key, .value = value, .start = value});
+  }
+  for (const auto* setting : Page(true, true).settings) {
+    if (!setting->key.starts_with("RayTraced") || setting->binding == nullptr) continue;
+    now.push_back({.list = "row", .key = setting->key, .value = setting->default_value, .start = *setting->binding});
+  }
+  renodx::utils::settings::settings = &Page().settings;
+  return now;
+}
+
+static bool OtherGames(Scene* /*scene*/) {
+  const auto now = OtherGamesNow();
+  EXPECT(now.size() == OTHER_GAMES_DEFAULTS.size());
+  for (size_t index = 0; index < now.size(); ++index) {
+    if (now[index] == OTHER_GAMES_DEFAULTS[index]) continue;
+    if (tw_unified_mutant == 0) std::printf("  %s %s: %g, starts at %g\n", now[index].list.c_str(), now[index].key.c_str(), now[index].value, now[index].start);
+    return false;
+  }
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
+  bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 13> GATES = {{
+static constexpr std::array<Gate, 17> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -773,10 +1019,21 @@ static constexpr std::array<Gate, 13> GATES = {{
     {"T9 the river's mirror", RiverMirror},
     {"T10 the ambient occlusion's reach rows", AoRows},
     {"T11 the bounce's samples shared or not", Sharing},
+    {"T12 NVIDIA's forms as defaults", NvidiaDefaults, ATTILA64},
+    {"T13 a saved file of an older version", SavedFiles, ATTILA64},
+    {"T14 the other games' defaults", OtherGames, !ATTILA64},
+    {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
 }};
 
-int main() {
+int main(int count, char** /*arguments*/) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (count > 1) {  // the lines of other_games_defaults.hpp
+    for (const auto& line : OtherGamesNow()) {
+      std::printf("    {\"%s\", \"%s\", %#.9gf, %#.9gf},\n", line.list.c_str(), line.key.c_str(), line.value, line.start);
+    }
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 0);
+  }
   Scene scene;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &scene.device, nullptr, &scene.context)));
   auto* device = scene.device.Get();
@@ -823,7 +1080,7 @@ int main() {
   core::internal::unified_installed = true;  // as an add-on whose helper has ReSTIR PT
   core::internal::host = core::TW_HOST;
   core::internal::host.guides_written = [] { return false; };
-  core::internal::host.torch_di_ask = [](uint64_t) { return torches; };
+  core::internal::host.torch_di_ask = [](uint64_t, bool) { return torches; };
   core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
     for (size_t axis = 0; axis < 4; ++axis) {
       main->view_projection[axis * 5] = 1.f;
@@ -844,7 +1101,8 @@ int main() {
         const std::unique_lock lock(words_mutex);
         asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
       }
-      if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
+      if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
+                                            | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
       shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
@@ -853,6 +1111,7 @@ int main() {
 
   uint32_t failed = 0;
   for (const Gate& gate : GATES) {
+    if (!gate.built) continue;
     Restart(&scene);
     const bool ok = gate.passes(&scene);
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", gate.name);
@@ -866,6 +1125,7 @@ int main() {
 #define UNIFIED_MUTANT(number, gate, what) {number, gate, what},
   static constexpr Mutant MUTANTS[] = {UNIFIED_MUTANTS(UNIFIED_MUTANT)};
   for (const Mutant& mutant : MUTANTS) {
+    if (!GATES[mutant.gate].built) continue;
     Restart(&scene);
     tw_unified_mutant = mutant.number;
     const bool passes = GATES[mutant.gate].passes(&scene);

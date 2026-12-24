@@ -73,8 +73,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     motion_pixels = float2(0.f, 0.f);
   }
 
-  // Spark trails fix [OURS: NVIDIA has no form for presets L and M, its bias current color mask "should not be used" with
-  // them (DLSS programming guide 3.15) and changed nothing in the game]: small bright particles have no motion vectors, so
+  // Spark trails fix [NV: RTX Remix render_target_motion_output.slangh:123-127: a pixel without valid history gets a motion well
+  // outside the last picture; the bias current color mask "should not be used" with presets L and M (DLSS programming guide 3.15)
+  // and changed nothing in the game]: small bright particles have no motion vectors, so
   // the upscaler (DLSS preset L most) keeps them in its history where they were. Where a particle adds more light than its background has (sparks, embers, flames; not smoke or
   // haze), and where one was last frame (its mask moved with the motion, x 3/4 a frame), the motion points off the
   // screen: DLSS finds no history there and shows this frame.

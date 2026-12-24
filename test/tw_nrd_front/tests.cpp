@@ -3,17 +3,18 @@
 // camera (the 16 x 9 view before, each of its texels now a 240 x 240 block: the same scene in screen fractions).
 // 1. NRD_FRONT_AMBIENT (b3's camera): IN_VIEWZ = the view's z (clip.w; NRD.hlsli:20-21 "linear view space Z", NRDDescs.h
 //    IN_VIEWZ), not the camera distance positions.w holds (rt_positions.cs_5_0.hlsl). Sky texels: SKY_VIEW_Z.
-// 2. NRD_FRONT_BOUNCE (b2's camera): the same view z, and REBLUR's normalised hit distance on it,
-//    saturate(hit / (3 + 0.1 |viewZ|)) (NRD.hlsli _REBLUR_GetHitDistanceNormalization, HIT_DISTANCE_PARAMETERS, roughness 1).
+// 2. NRD_FRONT_BOUNCE (b2's camera): the same view z, and REBLUR's compressed hit distance on it, 2 h / (h + f),
+//    f = 3 + 0.1 |viewZ| (NRD 8f54396 NRD.hlsli:574-579, :800-805, roughness 1), of a hit distance in metres; one the rays
+//    compressed already (bounce_guides 2) as it is.
 // 3. NRD_FRONT_SUN compiles.
 // 4. The reflections' two signals with the game's environment (PATH_REFLECT_ENVIRONMENT): a pixel whose rays brought light
 //    (share 1) is NRD_FRONT_REFLECT's alone, one whose rays measured the occlusion (share 0) NRD_FRONT_REFLECT_OCCLUSION's:
-//    the view's z in its own signal, SKY_VIEW_Z (beyond NRD's range) in the other, the sky in neither; the occlusion as the
-//    trace left it. NRD_FRONT_REFLECT knows them by its own input's hit distance (-1: no traced rays, R-2322 Y14) and binds
+//    the view's z in its own signal, SKY_VIEW_Z (beyond NRD's range) in the other, the sky in neither; the occlusion twice
+//    what the trace left, or, from AMD's rays (NRD_AMBIENT not in `flags`: min(t, range) / range, 1 a miss), compressed. NRD_FRONT_REFLECT knows them by its own input's hit distance (-1: no traced rays, R-2322 Y14) and binds
 //    no `reflection`. Without the flag (no -1 in the input) NRD_FRONT_REFLECT holds every surface, as before.
 //    CONTROL: the flag left out must fail the check with it.
-// 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
-//    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
+// 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: half of REBLUR's x (0 to 2; with
+//    NRD_AO_SATURATE saturate(x)) where the front held the pixel, 1 where it left it out. CONTROL: the same everywhere must fail.
 // 6. Every output of the fronts, a value a texel (R-2378 N24, C6-36), each a row "FAIL <front>.<output>" that run.ps1's
 //    mutants must bring:
 //    normal: with the guides said to hold this frame's (PATH_GUIDES in the trace's path_flags; bounce_guides in the Light
@@ -21,13 +22,14 @@
 //    the surface's other side to the camera's (a sail or leaf seen from behind) [NV: NRD-Sample RaytracingShared.hlsli:591],
 //    not one bent past the edge (grass); BOUNCE and REFLECT hand it as the paths' rays took it.
 //    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too).
-//    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD.hlsli:438-445, :588-602,
-//    :822-843, :991-1018], at the campaign's A too (3 m of 25 m units).
-//    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else a copy of the R8 `ambient`.
+//    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
+//    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
+//    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else twice the R8 `ambient`.
 // 7. The torches and the paths in one denoiser (R-2412, NRD_FRONT_PAIR and rt_nrd_finish.hlsl NRD_FINISH_PAIR), every texel, rows
 //    PAIR.* and PAIR_FINISH.*. The front: torches, paths, both or none of them, Strength 0.5 to 4, a distance 0 on one side or
 //    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
-//    apart, a rect smaller than the textures, REBLUR's A 3 and 60: the light within 2 steps of a half float (at each packed value), the distance within 0.001,
+//    apart, a rect smaller than the textures, REBLUR's A 3 and 60, the paths' distance in metres or compressed already
+//    (PAIR_COMPRESSED): the light within 2 steps of a half float (at each packed value), the distance within 0.001,
 //    the raw forms the same light and metres. The finish over the front's own output (no denoiser between: arm A7): the paths'
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
@@ -70,8 +72,10 @@ constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
+constexpr uint32_t PATH_TINT = 1048576u;               // rt_camera.hlsli
+constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
-enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R8_UNORM, R16_UNORM
+enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R16_FLOAT, R16_FLOAT
 
 struct Vec3 {
   float x = 0.f;
@@ -265,6 +269,8 @@ int main(int argc, char** argv) {
   };
   std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
   uint32_t pair_flags = 0;  // part 7's
+  uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
+  uint32_t trace_flags = 0;  // `flags`
   std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
   float pair_strength = 1.f;
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
@@ -342,12 +348,12 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
     ComPtr<ID3D12Resource> signal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
-    ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
     ComPtr<ID3D12Resource> ambient_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     std::map<std::string, ID3D12Resource*> all = bound;
     const ComPtr<ID3D12Resource> no_guides = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // zeros: a pass's flag decides
     all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}, {"guide_normals", no_guides.Get()}});
-    ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+    ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
     // A caller's own `signal` (part 4: the reflections' input as ReflectPixel writes it) stays.
     all.insert({"signal", (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get())});
     std::vector<ComPtr<ID3D12Resource>> constants;
@@ -378,7 +384,8 @@ int main(int argc, char** argv) {
         set("path_flags", &path_flags, 4);
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
-        const uint32_t bounce_guides = ((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u;
+        set("flags", &trace_flags, 4);
+        const uint32_t bounce_guides = (((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u) | bounce_bits;
         set("bounce_guides", &bounce_guides, 4);
         set("grid", &resolve[0], 8);
         set("pixels", &resolve[2], 8);
@@ -428,7 +435,7 @@ int main(int argc, char** argv) {
     return out;
   };
 
-  // A pass's view z (and with `bounce` its normalised hit distance) against the exact values: the texels off by more than
+  // A pass's view z (and with `bounce` its compressed hit distance) against the exact values: the texels off by more than
   // the float rounding.
   const auto wrong_texels = [&](const Result& result, bool bounce_signal) {
     uint32_t wrong = 0;
@@ -437,7 +444,7 @@ int main(int argc, char** argv) {
       const float expected = sky ? SKY_VIEW_Z : view_z[index];
       bool ok = std::abs(result.view_z[index] - expected) <= 2e-5f * expected;
       if (bounce_signal) {
-        const float norm = sky ? 0.f : std::clamp(HIT / (3.f + 0.1f * view_z[index]), 0.f, 1.f);
+        const float norm = sky ? 0.f : 2.f * HIT / (HIT + 3.f + 0.1f * view_z[index]);
         ok = ok && std::abs(result.signal[index][3] - norm) <= 2e-5f;
       }
       wrong += ok ? 0u : 1u;
@@ -455,15 +462,17 @@ int main(int argc, char** argv) {
   const auto half_of = [](uint16_t value) { return DirectX::PackedVector::XMConvertHalfToFloat(value); };
   const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
   constexpr std::array<float, 6> ROUGHNESS = {0.f, 0.02f, 0.049f, 0.3f, 0.6f, 1.f};
-  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit.
-  constexpr std::array<std::array<float, 2>, 6> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}}};
+  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit, through smoke alone.
+  constexpr std::array<std::array<float, 2>, 7> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}, {0.6f, 0.f}}};
+  constexpr std::array<uint8_t, 4> SUN_TINT = {51, 102, 204, 0};  // Coloured Shadows: 1 - the filter, read with PATH_TINT alone
+  std::vector<std::array<uint8_t, 4>> lane_tint(WIDTH * HEIGHT, SUN_TINT);
   std::vector<std::array<float, 4>> lane_normal(WIDTH * HEIGHT);
   std::vector<float> lane_rough(WIDTH * HEIGHT);
   std::vector<std::array<float, 2>> lane_rays(WIDTH * HEIGHT);
   std::vector<std::array<float, 4>> lane_light(WIDTH * HEIGHT);  // rgb, its hit distance (metres)
   std::vector<float> lane_hit(WIDTH * HEIGHT);
   std::vector<uint8_t> lane_ambient(WIDTH * HEIGHT);
-  std::vector<uint16_t> lane_trace_signal(WIDTH * HEIGHT);  // the trace's own R16 one: another value than `ambient`'s
+  std::vector<uint16_t> lane_trace_signal(WIDTH * HEIGHT);  // the trace's own R16_FLOAT one, 0 to 2: another value than `ambient`'s
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
       const size_t index = (size_t{y} * WIDTH) + x;
@@ -474,12 +483,13 @@ int main(int argc, char** argv) {
       // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f}[(index / 5) % 3];  // the material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId)
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
       lane_light[index] = {static_cast<float>(index % 7u) * 0.5f, static_cast<float>(index % 5u) * 0.75f, static_cast<float>(index % 11u) * 0.25f, lane_hit[index]};
       lane_ambient[index] = static_cast<uint8_t>((index * 7919u) % 256u);
-      lane_trace_signal[index] = static_cast<uint16_t>((index * 104729u) % 65536u);
+      lane_trace_signal[index] = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((index * 104729u) % 65536u) / 32767.5f);
     }
   }
   const auto filled = [&](DXGI_FORMAT format, void* texels, uint32_t texel_size) {
@@ -493,6 +503,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
+  const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
   const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -534,8 +545,13 @@ int main(int argc, char** argv) {
       if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
+    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3]; the sky's 0.
+    expect(row + "_id", [&](size_t index) {
+      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? lane_normal[index][3] : 0.f);
+    });
   };
-  // NRD's radiance and hit distance packed; `a`: the hit distance's constant part.
+  // NRD's radiance and hit distance packed; `a`: the hit distance's constant part, below 0: the lane's distance is compressed
+  // already and only held to 0 to 2.
   const auto expect_radiance = [&](const std::string& row, const Result& result, float a, const auto& roughness_at) {
     expect(row + ".radiance", [&](size_t index) {
       const std::array<float, 4>& light = lane_light[index];
@@ -550,22 +566,29 @@ int main(int argc, char** argv) {
       const float roughness = roughness_at(index);
       const float lobe = (1.f - std::exp2(-200.f * roughness * roughness)) * std::sqrt(roughness);
       const float reach = (a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe));
-      const float expected = (positions[index][3] > 0.f) ? std::clamp(lane_hit[index] / reach, 0.f, 1.f) : 0.f;
+      const float compressed = (a < 0.f) ? std::clamp(lane_hit[index], 0.f, 2.f) : 2.f * lane_hit[index] / (lane_hit[index] + reach);
+      const float expected = (positions[index][3] > 0.f) ? compressed : 0.f;
       return !(std::abs(result.signal[index][3] - expected) <= 1e-4f);
     });
   };
-  const auto expect_sun = [&](const std::string& row) {
+  const auto expect_sun = [&](const std::string& row, bool tinted) {
     std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
     std::vector<uint32_t> through(WIDTH * HEIGHT);
     if (!copy(penumbra_texture.Get(), penumbras.data(), 2, false) || !copy(translucency_texture.Get(), through.data(), 4, false)) return false;
-    const auto lit = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto open = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto lit = [&](size_t index) { return open(index) || (lane_rays[index][0] > 0.f && lane_rays[index][1] == 0.f); };
     expect(row + ".penumbra", [&](size_t index) {
       const float expected = lit(index) ? 65504.f : std::min(lane_rays[index][1] * SUN_CONE * 0.5f, 32768.f);
       return !(std::abs(half_of(penumbras[index]) - expected) <= expected * 1e-3f);
     });
     expect(row + ".translucency", [&](size_t index) {
-      const uint32_t share = static_cast<uint32_t>(std::lround((lit(index) ? 1.f : lane_rays[index][0]) * 255.f));
-      const uint32_t expected = (lit(index) ? 255u : 0u) | (share << 8) | (share << 16) | (share << 24);
+      // The colour the light came through with, where Coloured Shadows (PATH_TINT) wrote one: also on a pixel that is lit.
+      const auto share = [&](size_t channel) {
+        const float through_it = positions[index][3] <= 0.f ? 1.f : (open(index) && !tinted ? 1.f : lane_rays[index][0]);
+        const float colour = (tinted && positions[index][3] > 0.f) ? 1.f - static_cast<float>(SUN_TINT[channel]) / 255.f : 1.f;
+        return static_cast<uint32_t>(std::lround(through_it * colour * 255.f));
+      };
+      const uint32_t expected = (lit(index) ? 255u : 0u) | (share(0) << 8) | (share(1) << 16) | (share(2) << 24);
       bool same = true;
       for (uint32_t shift = 0; shift < 32; shift += 8) same = same && std::abs(static_cast<int>((through[index] >> shift) & 255u) - static_cast<int>((expected >> shift) & 255u)) <= 1;
       return !same;
@@ -576,8 +599,8 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> written(WIDTH * HEIGHT);
     if (!copy(signal, written.data(), 2, false)) return false;
     expect(row, [&](size_t index) {
-      const uint32_t expected = (positions[index][3] <= 0.f) ? 0u : (traced ? lane_trace_signal[index] : lane_ambient[index] * 257u);
-      return std::abs(static_cast<int>(written[index]) - static_cast<int>(expected)) > 1;
+      const float expected = (positions[index][3] <= 0.f) ? 0.f : (traced ? half_of(lane_trace_signal[index]) : static_cast<float>(lane_ambient[index]) * 2.f / 255.f);
+      return !(std::abs(half_of(written[index]) - expected) <= expected * 0.0009765625f);  // a half's step
     });
     return true;
   };
@@ -592,6 +615,7 @@ int main(int argc, char** argv) {
                                                         {"guide_normals", lane_normal_texture.Get()},
                                                         {"guide_roughness", lane_rough_texture.Get()},
                                                         {"sun_rays", lane_rays_texture.Get()},
+                                                        {"tint", lane_tint_texture.Get()},
                                                         {"bounce", lane_light_texture.Get()},
                                                         {"hit_distance", lane_hit_texture.Get()},
                                                         {"ambient", lane_ambient_texture.Get()},
@@ -605,8 +629,8 @@ int main(int argc, char** argv) {
     const bool guides = path_flags != 0u;
     const std::string with = guides ? "" : "no flags ";
     // The ambient's signal holds the trace's own before the front runs.
-    const ComPtr<ID3D12Resource> alone = filled(DXGI_FORMAT_R16_UNORM, lane_trace_signal.data(), 2);
-    const ComPtr<ID3D12Resource> beside = filled(DXGI_FORMAT_R16_UNORM, lane_trace_signal.data(), 2);
+    const ComPtr<ID3D12Resource> alone = filled(DXGI_FORMAT_R16_FLOAT, lane_trace_signal.data(), 2);
+    const ComPtr<ID3D12Resource> beside = filled(DXGI_FORMAT_R16_FLOAT, lane_trace_signal.data(), 2);
     CHECK(execute());
     std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
     inputs["signal"] = alone.Get();
@@ -620,7 +644,9 @@ int main(int argc, char** argv) {
     CHECK(sun_alone.ran);
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
     expect_normal(with + "SUN.normal", sun_alone.normal_roughness, guides, true);
-    CHECK(expect_sun(with + "SUN"));
+    CHECK(expect_sun(with + "SUN", false));
+    CHECK(run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT).ran);
+    CHECK(expect_sun(with + "SUN.tinted", true));
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
     std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
@@ -631,7 +657,7 @@ int main(int argc, char** argv) {
     expect_normal(with + "SUN_AMBIENT.normal", both.normal_roughness, guides, true);
     expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, guides, true);
     CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), guides));
-    CHECK(expect_sun(with + "SUN_AMBIENT"));
+    CHECK(expect_sun(with + "SUN_AMBIENT", false));
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
@@ -639,6 +665,13 @@ int main(int argc, char** argv) {
     expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
     expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
+    // The rays' own compressed distance as it is; its bit alone holds no guides.
+    bounce_bits = 2u;
+    const Result bounce_compressed = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    bounce_bits = 0u;
+    CHECK(bounce_compressed.ran);
+    expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false);
+    expect_radiance(with + "BOUNCE.compressed", bounce_compressed, -1.f, [](size_t) { return 1.f; });
     // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
     // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
     // over those very texels, at one texel a pixel and at a quarter of them, against NVIDIA's formulas written out here.
@@ -836,7 +869,7 @@ int main(int argc, char** argv) {
     using Half4 = std::array<uint16_t, 4>;
     using namespace twattila::dlaa_helper;
     constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
-                       R11G11B10 = PAIR_R11G11B10;
+                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED;
     constexpr float FAR_AWAY = 65504.f;
     std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT);
     std::vector<float> metres(WIDTH * HEIGHT);
@@ -871,6 +904,12 @@ int main(int argc, char** argv) {
     const auto half_step = [](float value) { return std::exp2(std::floor(std::log2(std::max(std::abs(value), std::exp2(-14.f)))) - 10.f); };
     const auto luminance = [](const std::array<float, 3>& light) { return (light[0] * 0.2126f) + (light[1] * 0.7152f) + (light[2] * 0.0722f); };
     const ComPtr<ID3D12Resource> metres_texture = filled(DXGI_FORMAT_R32_FLOAT, metres.data(), 4);
+    // The same distances as the paths' NRD builds write them, by REBLUR's A 3 (every COMPRESSED case's).
+    std::vector<float> compressed(WIDTH * HEIGHT);
+    for (size_t index = 0; index < compressed.size(); ++index) {
+      compressed[index] = std::isfinite(metres[index]) ? 2.f * (metres[index] / (metres[index] + 3.f + (0.1f * std::max(view_z[index], 0.f)))) : metres[index];
+    }
+    const ComPtr<ID3D12Resource> compressed_texture = filled(DXGI_FORMAT_R32_FLOAT, compressed.data(), 4);
     CHECK(execute());
 
     // One front, its two outputs read; `apart`: the target apart.
@@ -891,8 +930,8 @@ int main(int argc, char** argv) {
       std::vector<std::wstring> defines = {L"NRD_FRONT_PAIR"};
       if (apart) defines.insert(defines.end(), {L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"});
       out->result = run(defines, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
-                                  {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()}, {"hit_distance", metres_texture.Get()},
-                                  {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
+                                  {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()},
+                                  {"hit_distance", ((flags & COMPRESSED) != 0) ? compressed_texture.Get() : metres_texture.Get()}, {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
                                   {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
                         Signal::COLOUR, true, 0u, L"rt_nrd_front.hlsl", a);
       out->diffuse.resize(WIDTH * HEIGHT);
@@ -920,7 +959,7 @@ int main(int argc, char** argv) {
     };
     const auto normalized = [&](size_t index, float distance_metres, float a, float roughness) {
       const float lobe = (1.f - std::exp2(-200.f * roughness * roughness)) * std::sqrt(roughness);
-      return (distance_metres > 0.f) ? std::clamp(distance_metres / ((a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe))), 0.f, 1.f) : 0.f;
+      return (distance_metres > 0.f) ? 2.f * distance_metres / (distance_metres + ((a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe)))) : 0.f;
     };
     struct Case {
       const char* name;
@@ -929,7 +968,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 15> cases = {{
+    const std::array<Case, 18> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -945,6 +984,9 @@ int main(int argc, char** argv) {
         {"torches_no_pack", TORCHES | GUIDES | ADD, 1.f, 3.f, false},
         {"apart", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, true},
         {"apart_no_pack", TORCHES | PATHS | GUIDES, 0.5f, 3.f, true},
+        {"both_compressed", TORCHES | PATHS | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
+        {"paths_shine_compressed", PATHS | PATHS_SHINE | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
+        {"no_pack_compressed", TORCHES | PATHS | GUIDES | ADD | COMPRESSED, 0.5f, 3.f, false},
     }};
     for (const Case& one : cases) {
       const std::string row = std::string("PAIR.") + one.name;
@@ -978,7 +1020,8 @@ int main(int argc, char** argv) {
         if (positions[index][3] <= 0.f) return found != 0.f;
         const float paths_metres = ((one.flags & PATHS) != 0) ? path_metres(index) : 0.f;
         const float plain_metres = (paths_metres > 0.f || !added) ? paths_metres : torch(index, 3);
-        if (!pack) return !(std::abs(found - plain_metres) <= half_step(plain_metres));
+        // Metres out of a compressed distance: near 2 its float keeps fewer digits of them (at 65504 m a thousandth).
+        if (!pack) return !(std::abs(found - plain_metres) <= half_step(plain_metres) + (((one.flags & COMPRESSED) != 0) ? plain_metres * 5e-3f : 0.f));
         const float near_torch = added ? normalized(index, torch(index, 3), one.a, 1.f) : 0.f;
         const float paths_hit = normalized(index, paths_metres, one.a, 1.f);
         float expected = std::max(near_torch, paths_hit);  // one of them 0: the other
@@ -1169,7 +1212,7 @@ int main(int argc, char** argv) {
   std::map<std::string, ID3D12Resource*> light_inputs = reflect_inputs;
   light_inputs.erase("reflection");
   light_inputs["signal"] = signal_input_texture.Get();
-  for (const uint32_t path_flags : {PATH_REFLECT_ENVIRONMENT, 0u}) {
+  for (const auto& [path_flags, nrd_rays] : {std::pair{PATH_REFLECT_ENVIRONMENT, true}, std::pair{PATH_REFLECT_ENVIRONMENT, false}, std::pair{0u, true}}) {
     std::vector<std::array<float, 4>> signal_input(WIDTH * HEIGHT);
     for (size_t index = 0; index < signal_input.size(); ++index) {
       const float share = reflected[index][3];
@@ -1178,7 +1221,9 @@ int main(int argc, char** argv) {
     CHECK(copy(signal_input_texture.Get(), signal_input.data(), 16, true));
     CHECK(execute());
     const Result light = run({L"NRD_FRONT_REFLECT"}, light_inputs, Signal::COLOUR, true, path_flags);
+    trace_flags = nrd_rays ? NRD_AMBIENT : 0u;
     const Result occlusion = run({L"NRD_FRONT_REFLECT_OCCLUSION"}, reflect_inputs, Signal::OCCLUSION, true, path_flags);
+    trace_flags = 0u;
     CHECK(light.ran && occlusion.ran);
     if (path_flags != 0u) occlusion_view_z = occlusion.view_z;
     uint32_t light_wrong = 0;
@@ -1191,50 +1236,54 @@ int main(int argc, char** argv) {
       light_wrong += off(light.view_z[index], surface && whole) ? 1u : 0u;
       light_before += off(light.view_z[index], surface) ? 1u : 0u;
       const bool held = surface && !whole;
-      occlusion_wrong += (off(occlusion.view_z[index], held) || std::abs((occlusion.occlusion[index] / 65535.f) - (held ? open[index] : 0.f)) > 1e-5f) ? 1u : 0u;
+      const float of_a_ray = nrd_rays ? 2.f * open[index] : ((open[index] >= 1.f) ? 2.f : 2.f * open[index] / (open[index] + 1.f));
+      occlusion_wrong += (off(occlusion.view_z[index], held) || std::abs(half_of(occlusion.occlusion[index]) - (held ? of_a_ray : 0.f)) > 1e-3f) ? 1u : 0u;
     }
-    std::printf("%s: REFLECT wrong at %u texels (every surface its own: %u), REFLECT_OCCLUSION wrong at %u\n",
-                (path_flags != 0u) ? "the game's environment" : "CONTROL (no environment)", light_wrong, light_before, occlusion_wrong);
+    std::printf("%s, %s rays: REFLECT wrong at %u texels (every surface its own: %u), REFLECT_OCCLUSION wrong at %u\n",
+                (path_flags != 0u) ? "the game's environment" : "CONTROL (no environment)", nrd_rays ? "NRD's" : "AMD's", light_wrong, light_before, occlusion_wrong);
     if ((path_flags != 0u) ? (light_wrong != 0 || occlusion_wrong != 0) : (light_wrong == 0 || light_before != 0)) {
       std::printf("FAIL: %s\n", (path_flags != 0u) ? "a pixel is not in its own signal alone" : "the control passed, or the pass without the environment changed");
       ++failures;
     }
   }
 
-  // 5: NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl) over part 4's occlusion front: REBLUR's x (a value of its own at
+  // 5: NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl) over part 4's occlusion front: half of REBLUR's x (a value of its own, 0 to 2, at
   // every pixel) where the front held the pixel, 1 where it left it out (the rays' light, the sky); every pixel written over
-  // what stood there (0.25). CONTROL: REBLUR's x everywhere must fail (the left-out pixels told apart).
+  // what stood there (0.25). CONTROL: that everywhere must fail (the left-out pixels told apart).
   std::vector<uint16_t> denoised(WIDTH * HEIGHT);
-  for (size_t index = 0; index < denoised.size(); ++index) denoised[index] = static_cast<uint16_t>((index * 104729u) % 65536u);
+  for (size_t index = 0; index < denoised.size(); ++index) denoised[index] = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((index * 104729u) % 65536u) / 32767.5f);
   std::vector<uint16_t> before(WIDTH * HEIGHT, 0x3400);  // halves of 0.25
   ComPtr<ID3D12Resource> finish_view_z = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
-  ComPtr<ID3D12Resource> denoised_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
+  ComPtr<ID3D12Resource> denoised_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
-  CHECK(copy(finish_view_z.Get(), occlusion_view_z.data(), 4, true) && copy(denoised_texture.Get(), denoised.data(), 2, true)
-        && copy(written_texture.Get(), before.data(), 2, true));
-  CHECK(execute());
-  CHECK(run({L"NRD_FINISH_REFLECT_OCCLUSION"},
-            {{"denoised", denoised_texture.Get()}, {"view_z", finish_view_z.Get()}, {"written", written_texture.Get()}}, Signal::OCCLUSION, true, 0u,
-            L"rt_nrd_finish.hlsl")
-            .ran);
-  std::vector<uint16_t> written(WIDTH * HEIGHT);
-  CHECK(copy(written_texture.Get(), written.data(), 2, false));
-  uint32_t left_out = 0;
-  uint32_t finish_wrong = 0;
-  uint32_t control_wrong = 0;  // against REBLUR's x everywhere
-  for (size_t index = 0; index < written.size(); ++index) {
-    const float found = DirectX::PackedVector::XMConvertHalfToFloat(written[index]);
-    const float reblur = denoised[index] / 65535.f;
-    const bool out = occlusion_view_z[index] >= SKY_VIEW_Z;
-    left_out += out ? 1u : 0u;
-    finish_wrong += (std::abs(found - (out ? 1.f : reblur)) > 1e-3f) ? 1u : 0u;
-    control_wrong += (std::abs(found - reblur) > 1e-3f) ? 1u : 0u;
-  }
-  std::printf("NRD_FINISH_REFLECT_OCCLUSION: wrong at %u of %u texels (%u left out by the front: 1 there); CONTROL REBLUR's x everywhere: wrong at %u\n",
-              finish_wrong, WIDTH * HEIGHT, left_out, control_wrong);
-  if (finish_wrong != 0 || left_out == 0 || left_out == WIDTH * HEIGHT || control_wrong == 0) {
-    std::printf("FAIL: the finish's two cases\n");
-    ++failures;
+  for (const bool saturated : {false, true}) {
+    CHECK(copy(finish_view_z.Get(), occlusion_view_z.data(), 4, true) && copy(denoised_texture.Get(), denoised.data(), 2, true)
+          && copy(written_texture.Get(), before.data(), 2, true));
+    CHECK(execute());
+    std::vector<std::wstring> finish = {L"NRD_FINISH_REFLECT_OCCLUSION"};
+    if (saturated) finish.emplace_back(L"NRD_AO_SATURATE");
+    CHECK(run(finish, {{"denoised", denoised_texture.Get()}, {"view_z", finish_view_z.Get()}, {"written", written_texture.Get()}}, Signal::OCCLUSION, true, 0u,
+              L"rt_nrd_finish.hlsl")
+              .ran);
+    std::vector<uint16_t> written(WIDTH * HEIGHT);
+    CHECK(copy(written_texture.Get(), written.data(), 2, false));
+    uint32_t left_out = 0;
+    uint32_t finish_wrong = 0;
+    uint32_t control_wrong = 0;  // against REBLUR's everywhere
+    for (size_t index = 0; index < written.size(); ++index) {
+      const float found = DirectX::PackedVector::XMConvertHalfToFloat(written[index]);
+      const float reblur = std::min(half_of(denoised[index]) * (saturated ? 1.f : 0.5f), 1.f);
+      const bool out = occlusion_view_z[index] >= SKY_VIEW_Z;
+      left_out += out ? 1u : 0u;
+      finish_wrong += (std::abs(found - (out ? 1.f : reblur)) > 1e-3f) ? 1u : 0u;
+      control_wrong += (std::abs(found - reblur) > 1e-3f) ? 1u : 0u;
+    }
+    std::printf("NRD_FINISH_REFLECT_OCCLUSION%s: wrong at %u of %u texels (%u left out by the front: 1 there); CONTROL REBLUR's everywhere: wrong at %u\n",
+                saturated ? " (NRD_AO_SATURATE)" : "", finish_wrong, WIDTH * HEIGHT, left_out, control_wrong);
+    if (finish_wrong != 0 || left_out == 0 || left_out == WIDTH * HEIGHT || control_wrong == 0) {
+      std::printf("FAIL: the finish's two cases\n");
+      ++failures;
+    }
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return (failures == 0) ? 0 : 1;

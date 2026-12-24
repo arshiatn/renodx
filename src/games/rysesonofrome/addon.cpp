@@ -464,10 +464,10 @@ void BuildRuntimeData() {
     // sun shadow in place of the game's cascades' with Rays Replace Shadow Maps.
     const auto applied = rysesonofrome::contact_shadows::Apply(cmd_list,
                                                                {
-                                                                   .length = shader_injection.contact_shadow_length,
+                                                                   .samples = std::ldexp(60.f, static_cast<int>(shader_injection.contact_shadow_length)),
                                                                    .thickness = shader_injection.contact_shadow_thickness,
                                                                    .strength = shader_injection.contact_shadows,
-                                                                   .frame = shader_injection.ssao_frame,
+                                                                   .output_width = rysesonofrome::graphics::DisplayWidth(),
                                                                },
                                                                sun_visibility, ambient_visibility,
                                                                std::exchange(ssdo_drawn, false) && shader_injection.ao_method == 2.f,
@@ -571,6 +571,8 @@ void BuildRuntimeData() {
     if (!ray_tracing_installed || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+    // Behind the upscaler (before the tone mapper) this is another copy, at the display's size: the one before it stays.
+    if (rysesonofrome::graphics::display::Open()) return;
     rysesonofrome::ray_tracing::KeepColor(context);
   };
   custom_shaders[0x3BA5B162] = {.crc32 = 0x3BA5B162, .on_replace = keep_shader, .on_drawn = keep_color};
@@ -1102,7 +1104,8 @@ void BuildRuntimeData() {
           .labels = {"Off", "On"},
           .is_enabled = [] { return shader_injection.ao_method == 1.f; },
       },
-      // Contact Shadows (contact_shadows.hpp): short screen-space shadows toward the sun, into its shadow mask.
+      // Contact Shadows (contact_shadows.hpp): Bend Studio's screen-space shadows toward the sun, into its shadow mask. Length
+      // and Thickness as the Total War games' (twattila/feature_settings.hpp), new keys: the old ones held metres.
       new renodx::utils::settings::Setting{
           .key = "contact_shadows",
           .binding = &shader_injection.contact_shadows,
@@ -1116,27 +1119,27 @@ void BuildRuntimeData() {
           .format = "%.2f",
       },
       new renodx::utils::settings::Setting{
-          .key = "contact_shadow_length",
+          .key = "contact_shadow_reach",
           .binding = &shader_injection.contact_shadow_length,
-          .default_value = 0.5f,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 2.f,
           .label = "Contact Shadow Length",
           .section = "Contact Shadows",
-          .tooltip = "How far toward the sun each pixel looks for something in the way (metres).",
-          .min = 0.1f,
-          .max = 2.f,
-          .format = "%.2f m",
+          .tooltip = "How far the shadows reach, in screen pixels. Longer: heavier.",
+          .labels = {"60", "120", "240", "480", "960", "1920"},
           .is_enabled = [] { return shader_injection.contact_shadows > 0.f; },
       },
       new renodx::utils::settings::Setting{
-          .key = "contact_shadow_thickness",
+          .key = "contact_shadow_surface",
           .binding = &shader_injection.contact_shadow_thickness,
-          .default_value = 0.2f,
+          .default_value = 0.005f,
           .label = "Contact Shadow Thickness",
           .section = "Contact Shadows",
-          .tooltip = "How thick things are taken to be: thicker casts more, thinner leaves gaps behind edges (metres).",
-          .min = 0.05f,
-          .max = 1.f,
-          .format = "%.2f m",
+          .tooltip = "How thick things are taken to be. Lower: thinner shadows, light gets behind things;\n"
+                     "higher: fuller shadows, more halo-like shading behind things.",
+          .min = 0.001f,
+          .max = 0.05f,
+          .format = "%.3f",
           .is_enabled = [] { return shader_injection.contact_shadows > 0.f; },
       },
       // Sun Shadow Softness (sunshadow00-18, sun_shadow_pcss.hlsli): contact-hardening sun shadows (PCSS).
@@ -2518,7 +2521,7 @@ void ConfigureAddon() {
           .labels = {"Off", "On"},
           .is_visible = [] { return twattila::dlaa_bridge::HelperInstalled() && IsAdvancedSettings(); },
       },
-      // specular_aa.hpp: a look of ours, off.
+      // specular_aa.hpp: another look than the game's, off.
       new renodx::utils::settings::Setting{
           .key = "specular_anti_aliasing",
           .binding = &specular_anti_aliasing,
@@ -2631,6 +2634,9 @@ bool AttachAddon() {
   // command_action's event handler; with the DevKit loaded first, its draw callback still runs before this one.
   reshade::register_event<reshade::addon_event::draw>(back_buffer_fix::OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(back_buffer_fix::OnDrawIndexed);
+  twattila::display_twins::InstallEvents({.twins = &rysesonofrome::graphics::display::twins,
+                                          .mutex = &rysesonofrome::graphics::runtime_mutex,
+                                          .watching = &rysesonofrome::graphics::display::watching});
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   // The fast draw dispatch with the resource upgrades' gate (the swap chain mod's view cloning registers them).
@@ -2685,6 +2691,7 @@ void DetachAddon() {
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
   renodx::mods::swapchain::Use(DLL_PROCESS_DETACH, &shader_injection);
+  twattila::display_twins::UninstallEvents();
   twattila::test_hooks::Uninstall();
   renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings, nullptr);
   twattila::pass_timing::Uninstall();

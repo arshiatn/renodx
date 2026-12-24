@@ -80,13 +80,14 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
-  const uint corners_at = (records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].y + query.CommittedPrimitiveIndex()) * 36u;
+  float3 built[3];
+  TriangleCorners(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), built[0], built[1], built[2]);
   const float3x4 to_world = query.CommittedObjectToWorld3x4();
   float3 corners[3];
   float3 lifts;  // the drawn corner's height over the traced one
   [unroll]
   for (uint corner = 0u; corner < 3u; ++corner) {
-    const float3 place = mul(to_world, float4(asfloat(position_pool.Load3(corners_at + corner * 12u)), 1.f));
+    const float3 place = mul(to_world, float4(built[corner], 1.f));
     corners[corner] = place;
 #if defined(MUTANT_GROUND_START_EYE_HEIGHT)
     const float height = place.y;  // tests only: from the eye, not the map's

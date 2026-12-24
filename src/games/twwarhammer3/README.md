@@ -1,10 +1,31 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Depth of field without noise (2026-12-23; built only, not run in game)
+
+- Fixed: **the game's depth of field no longer flickers with grain.** The game blurs each pixel with 29 or 30 random taps in a disc,
+  other ones every frame; the add-on takes the exact mean of the same disc, so the blur looks the same, stands still, and gives
+  DLSS and Ray Reconstruction a clean picture. In every Rendering Mode, for the background, the foreground and the blur behind the
+  interface; the Depth of Field slider works as before. The method: running sums of NVIDIA's Compute Filter sample, read over the
+  disc row by row (Kosloff, Tao and Barsky, UCB/EECS-2008-187); below 4 pixels of radius the rows come straight off the picture.
+  34 MB of video memory at 4K. To see it: a campaign map or a battle with the in-game depth of field on, the camera standing still.
+  The log says "First run: the depth of field without noise" once; "the game's own blur runs" means it could not be used.
+  `test/tw_wh3_dof` holds it against the game's own shaders and a plain sum.
+- Credit: NVIDIA Compute Filter sample, Copyright (c) 2014 NVIDIA Corporation, BSD 3-Clause License
+  (`../twattila/COMPUTE_FILTER_LICENSE.md`; it goes into every zip with this add-on).
+
 ### Fix round (2026-12-22; built only, not run in game)
 
-- Changed: **at 100 % render scale DLSS's presets L and M and Ray Reconstruction get the scene's light as it is**, NVIDIA's form
-  before a tone mapper, as in Attila; below 100 % (after the tone mapper) its square root stays. New row **DLSS Square Root
-  (Experimental, off)**: L and M at 100 % get the root again, steadier blacks, a little less fine detail.
+- Changed: **Below 100 %, DLSS now runs before the bloom and the tone mapper, as at 100 % and as NVIDIA recommends** (DLSS
+  Programming Guide 3.1), FSR and XeSS too. Markers over units, bloom and tone mapper then draw at the display's size, on the
+  game's depth and flags stretched without a filter. DLSS's preset K and XeSS get the tone mapper's brightness, one frame old.
+  Ray Reconstruction's Depth of Field Guide works below 100 % too. `test/tw_wh3_before_tm`: the frame from 99, 67 and 50 % is
+  the one of 100 % on the same picture. Not run in game: markers, the bloom's size and the interface over units at 50 %.
+- New row **DLSS Input (Experimental)**, in place of DLSS Square Root: Before Tone Mapping (default), After, Linear or After,
+  Square Root, the way it was below 100 % until now, to compare (`test/tw_linear_dlss`). At 100 % it does nothing.
+- Changed: **DLSS's presets L and M and Ray Reconstruction get the picture's light as it is at every render scale**, NVIDIA's
+  form, as in Attila.
+- Changed: half-size particles: at an edge (smoke behind a soldier) a pixel takes the one smoke texel nearest in depth, NVIDIA's
+  way, instead of a mix: less smoke bleeds over edges.
 - New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
   game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
 - Fixed: **PsychoV35's shadows** are the game's own at every map's tone mapping burn: below mid grey its curve is used as it is
@@ -40,6 +61,8 @@
 
 ## Next release: notes draft
 
+- Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
+  have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 20 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
@@ -522,7 +545,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer3.ad
 ### Terrain's count, DLSS preset, particles under Ray Reconstruction below 100%, motion logs (WH3 batch 6 P5, 2026-11-10; not run in game; helper98 unchanged)
 
 - **Terrain Without Waiting (`RayTracedTerrainCountLater`, Shadows' More Options, Experimental, off):** the rays' terrain is the tessellated draw streamed out, and how many triangles it wrote is known only to the GPU: each frame the game's thread waited for that count (8 to 16 ms a frame in a battle's first 30 s, 0.2 ms later; batch 5). On: the count is read whenever the GPU has it (a frame or more late, no wait, no Flush), the frame's triangles are streamed onto empty vertices (a NaN x: the helper skips them) as many as the newest count and an eighth, and the capture takes that size. Too few after a camera cut: the last triangles are missing from the rays for one or two frames. The Flush before the terrain's stream output stays. `twattila/rt_core.hpp` Settings::terrain_count_later (only this game has tessellated scene shaders). Offline: `tools/tw/warp_tests/terrain_count_later` (0 earlier-frame vertices; CPU at the trace 15.2 ms with the wait behind 15 ms of GPU work, 0.001 ms without, RTX 5090), harness modes `terrain_tail*` (200 K and 1 M empty triangles in a terrain capture: all checks pass; they cost the helper's scene pass 0.7 and 1.1 ms). Batch 3's try of the same idea gained no fps in two steady views (the wait burns a core while the GPU is behind) and p99 rose 0.8 ms: the run decides (P5-1).
-- **DLSS Preset: Auto (new; the default is L again since v39): L at 100%, K below.** L came out 10% darker at 50% (M 2.4%, K 0.7%; batch 3). Not the square root: through real DLSS 310.9 in the harness (`HARNESS_UPSCALER_TONES`, 1280 x 720 out, a two-stop texture with texels of two output pixels) L gives 0.911 with the light as it is and 0.930 with its square root at 50%, M 0.922 and 0.904, K 0.998 (K 0.990 to 0.998 at 100, 67, 50 and 33%; flat pictures 1.00 in every preset). With the light as it is L also loses dark detail under a bright band (match 0.59 against 0.86, at 50%, in a synthetic picture): below 100% the square root stays. At 100% L gets the light as it is since 2026-12-22, NVIDIA's form before a tone mapper; **DLSS Square Root (Experimental)**, off, puts the root back there: the way to compare the two. A saved K, M or L stays what it was; the choice is this game's alone (`addon.cpp`).
+- **DLSS Preset: Auto (new; the default is L again since v39): L at 100%, K below.** L came out 10% darker at 50% (M 2.4%, K 0.7%; batch 3). Not the square root: through real DLSS 310.9 in the harness (`HARNESS_UPSCALER_TONES`, 1280 x 720 out, a two-stop texture with texels of two output pixels) L gives 0.911 with the light as it is and 0.930 with its square root at 50%, M 0.922 and 0.904, K 0.998 (K 0.990 to 0.998 at 100, 67, 50 and 33%; flat pictures 1.00 in every preset). With the light as it is L also loses dark detail under a bright band (match 0.59 against 0.86, at 50%, in a synthetic picture, after the tone mapper). Since 2026-12-22 L gets the light as it is at every scale, NVIDIA's form before a tone mapper; **DLSS Input (Experimental)** on After, Square Root brings the root back below 100%: the way to compare the two. A saved K, M or L stays what it was; the choice is this game's alone (`addon.cpp`).
 - **Particles Skip the Denoiser and Picture Before Particles now work below 100%** (both Experimental, off). There the upscaler's colour is the tone mapper's picture, so no copy taken at the particles' composite is in its space. The composite (43606BB8) is drawn once more without blending into a texture of the addon's (light, transmittance), the colour before it is copied, and after the tone mapper `rr_extra_scaled.cs_5_0.hlsl` takes the picture without particles as the picture times before / after of the scene's light at the pixel; the layer is what makes NVIDIA's blend give the picture again. The particles stay in the game's picture (bloom and depth of field take them, unlike at 100%). WARP `tools/tw/warp_tests/rr_scaled_wh3`: no particles: the colour equals dlss_scaled_prepare's to the bit; layer + (1 - a) x colour is the picture to 2e-6; the layer is never below 0. Depth of Field Guide stays at 100%.
 - **Particle Trails:** last frame's taps outside the rendered part count as no particles (below 100% the part lies in the texture's top-left). At 100% nothing changes (WARP smear_wh3: the same flags).
 - **Object motion, found by a census of all 93 traces:** the skinned texture-blend units (vs C0ED2883 with ps 1405BFB4, 28 draws a frame in the replays) move by bones and get the camera's motion only: no previous position in the vertex shader, no velocity target in the pixel shader. Capture flags (vs 444F1190) have no last rows either. Nothing in their bytes gives a last position, so no fix yet; with Log Details on, 6 frames of 4 draws each are read back and logged (`Object motion: ... instance data`): the flags' 120-byte rows and the units' 184-byte records, for the run to say whether instances keep their order and whether the record's +48 / +64 / +80 are last frame's rows. Sails and ropes are drawn in no trace.

@@ -43,6 +43,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 offset = f16tof32(f32tof16(start - position.xyz));
   di_origin[DiParity()][id.xy] = float4(offset, 0.f);
   surface.origin = position.xyz + offset;
+  if ((di_flags & DI_SUN) != 0u) {
+    float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+    if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
+    const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
+    di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
+    surface.sun_origin = position.xyz + sun_offset;
+  }
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
   RAB_LightSample picked;
   RTXDI_StoreDIReservoir(DiInitialSample(id.xy, surface, rng, picked), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);

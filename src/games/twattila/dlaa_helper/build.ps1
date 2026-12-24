@@ -31,10 +31,14 @@ if ($control_defines) {
   Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES"
   Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES"
 }
-# A shader that fails to compile fails the build (no helper with an older shader header).
+# A shader that fails to compile fails the build (no helper with an older shader header). Each -Fh header's array name (-Vn)
+# is kept by its file name for kernels.cpp below. RENODX_SHADER_CACHE set (lab builds only, never a release): the folder of
+# a caching dxc.exe that gives the compiler's own bytes.
+$kernels = [ordered]@{}
 function Dxc {
-  & "$root\bin\dxc.exe" @args @control_defines
+  & $(if ($env:RENODX_SHADER_CACHE) { "$env:RENODX_SHADER_CACHE\dxc.exe" } else { "$root\bin\dxc.exe" }) @args @control_defines
   if ($LASTEXITCODE -ne 0) { throw "dxc failed (exit $LASTEXITCODE): $($args -join ' ')" }
+  $kernels[[IO.Path]::GetFileName($args[[Array]::IndexOf($args, '-Fh') + 1])] = $args[[Array]::IndexOf($args, '-Vn') + 1]
 }
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
@@ -88,8 +92,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_fog.h" -Vn RT_FOG "$PSScriptRoot\
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_fog_omm.h" -Vn RT_FOG_OMM "$PSScriptRoot\rt_fog.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_bounce.h" -Vn RT_BOUNCE "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_omm.h" -Vn RT_BOUNCE_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_5 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
-Dxc -nologo -T cs_6_9 -E main -O3 -D CONTROL_NRD_HIT_UNCLAMPED -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D HIT_DISTANCE_WORLD -Fh "$out\rt_bounce_far.h" -Vn RT_BOUNCE_FAR "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_9 -E main -O3 -D HIT_DISTANCE_WORLD -D OPACITY_MICROMAPS -Fh "$out\rt_bounce_far_omm.h" -Vn RT_BOUNCE_FAR_OMM "$PSScriptRoot\rt_bounce.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_path.h" -Vn RT_PATH "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_path_omm.h" -Vn RT_PATH_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT -Fh "$out\rt_reflect.h" -Vn RT_REFLECT "$PSScriptRoot\rt_path.cs_6_5.hlsl"
@@ -102,8 +106,8 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # (TORCHES_IN_BOUNCE: the reuse with a local light's sample a bounce texel, the local lights' trace that leaves them to it)
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
-# picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic, since R-1940 the plain builds' bytes;
-# REUSE_BALANCED_RAYTRACED: G1 Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
+# picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
+# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
@@ -112,10 +116,6 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
 $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
               @('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
-              @('rt_path', 'REUSE_BALANCED REUSE', 'rt_reuse_balanced', 'RT_REUSE_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced', 'RT_REUSE_LIGHTS_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced', 'RT_REUSE_LEAN_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced', 'RT_REUSE_NEAR_BALANCED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced', 'RT_REUSE_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced_raytraced', 'RT_REUSE_LIGHTS_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
@@ -162,9 +162,7 @@ if ($env:RENODX_TW_PATH_PROBE_BUILD) {
     Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_path_probe_unified.h" -Vn RT_PATH_PROBE_UNIFIED "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_unified_omm.h" -Vn RT_PATH_PROBE_UNIFIED_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     # U9-0 (b_u3d_1215 3.1): the ReSTIR PT bridge's lab kernel (rt_rtxdi_pt_bridge.hlsli under RTXDI's PT module;
-    # K-U9-0: K stream through GenerateInitialSamples, PT_LAB_IDENTITY: the identity hybrid shift). uint16_t: 16-bit types.
-    Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -Fh "$out\rt_pt_bridge_lab.h" -Vn RT_PT_BRIDGE_LAB "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D OPACITY_MICROMAPS -Fh "$out\rt_pt_bridge_lab_omm.h" -Vn RT_PT_BRIDGE_LAB_OMM "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
+    # K-U9-0: PT_LAB_IDENTITY, the identity hybrid shift). uint16_t: 16-bit types.
     Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D PT_LAB_IDENTITY -Fh "$out\rt_pt_bridge_lab_identity.h" -Vn RT_PT_BRIDGE_LAB_IDENTITY "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
     Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D PATH_PROBE -D UNIFIED_PT -D PT_LAB_IDENTITY -D OPACITY_MICROMAPS -Fh "$out\rt_pt_bridge_lab_identity_omm.h" -Vn RT_PT_BRIDGE_LAB_IDENTITY_OMM "$PSScriptRoot\rt_pt_bridge_lab.hlsl"
   }
@@ -342,9 +340,8 @@ if ($rtxdi_found) {
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
-# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light twins.
+# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light Raytraced twin.
 $compatible = @(@('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible', 'RT_REUSE_COMPATIBLE'),
-                @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced', 'RT_REUSE_COMPATIBLE_BALANCED'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced', 'RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED'))
 foreach ($variant in $compatible) {
   Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
@@ -354,22 +351,20 @@ foreach ($variant in $compatible) {
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
-# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near / Balanced /
+# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
 # Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
 # rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
 # to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
 # items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
-# rt_path.hlsli UNIFIED_BIAS_BASIC: in the mode the *_balanced_unified twins compile to their plain twins' bytes). Item 2
+# rt_path.hlsli UNIFIED_BIAS_BASIC). Item 2
 # is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
 $unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
                 @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
-                @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),
-                @('REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
-                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'), @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_unified'),
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
 Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
@@ -404,6 +399,49 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
   }
 }
+# NVIDIA's adaptive light sampling (NEE-AT) for the torches: RTXPT 1.9.0 (github.com/NVIDIA-RTX/RTXPT: commit
+# 303b408a, its Rtxpt\Shaders) and the Donut commit it pins (e50042f4, its include folder), both unmodified in build\downloads with
+# their licences (NVIDIA RTX SDKs License; MIT), never committed here. NVIDIA's own passes (its LightsBaker.hlsl, one build an
+# entry point, its default defines), the late passes' inputs (rt_neeat_inputs) and the pass that picks (rt_neeat_first, rt_neeat.hlsli's
+# Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS). Without them, or with
+# another version of a file read here, the build fails.
+$rtxpt = Join-Path $root "build\downloads\rtxpt\extracted\RTXPT-303b408a"
+$donut = Join-Path $root "build\downloads\donut\extracted\Donut-e50042f4"
+$neeat_files = @{
+  "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"        = '0CEEFE9CDFD51C3980E4CD7864A61535D720F316E9CDC282959BDB2061C9148D'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\LightSampler.hlsli"       = '0700A2BB3383992EF24D93FB2A5EBB75CD43401C5E5C8BA6379343835C3E1936'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATBaker.hlsli"            = '432CB9D224A3BA0E3693BE4B9CD94D78D37B6DA951D2DBFAB2D5F3DA426F23D2'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATConfig.h"               = '16045F51B8A7769754BE1BCFD9B5B642B5419699B6A2DB0A6E25A3C58F3F4FE1'
+  "$rtxpt\Rtxpt\Shaders\Libraries\NEE-AT\NEEATShared.hlsli"           = '912FE8E8313EDD4506BA6A9DFB7F3F95402A1A8BE25BF6D0E59D2C5D82797154'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.h"       = '520D3CD1B2A4D5D5C6A3B40822F7B8BB317C6B2EE7886A0A209218B6B556339C'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli"   = 'BC0CAA26353AD39C5CADB47AAE23DEBB910E915FE557533F719E23C9AE8C37FC'
+  "$donut\include\donut\shaders\binding_helpers.hlsli"                = '90E57D553434B61FAE56E08DA0CB2FAE0090A44F2A94033090D185715095F988'
+}
+$neeat_found = $rtxdi_found
+foreach ($file in $neeat_files.Keys) {
+  if (-not (Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $neeat_files[$file]) {
+    $neeat_found = $false
+    $sdk_missing += "NEE-AT, RTXPT 303b408a and Donut e50042f4 ($file)"
+  }
+}
+Remove-Item "$out\rt_neeat_*.h", "$out\RTXPT_LICENSE.txt" -ErrorAction SilentlyContinue
+$neeat_include = @()
+if ($neeat_found) {
+  $neeat_include = @("-imsvc$rtxpt\Rtxpt\Shaders")
+  Copy-Item "$rtxpt\LICENSE.txt" "$out\RTXPT_LICENSE.txt" -Force -ErrorAction Stop
+  foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
+                     'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
+                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
+    Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=0 -D TARGET_D3D12 -I "$donut\include" -Fh "$out\rt_neeat_$entry.h" -Vn "RT_NEEAT_$($entry.ToUpper())" "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
+  foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {
+    $name = "rt_neeat_first_$($picks[0])_$($picks[1])"
+    $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+  }
+}
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
 # and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
 # its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,
@@ -421,6 +459,14 @@ if ($rtxdi_found -and $env:RENODX_TW_REFERENCE_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi.h" -Vn RT_REUSE_RTXDI "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D REUSE -D REUSE_TESTS -D REUSE_RTXDI -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\rt_reuse_rtxdi_omm.h" -Vn RT_REUSE_RTXDI_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
+# Late light (R-2409): rt_trace's sun part from the surfaces the game draws over its finished sun light, in the two builds the ground's
+# sun has, and their soft-shadow filter.
+foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE')))) {
+  $own = $build[1]
+  Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE @own -Fh "$out\rt_late_sun$($build[0]).h" -Vn "RT_LATE_SUN$($build[0].ToUpper())" "$PSScriptRoot\rt_late_sun.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 -D LATE_SURFACE -D OPACITY_MICROMAPS @own -Fh "$out\rt_late_sun$($build[0])_omm.h" -Vn "RT_LATE_SUN$($build[0].ToUpper())_OMM" "$PSScriptRoot\rt_late_sun.hlsl"
+}
+Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE -Fh "$out\rt_late_soft.h" -Vn RT_LATE_SOFT "$PSScriptRoot\rt_soft.cs_6_5.hlsl"
 foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
@@ -502,26 +548,26 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 } else {
   $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
-# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 5a28bc7, source only) for the
-# Denoiser setting when it sits built in build\downloads\nrd\NRD_lean_conf: git clone, git checkout 5a28bc7, then cmake
+# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396, source only) for the
+# Denoiser setting when it sits built in build\downloads\nrd\NRD_8f54396: git clone, git checkout 8f54396, then cmake
 # -S . -B _Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl
 # -DCMAKE_CXX_FLAGS=-mssse3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON
 # -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF -DSHADERMAKE_FXC_PATH=<fxc.exe>
-# -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
-# cmake --build _Build --target NRD. The two off are NVIDIA's own switches (its README: "prefer to disable unused
-# functionality to increase performance") for what the helper never asks: every Reblur / SigmaSettings::checkerboardMode
-# stays OFF, CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
+# -DNRD_SUPPORTS_CHECKERBOARD=ON -DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF,
+# cmake --build _Build --target NRD. The one off is NVIDIA's own switch (its README: "prefer to disable unused
+# functionality to increase performance") for what the helper never asks:
+# CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
 # (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
-# build\downloads\nrd\NRD_lean_perf, v4.18.0 without history confidence plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
+# build\downloads\nrd\NRD_8f54396_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
 # "better performance and worse image quality"; every REBLUR: AO, Light Bounce, reflections; tests only until ATN picks
 # it). Its library goes into the helper (else the build fails).
-$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean_conf' })"
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_8f54396_perf' } else { 'NRD_8f54396' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_defines = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
-Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_front_LATE_SUN.h", "$out\rt_nrd_front_LATE_SUN_SOLID.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
@@ -548,7 +594,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -Fh "$out\rt_gi_final_nrd.h" -Vn RT_GI_FINAL_NRD "$PSScriptRoot\rt_gi_final.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -I "$rtxdi\Include" -D NRD_SH -D OPACITY_MICROMAPS -Fh "$out\rt_gi_final_nrd_omm.h" -Vn RT_GI_FINAL_NRD_OMM "$PSScriptRoot\rt_gi_final.hlsl"
-  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA normalizes it;
+  # The paths' builds for NRD's Light Bounce (rt_path.hlsli NRD_HIT_CLAMP: each path's hit distance as NVIDIA compresses it;
   # rt_d3d12.hpp nrd_path_twins_, made at the first request that denoises it with NRD), so the builds above, Ray
   # Reconstruction's, carry none of its code.
   foreach ($rays in @(@('', @()), @('_one', @('-D', 'PATH_ONE_SAMPLE')), @('_gi', @('-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')))) {
@@ -563,11 +609,14 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
   # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's
   # view depth (the plain ones above: RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH).
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_SUN -D NRD_FRONT_AMBIENT -Fh "$out\rt_nrd_front_SUN_AMBIENT.h" -Vn RT_NRD_FRONT_SUN_AMBIENT "$PSScriptRoot\rt_nrd_front.hlsl"
+  # The late surfaces' SIGMA fronts, one for each layer's own inputs.
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_SUN -D LATE_SURFACE -Fh "$out\rt_nrd_front_LATE_SUN.h" -Vn RT_NRD_FRONT_LATE_SUN "$PSScriptRoot\rt_nrd_front.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_SUN -D LATE_SURFACE -D LATE_SOLID_VIEWS -Fh "$out\rt_nrd_front_LATE_SUN_SOLID.h" -Vn RT_NRD_FRONT_LATE_SUN_SOLID "$PSScriptRoot\rt_nrd_front.hlsl"
   foreach ($signal in 'SUN', 'AMBIENT') {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
 } else {
-  $sdk_missing += "NRD 4.18.1, built ($nrd\_Bin\NRD.lib)"
+  $sdk_missing += "NRD 8f54396 (4.18.1), built ($nrd\_Bin\NRD.lib)"
 }
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
@@ -660,13 +709,70 @@ $null = $blue.AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
 # and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here). The sources go to clang-cl relative
 # to the tree (from the tree's folder, objects and exe into $out): clang-cl names each anonymous namespace by a hash of
 # the main file's path as given, which -ffile-prefix-map does not change.
+$cxx = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX',
+  '/Brepro', "/clang:-ffile-prefix-map=$root=.", "/clang:-ffile-prefix-map=$out=out",
+  '-D_ITERATOR_DEBUG_LEVEL=0', "-imsvc$root\include", "-imsvc$root\external\reshade", "-imsvc$root\external\DLSS\include",
+  "-imsvc$root\external\Streamline\include") + $nvapi_include + $omm_include + $aftermath_include + $fsr_include + $xess_include + $nrd_include + $nrd_defines + $neeat_include + $recorder_include + $control_defines
 Push-Location $root
-& "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
-  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
-  -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
-  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @recorder_include @control_defines "/I$out" `
-  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
-  $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
-  delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
-Pop-Location
-if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+try {
+  # RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @regir_cpp "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
+  # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
+  # finds in kernels\, before $out, headers of the same names that only declare them, so a C++ change reads none of the
+  # bytes' 180 MB of text. Each is a span without its size, so a changed shader leaves main.cpp's text, and its cached
+  # object, as it was; one whose sizeof the C++ asks for is an array with its size (write std::data and std::size instead).
+  # A new shader needs only its Dxc line and its #include. /Gw: the linker drops an array that nothing reads.
+  New-Item -ItemType Directory -Force "$out\kernels" | Out-Null
+  Remove-Item "$out\kernels\*"  # rt_d3d12.hpp asks __has_include
+  Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading.Tasks;
+public static class ShaderHeaders {
+  static int Digit(byte c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+  // Each header's array (dxc -Fh: 0x and two digits a byte, the file's last braces) into kernels\<header>.bin; their sizes.
+  public static int[] Extract(string folder, string[] headers) {
+    var sizes = new int[headers.Length];
+    Parallel.For(0, headers.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+      byte[] text = File.ReadAllBytes(folder + "\\" + headers[i]);
+      int at = Array.LastIndexOf(text, (byte)'{');
+      var bytes = new byte[(text.Length - at) / 5];
+      for (; text[at] != '}'; ++at) {
+        if (text[at] == 'x') bytes[sizes[i]++] = (byte)(Digit(text[at + 1]) * 16 + Digit(text[at + 2]));
+      }
+      // A shader container names its own size in bytes at 24.
+      if (BitConverter.ToInt32(bytes, 24) != sizes[i]) throw new InvalidDataException(headers[i] + " holds no whole shader container");
+      Array.Resize(ref bytes, sizes[i]);
+      File.WriteAllBytes(folder + "\\kernels\\" + headers[i] + ".bin", bytes);
+    });
+    return sizes;
+  }
+}
+'@
+  $headers = @($kernels.Keys)
+  $sizes = [ShaderHeaders]::Extract($out, $headers)
+  $sized = @{}
+  Select-String -Path "$PSScriptRoot\*.hpp", "$PSScriptRoot\*.cpp" -Pattern 'sizeof\((\w+)\)' -AllMatches | ForEach-Object { $_.Matches } | ForEach-Object { $sized[$_.Groups[1].Value] = $true }
+  $source = for ($i = 0; $i -lt $headers.Count; ++$i) {
+    $name = $kernels[$headers[$i]]
+    $bytes = "[] = {`n#embed `"kernels/$($headers[$i]).bin`"`n};`n"
+    if ($sized[$name]) {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "extern const unsigned char $name[$($sizes[$i])];`n")
+      "#include `"kernels/$($headers[$i])`"`nconst unsigned char $name$bytes"
+    } else {
+      [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "#include <span>`nextern const std::span<const unsigned char> $name;`n")
+      "#include `"kernels/$($headers[$i])`"`nstatic const unsigned char ${name}_BYTES${bytes}constinit const std::span<const unsigned char> $name(${name}_BYTES);`n"
+    }
+  }
+  [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "main.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
+    "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+    $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
+    delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+  if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+} finally { Pop-Location }

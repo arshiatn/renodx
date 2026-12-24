@@ -68,9 +68,18 @@ struct Inputs {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
   std::array<float, 12> camera = {};
+  std::array<float, 3> world = {};  // dlaa_bridge.h fg_world
   float near_plane = 0.f;
   float far_plane = 0.f;
   bool motion = false;  // frame generation's own motion vectors were written too (dlaa_bridge::Bridge::fg_motion)
+};
+
+// The output pass that reads the finished picture bent by the game's heat haze (the Total War tone mappers' Distortion): its slots.
+struct HazePass {
+  std::span<const uint8_t> code;    // fg_haze.cs_5_0.hlsl's
+  UINT texture_slot = 0;
+  UINT sampler_slot = 3;
+  const float* strength = nullptr;  // the Distortion slider (kept while installed)
 };
 
 // The camera's part of `inputs` from matrices as the registers hold them (column vectors, row by row; without the jitter;
@@ -92,6 +101,7 @@ inline void SetCamera(Inputs* inputs, const std::array<float, 16>& projection, c
 namespace internal {
 
 constexpr UINT INJECTION_SLOT = 13;
+constexpr UINT RENDER_SCALE_SLOT = 12;  // render_scale.hlsli's
 // DrawHudless calls (one or two a frame) before its failed objects are tried again.
 constexpr uint32_t SETUP_RETRY_CALLS = 120;
 
@@ -122,6 +132,9 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> hdr10_pixel_shader;
   ComPtr<ID3D11PixelShader> sdr_linear_pixel_shader;  // null: the addon gave none
   ScrgbPicture scrgb;
+  // KeepHaze's.
+  ComPtr<ID3D11ComputeShader> haze_shader;
+  ComPtr<ID3D11Buffer> haze_constants;
 
   [[nodiscard]] bool Ready() const {
     return device && context_state && vertex_shader && pixel_shader
@@ -141,6 +154,8 @@ struct State {
   const void* injection = nullptr;
   UINT injection_bytes = 0;
   UINT injection_slot = INJECTION_SLOT;  // the register its swap chain shader reads them from
+  HazePass haze_pass;
+  bool haze = false;  // KeepHaze wrote the kept frame's field
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // the frames' (the swap chain's; HDR10 for scRGB), seen at a present
   bool scrgb = false;                        // the swap chain is scRGB and its frames go as HDR10 or SDR
   uint32_t frame_index = 0;
@@ -172,10 +187,18 @@ static renodx::utils::vtable::Slot<PresentFunction> present_slot;
 static bool present_hook_tried = false;
 static std::atomic<IDXGISwapChain*> game_chain = nullptr;
 static std::atomic<uint32_t> sync_interval = 0;
+// This frame's present: the helper has shown the frame in its window over the game's, with the game's V-Sync. The game's own
+// present, covered then, goes without it: one V-Sync, on the picture shown [NV: RTX Remix rtx_options.h:1142 "Native game's
+// V-Sync settings are ignored", d3d9_swapchain.cpp:491-507], and no second wait behind the helper's latency sleep.
+static std::atomic<bool> helper_syncs = false;
 
 inline HRESULT STDMETHODCALLTYPE PresentNotingInterval(IDXGISwapChain* chain, UINT interval, UINT flags) {
   if (chain == game_chain.load(std::memory_order_relaxed) && (flags & DXGI_PRESENT_TEST) == 0) {
+    // The game's own first: the helper's next present takes it.
     sync_interval.store(interval, std::memory_order_relaxed);
+    if (helper_syncs.load(std::memory_order_relaxed)) {
+      interval = 0;
+    }
   }
   return original_present(chain, interval, flags);
 }
@@ -235,6 +258,8 @@ inline ID3D11PixelShader* ScrgbPass() {
 
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
+  // Every way out below but the last leaves the game its own V-Sync (off, no helper, not presented).
+  helper_syncs.store(false, std::memory_order_relaxed);
   // Every bridge add-on registers this: an opening's deadline and owed empty set also come where no request runs.
   if (dlaa_bridge::Opening()) {
     dlaa_bridge::PollOpening();
@@ -270,6 +295,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     state.scrgb = back_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     state.format = (state.scrgb ? DXGI_FORMAT_R10G10B10A2_UNORM : back_desc.Format);
     const bool kept = std::exchange(state.kept, false);
+    const bool haze = std::exchange(state.haze, false);
     // A kept frame without its later output pass: the next ones take the tone mapper's image again.
     if (kept && !state.output_drawn) state.output_pass = false;
     const Settings settings = state.settings;
@@ -366,15 +392,23 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       request.view_projection = inputs.view_projection;
       request.previous_view_projection = inputs.previous_view_projection;
       request.camera = inputs.camera;
+      request.world = inputs.world;
       request.near_plane = inputs.near_plane;
       request.far_plane = inputs.far_plane;
       request.motion = inputs.motion;
+      request.haze = haze && hudless;
     }
   }
   // The helper's answer (it presents, then Reflex paces the next frame) outside the lock.
   const bool presented = dlaa_bridge::PresentFrame(native, request);
   const std::unique_lock lock(state.mutex);
   state.presenting = (request.multiplier != 0 && presented);
+  // In exclusive full screen the game's own picture can be the one shown: it keeps its V-Sync [AMD: FidelityFX 2.4.0
+  // FrameInterpolationSwapchainDX12.cpp:692 asks at every present; Intel: XeSS-FG guide :650-654, off there].
+  BOOL exclusive = FALSE;
+  reinterpret_cast<IDXGISwapChain*>(runtime->get_native())->GetFullscreenState(&exclusive, nullptr);
+  helper_syncs.store(state.presenting && ((dlaa_bridge::FrameGenerationPresented() >> 16) & 1u) != 0u && exclusive == FALSE,
+                     std::memory_order_relaxed);
   if (state.presenting && request.inputs) {
     state.presented_sdr = request.sdr_output;
   }
@@ -602,6 +636,7 @@ inline void KeepFrame(ID3D11DeviceContext* context, ID3D11Texture2D* target, con
   const std::unique_lock lock(state.mutex);
   if (state.settings.multiplier == 0 || state.vertex_code.empty()) return;
   state.hudless = false;
+  state.haze = false;
   state.output_drawn = false;
   if (target != nullptr && !state.output_pass && !internal::DrawHudless(context, target)) return;
   state.inputs = inputs;
@@ -619,6 +654,69 @@ inline void KeepOutput(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
     state.output_drawn = true;
     state.output_pass = true;
   }
+}
+
+// The kept frame's output pass drew with the heat haze, its bindings still in place: how the picture is bent, for the generators
+// that take it (dlaa_bridge.h fg_haze), from the same texture, sampler, render share and slider.
+inline void KeepHaze(ID3D11DeviceContext* context) {
+  auto& state = internal::state;
+  const std::unique_lock lock(state.mutex);
+  auto& objects = state.objects;
+  auto& bridge = dlaa_bridge::bridge;
+  const HazePass& pass = state.haze_pass;
+  // The pass's context state and device: the HUD-less image's (DrawHudless).
+  if (!state.kept || state.settings.multiplier == 0 || pass.code.empty() || *pass.strength == 0.f || !bridge.fg_haze.uav || !objects.Ready()) return;
+  ComPtr<ID3D11DeviceContext1> context1;
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> haze;
+  context->PSGetShaderResources(pass.texture_slot, 1, haze.GetAddressOf());
+  if (ComPtr<ID3D11Device> objects_device = objects.device;
+      !haze || objects_device != device || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
+    return;
+  }
+  if (!objects.haze_constants) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(device->CreateComputeShader(pass.code.data(), pass.code.size(), nullptr, objects.haze_shader.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateBuffer(&desc, nullptr, objects.haze_constants.GetAddressOf()))) {
+      renodx::utils::log::w("[Total War] Frame generation: the heat haze's pass could not be made; the generated frames do not know the haze.");
+      state.haze_pass = {};
+      return;
+    }
+  }
+  ComPtr<ID3D11SamplerState> sampler;
+  context->PSGetSamplers(pass.sampler_slot, 1, sampler.GetAddressOf());
+  ComPtr<ID3D11Buffer> render_scale;
+  context->PSGetConstantBuffers(internal::RENDER_SCALE_SLOT, 1, render_scale.GetAddressOf());
+  const std::array<float, 4> constants = {*pass.strength};
+  context->UpdateSubresource(objects.haze_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+  dlaa_bridge::BeforeSharedWrites(context);
+  ComPtr<ID3DDeviceContextState> game_state;
+  context1->SwapDeviceContextState(objects.context_state.Get(), game_state.GetAddressOf());
+  context->CSSetShader(objects.haze_shader.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 1, objects.haze_constants.GetAddressOf());
+  context->CSSetConstantBuffers(internal::RENDER_SCALE_SLOT, 1, render_scale.GetAddressOf());
+  context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+  context->CSSetShaderResources(0, 1, haze.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, bridge.fg_haze.uav.GetAddressOf(), nullptr);
+  D3D11_TEXTURE2D_DESC desc = {};
+  bridge.fg_haze.texture->GetDesc(&desc);
+  context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+  // The pass's own state keeps no hold of the set's or the game's.
+  ID3D11UnorderedAccessView* no_output = nullptr;
+  ID3D11ShaderResourceView* no_input = nullptr;
+  ID3D11Buffer* no_constants = nullptr;
+  context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+  context->CSSetShaderResources(0, 1, &no_input);
+  context->CSSetConstantBuffers(internal::RENDER_SCALE_SLOT, 1, &no_constants);
+  context1->SwapDeviceContextState(game_state.Get(), nullptr);
+  state.haze = true;
+}
+
+// Whether the add-on has a heat haze pass (the set then holds its field).
+inline bool HazeInstalled() {
+  const std::shared_lock lock(internal::state.mutex);
+  return !internal::state.haze_pass.code.empty();
 }
 
 inline void Update(const Settings& settings) {
@@ -661,6 +759,11 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   reshade::register_event<reshade::addon_event::destroy_swapchain>(internal::OnDestroySwapchain);
 }
 
+inline void InstallHaze(const HazePass& pass) {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.haze_pass = pass;
+}
+
 inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::reshade_present>(internal::OnReshadePresent);
   reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(internal::OnOpenOverlay);
@@ -674,6 +777,7 @@ inline void Uninstall() {
   internal::state.sdr_linear_pixel_code = {};
   internal::state.sdr_linear_output = nullptr;
   internal::state.injection = nullptr;
+  internal::state.haze_pass = {};
 }
 
 // The game's device is going away: the objects on it with it.

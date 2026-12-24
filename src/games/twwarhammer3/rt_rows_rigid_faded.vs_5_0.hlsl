@@ -6,7 +6,8 @@
 // Warhammer III ray tracing: as rt_rows_rigid, for a draw whose pixel shader discards by its instance's fade (faded_pixel_shaders.hpp:
 // `floor(TEXCOORD6.w) * 0.001 - t_dither < 0`, TEXCOORD6 the rigid vertex shaders' v9). An instance the game shows on less than half its
 // pixels is left out (rt_place: a translation past MAX_TRANSLATION): a mesh drawn at 0 stood solid in the rays over what the picture shows
-// [OURS: the game's dither is the screen's, a ray has no pixel of it; no NVIDIA sample fades instances].
+// (OP-127): the game's dither is the screen's, a ray has no pixel of it. NVIDIA's form comes with this game's port [NV: RTX Remix blends
+// the opacity at the hit; the forest sample shrinks its props, IMPLEMENTATION_NOTES.md:1140-1150].
 // The record holds the fade for the log (rt_core's faded rows line).
 #include "./rt_rigid.hlsli"
 

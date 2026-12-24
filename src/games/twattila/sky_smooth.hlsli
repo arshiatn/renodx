@@ -3,8 +3,9 @@
 
 #include "./shared.h"
 
-// The sky cube is made at run time (the .environment's SKYGEN), low resolution and 8-bit: one code between texels shows
-// as blocks in a flat sky, and its horizon row, which all below the horizon reads (y clamped at 0, as the game's), as
+// The sky cube is made at run time (the .environment's SKYGEN), 1024 x 1024 in R11G11B10 float (two Attila traces; 5 or 6 bits
+// of mantissa): one code between texels shows as blocks in a flat sky, and its horizon row, which all below the horizon reads (y
+// clamped at 0, as the game's), as
 // vertical lines through thick fog. Fog & Sky Smoothing (SI.sky_smooth: Low, Medium, High): 4, 8 or 12 taps to each side, as
 // wide across as they are many (4, 9, 13 degrees each way at Strength 1, each tap at its own azimuth) and narrow up and down
 // (the sky's gradient near the horizon stays). Its mips aren't used: they may not exist.

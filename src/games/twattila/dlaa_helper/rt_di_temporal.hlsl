@@ -33,16 +33,18 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  di_today = surface;
   const RTXDI_ReservoirBufferParameters reservoirs = DiReservoirParameters();
   RTXDI_DIReservoir reservoir = RTXDI_EmptyDIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = RTXDI_LoadDIReservoir(reservoirs, id.xy, DI_INITIAL_ARRAY);
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
+      const RTXDI_DITemporalResamplingParameters history = DiTemporalParameters(id.xy, surface, rng);
       int2 temporal_pixel;
       RAB_LightSample picked = RAB_EmptyLightSample();
       reservoir = RTXDI_DITemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DI_HISTORY_ARRAY, DiTemporalParameters(id.xy, surface), temporal_pixel, picked);
+                                             DI_HISTORY_ARRAY, history, temporal_pixel, picked);
     }
   }
   // In every temporal-pass frame, history or not (FullSample filters each frame its temporal pass runs; its spatial-only
@@ -50,8 +52,8 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   // its sums for waves of 32 lanes or more (Utils\BoilingFilter.hlsli :18-21, slot = thread / lanes :42) and has no
   // form below; narrower waves (Intel at 8 / 16, WARP) keep today's reservoirs (ATN 12-12, Q2; D-1: one layout-free
   // reduction)]
-  if ((di_flags & (DI_NO_TEMPORAL | DI_NO_BOIL)) == 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
-    RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), DI_BOIL_STRENGTH, reservoir);
+  if ((di_flags & DI_NO_TEMPORAL) == 0u && di_settings.boilingFilterParams.enableBoilingFilter != 0u && WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
+    RTXDI_BoilingFilter(uint2(index % 8u, index / 8u), di_settings.boilingFilterParams.boilingFilterStrength, reservoir);
   }
   // Every thread stores, a pixel without a DI surface its empty reservoir [NV: RTXDI FullSample DI\TemporalResampling.hlsl:84]
   // (a thread past the screen's edge its padding: the reservoirs' blocks are 16 x 16 pixels, RTXDI_RESERVOIR_BLOCK_SIZE).

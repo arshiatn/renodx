@@ -9,8 +9,8 @@
 // Water Caustics' pattern (water_caustics.cs_5_0.hlsl: Attila's tile). Bright borders between drifting cells (where a
 // point's nearest and second-nearest moving feature points are about as far: light focused by the waves above), two sizes
 // over each other; the cells wrap at the tile's edges (it repeats seamlessly).
-// [OURS: no NVIDIA SDK or sample here has water caustics, and the games' rivers and lakes are planes with normal maps: a
-// traced caustic would have no waves that focus the light. The cells are Worley's (1996) feature points, the numbers a look.]
+// A pattern, not the waves' own light (OP-177): the cells are Worley's (1996) feature points, the numbers a look. NVIDIA's form, light
+// through the waves as photon footprints [NV: vk_gltf_renderer docs/caustics.md; Yang, Ouyang, Ray Tracing Gems II ch. 30], is R-2812.
 
 // A cell's two random numbers in [0, 1).
 float2 CausticsCellRandom(int2 cell)

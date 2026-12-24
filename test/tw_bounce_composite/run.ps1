@@ -31,7 +31,7 @@ $faults = @(
   @('M7', 3, $bounce, "`n      run.constants.entries[0] = entry;", "`n      entry.function = D3D11_COMPARISON_ALWAYS;`n      run.constants.entries[0] = entry;"),
   @('M8', 1, 'light_bounce_composite.cs_5_0.hlsl', 'added.rgb, 1.f);', 'added.rgb * ((material & 3u) == 3u ? 0.6f : 1.f), 1.f);',
     'light_bounce_composite_direct'),
-  @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  return {};", '  return {};'),
+  @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  if (sun_end_due", '  if (sun_end_due'),
   @('M10', 1, $bounce, '.direct = objects.bounce_scale == 1', '.direct = false && objects.bounce_scale == 1'),
   @('M11', 8, $bounce, 'alpha_reader.store(device, std::memory_order_relaxed);', 'alpha_reader.store(nullptr, std::memory_order_relaxed);'),
   @('M12', 5, $bounce, "        const PredicateOff predicate_off(native);`n        frame_history::KeepCamera", '        frame_history::KeepCamera'),
@@ -48,6 +48,9 @@ $faults = @(
   # The composite only where RENODX_TW_COMPOSITE asks for it (the default before 12-23).
   @('M38', 6, $bounce, "form[0] - '0' : internal::FORM_COMPOSITE;", "form[0] - '0' : internal::FORM_PER_DRAW;"),
   @('M39', 8, $bounce, '&& sliders.strength > 0.f && internal::runtime.twin.texture,', '&& internal::runtime.twin.texture,'),
+  # The torches' light not told, and the twin's device from the Light Bounce's objects, which are not made with it off.
+  @('M44', 8, $bounce, "  internal::SeeLight(device.Get(), light.Get(), desc);`n", ''),
+  @('M45', 8, $bounce, 'light_device = std::exchange(internal::runtime.light_device, nullptr);', 'light_device = internal::runtime.objects.device;'),
   @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
   @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),
@@ -68,6 +71,11 @@ $faults = @(
   @('M35', 14, $bounce, 'internal::PLANES_BUILT && !rays;', 'internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f;'),
   # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
   @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
+  # NRD's finished bounce averaged over frames again; the sky in a block's light; Full without its seventh level.
+  @('M40', 15, $bounce, 'if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
+  @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_models'),
+  @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_models'),
+  @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

@@ -222,10 +222,12 @@ inline std::string DescribeResource(ID3D11Resource* resource) {
   if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(texture.GetAddressOf())))) {
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
-    return std::format("{} {}x{}{}{} f{}", static_cast<const void*>(resource), desc.Width, desc.Height,
+    // A quality level above 0 after the format: a clone has 0 (ReShade's description has none).
+    return std::format("{} {}x{}{}{} f{}{}", static_cast<const void*>(resource), desc.Width, desc.Height,
                        (desc.ArraySize > 1 ? std::format(" [{}]", desc.ArraySize) : std::string()),
                        (desc.SampleDesc.Count > 1 ? std::format(" ms{}", desc.SampleDesc.Count) : std::string()),
-                       static_cast<int>(desc.Format));
+                       static_cast<int>(desc.Format),
+                       (desc.SampleDesc.Quality > 0 ? std::format(" q{}", desc.SampleDesc.Quality) : std::string()));
   }
   return std::format("{} buffer", static_cast<const void*>(resource));
 }
@@ -718,8 +720,10 @@ inline bool OnResolveTextureRegion(reshade::api::command_list* cmd_list, reshade
                                    const reshade::api::subresource_box*, reshade::api::resource dest, uint32_t, uint32_t,
                                    uint32_t, uint32_t, reshade::api::format) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
-  Append(std::format("resolve {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
-                     DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle))));
+  const auto dest_usage = cmd_list->get_device()->get_resource_desc(dest).usage;
+  Append(std::format("resolve {} -> {}{}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
+                     DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle)),
+                     ((dest_usage & reshade::api::resource_usage::render_target) != 0u ? " target" : " no target")));
   AppendDrawnMark(cmd_list, source, dest);
   return false;
 }

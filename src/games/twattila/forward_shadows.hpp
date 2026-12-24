@@ -24,7 +24,7 @@
 namespace twattila::forward_shadows {
 
 // The battle's plane and river (Water Quality Ultra), at the shadow's end: t49 there is still the bed's, whose shadow lies
-// elsewhere on the water, so the glitter alone takes it.
+// elsewhere on the water, so here the glitter alone takes it; late_light.hpp gives them their own shadow, on the whole light.
 constexpr std::array<uint32_t, 2> BATTLE_WATER = {0xC9FBACCB, 0x2E9F5935};
 
 // The campaign map's sea in all its builds, the whole of the sun's light at once (one visibility on the whole light sample:
@@ -148,6 +148,7 @@ inline void Install() {
   }
   if (!game_form) {
     screen_space_shadows::PatchForwardShadows(BATTLE_WATER, true, true);
+    screen_space_shadows::KeepWholeLight(BATTLE_WATER);
     screen_space_shadows::PatchForwardShadows(CAMPAIGN_SEA, true, true, true);
     rt_scene::InstallShadowReaders(BATTLE_WATER, true);
     rt_scene::InstallShadowReaders(CAMPAIGN_SEA, true);

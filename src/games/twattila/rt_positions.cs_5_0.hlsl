@@ -10,6 +10,9 @@
 // themselves: a thin stepped line over the open sea, debug view, 2026-10-31).
 // RT_PLACES_FROM_EYE (rt_positions_eye.cs_5_0.hlsl, Attila's): the places from this frame's eye, which is 0 in texel 1.
 Texture2D<float> depth : register(t0);
+#ifdef RT_PLACES_FROM_EYE
+Texture2D<float2> drawn : register(t1);  // object_motion.hpp's depth target: x the word of the draw that wrote it, y its view depth
+#endif
 RWTexture2D<float4> positions : register(u0);
 RWTexture2D<float4> sun : register(u1);
 
@@ -23,6 +26,22 @@ cbuffer rt_positions : register(b0)
   uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w POSITIONS_GROUND_LIFTED |
                                       // POSITIONS_FROM_EYE
 }
+
+#ifdef RT_PLACES_FROM_EYE
+// The view depth the pixel's own draw wrote [NV: RTXDI FullSample RasterizedGBuffer.hlsl:204]; 0: none, or of another surface than the depth's.
+// [OURS OP-273: she needs no such question, each of her draws writes the target; here a draw without a pixel shader, or one the
+// list does not hold, leaves the older surface's.] The word holds the draw's depth: of what stands to the bit before the depth's 24 bits
+// round it (dxbc.hpp STANDING_WORD), of what moves as its own clip place has it.
+float DrawnViewDepth(uint2 pixel, float z)
+{
+  static const float DEPTH_STEP = 1.f / 16777216.f;
+  const float2 own = drawn[pixel];
+  const bool stands = own.x <= -2.f;
+  const float own_z = stands ? asfloat(asuint(own.x) & 0x3FFFFFFFu) : abs(own.x);
+  // Below 0: a plant's (dxbc.hpp `plant`).
+  return abs(own_z - z) <= (stands ? 1.5f : 6.f) * DEPTH_STEP ? abs(own.y) : 0.f;
+}
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -45,7 +64,8 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 clip = float4(ndc, z - 1.f, 1.f);
   const float4 along = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
                               dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
-  float3 position = along.xyz * (1.f / along.w);  // the pixel's ray x its view depth [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]
+  const float view_depth = DrawnViewDepth(id.xy, z);
+  float3 position = along.xyz * (view_depth > 0.f ? view_depth : 1.f / along.w);  // the pixel's ray x its view depth [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]
   if (size.z != 0u && position.y < -camera.y && camera.y > 0.f) position *= -camera.y / position.y;  // the campaign's sea at -E.y
   positions[id.xy] = float4(position, length(position));
 #else

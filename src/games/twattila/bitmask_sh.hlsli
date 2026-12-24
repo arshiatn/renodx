@@ -11,8 +11,8 @@
 // pixel of a lower-resolution trace gets its own normal map's shading back (shg_ design Rev 1.1, 3.1):
 //   Y(n) = Y0 - w + g.n + A (3 (n.a)^2 - 1),  a = g / |g|,  w = g.n0 + A (3 (n0.a)^2 - 1)  (so Y(n0) = Y0),
 // stored as (g, w) and A beside the bounce: linear, so every filter blends them with the bounce's weights. From the
-// trace's L1 moments (Ramamoorthi and Hanrahan 2001), integrated exactly over each sample's arc of its slice (GTAO's
-// slice form), ZH3's hallucinated zonal L2 along the light's axis (Roughton, Sloan, Silvennoinen, Iwanicki, Shirley,
+// trace's L1 moments (Ramamoorthi and Hanrahan 2001), integrated exactly over the sectors of its slice that each sample's light
+// lands in (GTAO's slice form), ZH3's hallucinated zonal L2 along the light's axis (Roughton, Sloan, Silvennoinen, Iwanicki, Shirley,
 // "ZH3: Quadratic Zonal Harmonics", I3D 2024; its curve refitted over the hemisphere) and the least-squares step of
 // Roughton, Sloan, Silvennoinen and Shirley's "Hemispherical Lighting Insights" (ATVI-TR-24-01, 2024) for its residual at
 // n0. Luminance only (the colour stays the bounce's): NRD's YCoCg Y. Units F = E / pi (what the bounce holds). No
@@ -59,23 +59,38 @@ float3 BitmaskShBlockNormal(BitmaskShBlock block) {
   return (sum_length >= 0.5f * block.count) ? (block.sum / sum_length) : block.top_left;
 }
 
-// One sample's arc on `side` (-1 / 1) of a slice: from its front to its back (unit vectors from the receiver), clipped
-// to the hemisphere around the projected normal at `normal_angle` from `view_direction`. Angles t from the view vector,
-// positive toward the slice direction d; w(t) = cos t v + sin t d. Returns the integrals over the arc of
-// (cos t |sin t|, sin t |sin t|, |sin t|): with the arc's luminance and 1 / (2 W) of its slice (W: the slice's
-// cosine-weighted width, its pdf x pi) the first two are its c1 along v and d, half the third its c0.
-float3 BitmaskShArc(float3 front, float3 back, float3 view_direction, float side, float normal_angle) {
-  float2 angles = side * acos(clamp(float2(dot(front, view_direction), dot(back, view_direction)), -1.f, 1.f));
-  angles = clamp(angles, normal_angle - BITMASK_SH_HALF_PI, normal_angle + BITMASK_SH_HALF_PI);
-  angles = float2(min(angles.x, angles.y), max(angles.x, angles.y));
-  float2 sines;
-  float2 cosines;
-  sincos(angles, sines, cosines);
-  // The antiderivatives: sign(t) (sin^2 t / 2, t / 2 - sin t cos t / 2, 1 - cos t).
-  const float2 signs = sign(angles);
-  const float3 low = signs.x * float3(0.5f * sines.x * sines.x, 0.5f * (angles.x - sines.x * cosines.x), 1.f - cosines.x);
-  const float3 high = signs.y * float3(0.5f * sines.y * sines.y, 0.5f * (angles.y - sines.y * cosines.y), 1.f - cosines.y);
-  return high - low;
+// The angle below which `share` (0-1) of a slice's cosine-weighted width lies, in the hemisphere around the projected normal at
+// `normal_angle` from the view vector (bitmask.hlsli BitmaskCosineShare's inverse: where a sector's edge stands). Angles t from the
+// view vector, positive toward the slice direction. Newton's method from the exact angle for a normal along the view vector, on
+// the share between the view vector and t, which grows by |sin t| cos(t - normal_angle): three steps, 3% of a sector off at most.
+float BitmaskShEdgeAngle(float share, float normal_angle) {
+  float sin_normal;
+  float cos_normal;
+  sincos(normal_angle, sin_normal, cos_normal);
+  const float width = cos_normal + normal_angle * sin_normal;
+  const float below = 0.5f * (cos_normal + (normal_angle - BITMASK_SH_HALF_PI) * sin_normal);  // on the view vector's negative side
+  const float signed_share = share * width - below;
+  const float side = (signed_share >= 0.f) ? 1.f : -1.f;
+  const float end = normal_angle + side * BITMASK_SH_HALF_PI;
+  const float most = (signed_share >= 0.f) ? (width - below) : below;
+  float angle = end * acos(1.f - 2.f * saturate(abs(signed_share) / max(most, 1e-6f))) / (2.f * BITMASK_SH_HALF_PI);
+  [unroll]
+  for (int step = 0; step < 3; ++step) {
+    const float miss = 0.5f * angle * sin_normal - 0.25f * (cos(2.f * angle - normal_angle) - cos_normal) - abs(signed_share);
+    const float slope = side * max(side * sin(angle) * cos(angle - normal_angle), 1e-3f);
+    angle = clamp(angle - miss / slope, min(end, 0.f), max(end, 0.f));
+  }
+  return angle;
+}
+
+// The integrals of (cos t |sin t|, sin t |sin t|, |sin t|) from the view vector to `angle` in a slice; w(t) = cos t v + sin t d
+// (v the view vector, d the slice direction). Their difference between two angles, x the light between them and 1 / (2 W) of the
+// slice (W: its cosine-weighted width, its pdf x pi): the first two are its c1 along v and d, half the third its c0.
+float3 BitmaskShIntegral(float angle) {
+  float sine;
+  float cosine;
+  sincos(angle, sine, cosine);
+  return sign(angle) * float3(0.5f * sine * sine, 0.5f * (angle - sine * cosine), 1.f - cosine);
 }
 
 // The stored form pinned at `normal` (w rewritten there: Y(normal) = Y0 whatever was blended in), g and A as fp16 holds

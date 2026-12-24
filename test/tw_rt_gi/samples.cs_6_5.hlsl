@@ -51,7 +51,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   const bool faces = sample_kind == SAMPLE_FACES;
   const float3 up = faces ? ((id.x < bounce_width / 2u) ? given_direction : given_light) : float3(0.f, 1.f, 0.f);
-  const float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size);
+  float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size);
+  if (PlacesFromEye()) origin = BounceOrigin(float4(origin, view_distance), up, true, view_projection[1], view_projection[3]);  // else on the ground itself
   surface_origins[REUSE_SET][id.xy] = float4(origin, 1.f);
   surface_normal[id.xy] = float4(up, 0.f);
 
@@ -68,8 +69,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     sample_distance = length(given_direction);
     direction = given_direction / sample_distance;
   }
-  const bool plate = sample_kind == SAMPLE_PLATE && direction.y * FirstRange() > ceiling_height && origin.x + direction.x * (ceiling_height / direction.y) < 0.f;
-  if (plate || (ceiling && direction.y * FirstRange() > ceiling_height)) sample_distance = ceiling_height / direction.y;
+  const float over_start = ceiling_height - (origin.y - ground_height);
+  const bool plate = sample_kind == SAMPLE_PLATE && direction.y * FirstRange() > over_start && origin.x + direction.x * (over_start / direction.y) < 0.f;
+  if (plate || (ceiling && direction.y * FirstRange() > over_start)) sample_distance = over_start / direction.y;
   const bool sky = sample_distance == GI_SKY_DISTANCE;
   Reservoir made;
   made.light = (sample_kind == SAMPLE_GIVEN) ? given_light : 1.f;
