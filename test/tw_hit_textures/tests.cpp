@@ -37,6 +37,10 @@
 //            textures: each at its mip 0 with the right bytes, nothing left on its way.
 //   relate_lost  the list that brought a colour texture, its normal map and their relation is never read: the normal map follows
 //            its colour texture's mips all the same.
+//   related  through the add-on's own table of materials (rt_material_table.hpp MaterialOf): a rigid object's with 13 textures beside its colour
+//            map, two blends of textures (one whose first layer is an empty slot); of each only the texture that leads is sampled: every other
+//            one holds its mips after 1,200 frames. CONTROL: a texture of no material stays at its smallest. Faults in the headers' text (run.ps1):
+//            eight, colour_leads.
 //   present  no Write ever, only Present (the rays off): a texture the game let go of has no reference of the writer's left after 3
 //            presents, one that is only not drawn any more after RECENT_FRAMES + 3; without Present both are still held.
 //   short    no memory for the first 40 textures the helper makes: every byte right at the end.
@@ -92,6 +96,8 @@
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_textures.hpp"
 #include "src/games/twattila/hit_texture_pages.hpp"
+#include "src/games/twattila/hit_texture_writes.hpp"
+#include "src/games/twattila/rt_material_table.hpp"
 #include "trace.h"
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW hit textures test";
@@ -746,7 +752,7 @@ struct Game {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   TestBlock* test = nullptr;
-  hit::PageWriter writer;
+  hit::PageWriter& writer = hit::pages;  // the add-on's own, which its materials use
   std::deque<uint64_t> frames;  // the fence's value of each
   double write_ms = 0;
   double write_ms_most = 0;
@@ -1379,6 +1385,76 @@ void RelateLost(Game* game) {
   Draw(game, textures, 500, 1, -10.f, relate);
   std::printf("  the list that brought both was lost: colour from mip %u, its normal map from mip %u\n", test->held[0], test->held[1]);
   game->Bar("the normal map follows its colour texture", test->held[0] == 1 && test->held[1] == 1);
+}
+
+void Related(Game* game) {
+  namespace material = twattila::rt_material;
+  constexpr uint32_t OTHERS = 13;  // the most a rigid object's shader of the game has beside its colour map
+  struct Material {
+    const char* name = nullptr;
+    uint32_t form = 0;
+    std::vector<size_t> maps;  // MATERIAL_MAP_*, by slot; the first one leads
+    size_t empty = MATERIAL_MAPS;
+  };
+  std::vector<Material> materials = {{"a rigid object's", MATERIAL_KIND_RIGID, {}}, {"a blend of textures'", MATERIAL_KIND_BLEND, {}}, {"a blend's without its first layer", MATERIAL_KIND_BLEND, {}, MATERIAL_MAP_BLEND_0}};
+  for (size_t map = MATERIAL_MAP_DIFFUSE; map <= MATERIAL_MAP_DIFFUSE + OTHERS; ++map) materials[0].maps.push_back(map);
+  for (size_t map = MATERIAL_MAP_BLEND_0; map < MATERIAL_MAP_BLEND_0 + 8; ++map) {
+    materials[1].maps.push_back(map);
+    if (map != materials[2].empty) {
+      materials[2].maps.push_back(map);
+    }
+  }
+  materials[1].maps.push_back(MATERIAL_MAP_NORMAL);
+  materials[2].maps.push_back(MATERIAL_MAP_NORMAL);
+
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  std::vector<GameTexture> textures;
+  while (game->writer.Route() == hit::ROUTE_NONE) Draw(game, textures, 1, 0, 0.f);
+  // The leading textures first, so that theirs are the first ids; then each material's others, and one of no material.
+  const auto add = [&] { textures.push_back(game->Make({DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, static_cast<uint32_t>(textures.size()))); };
+  const auto leads = static_cast<uint32_t>(materials.size());
+  for (uint32_t lead = 0; lead < leads; ++lead) add();
+  std::vector<uint32_t> firsts;  // of each material's others
+  std::vector<material::Surfaces::Writer> writers;
+  for (const Material& made : materials) {
+    firsts.push_back(static_cast<uint32_t>(textures.size()));
+    auto& writer = writers.emplace_back();
+    writer.map.textures.fill(material::NO_SLOT);
+    writer.map.samplers.fill(material::NO_SLOT);
+    for (size_t slot = 0; slot < made.maps.size(); ++slot) {
+      writer.map.textures[static_cast<size_t>(material::Surfaces::RoleOf(made.maps[slot]))] = static_cast<uint8_t>(slot);
+      if (slot != 0) add();
+    }
+    writer.views = static_cast<UINT>(made.maps.size());
+    if (made.empty != MATERIAL_MAPS) {
+      writer.map.textures[static_cast<size_t>(material::Surfaces::RoleOf(made.empty))] = static_cast<uint8_t>(writer.views++);
+    }
+  }
+  const auto alone = static_cast<uint32_t>(textures.size());
+  add();
+  material::Surfaces surfaces;
+  Draw(game, textures, 1200, leads, -10.f, [&](uint32_t) {
+    for (uint32_t index = 0; index < textures.size(); ++index) {
+      if (game->writer.Use(textures[index].view.Get()) != hit::FIRST_ID + index) End("ids not in order");
+    }
+    for (uint32_t index = 0; index < leads; ++index) {
+      std::vector<ID3D11ShaderResourceView*> views = {textures[index].view.Get()};
+      while (views.size() < materials[index].maps.size()) views.push_back(textures[firsts[index] + views.size() - 1].view.Get());
+      game->context->ClearState();
+      game->context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+      if (surfaces.MaterialOf(game->context.Get(), writers[index], materials[index].form) != index + 1) End("a material's number");
+    }
+  });
+  for (uint32_t index = 0; index < leads; ++index) {
+    const auto others = std::span(test->held).subspan(firsts[index], materials[index].maps.size() - 1);
+    std::printf("  %s: the leading texture from mip %u, of its %zu others %zd from the same; the last one from mip %u\n", materials[index].name, test->held[index], others.size(),
+                std::ranges::count(others, test->held[index]), others.back());
+    game->Bar(materials[index].name, test->held[index] == 1 && std::ranges::count(others, 1) == std::ssize(others));
+  }
+  const uint32_t smallest = hit::FirstOfMinimum(2048, 2048, 12, 4, true);
+  std::printf("  a texture of no material: from mip %u, its smallest is %u\n", test->held[alone], smallest);
+  game->Bar("CONTROL: a texture of no material stays at its smallest", test->held[alone] == smallest);
 }
 
 void Present(Game* game) {
@@ -2380,7 +2456,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2419,6 +2495,8 @@ int main(int count, char** arguments) {
     Present(game.get());
   } else if (cell == "relate_lost") {
     RelateLost(game.get());
+  } else if (cell == "related") {
+    Related(game.get());
   } else if (cell.starts_with("flat") || cell == "lost" || cell == "cross") {
     Flat(game.get(), cell);
   } else if (cell.starts_with("bytes")) {

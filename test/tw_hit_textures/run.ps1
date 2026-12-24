@@ -7,11 +7,19 @@
 # (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). It stops at the first
 # cell that fails: a fault that resets the card would do it again in the next one, and Windows shows a blue screen after more
 # than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
+# `cell@fault`: a fault planted in the text of the add-on's or the helper's header ($Faults), an exe of its own in a folder of its name,
+# whose cell must fail (exit 1).
 param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
+$Faults = @(
+  # Formula: Remix's 8 textures that follow one.
+  @{ Name = 'eight'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
+  # Wiring: a blend of textures is said to follow its colour map, which it has not.
+  @{ Name = 'colour_leads'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+)
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
   Remove-Item "$out\embed\shaders.h" -ErrorAction SilentlyContinue
@@ -30,6 +38,18 @@ if ($Step -eq 'build') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root "$PSScriptRoot\table.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:table.exe /link /OPT:REF /OPT:ICF user32.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'compile failed: table.cpp' }
   Copy-Item -Force "$out\hit_textures.exe" "$out\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
+  $twattila = "$root\src\games\twattila"
+  foreach ($fault in $Faults) {
+    $changed = "$out\$($fault.Name)\src\games\twattila"
+    New-Item -ItemType Directory -Force -Path "$changed\dlaa_helper" | Out-Null
+    foreach ($folder in '', '\dlaa_helper') { Copy-Item -Force "$twattila$folder\*.h", "$twattila$folder\*.hpp" "$changed$folder" }
+    $text = [IO.File]::ReadAllText("$twattila\$($fault.File)")
+    if (([regex]::Matches($text, [regex]::Escape($fault.From))).Count -ne 1) { throw "$($fault.File) has no single '$($fault.From)'" }
+    [IO.File]::WriteAllText("$changed\$($fault.File)", $text.Replace($fault.From, $fault.To))
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I "$out\$($fault.Name)" /I $root /I $out /I $twattila /I "$twattila\dlaa_helper" /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" "/Fo:$out\$($fault.Name)\" "/Fe:$($fault.Name)\hit_textures.exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
+    if ($LASTEXITCODE -ne 0) { throw "compile failed: $($fault.Name)" }
+    Copy-Item -Force "$out\$($fault.Name)\hit_textures.exe" "$out\$($fault.Name)\renodx-tw-dlaa64.exe"
+  }
   exit 0
 }
 if ($Step -eq 'table') {
@@ -43,8 +63,9 @@ $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
   Set-Location -LiteralPath $out
-  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list })) {
-    $process = Start-Process -FilePath "$out\hit_textures.exe" -ArgumentList $cell -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
+  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "related@$($_.Name)" } })) {
+    $asked, $planted = $cell -split '@'
+    $process = Start-Process -FilePath $(if ($planted) { "$out\$planted\hit_textures.exe" } else { "$out\hit_textures.exe" }) -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle
     if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; break }
     Get-Content "$out\$($cell -replace ':', '_').txt"
@@ -52,7 +73,8 @@ try {
       try { Move-Item -Force "$out\helper.txt" "$out\$($cell -replace ':', '_').helper.txt" -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
     }
     Get-Content "$out\$($cell -replace ':', '_').helper.txt" -TotalCount 20 -ErrorAction SilentlyContinue
-    if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt"; break }
+    if ($planted) { "$cell : exit $($process.ExitCode), $(if ($process.ExitCode -eq 1) { 'caught' } else { 'NOT caught' })" }
+    if ($process.ExitCode -ne $(if ($planted) { 1 } else { 0 })) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt"; break }
   }
 } finally {
   Exit-GpuLock -Record $record

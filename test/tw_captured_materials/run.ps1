@@ -18,7 +18,7 @@ $Faults = @(
   @{ Name = 'not_held'; Cell = 'again'; From = 'if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;'; To = 'if (placement.surface != UINT32_MAX) continue;' },
   # A mesh captured again keeps the record of before as it was.
   @{ Name = 'untouched'; Cell = 'again'; Edits = @(
-      @('if (seen.gone && seen.captured_again) {', 'if (seen.gone && seen.captured_again && seen.held.materials.empty()) {'),
+      @('          seen = {};', '          seen = {.held = seen.held};'),
       @('        seen.held = {.corners = ', "        const bool untouched = !seen.held.materials.empty();`n        if (!untouched) seen.held = {.corners = "),
       @('word != 0u && !rt_material::surfaces.Hold(&seen.held,', 'word != 0u && !untouched && !rt_material::surfaces.Hold(&seen.held,'),
       @('known != runtime.known.end() && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))',

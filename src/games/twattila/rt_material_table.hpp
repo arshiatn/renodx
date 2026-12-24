@@ -524,11 +524,20 @@ class Surfaces {
       }
       return 0;
     }
-    // What a material reads together rises together [NV: dxvk-remix rtx_texture_manager.cpp:1103-1108].
-    const uint32_t diffuse = record.textures[MATERIAL_MAP_DIFFUSE] & MATERIAL_TEXTURE_NUMBER;
-    for (size_t index = 1; index < MATERIAL_MAPS && diffuse != MATERIAL_TEXTURE_NUMBER; ++index) {
-      if (const uint32_t other = record.textures[index] & MATERIAL_TEXTURE_NUMBER; other != MATERIAL_TEXTURE_NUMBER) {
-        hit_textures::pages.Relate(diffuse, other);
+    // What a material reads together rises together [NV: dxvk-remix rtx_texture_manager.cpp:1103-1108]: with its colour map; a blend of
+    // textures has none, there with its first layer.
+    const auto number_of = [&record](size_t map) { return record.textures[map] & MATERIAL_TEXTURE_NUMBER; };
+    const auto there = [&](size_t map) { return number_of(map) != HIT_TEXTURE_NONE && number_of(map) != MATERIAL_TEXTURE_NUMBER; };
+    size_t lead = MATERIAL_MAP_DIFFUSE;
+    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {
+      lead = MATERIAL_MAP_BLEND_0;
+      while (lead < MATERIAL_MAP_BLEND_0 + 7 && !there(lead)) {
+        ++lead;
+      }
+    }
+    for (size_t index = 0; index < MATERIAL_MAPS && there(lead); ++index) {
+      if (index != lead && there(index)) {
+        hit_textures::pages.Relate(number_of(lead), number_of(index));
       }
     }
     const auto number = static_cast<uint32_t>(records_.size());
