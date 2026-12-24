@@ -24,8 +24,8 @@
 //           on more than 2 % of its rays.
 // Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), still (gpu,
 // nothing captured after the first request: a view without soldiers), ramp, rewrite, waiting, grass (all four gpu), hundred (gpu; 100 new masks at
-// once: the helper has the smallest mips of all of them from one list [NV: RTX Remix rtx_texture_manager.cpp:1577-1579]; the frames until they are
-// whole are printed, no bar; fault: DEFINE_KEEP_TOP left out), late (gpu; the textures come LATE_AT frames after the captures: until then every
+// once, behind COLOURS new textures that are no masks: the helper has the smallest mips of all of them from one list [NV: RTX Remix
+// rtx_texture_manager.cpp:1577-1579], the others 32 a list; the frames until they are whole are printed, no bar; fault: DEFINE_KEEP_TOP left out), late (gpu; the textures come LATE_AT frames after the captures: until then every
 // card is solid [NV: RTXPT MaterialsBaker.cpp:1012-1013], the walls and the leaves among them; its fault is a helper whose AlphaPasses leaves the
 // leaves out, no second argument). A second argument `fault`: the cell's planted fault, which must fail.
 #include "../no_dialogs.hpp"
@@ -86,6 +86,7 @@ constexpr uint32_t WAITING_FROM = 4000;  // cell waiting: micromaps from then on
 constexpr uint32_t WAITING_FRAMES = WAITING_FROM + 180;
 constexpr uint32_t UNDRAWN_AT = 100;
 constexpr uint32_t PASSING_TEXTURES = 600;
+constexpr uint32_t COLOURS = 40;  // cell hundred: more than a list's 32 first textures, seen before the masks
 constexpr uint32_t GRASS_PERIOD = 32;  // cell grass: texels a tooth
 constexpr float GRASS_LEAN = 7.f;      // and how many the UVs lean over the card's height: each corner at another part of a texel
 constexpr DWORD FRAME_MS = 55;  // the helper says how many meshes it baked once in 10 s
@@ -562,7 +563,7 @@ int main(int argc, char** arguments) {
     }
     if (cell == "hundred" && frame == BAKES_FROM) {
       uint32_t noise = 1;
-      for (uint32_t index = 0; index < 100; ++index) {
+      for (uint32_t index = 0; index < COLOURS + 100; ++index) {
         std::vector<std::vector<uint32_t>> levels;
         std::array<D3D11_SUBRESOURCE_DATA, 11> data = {};
         for (uint32_t mip = 0; mip < data.size(); ++mip) {
@@ -603,7 +604,7 @@ int main(int argc, char** arguments) {
       }
     }
     for (const auto& view : passing) writer.Use(view.Get(), hit::DEFINE_KEEP_TOP);
-    for (const auto& view : more) writer.Use(view.Get(), fault ? 0u : hit::DEFINE_KEEP_TOP);
+    for (size_t index = 0; index < more.size(); ++index) writer.Use(more[index].Get(), (fault || index < COLOURS) ? 0u : hit::DEFINE_KEEP_TOP);
     if (frame % 64 == 0) {
       for (uint32_t card = 0; card < CARDS; ++card) {
         if (waiting && fault && card == REWRITTEN) continue;
@@ -708,11 +709,13 @@ int main(int argc, char** arguments) {
   }
   if (!held_at.empty()) {
     const auto whole = std::ranges::find(held_at, held_at.back()[2], [](const auto& held) { return held[2]; });
-    const auto all = std::ranges::find(held_at, held_at.back()[1], [](const auto& held) { return held[1]; });
+    const uint64_t one_list = CARDS - 1 + hit::MAX_FIRST_TEXTURES + (more.size() - COLOURS);
+    const auto all = std::ranges::find_if(held_at, [&](const auto& held) { return held[1] >= one_list; });
+    if (all == held_at.end()) End("the hundred masks never came");
     std::printf("  100 new masks of 1024 x 1024 with mips, asked from frame %u on: all known to the helper at frame %llu, whole at frame %llu (%llu textures, %.1f MB)\n", BAKES_FROM, (*all)[0],
                 (*whole)[0], held_at.back()[1], static_cast<double>(held_at.back()[2]) / 1048576.);
     bar("the hundred came", held_at.back()[1] >= CARDS - 1 + more.size());
-    bar("their smallest mips with one list", std::ranges::none_of(held_at, [&](const auto& held) { return held[1] > CARDS && held[1] < CARDS - 1 + more.size(); }));
+    bar("their smallest mips with one list", std::ranges::none_of(held_at, [&](const auto& held) { return held[1] > CARDS && held[1] < one_list; }));
   }
   if (late) {
     const auto shown = std::ranges::upper_bound(since, LATE_AT - 1) - since.begin();

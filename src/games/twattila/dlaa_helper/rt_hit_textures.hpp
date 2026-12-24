@@ -1391,8 +1391,8 @@ class HitTextures {
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
   // its bytes, so that nothing that begins after it keeps it out of the heap made for it; the bytes of one whose first ones wait
-  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and up to
-  // 32 a list would hold up the cuts that give memory back.
+  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and all
+  // of a list's (every new mask is in it) would hold up the cuts that give memory back.
   void Change() {
     auto changes = static_cast<uint32_t>(
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
