@@ -244,6 +244,7 @@ def tests(arch, vs):
     env = os.environ | {'PATH': os.pathsep.join([os.path.dirname(VSWHERE), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), os.environ['PATH']])}
     with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
         rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
+    end = time.time() + 35 * 60  # the job itself has 60 minutes
 
     def one(row):
         out = os.path.join(ROOT, 'out', arch, row['name'])
@@ -251,12 +252,17 @@ def tests(arch, vs):
         words = [w.format(src=SRC, out=out, arch='amd64' if arch == 'x64' else 'x86') for w in row.get('args', [])]
         script = os.path.join(SRC, 'test', row['run'])
         start = time.time()
-        try:
-            p = subprocess.run((['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] if script.endswith('.ps1') else ['python', '-I', '-B', script]) + words,
-                               cwd=out, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', timeout=15 * 60)
-            code, text = p.returncode, p.stdout
-        except subprocess.TimeoutExpired as e:
-            code, text = 'timeout', (e.stdout or b'').decode('utf-8', 'replace') if isinstance(e.stdout, bytes) else e.stdout or ''
+        log = out + '.txt'
+        with open(log, 'wb') as f:
+            p = subprocess.Popen((['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] if script.endswith('.ps1') else ['python', '-I', '-B', script]) + words,
+                                 cwd=out, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+            try:
+                code = p.wait(max(1, min(15 * 60, end - start)))
+            except subprocess.TimeoutExpired:  # with the programs it started
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
+                code = 'timeout'
+        with open(log, encoding='utf-8', errors='replace') as f:
+            text = f.read()
         lines = [line.replace(SRC + os.sep, '').replace(ROOT + os.sep, '') for line in text.splitlines() if line.strip()]
         if 'red_lines' in row:  # a test with known red lines: exactly so many
             count = sum(line.startswith('FAIL') for line in lines)
