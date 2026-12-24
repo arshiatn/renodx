@@ -928,10 +928,11 @@ int main(int count, char** arguments) {
     std::string rule = addon;
     std::erase(rule, '\r');
     const bool tone_told_before_alone = fault != "drawn"
-                                        && rule.contains("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
-                                                         "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
-                                                         "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
-                                                         "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n");
+                                        && rule.find("for (const uint32_t tone_mapper : {0xEE1DA45Cu, 0x32F67EF7u, 0x682B15EDu}) {\n"
+                                                     "    custom_shaders[tone_mapper].on_drawn = [](auto* cmd_list) {\n"
+                                                     "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
+                                                     "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n")
+                                               != std::string::npos;
     if (failures != 0) return finish();
     // A draw of shader `hash` into the lit scene, hooked where the table has it, as InstallSceneReaders registers it.
     const auto engine_draw = [&](const uint32_t& hash) {

@@ -715,8 +715,9 @@ int main(int count, char** arguments) {
   std::erase(addon, '\r');
   // What an upgrade table makes of the game's R11G11B10 target.
   const auto upgraded = [](const std::string& table) {
-    return table.contains(".old_format = reshade::api::format::r11g11b10_float,\n      .new_format = reshade::api::format::r16g16b16a16_float,\n") ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                                                                                                                                   : DXGI_FORMAT_R11G11B10_FLOAT;
+    const size_t entry = table.find(".old_format = reshade::api::format::r11g11b10_float,\n"
+                                    "      .new_format = reshade::api::format::r16g16b16a16_float,\n");
+    return (entry != std::string::npos ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R11G11B10_FLOAT);
   };
   std::string planted = addon;
   if (const size_t entry = planted.find(".old_format = reshade::api::format::r11g11b10_float,"); entry != std::string::npos) planted.erase(entry, 1);
