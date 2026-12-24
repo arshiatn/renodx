@@ -6,10 +6,13 @@
 //    w) is apart. Banner plates' last clip position is their corner's by last frame's rows, which their instances carry (inputs 9-11);
 //    with those rows 0, by this frame's.
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
-//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves and campaign trees with their
-//    own cut-off, the others (dithered grass too) with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
+//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves and campaign trees kept from
+//    their pixel shader's own cut-off on (SceneShader::mask_limit), none by the game's one value; both far tree card sets facing the sun; the campaign's flags in a shadow map
 //    through their out-of-view capture, in the main view's own depth-only draws not at all. What waves (cloth, sails, their symbols, models
-//    the wind bends, ropes, flags) every frame and never as a soldier, in the shadow passes' list too (TestSoldiers).
+//    the wind bends, ropes, flags) every frame and never as a soldier, in the shadow passes' list too (TestSoldiers). Captured in two
+//    frames whose time, matrix or vertices alone changed, in the same buffers, each of its corners is where the game's vertex shader puts
+//    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both. CONTROL: the two
+//    frames are apart.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
@@ -30,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -135,12 +139,10 @@ ComPtr<ID3D11ShaderResourceView> View(ID3D11Resource* resource) {
 using Corner = std::array<std::array<float, 4>, 16>;  // an input register each
 using Values = std::vector<std::array<float, 4>>;
 
-// `count` outputs of `semantic` of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
-// layout made from the game's vertex shader `layout_code`.
-Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
-                 ID3D11Buffer* camera, ID3D11Buffer* motion) {
+// A Corner's input layout for the game's vertex shader `code` (null: it could not be made).
+ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code) {
   ComPtr<ID3D11ShaderReflection> reflection;
-  D3DReflect(layout_code.data(), layout_code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+  D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
@@ -149,20 +151,43 @@ Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_
     reflection->GetInputParameterDesc(index, &input);
     elements.push_back({input.SemanticName, input.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
   }
+  ComPtr<ID3D11InputLayout> layout;
+  device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), layout.GetAddressOf());
+  return layout;
+}
+
+// `count` of `buffer`'s float4s from `first`.
+Values ReadBuffer(ID3D11Buffer* buffer, UINT first, UINT count) {
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+  const D3D11_BOX range = {.left = first * 16, .top = 0, .front = 0, .right = (first + count) * 16, .bottom = 1, .back = 1};
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, buffer, 0, &range);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  Values result(count);
+  std::memcpy(result.data(), mapped.pData, staging_desc.ByteWidth);
+  context->Unmap(staging.Get(), 0);
+  return result;
+}
+
+// `count` outputs of `semantic` of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
+// layout made from the game's vertex shader `layout_code`.
+Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
+                 ID3D11Buffer* camera, ID3D11Buffer* motion) {
   std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
   for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = index, .ComponentCount = 4});
   const UINT stride = count * 16;
   const auto corner_count = static_cast<UINT>(corners.size());
-  ComPtr<ID3D11InputLayout> layout;
+  const auto layout = CornerLayout(layout_code);
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11GeometryShader> stream;
-  Values result(corners.size() * count);
-  if (FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), layout_code.data(), layout_code.size(), layout.GetAddressOf()))
+  if (!layout
       || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, vertex_shader.GetAddressOf()))
       || FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), count, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM,
                                                              nullptr, stream.GetAddressOf()))) {
     Check(false, "motion: a shader's stream output (%s)", semantic);
-    return result;
+    return Values(corners.size() * count);
   }
   const auto vertices = Buffer(corners.data(), corner_count * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
   const auto out = Buffer(nullptr, corner_count * stride, D3D11_BIND_STREAM_OUTPUT);
@@ -179,15 +204,7 @@ Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_
   context->SOSetTargets(1, out.GetAddressOf(), &offset);
   context->Draw(corner_count, 0);
   context->ClearState();
-  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = corner_count * stride, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-  ComPtr<ID3D11Buffer> staging;
-  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
-  context->CopyResource(staging.Get(), out.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::memcpy(result.data(), mapped.pData, staging_desc.ByteWidth);
-  context->Unmap(staging.Get(), 0);
-  return result;
+  return ReadBuffer(out.Get(), 0, corner_count * count);
 }
 
 size_t Apart(const Values& values, const Values& others) {
@@ -283,7 +300,7 @@ struct SceneCase {
   bool taken = true;
   bool foliage = false;
   bool dynamic = false;
-  bool own_cutoff = false;
+  float cutoff = 0.f;       // its pixel shader's own (0: not judged)
   bool card = false;        // its capture version, facing the sun
   int targets = 3;          // G-buffer targets bound (0: a depth alone)
   UINT depth_size = WIDTH;  // its depth's width
@@ -301,9 +318,9 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "models in the shroud", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA"},
     {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
     {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
-    {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = true},
+    {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .cutoff = 50.f / 255.f},
     {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
-    {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = true},
+    {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .cutoff = 64.f / 255.f},
     {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true, .dynamic = true},
     {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
     {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
@@ -322,8 +339,8 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
 });
 
 void TestScene() {
-  constexpr float OWN_CUTOFF = 50.f / 255.f;  // the leaves' pixel shader's
-  Check(std::fabs(core::leaf_cutoff - OWN_CUTOFF) < 1e-6f, "scene: the bridge's leaf cut-off %.4f (the leaves' own %.4f)", core::leaf_cutoff, OWN_CUTOFF);
+  constexpr float LEAVES = 50.f / 255.f;  // their pixel shader's
+  Check(std::fabs(core::leaf_cutoff - LEAVES) < 1e-6f, "scene: the bridge's leaf cut-off %.4f (the leaves' own %.4f)", core::leaf_cutoff, LEAVES);
   // The bridge as it stands with the ray tracing on, without its helper: PrepareBridge finds it made.
   bridge.started = true;
   device.As(&bridge.device);
@@ -368,13 +385,22 @@ void TestScene() {
       Check(!taken, "scene: %s: %s", scene_case.name, taken ? "taken" : "left out");
       continue;
     }
+    // Where its limit keeps the mask from (-1: none known, or worked out from constants).
+    float kept_from = -1.f;
+    if (const auto* limit = shader.mask_limit; limit != nullptr && limit->registers.empty()) {
+      const std::array<twattila::rt_scene::MaskSteps::Step, 2> line = {limit->steps[limit->factor], limit->steps[limit->offset]};
+      if (std::ranges::all_of(line, [](const auto& step) { return step.operation == twattila::rt_scene::MaskSteps::Operation::NUMBER; })) {
+        kept_from = -std::bit_cast<float>(line[1].number) / std::bit_cast<float>(line[0].number);
+      }
+    }
     Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic
               && shader.rigid == scene_case.rigid && shader.every_draw == scene_case.every_draw
-              && std::fabs(shader.alpha_cutoff - (scene_case.own_cutoff ? OWN_CUTOFF : 0.f)) < 1e-6f && shader.sun_facing == scene_case.card
+              && shader.alpha_cutoff == 0.f && (scene_case.cutoff == 0.f || std::fabs(kept_from - scene_case.cutoff) < 1e-6f)
+              && shader.sun_facing == scene_case.card
               && shader.capture_shader.empty() == !(scene_case.card || scene_case.out_of_view)
               && shader.cascade_keep.empty() == !scene_case.out_of_view && shader.cascade_world == scene_case.out_of_view,
-          "scene: %s: %s, %s, %s%s%s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
-          shader.dynamic ? "every frame" : "once", shader.every_draw ? " each draw" : "", shader.rigid ? " no soldier" : "", shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
+          "scene: %s: %s, %s, %s%s%s, kept from %.4f, the game's one cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
+          shader.dynamic ? "every frame" : "once", shader.every_draw ? " each draw" : "", shader.rigid ? " no soldier" : "", kept_from, shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
           shader.cascade_keep.empty() ? "in view" : "out of view");
   }
 }
@@ -387,6 +413,130 @@ void TestSoldiers() {
     Check(soldier == (shader.hash == 0xA22FA941u || shader.hash == 0x1E0425DEu), "scene: shadow draws of 0x%08X: %s", shader.hash,
           soldier ? "soldiers" : "no soldiers");
   }
+}
+
+struct WavingCase {
+  const char* name;
+  const char* vertex_shader;
+  const char* pixel_shader;
+  size_t first_row = 0;   // the constants that move it (one buffer for b0-b4), changed between the frames
+  size_t rows = 0;        // none: the processor moves it, its vertices change
+  bool ships = false;     // one mesh drawn twice a frame, each time under its own matrix
+  bool replaced = false;  // the add-on's own version is drawn (shaders/clothvelocity00, flagvelocity00): other bytes, the game's hash
+};
+
+constexpr auto WAVING_CASES = std::to_array<WavingCase>({
+    {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .first_row = 35, .rows = 1},  // time_in_sec
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .first_row = 35, .rows = 1, .replaced = true},
+    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .rows = 3, .ships = true},  // world_matrix
+    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .rows = 3, .ships = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .replaced = true},
+});
+
+// SceneDraw, then rt_core's Capture, frame after frame in the same buffers (their key stays), against the game's vertex shader streamed out
+// with each frame's constants and vertices. After TestScene (its bridge). Without the masks: their atlas is not this test's.
+void TestWaving() {
+  constexpr UINT CORNERS = 3000;
+  std::mt19937 random(17);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  auto& runtime = core::runtime;
+  runtime.settings = {.sun_shadows = true};
+  runtime.frame = 1000;
+  for (const auto& waving : WAVING_CASES) {
+    std::array<std::array<float, 256 * 4>, 2> constants = {};
+    std::array<std::vector<Corner>, 2> corners = {std::vector<Corner>(CORNERS)};
+    for (auto& value : constants[0]) value = spread(random);
+    for (auto& corner : corners[0]) {
+      for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    constants[1] = constants[0];
+    corners[1] = corners[0];
+    for (size_t value = waving.first_row * 4; value < (waving.first_row + waving.rows) * 4; ++value) constants[1][value] = spread(random);
+    if (waving.rows == 0) {
+      for (auto& corner : corners[1]) corner[0] = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    const auto game = GameCode(waving.vertex_shader, "vs");
+    std::array<Values, 2> game_places;
+    for (size_t frame = 0; frame < 2; ++frame) {
+      const auto frame_constants = Buffer(constants[frame].data(), sizeof(constants[frame]), D3D11_BIND_CONSTANT_BUFFER);
+      game_places[frame] = StreamOut(game, game, "SV_Position", 1, corners[frame], frame_constants.Get(), nullptr);
+    }
+    const size_t moved = Apart(game_places[0], game_places[1]);
+    Check(moved > CORNERS / 2, "CONTROL waving: %s: %zu of %u corners moved between the two frames", waving.name, moved, CORNERS);
+
+    SceneShader shader = {.hash = static_cast<uint32_t>(std::stoul(waving.vertex_shader, nullptr, 16))};
+    std::vector<uint8_t> drawn = game;
+    if (waving.replaced) {
+      ComPtr<ID3DBlob> replacement;
+      D3DSetBlobPart(game.data(), game.size(), D3D_BLOB_PRIVATE_DATA, 0, "RenoDX", 6, replacement.GetAddressOf());
+      const auto* bytes = static_cast<const uint8_t*>(replacement->GetBufferPointer());
+      drawn.assign(bytes, bytes + replacement->GetBufferSize());
+      core::game_code.erase(shader.hash);  // TestScene's
+    }
+    const auto pixel_code = GameCode(waving.pixel_shader, "ps");
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    device->CreateVertexShader(drawn.data(), drawn.size(), nullptr, vertex_shader.GetAddressOf());
+    device->CreatePixelShader(pixel_code.data(), pixel_code.size(), nullptr, pixel_shader.GetAddressOf());
+    InitPipeline(drawn, reshade::api::pipeline_subobject_type::vertex_shader, vertex_shader.Get());
+    InitPipeline(pixel_code, reshade::api::pipeline_subobject_type::pixel_shader, pixel_shader.Get());
+    const auto layout = CornerLayout(game);
+    const auto vertex_buffer = Buffer(corners[0].data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
+    const auto constant_buffer = Buffer(constants[0].data(), sizeof(constants[0]), D3D11_BIND_CONSTANT_BUFFER);
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    device->CreateDepthStencilView(Texture(WIDTH, HEIGHT, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_view.GetAddressOf());
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
+    for (auto& target : targets) {
+      device->CreateRenderTargetView(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET).Get(), nullptr, target.GetAddressOf());
+    }
+    const std::array<ID3D11RenderTargetView*, 3> bound = {targets[0].Get(), targets[1].Get(), targets[2].Get()};
+    const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+    const UINT stride = sizeof(Corner);
+    const UINT offset = 0;
+    context->IASetInputLayout(layout.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    context->VSSetConstantBuffers(0, static_cast<UINT>(slots.size()), slots.data());
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth_view.Get());
+    if (!rays::HOST.scene_draw(context.Get(), &shader)) {
+      Check(false, "waving: %s: left out", waving.name);
+      context->ClearState();
+      continue;
+    }
+    shader.foliage = false;
+    // A new frame of these draws: every mesh captured so far is known, as after a trace (only what is captured every frame comes again).
+    const auto capture = [&](std::span<const size_t> draws) {
+      for (const uint64_t key : runtime.captured_keys) runtime.known[key].Drawn(runtime.frame);
+      ++runtime.frame;
+      runtime.captures.clear();
+      runtime.slices.clear();
+      runtime.captured_keys.clear();
+      runtime.captured_vertices = 0;
+      for (const size_t draw : draws) {
+        context->UpdateSubresource(vertex_buffer.Get(), 0, nullptr, corners[draw].data(), 0, 0);
+        context->UpdateSubresource(constant_buffer.Get(), 0, nullptr, constants[draw].data(), 0, 0);
+        action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+        core::Capture(command, shader);
+      }
+      const bool all = runtime.captured_vertices == CORNERS * draws.size();
+      size_t apart = all ? 0 : CORNERS * draws.size();
+      for (size_t index = 0; all && index < draws.size(); ++index) {
+        apart += Apart(ReadBuffer(runtime.objects.captured.Get(), static_cast<UINT>(index) * CORNERS, CORNERS), game_places[draws[index]]);
+      }
+      Check(apart == 0, "waving: %s, frame %llu, %zu draws: %u corners captured, %zu not where the game draws them", waving.name, runtime.frame, draws.size(),
+            runtime.captured_vertices, apart);
+    };
+    capture(std::array<size_t, 1>{0});
+    capture(std::array<size_t, 1>{1});
+    if (waving.ships) capture(std::array<size_t, 2>{0, 1});
+    context->ClearState();
+  }
+  runtime.objects = {};  // the captured vertices' 0.8 GB
+  runtime.settings = {};
 }
 
 void TestCampaignTree() {
@@ -572,6 +722,7 @@ int main(int argc, char** argv) {
   rays::Install(true, false);
   TestMotion();
   TestScene();
+  TestWaving();
   TestSoldiers();
   TestCampaignTree();
   TestSunMask();
