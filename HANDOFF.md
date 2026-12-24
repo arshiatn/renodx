@@ -1939,6 +1939,7 @@
 - [x] 12-24 03:3x: R-2535: NVIDIA's shipped form (RTXPT, RTX Remix): made at render size; 4K with sun and sky 1,046 MB, at Quality 483, at Performance 286 (calculated); two blind readers; R-2971: texts ready; ropes go like the sails; R-2638: reader's six cures are in; R-2509: grass in every ray: reader's four cures are in Owner: coord.
 - [x] 12-24 03:3x: R-2934: read: right, with cures; the Strength slider under traced light waits for ATN; R-2514: steps 3 and 4 in one text: step 4 frees .9 to 7 GB (calculated); two blind readers; R-2700: step 5 text ready, same readers; R-2579: step 6 after last frame's scene; same readers Owner: coord.
 - [x] 12-24 03:4x: R-2893: one text, both readers' cures in; tests' bars set before any run; R-2674: cure on paper: that river's draw gets no fog of its own; ATN's word with a picture pair; R-2975: as before, own row; R-668: rev 5.1: right before last frame's scene; no own part; saves 41 to 263 MB (calculated); R-2982: a refused corner memory turns off the materials only; patch ready, one reader; R-2980: true by a second reader's sum: 2 to 4 % at 15 mm of air, 8 to 12 % at 5 mm; cure with Natural Skin Light's own step Owner: coord.
+- [x] 12-24 03:4x: R-2764: read twice: NVIDIA draws from the sun's disk at every hit; patch for the joined tree ready; R-2815: round 2's texts cured by a second reader; one more look; R-2821: as before Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
