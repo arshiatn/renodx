@@ -1196,21 +1196,27 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     frame_history::HistoryNow history = {};
     object_motion::Targets motion = {};
     if (runtime.nrd && !runtime.rays) {
-      UINT view_count = 1;
-      D3D11_VIEWPORT view = {};
-      native->RSGetViewports(&view_count, &view);
-      nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};
-      // The passes' pixels count from the light buffer's corner.
-      if (nrd_view == runtime.objects.nrd_refused || view.TopLeftX != 0.f || view.TopLeftY != 0.f) {
-        nrd_view = {};
-      }
       const auto& nrd_draw = command.template GetCallbackData<T>();
-      if (const internal::HistoryCamerasOf cameras_of = internal::history_cameras.load(std::memory_order_relaxed);
-          nrd_view[0] != 0 && nrd_draw.standard && runtime.objects.traced_frame != runtime.frame && cameras_of != nullptr) {
-        ComPtr<ID3D11Buffer> camera;
-        native->PSGetConstantBuffers(nrd_draw.camera_slot, 1, camera.GetAddressOf());
-        history = cameras_of(camera.Get());
-        motion = object_motion::Target(native, history.frame);
+      if (!nrd_draw.standard || runtime.objects.traced_frame == runtime.frame) {
+        // The draw the trace follows says for which view NRD is. The frame's others keep what is there, whatever they draw into: another
+        // size would be another object, its memory and its history anew.
+        nrd_view = runtime.objects.nrd_view;
+      } else {
+        UINT view_count = 1;
+        D3D11_VIEWPORT view = {};
+        native->RSGetViewports(&view_count, &view);
+        nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};
+        // The passes' pixels count from the light buffer's corner.
+        if (nrd_view == runtime.objects.nrd_refused || view.TopLeftX != 0.f || view.TopLeftY != 0.f) {
+          nrd_view = {};
+        }
+        if (const internal::HistoryCamerasOf cameras_of = internal::history_cameras.load(std::memory_order_relaxed);
+            nrd_view[0] != 0 && cameras_of != nullptr) {
+          ComPtr<ID3D11Buffer> camera;
+          native->PSGetConstantBuffers(nrd_draw.camera_slot, 1, camera.GetAddressOf());
+          history = cameras_of(camera.Get());
+          motion = object_motion::Target(native, history.frame);
+        }
       }
     }
 #endif
@@ -1688,7 +1694,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                               .index = static_cast<uint32_t>(history.frame),
                               .restart = camera_cut::frame_cut.load(std::memory_order_relaxed),
                               .msaa = msaa,
-                              .texels = runtime.settings.bounces > 0.f,
+                              // A cut takes the last frames' light alone away (`bounces` 0 above): its own trace's is for the next frame.
+                              .texels = runtime.settings.bounces > 0.f || camera_cut::frame_cut.load(std::memory_order_relaxed),
                               .units_per_metre = runtime.settings.units_per_metre,
                           },
                           &error);

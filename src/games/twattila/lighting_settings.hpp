@@ -476,7 +476,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   if constexpr (HAS_DIRECTIONAL<ShaderInjection>) {
     settings->push_back(toggle("light_bounce_directional", &data->light_bounce_directional,
                                "Directional Light Bounce (Experimental)", GI_SECTION,
-                               "Light Bounce follows bumps and surface detail at lower resolutions.", search_enabled));
+                               "Light Bounce follows bumps and surface detail at lower resolutions.",
+                               [search_enabled, by_nrd] { return search_enabled() && !by_nrd(); }));
   }
   if constexpr (HAS_MSAA<ShaderInjection>) {
     settings->push_back(toggle("light_bounce_msaa_pixel", &data->light_bounce_msaa_pixel, "Fast MSAA (Once per Pixel)",
