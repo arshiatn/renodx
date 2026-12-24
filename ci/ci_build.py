@@ -41,6 +41,9 @@ def request():
         r = json.load(f)
     if not re.fullmatch(r'[0-9a-f]{40}', r['commit']) or not re.fullmatch(r'[0-9]{1,11}', str(r['epoch'])):
         sys.exit('bad commit or epoch in request.json')
+    for plant in r.get('plants', []):
+        if not re.fullmatch(r'(src|test|cmake)/[\w./-]+', plant['file']) or '..' in plant['file']:
+            sys.exit('bad planted fault in request.json')
     for job in r['jobs']:
         if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', job['target']) or job['arch'] not in ARCHES:
             sys.exit('bad job in request.json')
@@ -141,6 +144,16 @@ def build():
     if {'target': target, 'arch': arch} not in [{'target': j['target'], 'arch': j['arch']} for j in r['jobs']]:
         sys.exit('this job is not in request.json')
 
+    for plant in r.get('plants', []):  # a planted fault: the row that reads this file has to become red
+        path = os.path.join(SRC, plant['file'])
+        with open(path, encoding='utf-8', newline='') as f:
+            text = f.read()
+        if text.count(plant['old']) != 1:
+            sys.exit(f"planted fault: its text stands {text.count(plant['old'])} times in {plant['file']}")
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            f.write(text.replace(plant['old'], plant['new']))
+        say('PLANTED', plant['file'])
+
     # The Visual Studio environment (headers, libraries, rc), then the pinned tools in front of it.
     vs = subprocess.run([VSWHERE, '-latest', '-products', '*', '-property', 'installationPath'], check=True, capture_output=True, text=True).stdout.strip()
     bat = os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'vcvarsall.bat')
@@ -173,7 +186,7 @@ def build():
 
     code = run('configure', '--preset', f'clang-{arch}', '-DCMAKE_CXX_COMPILER=' + os.path.join(TOOLS, 'llvm', 'bin', 'clang-cl.exe').replace('\\', '/'))
     if code == 0:
-        make = ('--build', folder, '--config', 'Release', '--target', target, '--', '-k', '0')
+        make = ('--build', folder, '--config', 'Release', '--target', *(('twattila-shaders', 'detours') if target == 'tests' else (target,)), '--', '-k', '0')
         code = run('build', *make)
         if code != 0:  # what failed once more, with every error instead of the first 20
             run('errors', *make, CL='/clang:-ferror-limit=0')
@@ -189,6 +202,11 @@ def build():
     for line in list(dict.fromkeys(line for line in built if WARNING.search(line)))[:20]:
         say('WARNING', line.strip()[:300])
 
+    if target == 'tests':
+        rows, red = tests(arch, vs) if code == 0 else (0, 0)
+        say('RESULT', target, arch, code or red, len(errors), rows)
+        return
+
     shaders = 0
     for path in sorted(glob.glob(os.path.join(SRC, folder, target + '.include', 'embed', '*'))):
         if path.endswith(('.cso', '.spv')):
@@ -200,6 +218,51 @@ def build():
         code = 1
     say('ADDON', os.path.getsize(addon), sha256(addon)) if code == 0 else None
     say('RESULT', target, arch, code, len(errors), shaders)
+
+
+def tests(arch, vs):
+    """Runs tests.json's rows of this architecture, four at a time: (rows run, rows red). They need no graphics card."""
+    # The tests name the compiler by LLVM's usual folder and take Visual Studio's default libraries: both become the pinned ones.
+    llvm = r'C:\Program Files\LLVM'
+    if os.path.exists(llvm):
+        os.rename(llvm, llvm + '_image')
+    subprocess.run(['cmd', '/c', 'mklink', '/J', llvm, os.path.join(TOOLS, 'llvm')], check=True, capture_output=True)
+    versions = sorted(v for v in os.listdir(os.path.join(vs, 'VC', 'Tools', 'MSVC')) if v.startswith(TOOLSET))
+    with open(os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'Microsoft.VCToolsVersion.default.txt'), 'w') as f:
+        f.write(versions[-1] + '\n')
+    env = os.environ | {'PATH': os.pathsep.join([os.path.dirname(VSWHERE), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), os.environ['PATH']])}
+    with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
+        rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
+
+    def one(row):
+        out = os.path.join(ROOT, 'out', arch, row['name'])
+        os.makedirs(out)
+        words = [w.format(src=SRC, out=out, arch='amd64' if arch == 'x64' else 'x86') for w in row.get('args', [])]
+        script = os.path.join(SRC, 'test', row['run'])
+        start = time.time()
+        try:
+            p = subprocess.run((['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] if script.endswith('.ps1') else ['python', '-I', '-B', script]) + words,
+                               cwd=out, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', timeout=15 * 60)
+            code, text = p.returncode, p.stdout
+        except subprocess.TimeoutExpired as e:
+            code, text = 'timeout', (e.stdout or b'').decode('utf-8', 'replace') if isinstance(e.stdout, bytes) else e.stdout or ''
+        lines = [line.replace(SRC + os.sep, '').replace(ROOT + os.sep, '') for line in text.splitlines() if line.strip()]
+        if 'red_lines' in row:  # a test with known red lines: exactly so many
+            count = sum(line.startswith('FAIL') for line in lines)
+            code = 0 if count == row['red_lines'] else f'{count} red lines'
+        return row, code, round(time.time() - start), lines
+
+    red = 0
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for row, code, seconds, lines in pool.map(one, rows):
+            passed = sum(line.lstrip().startswith(('PASS', 'OK')) for line in lines)
+            say('ROW', row['name'], arch, 'exit', code, f'{seconds} s', f'{passed} PASS lines', (lines[-1] if lines else 'no output')[:200].replace('|', '/'))
+            if code != 0:
+                red += 1
+                for line in [line for line in lines if ERROR.search(line) or line.lstrip().startswith('FAIL')][:15] or lines[-15:]:
+                    say('ERROR', row['name'], line.strip()[:300])
+                print('\n'.join(f"{row['name']}: {line[:500]}" for line in lines[-80:]), flush=True)
+    return len(rows), red
 
 
 try:
