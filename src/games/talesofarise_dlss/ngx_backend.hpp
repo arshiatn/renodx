@@ -676,7 +676,13 @@ class Backend {
       // change of mode, as Streamline's; outside the mode's range the evaluation would fail.
       const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes_, evaluation.width, evaluation.height, output_width, output_height);
       create_feature = !choice_.inside_range || choice.mode != choice_.mode
-                       || CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height, created_width_, created_height_);
+                       || CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height, created_width_, created_height_)
+                       // L / M cost what they were made for (3.2.2.1 (3)), and NVIDIA's callers make the feature anew when the player
+                       // picks another mode, whatever the size (dlssEntry.cpp:346; Unity's DLSSPass.cs: perfQuality).
+                       // [OURS OP-380: until the bridge tells the pick itself: it tells sizes alone, and no game here changes its own,
+                       // so made larger than this size asks for = another pick.] One pixel more is a late frame's.
+                       || CreatesAtActive(true, model, created_width_, created_height_, std::max(evaluation.width, sizes_[choice.mode].width) + 1,
+                                          std::max(evaluation.height, sizes_[choice.mode].height) + 1);
     }
     if (create_feature) {
       // Check only during reconfiguration, not on the per-frame evaluation path.
