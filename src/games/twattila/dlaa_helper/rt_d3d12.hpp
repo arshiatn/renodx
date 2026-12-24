@@ -2713,14 +2713,28 @@ class RtScene12 {
     Close();
     if (!device_) return false;
     room_requests_ = 0;
-    const auto open = [&](uint64_t handle, ComPtr<ID3D12Resource>* resource) {
-      return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())));
+    HRESULT opened = S_OK;  // the first failure
+    const auto open_as = [&](uint64_t handle, const IID& iid, void** object) {
+      const HRESULT result = device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), iid, object);
+      if (SUCCEEDED(opened)) {
+        opened = result;
+      }
+      return SUCCEEDED(result);
     };
+    const auto open = [&](uint64_t handle, ComPtr<ID3D12Resource>* resource) { return open_as(handle, IID_PPV_ARGS(resource->GetAddressOf())); };
     if (!open(shared.rt_vertices, &vertices_) || !open(shared.rt_positions, &positions_) || !open(shared.rt_sun, &sun_)
         || !open(shared.rt_visibility, &visibility_) || !open(shared.rt_ambient, &ambient_)
-        || (!replayable && FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(shared.fence), IID_PPV_ARGS(fence_.GetAddressOf()))))) {
+        || (!replayable && !open_as(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf())))) {
       Close();
+      if (status_before_open_.empty()) {
+        status_before_open_ = status_;
+      }
+      status_ = std::format("Ray tracing: the add-on's shared textures could not be opened (0x{:08X})", static_cast<uint32_t>(opened));
+      slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), status_);
       return false;
+    }
+    if (!status_before_open_.empty()) {
+      status_ = std::exchange(status_before_open_, {});
     }
     // The ray-traced Light Bounce's (v7): the prepared light in, the bounce out.
     if (version >= 7 && shared.rt_light != 0 && shared.rt_bounce != 0 && open(shared.rt_light, &light_) && open(shared.rt_bounce, &bounce_)) {
@@ -2919,6 +2933,10 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
     // The soft shadows' rays are made at their first use (EnsureSunRays): a null view until then, so the descriptor is valid.
     device_->CreateUnorderedAccessView(nullptr, nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
+    if (FAILED(opened)) {
+      slow_report_ += std::format("{}[TW ray tracing] A shared texture of the add-on's could not be opened (0x{:08X}): what needs it stays off.",
+                                  (slow_report_.empty() ? "" : "\n"), static_cast<uint32_t>(opened));
+    }
     return true;
   }
 
@@ -25878,6 +25896,7 @@ class RtScene12 {
   uint32_t unified_gi_reasons_ = 0;  // Paths' last "waits" reasons (Log Details; 0: none said, or the GI ran the mode)
   std::string unified_gi_kernels_;
   std::string status_ = "Ray tracing off";
+  std::string status_before_open_;  // status_ while the add-on's textures could not be opened (Open), else empty
   // The last trace's times: the GPU's (after the status's label), the CPU's and the submit's (at its end).
   std::string gpu_timings_;
   std::string cpu_timings_;
