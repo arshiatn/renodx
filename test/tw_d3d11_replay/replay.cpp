@@ -32,6 +32,7 @@
 //   --chain 2 (--exact): ao.draw / bounce.sun_draw also run twice back to back, the second run reading the first's
 //     history (the frame one on, the host's inputs alone set again), the pair twice: run 2 byte equal both times, its
 //     outputs to --out's <event>~2, against --against's (3.5, S10)
+//   --settings-fault (--exact): a control, an older dump's longer ao.settings read one field off (old_settings.ps1)
 //   --log-shaders (--exact, never --time): each event's draws and dispatches with their bound shaders' CRCs, tagged by
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
@@ -1942,6 +1943,12 @@ static bool RunDraw(const auto& callback, const Data& data, const json& draw, bo
                                    .first_instance = draw["first_instance"]});
 }
 
+// Dumps outlive builds: OLD_REPLACEMENT is ssao00's replacement in the add-on of 12-04 (its CRC32), the first AO dumps' host.
+static constexpr uint32_t OLD_REPLACEMENT = 0x43FD228F;
+// ShaderInjectData had nine floats (the gtvb_ fields) before ssao_sky until 12-24. --settings-fault: a control, one of them kept.
+static constexpr size_t REMOVED_FIELDS = 9;
+static bool settings_fault = false;
+
 // Attila's AO pass as addon.cpp's AO_DRAWS has it (addon.cpp is the CPU builders' file: the table stays there); the self
 // test sets its synthetic pixel shader's CRC (N5, the pre-check's one exemption).
 static ao::AmbientOcclusionDraw ao_draw = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample,
@@ -1958,12 +1965,31 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   // ssao00: the game's code (its CRC32, as ReShade hashes it) or the add-on's replacement of it, which the device made
   // and so the dump kept (pass_dump.hpp: a replacement's code).
   const auto& game_code = frame.copies[static_cast<size_t>(game_shader)].subresources[0].data;
-  if (renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size()) != ao_draw.shader_hash
+  const uint32_t game_crc = renodx::utils::hash::ComputeCRC32(game_code.data(), game_code.size());
+  if (game_crc != ao_draw.shader_hash && game_crc != OLD_REPLACEMENT
       && !std::ranges::equal(game_code, std::span<const uint8_t>(__0xBD389EF1))) {
     return {.why = "the host's pixel shader is not ssao00 (nor the add-on's replacement of it)"};
   }
   auto settings = Bytes(frame, event, "ao.settings");
-  if (settings.size() != sizeof(ShaderInjectData)) return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", settings.size(), sizeof(ShaderInjectData))};
+  // An older dump's settings into this build's places, by their size: 106 floats end before the removed fields, 115 to
+  // 119 hold them (118 was one branch's order: refused). Fields newer than the dump are off (0).
+  constexpr size_t KEPT_BYTES = offsetof(ShaderInjectData, ssao_sky);
+  constexpr size_t LONGER_BYTES = KEPT_BYTES + (REMOVED_FIELDS * sizeof(float));
+  static_assert(KEPT_BYTES == 106 * sizeof(float) && sizeof(ShaderInjectData) < LONGER_BYTES, "a dump's layout is told by its size alone");
+  const size_t dumped_bytes = settings.size();
+  const bool longer = dumped_bytes >= LONGER_BYTES && dumped_bytes <= 119 * sizeof(float) && dumped_bytes != 118 * sizeof(float);
+  if (dumped_bytes != sizeof(ShaderInjectData) && dumped_bytes != KEPT_BYTES && !longer) {
+    return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", dumped_bytes, sizeof(ShaderInjectData))};
+  }
+  if (longer) {
+    const auto removed = settings.begin() + KEPT_BYTES;
+    settings.erase(removed, removed + ((REMOVED_FIELDS - (settings_fault ? 1 : 0)) * sizeof(float)));
+  }
+  settings.resize(sizeof(ShaderInjectData));
+  if (dumped_bytes != sizeof(ShaderInjectData) && dumped_bytes < 119 * sizeof(float)) {
+    constexpr float UNITS_PER_METRE = 1.f;  // recorded before the field
+    std::memcpy(settings.data() + offsetof(ShaderInjectData, units_per_metre), &UNITS_PER_METRE, sizeof(UNITS_PER_METRE));
+  }
   // --case (3.5): ShaderInjectData's fields the levers and controls use, by name, into the injection's bytes.
   const json* values = CaseOf("ao.draw");
   const std::map<std::string, size_t> fields = {{"ssao_directions", offsetof(ShaderInjectData, ssao_directions)},
@@ -4391,6 +4417,7 @@ int main(int argc, char** argv) {
     }
   }
   settle = std::ranges::find(arguments, "--settle") != arguments.end();
+  settings_fault = std::ranges::find(arguments, "--settings-fault") != arguments.end();
   log_shaders = std::ranges::find(arguments, "--log-shaders") != arguments.end();
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
