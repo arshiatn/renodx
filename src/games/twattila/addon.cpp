@@ -102,6 +102,7 @@
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
 #include "./worker_pool.hpp"
+#include "./smoke_cards_splat_gs.h"
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
@@ -976,6 +977,13 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
+// The particles' vertex shaders with their cards streamed too (the smoke map draws the game's own picture); Thrones takes the list
+// without.
+constexpr auto CARD_VERTEX_SHADERS = [] {
+  auto shaders = twattila::rt_scene::PARTICLE_VERTEX_SHADERS;
+  for (auto& shader : shaders) shader.cards = ATTILA64;
+  return shaders;
+}();
 // DLSS Input: t00 writes linear in every mode. 32-bit has no such row and runs DLSS after the tone mapper: the square root.
 twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = (ATTILA64 ? 0.f : 2.f)};
 // Ray tracing's (twattila/rt_scene.hpp).
@@ -5299,7 +5307,11 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallColorBefore(twattila::rt_scene::FOG_SHADERS, ColorBeforeDraws());
   }
   // Smoke's ray-traced shadows (the lit particles streamed out).
-  twattila::rt_scene::InstallSmokeShadows(twattila::rt_scene::PARTICLE_VERTEX_SHADERS, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS);
+  twattila::rt_scene::InstallSmokeShadows(CARD_VERTEX_SHADERS, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS);
+  if constexpr (ATTILA64) {
+    twattila::smoke_map::SetCardShaders(
+        {.list = __smoke_cards_list, .vertex = __smoke_cards_splat_vs, .geometry = __smoke_cards_splat_gs, .pixel = __smoke_cards_splat});
+  }
   // Ray-Traced Shadows Only: the sun's shadow map's casters skipped (the map the sun draws read); the forward passes that
   // read it (near grass, particles) take the rays' shadows instead.
   twattila::rt_scene::InstallShadowsOnly();
