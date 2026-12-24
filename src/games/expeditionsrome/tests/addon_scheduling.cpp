@@ -131,7 +131,7 @@ int main() {
       state.claimed_frame = frame->frame;
 
       std::array<std::array<float, 4>, 27> taa = {};
-      std::array<std::array<float, 4>, 130> view = {};
+      std::array<std::array<float, 4>, VIEW_VECTORS> view = {};
       taa[19] = {static_cast<float>(valid_layout ? frame->source_width : 8), static_cast<float>(frame->source_height), 0, 0};
       taa[20] = {static_cast<float>(frame->target_width), static_cast<float>(frame->target_height), 0, 0};
       taa[22] = {static_cast<float>(frame->width), static_cast<float>(frame->height), 0, 0};

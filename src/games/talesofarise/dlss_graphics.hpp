@@ -54,6 +54,7 @@
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/pass_timing.hpp"
+#include "../twattila/unreal_motion.hpp"
 #include "../twattila/lighting_settings.hpp"
 #include "./hdr_only.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
@@ -133,9 +134,9 @@ constexpr auto TONEMAPPER_SHADERS = std::span(POST_SHADERS).subspan(12);
 constexpr uint32_t UPSCALE_SHADER = 0x57192B01u;
 
 // Constants read at the TAA dispatch: its own buffer (b0, 52 vectors) and UE 4.21's View (b1): ClipToPrevClip
-// 114..117, TemporalAAJitter 118 (NDC), ViewSizeAndInvSize 122.
+// 114..117, TemporalAAJitter 118 (NDC), ViewSizeAndInvSize 122, the world's time 132 (z).
 constexpr size_t TAA_VECTORS = 52;
-constexpr size_t VIEW_VECTORS = 124;
+constexpr size_t VIEW_VECTORS = 133;
 constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_CLIP = 0;  // the jitter in it
 constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_VIEW = 8;
 constexpr uint32_t VIEW_VIEW_TO_CLIP = 24;
@@ -1292,6 +1293,12 @@ bool Evaluate(Frame* frame, bool replace) {
       const std::shared_lock lock(state.mutex);
       if (state.translucency_frame == frame->frame) translucency = state.translucency;
     }
+    const auto leaf_motion = twattila::unreal_motion::Take({
+        .frame = frame->frame,
+        .time = frame->view[talesofarise::rt_shadows::VIEW_TIME][2],
+        .reset = reset,
+        .depth = frame->resources[1].Get(),
+    });
     ComPtr<ID3D11ShaderResourceView> particle_motion;
     if (translucency) {
       const std::shared_lock lock(spark_motion.mutex);
@@ -1323,7 +1330,7 @@ bool Evaluate(Frame* frame, bool replace) {
     const auto& current_mask = runtime.particle_masks[runtime.particle_mask_index];
     ID3D11ShaderResourceView* prep_inputs[] = {frame->inputs[1].Get(), frame->inputs[2].Get(), frame->inputs[0].Get(),
                                                translucency.Get(), (translucency ? previous_mask.srv.Get() : nullptr),
-                                               particle_motion.Get()};
+                                               particle_motion.Get(), leaf_motion.Get()};
     ID3D11UnorderedAccessView* prep_outputs[] = {bridge.depth.uav.Get(), bridge.motion.uav.Get(), bridge.color.uav.Get(),
                                                  (translucency ? current_mask.uav.Get() : nullptr)};
     context->CSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
@@ -2473,6 +2480,28 @@ void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool) {
   if (matching) Reset();
 }
 
+// The motion of leaves, grass and cloth in the wind (twattila/unreal_motion.hpp): the View's rows for last frame's place, as the game's own
+// 1,018 velocity vertex shaders read them: the picture's (WorldToClip), PreViewTranslation, the time, the camera's place, its view row.
+constexpr std::array<twattila::dxbc::LastPlace::Row, 8> LAST_PLACE_ROWS = {{
+    {.now = 0, .last = VIEW_PREV_TRANSLATED_WORLD_TO_CLIP},
+    {.now = 1, .last = VIEW_PREV_TRANSLATED_WORLD_TO_CLIP + 1},
+    {.now = 2, .last = VIEW_PREV_TRANSLATED_WORLD_TO_CLIP + 2},
+    {.now = 3, .last = VIEW_PREV_TRANSLATED_WORLD_TO_CLIP + 3},
+    {.now = VIEW_PRE_VIEW_TRANSLATION, .last = VIEW_PREV_PRE_VIEW_TRANSLATION},
+    {.now = talesofarise::rt_shadows::VIEW_TIME, .last = 129},
+    {.now = 59, .last = 103},
+    {.now = 14, .last = 93},
+}};
+constexpr twattila::unreal_motion::Host LEAF_MOTION = {
+    .log = "[Tales DLSS]",
+    .time_row = talesofarise::rt_shadows::VIEW_TIME,
+    .view_rows = LAST_PLACE_ROWS,
+    .jitter_row = VIEW_TEMPORAL_AA_JITTER,
+    .pixel_shader = __unreal_motion,
+    .active = [] { return requested_mode.load() != AAMode::OFF; },
+    .frame = CurrentFrame,
+};
+
 // The game's D3D11 device only: ray tracing's own D3D12 device, wrapped by ReShade without the Agility SDK, raises this
 // too when rt_shadows lets it go under its own lock, and rt_shadows::Release would lock again on that thread.
 void OnDestroyDevice(reshade::api::device* device) {
@@ -2488,6 +2517,7 @@ void OnDestroyDevice(reshade::api::device* device) {
     ue_effects.bounce_frame = UINT64_MAX;
     ue_effects.bounce_view = nullptr;
     ue_effects.rays_bounce_frame = UINT64_MAX;
+    twattila::unreal_motion::Release(native);
   }
   {
     const std::unique_lock lock(spark_motion.mutex);
@@ -2521,6 +2551,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   talesofarise::pixel_trace::OnPresent(queue);
   talesofarise::engine_hooks::UpdateSun();
   talesofarise::frame_trace::OnPresent("tales");
+  twattila::unreal_motion::OnPresent();
   // Before any row is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS on
   // Intel's, else FSR (as Attila's).
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -3935,6 +3966,7 @@ inline bool Install(HMODULE module) {
                                                               });
     }
   }
+  twattila::unreal_motion::Install(&LEAF_MOTION);
   for (const auto& [sprite_shader, motion_shader] : SPRITE_SHADERS) {
     renodx::utils::command_action::Register(OnSpriteDraw, {
                                                               .shader_hash = sprite_shader,
@@ -4011,6 +4043,7 @@ inline void Uninstall() {
     renodx::utils::command_action::Unregister(OnUpscale);
     renodx::utils::command_action::Unregister(OnTranslucencyComposite);
     renodx::utils::command_action::Unregister(OnSpriteDraw);
+    twattila::unreal_motion::Uninstall();
     renodx::utils::command_action::Unregister(OnLightingDraw);
     renodx::utils::command_action::Unregister(OnLandscapeDraw);
     renodx::utils::command_action::Unregister(OnDepthPrepass);

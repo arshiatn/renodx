@@ -60,6 +60,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rt_core.hpp"
+#include "../twattila/unreal_motion.hpp"
 
 // The former DLSS add-on (renodx-expeditionsrome_dlss.addon64, one add-on with the HDR part since the UE4 merge round):
 // DLAA / DLSS (with Ray Reconstruction), FSR or XeSS at Unreal's TAA, frame generation and the ray tracing, all through
@@ -489,6 +490,8 @@ constexpr uint32_t VIEW_UP = 57;
 constexpr uint32_t VIEW_RIGHT = 58;
 constexpr uint32_t VIEW_TRANSLATED_CAMERA_ORIGIN = 64;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 66;
+// The rows read at the TAA dispatch, the world's time (z) the last.
+constexpr size_t VIEW_VECTORS = expeditionsrome::dlss::ray_tracing::VIEW_TIME + 1;
 // UE's world size (metres): frame generation's far plane (the projection's is at infinity).
 constexpr float FAR_PLANE = 2097152.f * talesofarise::dlss::METRES_PER_UNIT;
 // The tonemapper's permutations (the HDR addon's t00-t09): frame generation's hudless colour after them.
@@ -558,10 +561,10 @@ struct Frame {
   ComPtr<ID3D11Texture2D> target;
   ComPtr<ID3D11ShaderResourceView> target_srv;
   std::array<std::array<float, 4>, 27> taa;
-  std::array<std::array<float, 4>, 130> view;
+  std::array<std::array<float, 4>, VIEW_VECTORS> view;
   // CPU copy of the same constants (constant_mirror.hpp).
   std::array<std::array<float, 4>, 27> mirror_taa;
-  std::array<std::array<float, 4>, 130> mirror_view;
+  std::array<std::array<float, 4>, VIEW_VECTORS> mirror_view;
   bool from_mirror = false;
   bool compare_mirror = false;
   uint64_t generation = 0;
@@ -910,11 +913,17 @@ inline bool Evaluate(Frame* frame, bool replace) {
     std::memcpy(constants.clip_to_previous.data(), frame->view[118].data(), 64);
     context->UpdateSubresource(runtime.prepare_constants.Get(), 0, nullptr, &constants, 0, 0);
     ID3D11Buffer* buffers[] = {runtime.prepare_constants.Get()};
-    ID3D11ShaderResourceView* prep_inputs[] = {frame->inputs[1].Get(), frame->inputs[2].Get(), frame->inputs[0].Get()};
+    const auto leaf_motion = twattila::unreal_motion::Take({
+        .frame = frame->frame,
+        .time = frame->view[expeditionsrome::dlss::ray_tracing::VIEW_TIME][2],
+        .reset = reset,
+        .depth = frame->resources[1].Get(),
+    });
+    ID3D11ShaderResourceView* prep_inputs[] = {frame->inputs[1].Get(), frame->inputs[2].Get(), frame->inputs[0].Get(), leaf_motion.Get()};
     ID3D11UnorderedAccessView* prep_outputs[] = {bridge.depth.uav.Get(), bridge.motion.uav.Get(), bridge.color.uav.Get()};
     context->CSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, buffers);
-    context->CSSetShaderResources(0, 3, prep_inputs);
+    context->CSSetShaderResources(0, static_cast<UINT>(std::size(prep_inputs)), prep_inputs);
     context->CSSetUnorderedAccessViews(0, 3, prep_outputs, nullptr);
     context->Dispatch((frame->render_width + 7) / 8, (frame->render_height + 7) / 8, 1);
     runtime.performance.Mark(context);
@@ -1270,8 +1279,33 @@ inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool) {
   }
 }
 
+// The motion of leaves, grass and cloth in the wind (twattila/unreal_motion.hpp): the View's rows for last frame's place, as the game's own
+// 1,534 velocity vertex shaders read them: the picture's (WorldToClip), PreViewTranslation, the time, the camera's place.
+constexpr std::array<twattila::dxbc::LastPlace::Row, 7> LAST_PLACE_ROWS = {{
+    {.now = 0, .last = 87},
+    {.now = 1, .last = 88},
+    {.now = 2, .last = 89},
+    {.now = 3, .last = 90},
+    {.now = VIEW_PRE_VIEW_TRANSLATION, .last = 109},
+    {.now = expeditionsrome::dlss::ray_tracing::VIEW_TIME, .last = 133},
+    {.now = 63, .last = 107},
+}};
+constexpr twattila::unreal_motion::Host LEAF_MOTION = {
+    .log = "[Rome AA]",
+    .time_row = expeditionsrome::dlss::ray_tracing::VIEW_TIME,
+    .view_rows = LAST_PLACE_ROWS,
+    .jitter_row = 122,
+    .pixel_shader = __unreal_motion,
+    .active = [] { return requested_mode.load() != AAMode::OFF; },
+    .frame = [] {
+      const std::shared_lock lock(state.mutex);
+      return state.frame;
+    },
+};
+
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() == reshade::api::device_api::d3d11) {
+    twattila::unreal_motion::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::contact_shadows::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::sun_light::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::ue_effects::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
@@ -1292,6 +1326,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   // Debug: also renodx_trace_now next to the exe traces the next frame (Tales' frame_trace.hpp: tales_frame_trace.txt).
   talesofarise::frame_trace::OnPresent("expeditions");
+  twattila::unreal_motion::OnPresent();
   // Before any row is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS on
   // Intel's, else FSR (as Attila's).
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2205,6 +2240,7 @@ inline bool Install() {
                                                                                                                                         : renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW),
                                                                                                 });
   }
+  twattila::unreal_motion::Install(&LEAF_MOTION);
   // Installed when an effect is on at launch (restart to turn the first one on) and the helper is there to trace it.
   // Specular Occlusion alone is none (rt_scene::SettingsOf drops it): nothing installed, no ray tracing textures held.
   ray_tracing_installed = twattila::dlaa_bridge::HelperInstalled()
@@ -2288,6 +2324,7 @@ inline void Uninstall() {
   if (attached) {
     renodx::utils::command_action::Unregister(OnCommand);
     renodx::utils::command_action::Unregister(OnTonemapper);
+    twattila::unreal_motion::Uninstall();
     renodx::utils::command_action::Unregister(expeditionsrome::dlss::temporal_capture::OnCommand);
     renodx::utils::command_action::Unregister(expeditionsrome::dlss::contact_shadows::OnLightRectangle);
     renodx::utils::command_action::Unregister(expeditionsrome::dlss::ue_effects::OnLightRectangle);

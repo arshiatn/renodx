@@ -13,6 +13,11 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 
 ### Fix round (2026-12-22; built and card-tested, not run in game)
 
+- New (2026-12-24, untested in game): **leaves, grass, banners and cloth in the wind have their own motion** under every upscaler and frame
+  generation, with and without rays (twattila/unreal_motion.hpp, shared with Tales of Arise): the game's velocity holds only what moves itself.
+  Each such mesh of the base pass is drawn once more into a picture of ours with last frame's rows of the View, as the game's 1,534 velocity
+  shaders read them; none while the game is paused. `RENODX_UE_LEAF_MOTION=0`: off, for tests. By hand: the camp's banners and trees, standing
+  and turning; the motion debug view shows them in their own colour; a paused game stays sharp.
 - Changed: **DLSS motion** (`0xB69D8215`): each pixel's own velocity and depth, NVIDIA's shader for Unreal 4 (DLSS programming
   guide 3.6.1.1); before, the nearest neighbour's velocity with the pixel's own depth, which DLSS widened a second time.
 - Changed: **Texture LOD Bias** also at 100% (Sharper: -1, the guide's 3.5): Unreal's code asks for temporal upscaling, not for

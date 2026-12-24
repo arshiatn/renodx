@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "../twattila/unreal_motion.hlsli"
+
 // Private input-preparation shader, not a game replacement registration: the helper's inputs (twattila/dlaa_bridge.hpp's
 // color, depth and motion, the render size at their top-left).
 Texture2D<float> SceneDepth : register(t0);
@@ -16,6 +18,8 @@ Texture2D<float> PreviousParticleMask : register(t4);
 // the separate translucency's size.
 Texture2D<float4> ParticleMotion : register(t5);
 SamplerState LinearSampler : register(s0);
+// What the wind moves (twattila/unreal_motion.hpp; unbound: none).
+Texture2D<uint2> LeafMotion : register(t6);
 RWTexture2D<float> OutputDepth : register(u0);
 RWTexture2D<float2> OutputMotion : register(u1);
 RWTexture2D<float4> OutputColor : register(u2);
@@ -55,9 +59,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
   const float2 ndc_to_pixels = float2(Extent) * float2(0.5f, -0.5f);
   float2 motion_pixels = float2(0.f, 0.f);
   const float2 packed_velocity = PackedVelocity.Load(int3(pixel, 0));
+  float2 leaf_motion;
+  const bool leaf = OwnMotion(LeafMotion.Load(int3(pixel, 0)), depth, leaf_motion);
   if (all(packed_velocity > 0.f) && all(isfinite(packed_velocity))) {
     // UE stores current-minus-previous NDC; DLSS wants current-to-previous pixels.
     motion_pixels = -(packed_velocity * 4.00801611f - 2.00397754f) * ndc_to_pixels;
+  } else if (leaf) {
+    motion_pixels = leaf_motion * ndc_to_pixels;
   } else {
     // ClipToPrevious must be unjittered. SDK evaluation receives pixel jitter separately.
     const float4 previous_clip = current_ndc.x * ClipToPrevious[0]

@@ -674,9 +674,10 @@ inline size_t FirstOperand(const std::vector<uint32_t>& tokens, size_t at) {
   return next + 1;
 }
 
-// One operand at `at` moved for AddPreviousPosition's copy of the program: temporaries up by `temps`, outputs into the temporaries from
-// `outputs_at`, time_in_sec (cb0[35].x) to prev_time_in_sec (.y). Returns its length; 0: malformed, or it reads .y already.
-inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, uint32_t temps, uint32_t outputs_at) {
+// One operand at `at` moved for another run of a vertex shader's program (Repeat): temporaries up by `temps`, outputs into the temporaries from
+// `outputs_at`, a constant buffer's as `move_constant` says (the tokens, the operand's place, its slot's and row's places, 0: not a plain number;
+// false: refused). Returns its length; 0: malformed or refused.
+inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, uint32_t temps, uint32_t outputs_at, const auto& move_constant) {
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t CONSTANT_BUFFER = 8;
@@ -701,7 +702,7 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
       next += 2;
     }
     if (representation >= 2) {
-      const size_t nested = MoveOperand(tokens, next, end, temps, outputs_at);
+      const size_t nested = MoveOperand(tokens, next, end, temps, outputs_at, move_constant);
       if (nested == 0) return 0;
       next += nested;
     }
@@ -714,25 +715,62 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
     (*tokens)[at] = token & ~(0xFFu << 12);
   } else if (type == TEMP || type == OUTPUT) {
     return 0;
-  } else if (type == CONSTANT_BUFFER && dimensions == 2 && index_at[0] != 0 && index_at[1] != 0
-             && (*tokens)[index_at[0]] == 0 && (*tokens)[index_at[1]] == 35) {
-    const uint32_t mode = (token >> 2) & 3;
-    uint32_t select = (token >> 4) & 0xFF;
-    if (mode == 1) {
-      for (uint32_t component = 0; component < 4; ++component) {
-        const uint32_t read = (select >> (2 * component)) & 3;
-        if (read == 1) return 0;
-        if (read == 0) select |= 1u << (2 * component);
-      }
-    } else if (mode == 2) {
-      if ((select & 3) == 1) return 0;
-      if ((select & 3) == 0) select |= 1u;
-    } else {
-      return 0;
-    }
-    (*tokens)[at] = (token & ~(0xFFu << 4)) | (select << 4);
+  } else if (type == CONSTANT_BUFFER && dimensions == 2 && !move_constant(tokens, at, index_at)) {
+    return 0;
   }
   return next - at;
+}
+
+constexpr uint32_t OUTPUT_REGISTERS = 32;
+
+// A vertex shader's program that can run again before its only `ret`, its last instruction. Loops are fine; a second ret, calls and indexed
+// temporaries aren't (`ret_at` 0).
+struct RepeatableProgram {
+  size_t first_instruction = 0;
+  size_t temps_at = 0;  // dcl_temps' count
+  size_t ret_at = 0;
+};
+
+inline RepeatableProgram FindRepeatable(const std::vector<uint32_t>& tokens) {
+  if (tokens.empty() || (tokens[0] >> 16) != 1) return {};
+  RepeatableProgram program;
+  program.first_instruction = FirstInstruction(tokens, &program.temps_at);
+  if (program.first_instruction == 0 || program.temps_at == 0) return {};
+  for (size_t at = 2; at < program.first_instruction; at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_DCL_INDEXABLE_TEMP || opcode == OP_DCL_FUNCTION_BODY) return {};
+  }
+  for (size_t at = program.first_instruction; at < tokens.size();) {
+    const size_t length = Length(tokens, at);
+    if (length == 0) return {};
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_RETC || opcode == OP_CALL || opcode == OP_CALLC || opcode == OP_LABEL || program.ret_at != 0) return {};
+    if (opcode == OP_RET) program.ret_at = at;
+    at += length;
+  }
+  return program;
+}
+
+// The instructions of `program` for one more run (MoveOperand). Empty: refused.
+inline std::vector<uint32_t> Repeat(const std::vector<uint32_t>& tokens, const RepeatableProgram& program, uint32_t temps, uint32_t outputs_at,
+                                    const auto& move_constant) {
+  std::vector<uint32_t> copy(tokens.begin() + static_cast<std::ptrdiff_t>(program.first_instruction),
+                             tokens.begin() + static_cast<std::ptrdiff_t>(program.ret_at));
+  for (size_t at = 0; at < copy.size();) {
+    const size_t length = Length(copy, at);
+    if (length == 0) return {};
+    if ((copy[at] & 0x7FF) != OP_CUSTOMDATA) {
+      const size_t end = at + length;
+      size_t next = FirstOperand(copy, at);
+      while (next < end) {
+        const size_t moved = MoveOperand(&copy, next, end, temps, outputs_at, move_constant);
+        if (moved == 0) return {};
+        next += moved;
+      }
+    }
+    at += length;
+  }
+  return copy;
 }
 
 }  // namespace internal
@@ -1887,49 +1925,39 @@ enum class PastPlacement : uint8_t {
 // game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed temporaries or prev_time_in_sec already read aren't, nor a
 // record read in another way or a stream without both frames' rows).
 inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code, PastPlacement placement = PastPlacement::NONE) {
-  constexpr uint32_t OUTPUT_REGISTERS = 32;
   constexpr uint32_t PREVIOUS = 1;
   constexpr uint32_t CURRENT = 2;
   Program program = Read(code);
-  if (program.tokens.empty() || (program.tokens[0] >> 16) != 1) return {};
   std::vector<uint32_t>& tokens = program.tokens;
-  size_t temps_at = 0;
-  const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
-  if (first_instruction == 0 || temps_at == 0) return {};
-  for (size_t at = 2; at < first_instruction; at += Length(tokens, at)) {
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    if (opcode == OP_DCL_INDEXABLE_TEMP || opcode == OP_DCL_FUNCTION_BODY) return {};
-  }
-  // Exactly one ret, the last instruction.
-  size_t ret_at = 0;
-  for (size_t at = first_instruction; at < tokens.size();) {
-    const size_t length = Length(tokens, at);
-    if (length == 0) return {};
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    if (opcode == OP_RETC || opcode == OP_CALL || opcode == OP_CALLC || opcode == OP_LABEL || ret_at != 0) return {};
-    if (opcode == OP_RET) ret_at = at;
-    at += length;
-  }
+  const auto [first_instruction, temps_at, ret_at] = internal::FindRepeatable(tokens);
   if (ret_at == 0) return {};
 
   const uint32_t temps = tokens[temps_at];
   const uint32_t outputs_at = 2 * temps;
-  std::vector<uint32_t> copy(tokens.begin() + static_cast<std::ptrdiff_t>(first_instruction), tokens.begin() + static_cast<std::ptrdiff_t>(ret_at));
-  for (size_t at = 0; at < copy.size();) {
-    const size_t length = Length(copy, at);
-    if (length == 0) return {};
-    if ((copy[at] & 0x7FF) != OP_CUSTOMDATA) {
-      const size_t end = at + length;
-      size_t next = internal::FirstOperand(copy, at);
-      while (next < end) {
-        const size_t moved = internal::MoveOperand(&copy, next, end, temps, outputs_at);
-        if (moved == 0) return {};
-        next += moved;
+  // time_in_sec (cb0[35].x) to prev_time_in_sec (.y); refused where it reads .y already.
+  std::vector<uint32_t> copy = internal::Repeat(tokens, {first_instruction, temps_at, ret_at}, temps, outputs_at,
+                                                [](std::vector<uint32_t>* moved, size_t at, const std::array<size_t, 2>& index_at) {
+    if (index_at[0] == 0 || index_at[1] == 0 || (*moved)[index_at[0]] != 0 || (*moved)[index_at[1]] != 35) return true;
+    const uint32_t token = (*moved)[at];
+    const uint32_t mode = (token >> 2) & 3;
+    uint32_t select = (token >> 4) & 0xFF;
+    if (mode == 1) {
+      for (uint32_t component = 0; component < 4; ++component) {
+        const uint32_t read = (select >> (2 * component)) & 3;
+        if (read == 1) return false;
+        if (read == 0) select |= 1u << (2 * component);
       }
+    } else if (mode == 2) {
+      if ((select & 3) == 1) return false;
+      if ((select & 3) == 0) select |= 1u;
+    } else {
+      return false;
     }
-    at += length;
-  }
-  const uint32_t all_temps = outputs_at + OUTPUT_REGISTERS + (placement == PastPlacement::INSTANCE_RECORD ? 1u : 0u);
+    (*moved)[at] = (token & ~(0xFFu << 4)) | (select << 4);
+    return true;
+  });
+  if (copy.empty()) return {};
+  const uint32_t all_temps = outputs_at + internal::OUTPUT_REGISTERS + (placement == PastPlacement::INSTANCE_RECORD ? 1u : 0u);
   if (placement == PastPlacement::INSTANCE_STREAM) {
     constexpr uint32_t ROWS = 3;
     constexpr uint32_t NOW_ROW = 1;    // POSITION1
@@ -2084,6 +2112,129 @@ inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code, P
   }
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return Write(code, program);
+}
+
+// What a vertex shader of Unreal 4 reads for last frame's place (AddLastPlace): the View holds last frame's rows beside this frame's, a
+// SpeedTree's wind buffer behind them.
+struct LastPlace {
+  struct Row {
+    uint32_t now = 0;
+    uint32_t last = 0;
+  };
+  uint32_t view_slot = 0;
+  std::span<const Row> view_rows;  // every other row of the View stays
+  uint32_t jitter_row = 0;         // the View's, in NDC: this frame's in xy, last frame's in zw
+  std::optional<uint32_t> wind_slot;
+};
+// The first of last frame's rows in SpeedTree's wind buffer, behind this frame's 19 [Epic, FSpeedTreeUniformParameters: "Straight copy of the
+// previous members for last frame's values"], and the buffer's length.
+constexpr uint32_t WIND_LAST_ROWS = 19;
+constexpr uint32_t WIND_ROWS = 2 * WIND_LAST_ROWS;
+
+// A vertex shader of Unreal 4 made one that draws where its surface was: its whole program twice, as written and with last frame's rows, all of the
+// game's outputs in temporaries. Its outputs: o0 (MOTION0) this frame's clip place and o1.xyw (MOTION1) last frame's, both without their jitter, and
+// SV_Position (o2), the first run's as the game draws it [NV: Donut gbuffer_vs.hlsl:99-114, motion_vectors.hlsli:27-41; Epic's own velocity vertex
+// shaders in both games read the same rows]. Empty: not patched (AddPreviousPosition's reasons; no whole SV_Position; the View or the wind read
+// by an index).
+inline std::vector<uint8_t> AddLastPlace(std::span<const uint8_t> code, const LastPlace& place) {
+  constexpr uint32_t CONSTANTS = 8;
+  constexpr uint32_t OP_DCL_OUTPUT_SGV = 102;
+  constexpr uint32_t NOW = 0;
+  constexpr uint32_t LAST = 1;
+  constexpr uint32_t POSITION = 2;
+  Program program = Read(code);
+  const std::vector<uint32_t>& tokens = program.tokens;
+  const internal::RepeatableProgram whole = internal::FindRepeatable(tokens);
+  if (whole.ret_at == 0) return {};
+  const size_t output_chunk = internal::FindChunk(code, program, "OSGN");
+  std::vector<internal::Element> outputs;
+  if (output_chunk == program.offsets.size() || !internal::ReadElements(code, program, output_chunk, &outputs)) return {};
+  const auto position = std::ranges::find(outputs, internal::VALUE_POSITION, &internal::Element::system_value);
+  if (position == outputs.end() || position->mask != 0xF) return {};
+
+  const uint32_t temps = tokens[whole.temps_at];
+  const uint32_t now_at = 2 * temps;
+  const uint32_t last_at = now_at + internal::OUTPUT_REGISTERS;
+  // The rows each buffer has to declare: those the copy reads, and the jitter's.
+  uint32_t view_length = place.jitter_row + 1;
+  uint32_t wind_length = 0;
+  const std::vector<uint32_t> now = internal::Repeat(tokens, whole, 0, now_at, [](std::vector<uint32_t>*, size_t, const std::array<size_t, 2>&) { return true; });
+  const std::vector<uint32_t> last = internal::Repeat(tokens, whole, temps, last_at, [&](std::vector<uint32_t>* moved, size_t, const std::array<size_t, 2>& index_at) {
+    if (index_at[0] == 0) return false;
+    const uint32_t slot = (*moved)[index_at[0]];
+    const bool wind = slot == place.wind_slot;
+    if (slot != place.view_slot && !wind) return true;
+    if (index_at[1] == 0) return false;
+    uint32_t& row = (*moved)[index_at[1]];
+    if (wind) {
+      row += WIND_LAST_ROWS;
+      wind_length = std::max(wind_length, row + 1);
+      return true;
+    }
+    const auto mapped = std::ranges::find(place.view_rows, row, &LastPlace::Row::now);
+    if (mapped != place.view_rows.end()) {
+      row = mapped->last;
+      view_length = std::max(view_length, row + 1);
+    }
+    return true;
+  });
+  if (now.empty() || last.empty()) return {};
+
+  std::vector<uint32_t> patched = {tokens[0], 0};
+  bool outputs_declared = false;
+  for (size_t at = 2; at < whole.first_instruction; at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_DCL_OUTPUT || opcode == OP_DCL_OUTPUT_SGV || opcode == OP_DCL_OUTPUT_SIV) {
+      if (outputs_declared) continue;
+      outputs_declared = true;
+      patched.insert(patched.end(), {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), NOW,
+                                     OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xB), LAST,
+                                     OP_DCL_OUTPUT_SIV | (4u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), POSITION, internal::VALUE_POSITION});
+      continue;
+    }
+    const size_t declared_at = patched.size();
+    patched.insert(patched.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + Length(tokens, at)));
+    if (opcode == OP_DCL_CONSTANT_BUFFER) {
+      // Its opcode, operand, slot and length.
+      const uint32_t slot = patched[declared_at + 2];
+      uint32_t& length = patched[declared_at + 3];
+      if (slot == place.view_slot) {
+        length = std::max(length, view_length);
+      } else if (slot == place.wind_slot) {
+        length = std::max(length, wind_length);
+      }
+    } else if (opcode == OP_DCL_TEMPS) {
+      patched[declared_at + 1] = last_at + internal::OUTPUT_REGISTERS;
+    }
+  }
+  patched.insert(patched.end(), now.begin(), now.end());
+  patched.insert(patched.end(), last.begin(), last.end());
+
+  constexpr uint32_t XYZW = 0xE4;
+  constexpr uint32_t WWWW = 0xFF;
+  constexpr uint32_t ZWZW = 0xEE;
+  constexpr uint32_t NEGATED = 1u | (1u << 6);  // an extended operand's modifier
+  const auto swizzled = [](uint32_t type, uint32_t swizzle, uint32_t indices) { return 2u | (1u << 2) | (swizzle << 4) | (type << 12) | (indices << 20); };
+  // mov to, from.xyzw; then mad to.xy, -jitter, from.wwww, from.xyzw.
+  const auto place_without_jitter = [&](uint32_t to, uint32_t mask, uint32_t from, uint32_t jitter_parts) {
+    patched.insert(patched.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, mask & 0xC), to,
+                                   swizzled(internal::OPERAND_TEMP, XYZW, 1), from,
+                                   OP_MAD | (11u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x3), to,
+                                   swizzled(CONSTANTS, jitter_parts, 2) | 0x80000000u, NEGATED, place.view_slot, place.jitter_row,
+                                   swizzled(internal::OPERAND_TEMP, WWWW, 1), from, swizzled(internal::OPERAND_TEMP, XYZW, 1), from});
+  };
+  const uint32_t position_now = now_at + position->reg;
+  const uint32_t position_last = last_at + position->reg;
+  place_without_jitter(NOW, 0xF, position_now, XYZW);
+  place_without_jitter(LAST, 0xB, position_last, ZWZW);
+  patched.insert(patched.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), POSITION,
+                                 swizzled(internal::OPERAND_TEMP, XYZW, 1), position_now, OP_RET | (1u << 24)});
+  patched[1] = static_cast<uint32_t>(patched.size());
+  program.tokens = std::move(patched);
+  return internal::ReplaceChunks(code, program, program.offsets.size(), output_chunk, {},
+                                 {{.name = "MOTION", .index = 0, .component_type = internal::TYPE_FLOAT, .reg = NOW, .mask = 0xF},
+                                  {.name = "MOTION", .index = 1, .component_type = internal::TYPE_FLOAT, .reg = LAST, .mask = 0xB, .rw_mask = 0x4},
+                                  {.name = "SV_Position", .system_value = internal::VALUE_POSITION, .component_type = internal::TYPE_FLOAT, .reg = POSITION, .mask = 0xF}});
 }
 
 }  // namespace twattila::dxbc

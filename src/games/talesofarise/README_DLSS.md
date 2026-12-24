@@ -897,3 +897,9 @@ size; then:
   at half the size there and puts them on the scene with another shader (ps 0xC7A2979E, its t1; below 100%: 0x00438BF1, t0), so the fix did
   nothing. Both are read now; a spark's motion is kept in NDC and taken from the half-size picture's nearest texel that holds one.
   By hand: a campfire at DLAA, camera turning: no trails behind the sparks, none cut off at their edges; Bandai's effects as before.
+- 2026-12-24 (untested in game): **leaves, grass and cloth in the wind have their own motion** under every upscaler and frame generation, with
+  and without rays (twattila/unreal_motion.hpp): the game's velocity holds only what moves itself, so a leaf had the camera's motion and
+  smeared. Each such mesh of the base pass is drawn once more into a picture of ours: its own vertex shader twice, the second time with last
+  frame's rows of the View, as Bandai's 1,018 velocity shaders read them. None while the game is paused. SpeedTree's leaves only once its
+  buffer is seen to hold last frame's rows (the log says it). `RENODX_UE_LEAF_MOTION=0`: off, for tests.
+  By hand: bushes outside the city, standing and turning; the motion debug view shows leaves in their own colour; a paused game stays sharp.

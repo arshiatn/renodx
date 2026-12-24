@@ -180,7 +180,7 @@ int main() {
                std::string(test.label) + ": fixture matches captured active input and padded source");
       }
       std::array<std::array<float, 4>, 27> taa = {};
-      std::array<std::array<float, 4>, 130> view = {};
+      std::array<std::array<float, 4>, VIEW_VECTORS> view = {};
       taa[19] = {static_cast<float>(allocated[0]), static_cast<float>(allocated[1]), 0, 0};
       taa[22] = {static_cast<float>(output_size[0]), static_cast<float>(output_size[1]), 0, 0};
       taa[20] = {static_cast<float>(target_size[0]), static_cast<float>(target_size[1]), 0, 0};
