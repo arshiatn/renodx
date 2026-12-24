@@ -2398,6 +2398,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // the game's code here, and again at the game's start.
   const bool pack_code_read = (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && PackCodeRead(*api);
   pack_window::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
+  pack_window::state.loader = loader;
+  pack_window::state.drawn_only = values_int(INI_PACK_DRAWN_ONLY, PACK_DRAWN_ONLY_DEFAULT) != 0;
+  pack_window::views.on = ini_int(pack_window::INI_VIEWS, 0) == 1;
+  if (!pack_window::state.drawn_only) {
+    loader->log("renodx_attila64: soldiers: PackDrawnOnly 0 in [Attila64Plugin.Values], the game packs every list of a frame");
+  }
   // The soldier pack (pack_rows.hpp) behind the same hook, on the node clears' pool and by the same rule.
   if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT); pack_key == 0) {
     loader->log("renodx_attila64: pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs");
@@ -2411,7 +2417,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                         pack_rows::WAIT_RAISED));
     pack_rows::state.keep = ini_int(pack_rows::INI_KEEP, 0) == 1;
     pack_rows::state.times_on = ini_int(pack_rows::INI_TIMES, 0) == 1;
-    pack_rows::views.on = pack_rows::state.check && ini_int(pack_rows::INI_VIEWS, 0) == 1;
     pack_rows::state.start_pending.store(pack_code_read, std::memory_order_relaxed);
   }
   // The formation sort row (formation_sort.hpp) runs only on the game's code as read: here once its hook is in, and
@@ -3163,8 +3168,11 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                               && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
                               && PackCodeRead(*loader);
   const bool pack_start = pack_wanted && pack_code_read;
-  if (window_wanted && pack_code_read) {
-    pack_window::state.on.store(true, std::memory_order_release);
+  if (window_wanted) {
+    pack_window::state.on.store(pack_code_read, std::memory_order_release);
+    if (!pack_code_read) {
+      loader->log("renodx_attila64: soldiers: the game packs every list of a frame (its code changed since init)");
+    }
   }
   if (clears_start || pack_start) {
     if (pack_start) {

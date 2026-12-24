@@ -698,6 +698,11 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
 inline constexpr int PACK_ROWS_DEFAULT = 1;
 inline constexpr int PACK_ROWS_CHECK = 2;
+// Pack Only Drawn Soldiers for the next start, a whole number (ProfileInt): 0 has the game pack every listed soldier part
+// at a frame's first view; any other number, or no key, only the lists that are drawn (pack_window.hpp). The same picture.
+// The add-on writes 0 or 1.
+inline constexpr wchar_t INI_PACK_DRAWN_ONLY[] = L"PackDrawnOnly";
+inline constexpr int PACK_DRAWN_ONLY_DEFAULT = 1;
 // Early Soldier Sort for the next start, a whole number (ProfileInt): 0 leaves its two hooks out, so the
 // game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
 // the lists are counted at both places; a test's, never a player's); any other number, or no key, starts it before
