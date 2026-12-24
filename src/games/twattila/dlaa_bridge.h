@@ -160,10 +160,11 @@ constexpr uint32_t RT_DI_SUN = 512;
 // Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
 // pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the
 // game is ahead of the graphics card (up to 3 frames [MS: IDXGIDevice1::SetMaximumFrameLatency, the default]). So the add-on takes
-// an answer of the last RT_VOLUME_ANSWER_FRAMES for a promise [OURS OP-355: those 3 and the worker's queue, with room]; a broken promise
-// reads the light that set was written with last.
+// an answer for a promise while it is younger than 8 frames, RTX Remix's window for what comes late from another thread with its
+// frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
+// the light that set was written with last.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
-constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 8;
+constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
 // rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
