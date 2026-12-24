@@ -94,8 +94,9 @@ def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None):
     aimed = usable if aims is None else usable & aims
     standing = usable if stand is None else usable & stand
     is_cut = numpy.array([body[3] is not None for body in bodies])
-    chosen = numpy.concatenate([random.choice(numpy.flatnonzero(aimed & is_cut), BODIES * 3 // 5, False),
-                                random.choice(numpy.flatnonzero(aimed & ~is_cut), BODIES * 2 // 5, False)])
+    # A scene with fewer such bodies gets some of them twice, with other rays.
+    chosen = numpy.concatenate([random.choice(some, wanted, len(some) < wanted)
+                                for some, wanted in ((numpy.flatnonzero(aimed & is_cut), BODIES * 3 // 5), (numpy.flatnonzero(aimed & ~is_cut), BODIES * 2 // 5))])
     each = RAYS // BODIES
     distance = numpy.full((RAYS, KEPT), numpy.inf, "<f8")
     value = numpy.zeros((RAYS, KEPT), "<f4")
