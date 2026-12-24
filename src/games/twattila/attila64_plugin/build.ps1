@@ -13,7 +13,7 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
-# (no DLL), effect_calls_test, formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test
+# (no DLL), effect_calls_test, formation_sort_test, early_sort_test, pack_rows_test, pack_window_test, path_count_test and draw_walk_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
 # of failures. -Bench has
@@ -186,7 +186,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'camera_cut_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'pack_window_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -375,6 +375,19 @@ foreach ($variant in @('', 'on', 'both', 'no-key', 'check', 'plain', 'foreign', 
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
   if (-not $variant -or $LASTEXITCODE -eq 77) {
     $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_rows_test $variant".Trim()) game file SKIPPED" } else { 'pack_rows_test ran' }
+  }
+}
+# The drawn lists, the flagged pack, the refused texture and the picking lists on the game's own code, then the DLL's
+# start, once per process: without a key, each of the two keys at 0, the pack's hook refused, and the pack's code changed
+# between init and the start.
+foreach ($variant in @('', 'on', 'drawn-0', 'picking-0', 'row-out', 'changed')) {
+  $window_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $window_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\pack_window_test.exe" @window_arguments
+  if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_window_test $variant".Trim()) SKIPPED" } else { 'pack_window_test ran' }
   }
 }
 # The path count against the game's own search on made-up maps (without the game file its counts alone, exit 77), then the
