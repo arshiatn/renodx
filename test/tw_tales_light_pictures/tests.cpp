@@ -8,15 +8,17 @@
  * A room: a floor, a wall 3.4 m away; the reflection's rays leave the floor and meet the wall.
  *
  * Arms: `addon` with the bars below; `game` without the add-on (no dxgi.dll): the controls, what the game itself does.
- *  1 bright   scene light 3 comes out of each of the five passes as 2.1, from the first frame on (game: 1).
- *  2 dim      scene light 0.9 comes out of each pass as the same shaders keep it in 32-bit floats, to half an 8-bit step; the
- *             strength (alpha) too.
+ *  1 bright   scene light 3 comes out of each of the five passes as 2.1, from the first frame on (game: 1). In the first frame a
+ *             pass that writes the left half alone leaves the right half empty, though the memory before was full of 7.
+ *  2 dim      scene light 0.9 comes out of each pass as the same shaders keep it in 32-bit floats, never above, and below by what
+ *             the 16-bit stores behind that pass cut (CUTS); the strength (alpha) too. Half an 8-bit step less light: found.
  *  3 colour   a saturation of 1.6 on a pure blue light: never below 0.
  *  4 lost     a frame with NaN and infinity in the scene's light: gone from the reflection 40 frames later.
  *  5 others   another compute pass's RGBA8 picture of the same size stays 8 bits.
  *  6 memory   (first, in a fresh process) freed with the game's pictures, no growth over five changes of the screen's size; the cost at 4K is printed.
  *  7 sky      with a radial blur strength of 0 the three pictures stay the game's; with one, target 4 of the game's lighting
- *             shader, a later pass into the same picture, the half-size copy and the blur keep light above 1.
+ *             shader, a later pass into the same picture, the half-size copy and the blur keep light above 1; the first frame's
+ *             lighting over the left half alone leaves the right half empty.
  *  8 debug    no error of the Direct3D debug layer (where it is installed).
  *  9 same     (`game`) the add-on's 0xB81E220D against the game's into 32-bit floats, 12 rooms, cameras and settings.
  * `sparkle` (a report, no bar): one scene pixel of 50 in the dark, its largest value after each pass.
@@ -378,6 +380,37 @@ Range Floor(const Picture& picture, const std::vector<Float4>& texels) {
   return range;
 }
 
+// Video memory full of 7, given back: what a picture without first data may find.
+void LeaveSevens(const Test& test) {
+  {
+    std::array<ComPtr<ID3D11Texture2D>, 3> textures;
+    const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R16G16B16A16_FLOAT, 3840, 2160, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET);
+    constexpr Float4 SEVENS = {7.f, 7.f, 7.f, 7.f};
+    for (auto& texture : textures) {
+      Check(test.device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "sevens");
+      ComPtr<ID3D11RenderTargetView> rtv;
+      Check(test.device->CreateRenderTargetView(texture.Get(), nullptr, rtv.GetAddressOf()), "sevens' rtv");
+      test.context->ClearRenderTargetView(rtv.Get(), SEVENS.data());
+    }
+  }
+  test.Settle();
+}
+
+// A picture whose left half alone was written: `written` there, and 0 in every number of the right half.
+void LeftHalfAlone(const char* row, const std::vector<Float4>& texels, const Picture& picture, float written) {
+  size_t filled = 0;
+  float largest = 0.f;
+  for (size_t index = 0; index < texels.size(); ++index) {
+    if (index % picture.width < picture.width / 2u) continue;
+    for (const float value : texels[index]) {
+      filled += (value == 0.f) ? 0u : 1u;
+      largest = (std::max)(largest, std::abs(value));
+    }
+  }
+  const float left = texels[(static_cast<size_t>(picture.height * 9u / 10u) * picture.width) + (picture.width * 2u / 5u)][0];
+  Row(filled == 0u && std::abs(left - written) <= 0.01f * written, Format("%s: left half %.3f (%.1f wanted), right half %zu numbers not 0, up to %.3f", row, left, written, filled, largest));
+}
+
 Float4 Uniform(float r, float g, float b) {
   return {r, g, b, 1.f};
 }
@@ -399,11 +432,29 @@ void Bright(Test& test, bool addon, bool target) {
   }
 }
 
-// Below the cut the light is the game's: half an 8-bit step off at most. The game's own chain rounds at each pass. Right is
-// what the same shaders keep in floats: their blurs darken a little by themselves (the 0.001 under the weights, and samples
-// between a pixel with a ray's hit and one without).
-void Dim(Test& test, bool addon) {
+void MirrorFirstFrame(Test& test, bool addon) {
+  const Scene scene = MakeScene(test, SCREEN, {}, [](float, float) { return Uniform(3.f, 3.f, 3.f); });
+  const Picture picture = test.MakeRgba8(SCREEN[0], SCREEN[1], false);
+  constexpr Float4 BLACK = {};
+  test.context->ClearUnorderedAccessViewFloat(picture.uav.Get(), BLACK.data());
+  LeaveSevens(test);
+  Picture left_half = picture;
+  left_half.width /= 2u;
+  test.view_constants = test.Constants(Test::View(0));
+  test.Dispatch(test.trace.Get(), test.PassConstants(SCREEN, 1.f, 1.f, false), {scene.depth.srv.Get(), scene.light.srv.Get(), scene.depth.srv.Get()}, left_half);
+  LeftHalfAlone("1 bright, first frame", test.Read(picture), picture, addon ? 2.1f : 1.f);
+}
+
+// 16-bit stores behind each pass at the third frame; each cuts less than one step of the number (Direct3D 11.3 functional spec
+// 3.2.2: float to float goes toward zero). The second blur: 0.4 x 2 + 0.6 x the last frame's + 1 = 3, 3.6, 3.96.
+constexpr std::array<float, 7> CUTS = {1.f, 2.f, 3.96f, 4.96f, 5.96f, 6.96f, 7.96f};
+
+// Below the cut the light is the game's. The game's own chain rounds at each pass. Right is what the same shaders keep in
+// floats: their blurs darken a little by themselves (the 0.001 under the weights, and samples between a pixel with a ray's
+// hit and one without). `planted`: the pictures get half an 8-bit step less red than the floats, which every pass must show.
+void Dim(Test& test, bool addon, bool planted) {
   const Scene scene = MakeScene(test, SCREEN, {}, [](float, float) { return Uniform(0.9f, 0.45f, 0.02f); });
+  const Scene darker = MakeScene(test, SCREEN, {}, [](float, float) { return Uniform(0.897199f, 0.45f, 0.02f); });
   Reflection exact(test, SCREEN, false, true);
   Reflection reflection(test, SCREEN, false);
   std::vector<std::vector<Float4>> exact_texels;
@@ -416,7 +467,7 @@ void Dim(Test& test, bool addon) {
   }
   size_t index = 0;
   for (int frame = 0; frame < 3; ++frame) {
-    Draw(test, reflection, scene, 1.f, [&](const char* pass, const Picture& picture) {
+    Draw(test, reflection, planted ? darker : scene, 1.f, [&](const char* pass, const Picture& picture) {
       if (frame != 2) return;
       const std::vector<Float4> texels = test.Read(picture);
       std::vector<Float4> off(texels.size());
@@ -426,7 +477,17 @@ void Dim(Test& test, bool addon) {
       const Range range = Floor(picture, off);
       const float worst = -(std::min)({range.low[0], range.low[1], range.low[2], range.low[3], -range.high[0], -range.high[1], -range.high[2], -range.high[3]});
       const Range wanted = Floor(picture, exact_texels[index]);
-      Row(range.lost == 0u && wanted.lost == 0u && worst < (addon ? 0.5f : 3.f), Format("2 dim, %s: %.2f of an 8-bit step off at most", pass, worst));
+      bool right = range.lost == 0u && wanted.lost == 0u;
+      for (size_t channel = 0; channel < 4; ++channel) {
+        const float cut = std::exp2(std::floor(std::log2(wanted.high[channel])) - 10.f) * 255.f;
+        right = right && range.low[channel] > (addon ? -((CUTS[index] * cut) + 0.01f) : -3.f) && range.high[channel] < (addon ? 0.01f : 3.f);
+      }
+      if (planted) {
+        Row(!right, Format("2 dim, planted, %s: %.2f of an 8-bit step off is found", pass, worst));
+        ++index;
+        return;
+      }
+      Row(right, Format("2 dim, %s: %.2f of an 8-bit step off at most", pass, worst));
       std::printf("DIM %s: exact %.5f to %.5f, strength %.5f to %.5f; off %.3f to %.3f, strength %.3f to %.3f\n", pass, wanted.low[0], wanted.high[0],
                   wanted.low[3], wanted.high[3], range.low[0], range.high[0], range.low[3], range.high[3]);
       if (index == 0) {
@@ -585,9 +646,21 @@ void Sky(Test& test, bool addon) {
     blur_rows[28] = {strength, 1.f, 0.5f, 0.5f};
     const auto blur_constants = test.Constants(blur_rows);
     std::array<Range, 4> seen;
+    if (strength > 0.f) {
+      LeaveSevens(test);
+    }
     for (int frame = 0; frame < 12; ++frame) {
+      // The first frame's lighting leaves the right half to what was there: the game's clear, as at the toon passes' pixels.
+      const bool half = (strength > 0.f && frame == 0);
+      if (half) {
+        constexpr Float4 BLACK = {};
+        test.context->ClearRenderTargetView(lit[0].rtv.Get(), BLACK.data());
+      }
       draw(test.lighting.Get(), lighting_constants, lighting_inputs,
-           {rest[0].rtv.Get(), rest[1].rtv.Get(), rest[2].rtv.Get(), rest[3].rtv.Get(), lit[0].rtv.Get()}, SCREEN[0], SCREEN[1]);
+           {rest[0].rtv.Get(), rest[1].rtv.Get(), rest[2].rtv.Get(), rest[3].rtv.Get(), lit[0].rtv.Get()}, half ? SCREEN[0] / 2u : SCREEN[0], SCREEN[1]);
+      if (half) {
+        LeftHalfAlone("7 sky, first frame", test.Read(lit[0]), lit[0], addon ? 4.5f : 1.f);
+      }
       if (frame == 11) {
         seen[0] = Floor(lit[0], test.Read(lit[0]));
       }
@@ -803,7 +876,11 @@ int main(int argc, char** argv) try {
   Memory(test, addon);  // first: later the driver hands out memory that earlier tests gave back
   Bright(test, addon, false);
   Bright(test, addon, true);
-  Dim(test, addon);
+  MirrorFirstFrame(test, addon);
+  Dim(test, addon, false);
+  if (addon) {
+    Dim(test, addon, true);
+  }
   Colour(test);
   Lost(test);
   Others(test);
