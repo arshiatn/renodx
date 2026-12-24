@@ -15,6 +15,9 @@
 // And three whose own motion is wrong: a push behind the bones (a wave, a liquid's, a shake) that the game's previous position leaves out, so
 // the whole push counts as movement, on a standing figure too. The same copy of the vertex shader gives it its push of last frame.
 // The liquid in Isabella von Carstein's chalice has both gaps: no velocity in its pixel shaders, its wave left out of its last position.
+// And all of the game's own motion, its velocity pixel shaders' and its fill's (the camera's, ps D409F9B5), is mirrored where the surface was
+// behind last frame's camera: the same shaders with a test on last frame's w, 0 there (dxbc.hpp AddLastCameraTest) [NV: Donut
+// motion_vectors.hlsli:31, motion_vectors_ps.hlsl:60; DLSS guide 3.6.1.1].
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), A46C0E71
 // (scrolling props), 310E6079, 8C6AE72B (sea elemental effects, pushed too: their pixel shaders write no velocity, no material names them),
@@ -48,6 +51,7 @@
 #include "../../utils/pipeline.hpp"
 #include "../twattila/dxbc.hpp"
 #include "../twattila/frame_trace.hpp"
+#include "./velocity_pixel_shaders.hpp"
 
 namespace twwarhammer3::object_motion {
 
@@ -122,6 +126,8 @@ struct Patched {
 inline std::shared_mutex mutex;
 inline std::unordered_map<uint64_t, Patched> vertex_shaders;
 inline std::unordered_map<uint64_t, Patched> pixel_shaders;
+// The game's velocity shaders and its fill with the test on last frame's w, by the game's own; one that isn't here stays the game's.
+inline std::unordered_map<uint64_t, ComPtr<ID3D11PixelShader>> tested_shaders;
 inline bool (*active)() = nullptr;
 inline bool (*water_active)() = nullptr;
 inline bool (*log_details)() = nullptr;
@@ -135,10 +141,12 @@ struct InstanceLog {
 inline InstanceLog instance_log;
 inline std::atomic_bool fill_logged = false;
 inline std::atomic_bool fill_refused = false;
+inline std::atomic_bool test_logged = false;
 
 struct Swapped {
   ComPtr<ID3D11VertexShader> vertex;
   ComPtr<ID3D11PixelShader> pixel;
+  ComPtr<ID3D11PixelShader> tested;
   ComPtr<ID3D11RenderTargetView> fill_target;
   ComPtr<ID3D11DepthStencilView> fill_depth;
   ComPtr<ID3D11ShaderResourceView> fill_copy;
@@ -150,6 +158,19 @@ inline ComPtr<ID3D11ShaderResourceView> depth_view;
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects) {
   for (const auto& identity : info->shader_details) {
     const auto listed = [&](const auto& list) { return std::ranges::find(list, identity.shader_hash) != list.end(); };
+    if (listed(VELOCITY_PIXEL_SHADERS) || identity.shader_hash == MOTION_FILL_PS) {
+      // Made here, while the game loads: no draw waits for it.
+      const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[identity.subobject_index].data);
+      const std::vector<uint8_t> code = twattila::dxbc::AddLastCameraTest({static_cast<const uint8_t*>(desc->code), desc->code_size});
+      auto* device = reinterpret_cast<ID3D11Device*>(info->device->get_native());
+      ComPtr<ID3D11PixelShader> created;
+      if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, created.GetAddressOf()))) {
+        renodx::utils::log::w(std::format("[Warhammer III] Object motion: ps {:08X} has no test on last frame's camera (it stays the game's).", identity.shader_hash));
+      } else {
+        const std::unique_lock lock(mutex);
+        tested_shaders.insert_or_assign(info->pipeline.handle, std::move(created));
+      }
+    }
     const bool record = listed(PUSHED_VS) || identity.shader_hash == BANNER_VS;
     const bool stream = identity.shader_hash == CHALICE_VS;
     const bool past = listed(TIME_VS) || record || stream;
@@ -184,6 +205,7 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
   const std::unique_lock lock(mutex);
   vertex_shaders.erase(info.pipeline.handle);
   pixel_shaders.erase(info.pipeline.handle);
+  tested_shaders.erase(info.pipeline.handle);
 }
 
 // Keys only: the swap happens where rt3 is the velocity (water's pass has colour there, and these shaders may run in other passes).
@@ -293,6 +315,36 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
       post_native->VSSetShader(swapped.vertex.Get(), nullptr, 0);
       swapped.vertex.Reset();
     }
+  }};
+};
+
+// The game's own motion with the test on last frame's w. In every pass: where rt3 isn't the velocity, nothing of the shader's changes but
+// what it writes there already.
+constexpr auto OnGameMotion = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!active()) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11PixelShader> game_pixel;
+  native->PSGetShader(game_pixel.GetAddressOf(), nullptr, nullptr);
+  ComPtr<ID3D11PixelShader> tested;
+  {
+    const std::shared_lock lock(mutex);
+    const auto found = tested_shaders.find(reinterpret_cast<uint64_t>(game_pixel.Get()));
+    if (found == tested_shaders.end()) return {};
+    tested = found->second;
+  }
+  swapped.tested = game_pixel;
+  native->PSSetShader(tested.Get(), nullptr, 0);
+  if (!test_logged.exchange(true, std::memory_order_relaxed)) {
+    renodx::utils::log::i("[Warhammer III] First run: the game's own motion, none behind last frame's camera.");
+  }
+  // Also when a later callback skips the draw.
+  return {.finalize_callback = [](Context& post, const void*) {
+    auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
+    if (post_native != nullptr) post_native->PSSetShader(swapped.tested.Get(), nullptr, 0);
+    swapped.tested.Reset();
   }};
 };
 
@@ -406,6 +458,11 @@ inline void Install(bool (*is_active)(), bool (*is_water_active)(), bool (*is_lo
   register_draws(GAP_PS);
   register_draws(PUSHED_PS);
   renodx::utils::command_action::Register(OnMotionFill, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  // After OnPixelDraw: it finds a pushed shader's draw by the game's pixel shader.
+  for (const uint32_t& hash : VELOCITY_PIXEL_SHADERS) {
+    renodx::utils::command_action::Register(OnGameMotion, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  renodx::utils::command_action::Register(OnGameMotion, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
 }
 
 // Addon detach: the callbacks live in storage shared by the addons, which outlives this module.
@@ -415,6 +472,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnPixelDraw);
   renodx::utils::command_action::Unregister(OnInstanceLog);
   renodx::utils::command_action::Unregister(OnMotionFill);
+  renodx::utils::command_action::Unregister(OnGameMotion);
 }
 
 inline void OnDestroyDevice(reshade::api::device*) {
@@ -422,6 +480,7 @@ inline void OnDestroyDevice(reshade::api::device*) {
   for (auto* shaders : {&vertex_shaders, &pixel_shaders}) {
     for (auto& [handle, entry] : *shaders) entry.shader.Reset();
   }
+  tested_shaders.clear();
   depth_view.Reset();
   depth_texture.Reset();
   swapped = {};

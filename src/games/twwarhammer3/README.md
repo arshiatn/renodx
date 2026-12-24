@@ -11,8 +11,9 @@
   the last frame does.
 - Fixed: **the liquid in Isabella von Carstein's chalice** moves with her hand for DLSS, FSR and XeSS; it had only the camera's motion.
 - Fixed: **weapons and props of a marked unit** keep their motion; it was lost while the outline was on.
-- Fixed: a flag, weapon or banner that was behind the camera one frame earlier gets no motion for that frame, not a mirrored one
-  (NVIDIA's rule, Donut).
+- Fixed: **whatever was behind the camera one frame earlier** (a fast turn, a jump of the camera) gets no motion for that frame; the
+  game gave DLSS, FSR and XeSS a mirrored one, for the ground and buildings and for everything that moves (NVIDIA's rule, Donut).
+  Part of Object Motion Vectors.
 
 ### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
 

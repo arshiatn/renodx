@@ -1597,9 +1597,10 @@ constexpr uint32_t LAST_PLACE_TEXCOORD = 6;
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
 // fx_rigid's end), SV_Target3.xy from its previous world position (`last_register`, v1.xyz) and world position (`now_register`, v2.xyz), with
-// `camera` at b0, and 0 where it was behind last frame's camera, which the game's own leave out; first thing, in temporaries of its own; and the flag byte in o2.w, literals or a marked model's computed one, with bit 4 ("this
-// draw wrote its motion", ps D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not
-// the G-buffer's layout, a flag from anything else, interpolation not its own).
+// `camera` at b0; 0 where the surface was behind last frame's camera (the game's own get that test from AddLastCameraTest). First thing, in
+// temporaries of its own. And the flag byte in o2.w, literals or a marked model's computed one, with bit 4 ("this draw wrote its motion",
+// ps D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not the G-buffer's
+// layout, a flag from anything else, interpolation not its own).
 inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uint32_t last_register = 1, uint32_t now_register = 2) {
   constexpr uint32_t CAMERA_REGISTERS = 66;
   constexpr uint32_t TEMP = 0;
@@ -1789,6 +1790,87 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uin
   return internal::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
 }
 
+// The game's own motion of WH3, 0 where the surface was behind or on last frame's camera plane, not a mirrored one [NV: Donut
+// motion_vectors.hlsli:31, motion_vectors_ps.hlsl:60; DLSS guide 3.6.1.1]: its 327 velocity pixel shaders (SV_Target3.xy, from last
+// frame's place) and its fill (ps D409F9B5: SV_Target0.xy, the camera's motion from the depth). All end alike: `dp4 r#.#, r#, cb0[17]`
+// (last frame's w), `div` by it, one or more `add` / `mov`, `add o#.xy`. The test comes before the divide, which may write over w, and
+// the output is masked by it, in a temporary of its own; every other instruction stays the game's. Empty: not patched (another form).
+inline std::vector<uint8_t> AddLastCameraTest(std::span<const uint8_t> code) {
+  constexpr uint32_t LAST_W_ROW = 17;  // camera's last view-projection, cb0[14] to [17]
+  constexpr uint32_t TEMP = 0;
+  constexpr uint32_t OUTPUT = 2;
+  constexpr uint32_t CONSTANT_BUFFER = 8;
+  constexpr uint32_t SATURATE = 1u << 13;
+  constexpr uint32_t EVERY = 0x55;  // a swizzle of one component, times its number
+  Program program = Read(code);
+  std::vector<uint32_t>& tokens = program.tokens;
+  if (tokens.empty() || (tokens[0] >> 16) != 0) return {};
+  size_t temps_at = 0;
+  const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
+  if (first_instruction == 0 || temps_at == 0) return {};
+
+  size_t w_at = 0;
+  size_t output_at = 0;
+  Operand w;
+  Operand output;
+  for (size_t at = first_instruction; at < tokens.size(); at += Length(tokens, at)) {
+    const size_t length = Length(tokens, at);
+    if (length == 0) return {};
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_CUSTOMDATA || length == 1) {
+      if (w_at != 0 && output_at == 0) return {};
+      continue;
+    }
+    const size_t end = at + length;
+    const size_t operands_at = internal::FirstOperand(tokens, at);
+    Operand destination;
+    if (operands_at >= end || ParseOperand(tokens, operands_at, end, &destination) == 0) return {};
+    for (size_t next = operands_at; next < end;) {
+      Operand operand;
+      if (ParseOperand(tokens, next, end, &operand) == 0) return {};
+      next += operand.length;
+      if (operand.type != CONSTANT_BUFFER || operand.relative || operand.index[0] != 0 || operand.index[1] != LAST_W_ROW) continue;
+      if (w_at != 0 || opcode != OP_DP4 || (tokens[at] & SATURATE) != 0 || destination.type != TEMP || !std::has_single_bit(destination.select)) return {};
+      w_at = at;
+      w = destination;
+    }
+    if (w_at == 0 || at == w_at) continue;
+    if (output_at != 0) {
+      if (destination.type == OUTPUT && destination.index[0] == output.index[0]) return {};
+      continue;
+    }
+    if (at == w_at + Length(tokens, w_at)) {
+      Operand dividend;
+      Operand divisor;
+      if (opcode != OP_DIV || destination.type != TEMP || ParseOperand(tokens, destination.at + destination.length, end, &dividend) == 0
+          || ParseOperand(tokens, dividend.at + dividend.length, end, &divisor) == 0 || divisor.type != TEMP || divisor.modified
+          || divisor.index[0] != w.index[0] || divisor.mode != 1 || divisor.select != EVERY * static_cast<uint32_t>(std::countr_zero(w.select))) {
+        return {};
+      }
+      continue;
+    }
+    if (opcode != OP_ADD && opcode != OP_MOV) return {};
+    if (destination.type == TEMP) continue;
+    if (destination.type != OUTPUT || opcode != OP_ADD || (tokens[at] & SATURATE) != 0 || destination.mode != 0 || destination.select != 0x3) return {};
+    output_at = at;
+    output = destination;
+  }
+  if (output_at == 0) return {};
+
+  const auto swizzled = [](uint32_t select) { return 2u | (1u << 2) | (select << 4) | (TEMP << 12) | (1u << 20); };
+  const uint32_t added = tokens[temps_at]++;
+  tokens[output.at] = internal::MaskedOperand(TEMP, 0x3);
+  tokens[output.at + 1] = added;
+  // and o#.xy, added.xyxx, added.zzzz, then before it, behind the dp4: lt added.z, l(0.0), w
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(output_at + Length(tokens, output_at)),
+                {OP_AND | (7u << 24), internal::MaskedOperand(OUTPUT, 0x3), output.index[0], swizzled(0x04), added, swizzled(EVERY * 2), added});
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(w_at + Length(tokens, w_at)),
+                {OP_LT | (7u << 24), internal::MaskedOperand(TEMP, 0x4), added, IMMEDIATE_SCALAR, 0u,
+                 swizzled(EVERY * static_cast<uint32_t>(std::countr_zero(w.select))), w.index[0]});
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return Write(code, program);
+}
+
 // Where AddPreviousPosition's copy of the program finds last frame's rows and pose.
 enum class PastPlacement : uint8_t {
   NONE,             // this frame's: the shader moves by the time alone
@@ -1798,8 +1880,9 @@ enum class PastPlacement : uint8_t {
 };
 
 // A WH3 G-buffer vertex shader without last frame's whole motion in o1.xyz (the pixel shader's previous world position): its whole program again
-// before its `ret`, in temporaries of its own, its outputs into temporaries, with prev_time_in_sec for time_in_sec and with INSTANCE_RECORD last
-// frame's rows and pose, with INSTANCE_STREAM last frame's rows; o1.xyz from that copy's o2.xyz [NV: Donut gbuffer_vs.hlsl:101-114, last frame's vertex x last frame's transform]. With
+// before its `ret`, in temporaries of its own, its outputs into temporaries, with prev_time_in_sec for time_in_sec and last frame's rows
+// (INSTANCE_RECORD: and pose; INSTANCE_STREAM); o1.xyz from that copy's o2.xyz [NV: Donut gbuffer_vs.hlsl:101-114, last frame's vertex x
+// last frame's transform]. With
 // INSTANCE_RECORD a shader that has no output for it (no TEXCOORD10; its place is o1) gets one, LAST_PLACE_REGISTER. Every other output stays the
 // game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed temporaries or prev_time_in_sec already read aren't, nor a
 // record read in another way or a stream without both frames' rows).
