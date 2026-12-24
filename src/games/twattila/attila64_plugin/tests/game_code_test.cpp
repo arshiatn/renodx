@@ -240,12 +240,13 @@ static_assert(game_code::SPRITE_ROWS.size() == 0x51b && game_code::SPRITE_ROWS_A
               && game_code::SPRITE_ROWS_AVX512.size() == 0x2d8);
 // The sprite rows' stub is the row's first placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
 // and AVX-512 forms moved nothing in the code near the game. Each stub with a key of its own takes one line behind it,
-// but the soldier walk's and the part copy's (draw_walk_test.cpp has their cases), which take five and four.
+// but the soldier walk's and the part copy's (draw_walk_test.cpp has their cases), which take five and four, and the
+// barricade search's and the three early fetches' (battle_wait_test.cpp): two, five, three and two.
 static_assert(game_code::LAYOUT.offsets[LABEL_SPRITE_ROWS] == 0
               && game_code::LAYOUT.bytes
                      == ((game_code::SPRITE_ROWS.size() + game_code::BLOCK_ALIGNMENT - 1)
                          & ~(game_code::BLOCK_ALIGNMENT - 1))
-                            + ((KEYED_STUBS - 2 + 5 + 4) * game_code::BLOCK_ALIGNMENT));
+                            + ((KEYED_STUBS - 6 + 5 + 4 + 2 + 5 + 3 + 2) * game_code::BLOCK_ALIGNMENT));
 // The upper halves of ymm0-15, which CpuState does not carry.
 using YmmUppers = std::array<std::array<uint8_t, 16>, 16>;
 // zmm16-31 whole, which neither CpuState nor YmmUppers carries: loaded from and stored to memory around a run of the
