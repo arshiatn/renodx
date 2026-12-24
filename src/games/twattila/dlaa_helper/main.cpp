@@ -912,7 +912,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto rr_used = rt_used;
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
-  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
+  auto dlss_used = rt_used;
+  const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used, &dlss_used};
   // What was made ahead for the addon's settings (WARM_*) and no request has come since: not idle while they still ask for it
   // (the first battle can come minutes after the menu).
   uint32_t warm_unused = 0;
@@ -1822,10 +1823,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
   // addon that tells nothing keeps its 10 s: DLSS turned off there sends no request and no empty set (Ryse, Tales, Expeditions
   // Rome, Shogun 2, Divinity EE), so its last request would hold the memory for the session.
+  const auto chosen_features = [&]() -> uint32_t {
+    return (version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0) ? shared->warm_features : 0u;
+  };
   const auto reconstruction_chosen = [&] {
     using namespace twattila::dlaa_bridge;
-    return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0
-           && (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
+    return (chosen_features() & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
   };
   // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
   std::array<wchar_t, 4> free_reconstruction = {};
@@ -1865,6 +1868,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto release_reason = [](std::chrono::steady_clock::time_point used) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
+    // DLSS at another kind's request alone (never in a pause or an alt-tab, where nothing is asked): its game goes on without it.
+    if (super_resolution_ran && !woken && as_of - dlss_used > IDLE_RELEASE && (chosen_features() & twattila::dlaa_bridge::WARM_DLSS) == 0) {
+      release_super_resolution("off for 10 s while others ask", true);
+    }
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     // Chosen, its runtime and feature stay between battles (R-2431; made again: 1.5 s, the feature alone 0.13 to 0.22 s of the
     // game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed; RTX Remix
@@ -2849,6 +2856,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       set_status(reconstruction->Status().c_str());
       answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
+      dlss_used = now;
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));

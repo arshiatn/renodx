@@ -1314,9 +1314,10 @@ int ShotTest() {
   return 0;
 }
 
-// The upscaler turned Off while the rays go on (OLD17 S1, 12-24), through the real helper with 2 s for its idle release: the traces of an
+// The upscaler turned Off while the rays go on (OLD17 S1 + S2, 12-24), through the real helper with 2 s for its idle release: the traces of an
 // add-on that keeps its set (Ryse, Tales, Expeditions Rome, Shogun 2, Divinity 2) must not hold the upscaler's memory. Bars (before the
 // first run): with Ray Reconstruction still asked for, 5 s of traces let nothing of it go; after DropReconstruction it goes within 20 s.
+// DLSS alone goes within 20 s of traces too, but not in 5 s without any request, nor where the add-on says that it is still chosen.
 int IdleTest() {
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -1382,6 +1383,16 @@ int IdleTest() {
   bridge_api::DropReconstruction();
   Check(trace(20000, RECONSTRUCTION_GONE), "Ray Reconstruction let go although the rays go on");
   evaluate(&RECONSTRUCTION);
+  constexpr const char* DLSS_GONE = "DLSS let go: off for 10 s while others ask";
+  evaluate(nullptr);
+  Sleep(5000);
+  Check(lines(DLSS_GONE) == 0, "DLSS stays while nothing at all is asked (a pause)");
+  evaluate(nullptr);
+  Check(trace(20000, DLSS_GONE), "DLSS let go although the rays go on");
+  evaluate(nullptr);
+  bridge.shared->warm_features = bridge_api::WARM_DLSS;
+  std::atomic_ref(bridge.shared->warm_serial).store(bridge.shared->warm_serial + 1, std::memory_order_release);
+  Check(!trace(5000, DLSS_GONE), "DLSS stays where the add-on's settings still choose it");
   bridge_api::Shutdown();
   SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", nullptr);
   std::puts("PASS: the upscaler turned Off while the rays go on: its memory goes, and it comes back");
