@@ -20,7 +20,9 @@
 // L12 Fog Strength is the density's: 1 - max(1 - o, 0.001)^strength of the game's opacity o, in battlefog00, battlefog01 (the game's MSAA) and
 //    BattleFogOf; at 1 the bits from before.
 // F6 Thrones, which runs Attila's two fog texts, keeps its fog from before: 0.35 of the sun-lit colour and the whole sky in the dark,
-//    Fog Strength x the opacity.
+//    Fog Strength x the fog's amount, held at 1 after that. The game holds the amount at 1 itself, and its weathers reach up to 2
+//    (height and distance fog add up), so the reference is not its opacity x Fog Strength: the amount past 1 is read from the game's
+//    own draw with a quarter of both fogs' strengths.
 // rt_battle_fog.hlsli also builds for every shader model that reads it (4.0, 4.1, 5.0 pixel; 5.0 and 6.5 compute).
 // Every planted fault must be caught by the bar it names.
 // tests <repository> <folder of dxcompiler.dll and dxil.dll> <weathers.tsv> <the game's 0xA6A0F887.ps_4_0.cso> <output folder,
@@ -652,7 +654,25 @@ int main(int argc, char** argv) {
   const auto whole_sky_share = game.Draw(ours, white.Get(), colourless, unbent_camera, [&](uint32_t i) { return from_water[i].hit; });
   const auto sky_along_ray = game.Draw(ours, cube.Get(), all_sky, [&](uint32_t i) { return from_water[i].origin; }, [&](uint32_t i) { return from_water[i].hit; });
 
+  // The fog's amount before the game holds it at 1: its curve is linear in the height fog's and the distance fog's strength (each at
+  // most 1, their sum at most 2), so a quarter of both draws a quarter of it.
+  const auto quarter_set = [&](uint32_t set) {
+    Set changed = sets[set];
+    changed.fog[1][1] *= 0.25f;
+    changed.fog[2][0] *= 0.25f;
+    return changed;
+  };
+  const auto quarter = game.Draw(games, cube.Get(), quarter_set, [&](uint32_t i) { return from_camera[i].camera; }, [&](uint32_t i) { return from_camera[i].hit; });
+
   Bars shipped;
+  uint32_t past_1 = 0;
+  for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
+    const double amount = 4.0 * quarter[index][3];
+    past_1 += amount > 1.0 ? 1u : 0u;
+    // Held at 1 it is the game's opacity: a quarter is a power of 2, which rounds nothing.
+    shipped["F6 amount"].Judge(std::abs(std::min(amount, 1.0) - straight_games[index][3]), ROUNDING);
+  }
+  std::printf("the game's fog amounts to more than 1 at %u of %u points\n", past_1, PLACE_COUNT);
   uint32_t hazy = 0;
   for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
     if (sets[index / POINT_COUNT].fog_strength != 1.f) continue;
@@ -797,8 +817,7 @@ int main(int argc, char** argv) {
       const auto drawn = game.Draw(fog, cube.Get(), with_strength(strength), camera_from, camera_to);
       for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
         if (Length(Minus(from_camera[index].hit, from_camera[index].camera)) < 1.0) continue;  // as B0
-        const double opacity = straight_games[index][3];
-        const double wanted = density ? 1.0 - LeftOf(opacity, strength) : std::min(opacity * strength, 1.0);
+        const double wanted = density ? 1.0 - LeftOf(straight_games[index][3], strength) : std::min(4.0 * quarter[index][3] * strength, 1.0);
         (*bars)[bar].Judge(std::abs(drawn[index][3] - wanted), BAR);
       }
     }
@@ -917,6 +936,13 @@ int main(int argc, char** argv) {
     Bars bars;
     judge_strength(planted(file, DENSITY, PRODUCT), true, "L12", &bars);
     caught(file.multisampled ? "battlefog01's old product" : "battlefog00's old product", "L12", bars);
+  }
+  // Thrones' fog is Attila's text with the guard: held at 1 before Fog Strength and after it.
+  for (const FogFile& file : attilas) {
+    Bars bars;
+    const std::string held = Replaced(ReadText(file.path), PRODUCT, "saturate(saturate(r0.y * r0.x) * SI.fog_strength)");
+    judge_strength(game.FogOfText("#define FOG_BEFORE_MARCH\n" + held, file.path, file.multisampled), false, "F6 strength", &bars);
+    caught(file.multisampled ? "battlefog01's amount held at 1 before Fog Strength" : "battlefog00's amount held at 1 before Fog Strength", "F6 strength", bars);
   }
   for (const FogFile& file : thrones) {
     Bars bars;
