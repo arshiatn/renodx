@@ -16,6 +16,10 @@
  */
 
 /*
+ * CHANGED FILE (RenoDX, 2026): built without Eigen. eigenDecompose throws, so ommlod_createOmmProxies and
+ * ommlod_buildOmmCostTree return their error; ommlod_createOmmFromAABB, the one this mod calls, never comes to it.
+ */
+/*
  * OMM proxy generation: build a small set of enclosing proxy triangles
  * to stand in for the source geometry during opacity-micromap baking.
  *
@@ -61,14 +65,12 @@
 #include "ommlod_internal.h"
 #include "ommlod_math.h"
 
-#include <Eigen/Dense>
-#include <Eigen/Eigenvalues>
-
 #include <algorithm>
 #include <cassert>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>  // CHANGED (RenoDX): eigenDecompose
 #include <vector>
 
 namespace {
@@ -383,20 +385,10 @@ Mat3 computeCovarianceMatrix(const std::vector<Vec3>&     vertices,
   return cov;
 }
 
-void eigenDecompose(const Mat3& covariance, Mat3& eigenvectors, Vec3& eigenvalues)
+// CHANGED (RenoDX): Eigen's SelfAdjointEigenSolver stood here.
+void eigenDecompose(const Mat3& /*covariance*/, Mat3& /*eigenvectors*/, Vec3& /*eigenvalues*/)
 {
-  Eigen::Matrix3f eigenCov;
-  eigenCov << covariance.col[0].x, covariance.col[0].y, covariance.col[0].z, covariance.col[1].x, covariance.col[1].y,
-      covariance.col[1].z, covariance.col[2].x, covariance.col[2].y, covariance.col[2].z;
-
-  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver(eigenCov);
-  Eigen::Vector3f                                eigenVals = solver.eigenvalues();
-  Eigen::Matrix3f                                eigenVecs = solver.eigenvectors();
-
-  eigenvalues         = {eigenVals[2], eigenVals[1], eigenVals[0]};
-  eigenvectors.col[0] = {eigenVecs(0, 2), eigenVecs(1, 2), eigenVecs(2, 2)};
-  eigenvectors.col[1] = {eigenVecs(0, 1), eigenVecs(1, 1), eigenVecs(2, 1)};
-  eigenvectors.col[2] = {eigenVecs(0, 0), eigenVecs(1, 0), eigenVecs(2, 0)};
+  throw std::runtime_error("built without Eigen");
 }
 
 Mat3 orthonormalize(const Mat3& m)

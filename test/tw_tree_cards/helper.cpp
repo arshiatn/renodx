@@ -1,0 +1,392 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+// Far trees 7b (R-2584), the helper's own half (rt_d3d12.hpp): a real helper (its recorder build) over the real bridge at 640 x 360, a ground
+// and a plate under the sun, and the add-on's block played here with two small trees: a bare trunk, and one with leaves whose picture comes
+// through the add-on's page writer. No game, no pack. Bars, written before any run:
+//   picture a | b | block   400 requests with the sun's shadow and the rays' AO, a hash of both pictures each. `a` and `b` never have a block,
+//           `block` has it from request 8 on: both trees are baked before the end, and every request that `a` and `b` answer alike
+//           (99 % of them at least) has the same pictures with the bakes beside it: nothing of a bake's lists stays behind for the frame's own.
+//   scene   Both trees baked within 12 requests of the first one's STATE_READ, each waited for. One request with rt_kept_frames 1 (a new
+//           scene): both states NONE right after it, the log says that no cards stand; baked again within 12.
+//   undrawn Baked, then 4,000 requests with rt_kept_frames 3,600 in which nothing places a card: the states say BAKED and the cards stand.
+//   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture and scene in run.ps1).
+// Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
+// `fault=sweep` (undrawn: the cards go with the unseen meshes).
+#include "../no_dialogs.hpp"
+
+#include <d3d11_4.h>
+#include <dxgi1_6.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "src/games/twattila/dlaa_bridge.hpp"
+#include "src/games/twattila/hit_texture_pages.hpp"
+#include "src/games/twattila/tree_species.h"
+
+extern "C" __declspec(dllexport) const char* const NAME = "TW tree cards helper test";
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+
+namespace {
+namespace bridge_api = twattila::dlaa_bridge;
+namespace hit = twattila::hit_textures;
+namespace trees = twattila::tree_species;
+using Microsoft::WRL::ComPtr;
+
+constexpr UINT WIDTH = 640;
+constexpr UINT HEIGHT = 360;
+constexpr float PIXEL = 0.01f;  // metres
+constexpr uint32_t PICTURE_REQUESTS = 400;
+constexpr uint32_t BLOCK_FROM = 8;
+constexpr uint32_t UNDRAWN_REQUESTS = 4000;
+constexpr uint32_t KEPT_FRAMES = 3600;
+constexpr uint32_t BAKE_REQUESTS = 12;
+constexpr uint32_t WARM_UP = 60;  // before the block in `scene`: the leaves' picture is on the card by then
+
+int failures = 0;
+[[noreturn]] void End(const std::string& what) {
+  std::printf("END: %s\n", what.c_str());
+  std::fflush(stdout);
+  std::_Exit(3);
+}
+void Need(HRESULT result, const char* what) {
+  if (FAILED(result)) End(what);
+}
+void Check(bool right, const std::string& what) {
+  std::printf("%s %s\n", right ? "ok  " : "FAIL", what.c_str());
+  failures += right ? 0 : 1;
+}
+
+struct Tree {
+  trees::Head head;
+  std::vector<std::array<float, 3>> places;
+  std::vector<trees::Attributes> attributes;
+  std::vector<uint32_t> indices;
+  std::vector<uint8_t> materials;
+
+  void Quad(const std::array<std::array<float, 3>, 4>& corners, uint8_t material) {
+    constexpr uint32_t ONE = 0x3C00;                          // a half float's 1
+    constexpr std::array<uint32_t, 4> UVS = {0u, ONE, ONE | (ONE << 16u), ONE << 16u};
+    constexpr uint32_t UP = 32767u | (65534u << 16u);         // the normal (0, 1, 0)
+    const auto first = static_cast<uint32_t>(places.size());
+    for (size_t corner = 0; corner < corners.size(); ++corner) {
+      places.push_back(corners[corner]);
+      attributes.push_back({.normal = UP, .uv = UVS[corner]});
+    }
+    for (const uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) indices.push_back(first + corner);
+    materials.insert(materials.end(), 2, material);
+  }
+};
+
+// A trunk of 0.6 x 4 x 0.6 m; with leaves six crossed squares of 5 m above it.
+Tree MakeTree(uint32_t species, bool leaves) {
+  Tree tree;
+  constexpr float SIDE = 0.3f;
+  constexpr float TOP = 4.f;
+  constexpr std::array<std::array<float, 2>, 5> ROUND = {{{-SIDE, -SIDE}, {SIDE, -SIDE}, {SIDE, SIDE}, {-SIDE, SIDE}, {-SIDE, -SIDE}}};
+  for (size_t side = 0; side < 4; ++side) {
+    const auto& [x0, z0] = ROUND[side];
+    const auto& [x1, z1] = ROUND[side + 1];
+    tree.Quad({{{x0, 0.f, z0}, {x1, 0.f, z1}, {x1, TOP, z1}, {x0, TOP, z0}}}, 0);
+  }
+  tree.Quad({{{-SIDE, TOP, -SIDE}, {SIDE, TOP, -SIDE}, {SIDE, TOP, SIDE}, {-SIDE, TOP, SIDE}}}, 0);
+  tree.head.trunk_triangles = static_cast<uint32_t>(tree.indices.size() / 3);
+  if (leaves) {
+    for (const float at : {-1.f, 1.f}) {
+      tree.Quad({{{-2.5f, 3.f, at}, {2.5f, 3.f, at}, {2.5f, 8.f, at}, {-2.5f, 8.f, at}}}, 1);
+      tree.Quad({{{at, 3.f, -2.5f}, {at, 3.f, 2.5f}, {at, 8.f, 2.5f}, {at, 8.f, -2.5f}}}, 1);
+      tree.Quad({{{-2.5f, 5.5f + at, -2.5f}, {2.5f, 5.5f + at, -2.5f}, {2.5f, 5.5f + at, 2.5f}, {-2.5f, 5.5f + at, 2.5f}}}, 1);
+    }
+  }
+  tree.head.tree = species;
+  tree.head.species = species;
+  tree.head.vertices = static_cast<uint32_t>(tree.places.size());
+  tree.head.indices = static_cast<uint32_t>(tree.indices.size());
+  tree.head.box_low.fill(std::numeric_limits<float>::max());
+  tree.head.box_high.fill(std::numeric_limits<float>::lowest());
+  for (const auto& place : tree.places) {
+    for (size_t axis = 0; axis < 3; ++axis) {
+      tree.head.box_low[axis] = std::min(tree.head.box_low[axis], place[axis]);
+      tree.head.box_high[axis] = std::max(tree.head.box_high[axis], place[axis]);
+    }
+  }
+  tree.head.barks = 1;
+  tree.head.bands = leaves ? 1 : 0;
+  tree.head.uv_a_metre = {1.f, 0.f, 0.f, 0.2f};
+  tree.head.band_crowns[0] = 0.5f;
+  return tree;
+}
+
+std::string HelperFolder() {
+  std::string path(MAX_PATH, '\0');
+  path.resize(GetModuleFileNameA(nullptr, path.data(), MAX_PATH));
+  return path.substr(0, path.find_last_of("\\/") + 1);
+}
+
+struct Host {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  std::array<ComPtr<ID3D11Texture2D>, 2> staging;  // the sun's shadow, the AO
+  ComPtr<ID3D11ShaderResourceView> leaves;
+  hit::PageWriter writer;
+  std::array<bridge_api::RtCapture, 1> captures = {{{.key = 11, .first_vertex = 0, .vertex_count = 12, .flags = bridge_api::RT_DYNAMIC}}};
+  std::array<Tree, 2> own = {MakeTree(1, false), MakeTree(2, true)};
+  HANDLE mapping = nullptr;
+  trees::Block* block = nullptr;
+  uint32_t frame = 0;
+
+  void Create() {
+    ComPtr<IDXGIFactory6> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    Need(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "factory");
+    Need(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)), "adapter");
+    constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+    Need(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "D3D11 device");
+    static hit::PageWriter* filled = &writer;
+    bridge_api::fill_trace.store([] { filled->Fill(); });
+    bridge_api::first_answer_ms = 60000;
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
+    auto& bridge = bridge_api::bridge;
+    for (const ULONGLONG until = GetTickCount64() + 60000; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 60 s");
+    }
+
+    // The leaves: 64 x 64 of BC3, every second block of 4 x 4 a hole.
+    std::vector<std::array<uint32_t, 4>> blocks(16 * 16);
+    for (uint32_t index = 0; index < blocks.size(); ++index) blocks[index] = {(((index % 16) + (index / 16)) % 2 == 0 ? 0xFFFFu : 0u), 0u, 0xFFFFFFFFu, 0u};
+    const D3D11_TEXTURE2D_DESC picture = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_BC3_UNORM,
+                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = blocks.data(), .SysMemPitch = 16 * 16};
+    ComPtr<ID3D11Texture2D> texture;
+    Need(device->CreateTexture2D(&picture, &data, &texture), "the leaves");
+    Need(device->CreateShaderResourceView(texture.Get(), nullptr, &leaves), "the leaves' view");
+
+    // The camera 5 m above the ground's middle, looking down; the sun aslant; a plate 1.5 m high.
+    constexpr float EYE = 5.f;
+    constexpr float NEAR_PLANE = 0.1f;
+    constexpr std::array<float, 2> MIDDLE = {WIDTH * PIXEL / 2.f, HEIGHT * PIXEL / 2.f};
+    view_projection = {EYE / MIDDLE[0], 0.f, 0.f, -EYE, 0.f, 0.f, -EYE / MIDDLE[1], EYE, 0.f, -1.f, 0.f, EYE - NEAR_PLANE, 0.f, -1.f, 0.f, EYE};
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) positions[(size_t{y} * WIDTH) + x] = {(static_cast<float>(x) + 0.5f) * PIXEL, 0.f, (static_cast<float>(y) + 0.5f) * PIXEL, EYE};
+    }
+    context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, nullptr, positions.data(), WIDTH * 16, 0);
+    const std::array<std::array<float, 4>, 2> sun = {{{0.48f, 0.8f, 0.36f, 1.f}, {MIDDLE[0], EYE, MIDDLE[1], 1.f}}};
+    constexpr D3D11_BOX SUN_BOX = {0, 0, 0, 2, 1, 1};
+    context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &SUN_BOX, sun.data(), 32, 0);
+    std::vector<std::array<float, 4>> corners;
+    const auto quad = [&](float x0, float z0, float x1, float z1, float y) {
+      for (const auto& [x, z] : {std::pair{x0, z0}, {x1, z0}, {x1, z1}, {x0, z0}, {x1, z1}, {x0, z1}}) corners.push_back({x, y, z, 1.f});
+    };
+    quad(-50.f, -50.f, 50.f, 50.f, 0.f);
+    quad(MIDDLE[0] - 1.f, MIDDLE[1] - 0.6f, MIDDLE[0] + 1.f, MIDDLE[1] + 0.6f, 1.5f);
+    const D3D11_BOX corner_box = {0, 0, 0, static_cast<UINT>(corners.size()), 1, 1};
+    context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
+
+    const std::array<ID3D11Texture2D*, 2> pictures = {bridge.rt_visibility.texture.Get(), bridge.rt_ambient.texture.Get()};
+    for (size_t index = 0; index < pictures.size(); ++index) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      pictures[index]->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.MiscFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Need(device->CreateTexture2D(&desc, nullptr, &staging[index]), "a picture to read");
+    }
+  }
+  std::array<float, 16> view_projection = {};
+
+  void OpenBlock() {
+    mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(trees::Block), trees::BlockName(GetCurrentProcessId()).c_str());
+    block = (mapping != nullptr) ? static_cast<trees::Block*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(trees::Block))) : nullptr;
+    if (block == nullptr) End("the trees' block");
+    // The version last: the helper takes no block before it.
+    std::atomic_ref(block->version).store(trees::BLOCK_VERSION, std::memory_order_release);
+  }
+  [[nodiscard]] uint32_t State(size_t tree) const { return std::atomic_ref(block->states[tree]).load(std::memory_order_acquire); }
+  [[nodiscard]] bool BothAre(trees::State state) const { return State(0) == state && State(1) == state; }
+
+  // One request that the helper answered. A tree goes before it, only at STATE_NONE (tree_species.hpp Send).
+  void Request(uint32_t kept_frames) {
+    const uint32_t picture = writer.Use(leaves.Get(), hit::DEFINE_KEEP_TOP);
+    if (picture == HIT_TEXTURE_NONE) End("the leaves have no number");
+    if (!writer.Keep(picture)) End("the leaves are not kept");
+    writer.Write(context.Get());
+    if (block != nullptr && std::atomic_ref(block->taken).load(std::memory_order_acquire) == block->sent) {
+      for (size_t index = 0; index < own.size(); ++index) {
+        if (State(index) != trees::STATE_NONE) continue;
+        const Tree& tree = own[index];
+        block->head = tree.head;
+        block->head.leaf_texture = (tree.head.bands != 0 ? picture : 0u);
+        uint8_t* data = block->data.data();
+        const auto put = [&data](const auto& values) {
+          std::memcpy(data, values.data(), std::span(values).size_bytes());
+          data += std::span(values).size_bytes();
+        };
+        put(tree.places);
+        put(tree.attributes);
+        put(tree.indices);
+        put(tree.materials);
+        std::atomic_ref(block->sent).fetch_add(1, std::memory_order_release);
+        break;
+      }
+    }
+    const ULONGLONG until = GetTickCount64() + 60000;
+    while (!bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_AMBIENT_OCCLUSION | bridge_api::RT_DETAILS | bridge_api::RT_MICROMAPS,
+                                                   .kept_frames = kept_frames, .frame = frame + 1, .width = WIDTH, .height = HEIGHT, .captures = captures,
+                                                   .view_projection = view_projection})) {
+      if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
+      if (GetTickCount64() > until) End("no answer in 60 s");
+      Sleep(20);
+    }
+    ++frame;
+    writer.Present();
+  }
+  // The pictures of the last request (it waits for them): a hash of both.
+  uint64_t Look() {
+    context->CopyResource(staging[0].Get(), bridge_api::bridge.rt_visibility.texture.Get());
+    context->CopyResource(staging[1].Get(), bridge_api::bridge.rt_ambient.texture.Get());
+    uint64_t hash = 14695981039346656037ull;
+    for (const auto& texture : staging) {
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Need(context->Map(texture.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a picture");
+      for (UINT row = 0; row < HEIGHT; ++row) {
+        for (const uint8_t byte : std::span(static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), WIDTH)) hash = (hash ^ byte) * 1099511628211ull;
+      }
+      context->Unmap(texture.Get(), 0);
+    }
+    return hash;
+  }
+  // Requests, each waited for, until both trees are baked; how many came after the first tree was read. 0: not in a minute.
+  uint32_t Bake() {
+    uint32_t after = 0;
+    for (const ULONGLONG until = GetTickCount64() + 60000; GetTickCount64() < until; Sleep(after == 0 ? 10 : 0)) {
+      Request(KEPT_FRAMES);
+      Look();
+      if (after != 0 || State(0) != trees::STATE_NONE) ++after;
+      if (BothAre(trees::STATE_BAKED)) return after;
+      if (State(0) == trees::STATE_REFUSED || State(1) == trees::STATE_REFUSED) break;
+    }
+    return 0;
+  }
+};
+
+std::vector<std::string> Lines(const std::string& path) {
+  std::ifstream file(path);
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(file, line);) lines.push_back(line);
+  return lines;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  const std::string cell = (argc > 1 ? argv[1] : "");
+  const std::string word = (argc > 2 ? argv[2] : "");
+  if ((cell != "picture" && cell != "scene" && cell != "undrawn") || (cell == "picture" && word != "a" && word != "b" && word != "block")) {
+    std::printf("helper picture <a|b|block> | scene [fault=states] | undrawn [fault=sweep]\n");
+    return 2;
+  }
+  // The helper takes this process's environment.
+  SetEnvironmentVariableA("RENODX_TW_TEST_TREE_CARDS", word.starts_with("fault=") ? word.substr(6).c_str() : "count");
+  const std::string folder = HelperFolder();
+  std::remove((folder + "renodx-tw-dlaa64.log").c_str());
+  static Host host;  // never taken down: the helper's end is asked for below
+  host.Create();
+  bool baked = false;  // what a planted fault needs first
+  if (cell == "picture") {
+    std::ofstream hashes(folder + "picture_" + word + ".txt");
+    for (uint32_t request = 0; request < PICTURE_REQUESTS; ++request) {
+      if (word == "block" && request == BLOCK_FROM) {
+        host.OpenBlock();
+      }
+      host.Request(KEPT_FRAMES);
+      hashes << std::format("{:016X}\n", host.Look());
+      Sleep(20);
+    }
+    hashes.close();
+    if (word == "block") {
+      baked = host.BothAre(trees::STATE_BAKED);
+      Check(baked, std::format("both trees are baked beside the pictures (states {}, {})", host.State(0), host.State(1)));
+      const std::array<std::vector<std::string>, 3> plays = {Lines(folder + "picture_a.txt"), Lines(folder + "picture_b.txt"), Lines(folder + "picture_block.txt")};
+      if (std::ranges::any_of(plays, [](const auto& play) { return play.size() != PICTURE_REQUESTS; })) End("a play without a block is missing");
+      uint32_t alike = 0;
+      uint32_t apart = 0;
+      for (size_t request = 0; request < PICTURE_REQUESTS; ++request) {
+        if (plays[0][request] != plays[1][request]) continue;
+        ++alike;
+        apart += (plays[2][request] != plays[0][request]) ? 1 : 0;
+      }
+      Check(alike * 100 >= PICTURE_REQUESTS * 99, std::format("two plays without a block are alike in {} of {} requests", alike, PICTURE_REQUESTS));
+      Check(apart == 0, std::format("the bakes beside them change no picture ({} of {} apart)", apart, alike));
+    }
+  } else {
+    if (cell == "scene") {
+      for (uint32_t request = 0; request < WARM_UP; ++request) {
+        host.Request(KEPT_FRAMES);
+        host.Look();
+        Sleep(20);
+      }
+    }
+    host.OpenBlock();
+    const uint32_t took = host.Bake();
+    baked = took != 0;
+    Check(baked && (cell != "scene" || took <= BAKE_REQUESTS), std::format("both trees are baked in {} requests", took));
+    if (baked && cell == "scene") {
+      host.Request(1);
+      Check(host.BothAre(trees::STATE_NONE), std::format("a new scene: both states are NONE after its first request ({}, {})", host.State(0), host.State(1)));
+      host.Look();
+      const uint32_t again = host.Bake();
+      Check(again != 0 && again <= BAKE_REQUESTS, std::format("and both are baked again, in {} requests", again));
+    }
+    if (baked && cell == "undrawn") {
+      for (uint32_t request = 0; request < UNDRAWN_REQUESTS; ++request) {
+        host.Request(KEPT_FRAMES);
+        if (request % 16 == 0) host.Look();
+      }
+      host.Look();
+      Check(host.BothAre(trees::STATE_BAKED), std::format("after {} requests without a placement the states say BAKED", UNDRAWN_REQUESTS));
+    }
+  }
+  std::printf("  %s\n", bridge_api::TraceStatus().c_str());
+  host.writer.Reset();
+  bridge_api::Shutdown();  // else its helper still has the log
+  const std::vector<std::string> log = Lines(folder + "renodx-tw-dlaa64.log");
+  std::vector<std::string> stood;
+  size_t messages = 0;
+  for (const std::string& line : log) {
+    if (const size_t at = line.find("Far trees: "); at != std::string::npos) {
+      std::printf("  %s\n", line.c_str() + at);
+      if (line.find("cards stand (frame") != std::string::npos) stood.push_back(line.substr(at + 11, 1));
+    }
+    if (line.find("Far tree ") != std::string::npos) std::printf("  %s\n", line.c_str());
+    // #234 and #989: known ones of every helper, as the harness plays leave them out.
+    if (line.find("D3D12: ") == std::string::npos || line.find("#234:") != std::string::npos || line.find("#989:") != std::string::npos) continue;
+    if (line.find("CORRUPTION #") != std::string::npos || line.find("ERROR #") != std::string::npos || line.find("WARNING #") != std::string::npos) {
+      if (++messages <= 8) std::printf("  %s\n", line.c_str());
+    }
+  }
+  Check(!log.empty() && messages == 0, std::format("the debug layer has nothing to say ({} of {} lines)", messages, log.size()));
+  if (cell == "scene" || cell == "undrawn") {
+    Check(!stood.empty() && stood.back() == "2", std::format("both trees' cards stand at the end ({})", stood.empty() ? "none ever" : stood.back()));
+  }
+  if (cell == "scene") Check(std::ranges::find(stood, "0") != stood.end(), "none stood in between");
+  std::printf("%s %s: %s\n", cell.c_str(), word.c_str(), (failures == 0 ? "PASS" : "FAIL"));
+  std::fflush(stdout);
+  // A planted fault is asked only after a good bake.
+  std::_Exit(failures == 0 ? 0 : (baked ? 1 : 2));
+}

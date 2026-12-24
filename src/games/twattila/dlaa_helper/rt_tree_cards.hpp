@@ -26,6 +26,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <utility>
@@ -196,6 +197,14 @@ class TreeCards {
   bool Advance(ID3D12GraphicsCommandList4* list, uint64_t value, uint64_t completed) {
     if (block_ == nullptr || completed == UINT64_MAX) return false;
     std::erase_if(retired_, [&](const auto& retired) { return retired.first <= completed; });
+#if !defined(TEST_TREE_CARDS_WHOLE_ONCE)  // tw_tree_cards' planted fault
+    // Pass 1 reads the leaves' picture as pass 0 did (rt_hit_textures.hpp Whole: asked again in the list that dispatches). Its finest mip gone
+    // since, the records would be of other holes than the micromaps: from the mesh again once it is whole. In the queue, not in place: other
+    // trees go on, and the add-on's newer tree under this number takes its place there.
+    if (bake_ && bake_->value <= completed && !bake_->failed && bake_->step == Step::OPACITY && !LeavesWhole(*bake_->tree)) {
+      StartAgain();
+    }
+#endif
     if (bake_ && bake_->value <= completed) {
       if (!bake_->failed) {
         if (bake_->step == Step::COMPACT) {
@@ -207,24 +216,20 @@ class TreeCards {
         }
       }
       if (bake_) {  // failed, and the GPU is past what it recorded
-        Refuse(bake_->tree->head.species, bake_->why);
-        bake_.reset();
+        GiveUp(bake_->why);
       }
     }
     Take();
     // Its three places in the heap serve one bake at a time: none starts while a forgotten one may still run.
     if (bake_ || !retired_.empty()) return false;
     // Never a guess from a coarser mip: a tree waits for its leaves' finest one.
-    const auto ready = std::ranges::find_if(waiting_, [&](const std::shared_ptr<const Tree>& tree) {
-      return tree->head.bands == 0 || host_.whole(tree->head.leaf_texture);
-    });
+    const auto ready = std::ranges::find_if(waiting_, [&](const std::shared_ptr<const Tree>& tree) { return LeavesWhole(*tree); });
     if (ready == waiting_.end()) return false;
     bake_ = std::make_unique<Bake>();
     bake_->tree = *ready;
     waiting_.erase(ready);
     if (!Opacity(list)) {
-      Refuse(bake_->tree->head.species, bake_->why);
-      bake_.reset();
+      GiveUp(bake_->why);
       return false;
     }
     bake_->value = value;
@@ -237,8 +242,7 @@ class TreeCards {
     if (bake_->placed != 0) {
       host_.unplace(bake_->tree->head.species);
     }
-    waiting_.push_front(bake_->tree);
-    bake_.reset();
+    StartAgain();
   }
 
   // A new scene (other trees under the numbers): all go, and the add-on's table says so at once. STATE_NONE, never STATE_READ: the meshes
@@ -307,6 +311,7 @@ class TreeCards {
     std::shared_ptr<const Tree> tree;
     Step step = Step::OPACITY;
     uint64_t value = 0;
+    bool replaced = false;  // the add-on has sent another tree under this number since: the state is that one's
     bool failed = false;
     std::string why;
     OmmResult cards;
@@ -385,6 +390,21 @@ class TreeCards {
     SetState(species, tree_species::STATE_REFUSED);
     host_.say(std::format("[TW ray tracing] Far tree {}: no cards for the rays ({}); its sun card stays.", species, why));
   }
+  [[nodiscard]] bool LeavesWhole(const Tree& tree) const { return tree.head.bands == 0 || host_.whole(tree.head.leaf_texture); }
+  // The bake ends without cards.
+  void GiveUp(const std::string& why) {
+    if (!bake_->replaced) {
+      Refuse(bake_->tree->head.species, why);
+    }
+    bake_.reset();
+  }
+  // Its tree goes first again, from the mesh.
+  void StartAgain() {
+    if (!bake_->replaced) {
+      waiting_.push_front(bake_->tree);
+    }
+    bake_.reset();
+  }
 
   // The tree the add-on has sent: copied, so that the next can come while this one waits for its picture. Its state before `taken`.
   void Take() {
@@ -396,6 +416,9 @@ class TreeCards {
     if (head.species != 0 && head.species <= tree_species::MAX_SPECIES) {
       // The newest under a number takes its place.
       std::erase_if(waiting_, [&](const std::shared_ptr<const Tree>& other) { return other->head.species == head.species; });
+      if (bake_ && bake_->tree->head.species == head.species) {
+        bake_->replaced = true;
+      }
       if (head.vertices != 0 && head.indices != 0 && head.indices % 3 == 0 && head.vertices <= tree_species::DATA_BYTES / 20 && head.indices <= tree_species::DATA_BYTES / 4
           && tree_species::DataBytes(head.vertices, head.indices) <= tree_species::DATA_BYTES) {
         tree->data.assign(block_->data.begin(), block_->data.begin() + tree_species::DataBytes(head.vertices, head.indices));
@@ -518,8 +541,26 @@ class TreeCards {
     options.targetOmmScale = 5.f;             // [NV: :239]
     options.superSampleSubdivisionLevel = SUPER_SAMPLE;
     options.flags = ommlod_OmmFlagTriangle;  // [NV: plant_lod_omm_proxy.cpp:569-578]
-    if (ommlod_createOmmFromAABB(&bake.cards, head.box_low.data(), head.box_high.data(), 0, &options) != 0 || bake.cards.ommCount != CARDS || bake.cards.vertexCount != CARDS * 3) {
+    // The library's box stands z up [NV: plant_lod_omm_proxy.cpp:599 hands over the plant's own box, forest_generator.hpp:381 takes the plant's
+    // height from its z, Plant::transform swaps y and z later, forest_loader_speedtree_xml.cpp:2491-2492]: its card through x and y is the lying
+    // one, half-way from the middle to the top. Ours stands y up: turned in, the corners turned back. Triangle 0 lies then, 1 is square to x and
+    // 2 to z.
+#if defined(TEST_TREE_CARDS_BOX_AS_IT_IS)  // tw_tree_cards' planted fault
+    constexpr size_t TURN = 0;
+#else
+    constexpr size_t TURN = 1;
+#endif
+    std::array<float, 3> low = head.box_low;
+    std::array<float, 3> high = head.box_high;
+    std::ranges::rotate(low, low.end() - TURN);
+    std::ranges::rotate(high, high.end() - TURN);
+    if (ommlod_createOmmFromAABB(&bake.cards, low.data(), high.data(), 0, &options) != 0 || bake.cards.ommCount != CARDS || bake.cards.vertexCount != CARDS * 3
+        || !std::ranges::equal(std::span(bake.cards.indices, CARDS * 3), std::views::iota(0u, CARDS * 3))) {  // the cards' bottom level has no indices
       return Fail("no cards from its box");
+    }
+    for (uint32_t corner = 0; corner < CARDS * 3; ++corner) {
+      float* place = bake.cards.vertexPositions + (size_t{corner} * 3);
+      std::rotate(place, place + TURN, place + 3);
     }
     const std::span<const ommlod_OmmDesc> descs(bake.cards.ommDescs, CARDS);
     if (std::ranges::any_of(descs, [](const ommlod_OmmDesc& desc) { return desc.subdivisionLevel > MAX_LEVEL; })) return Fail("a card finer than its room");
@@ -528,7 +569,7 @@ class TreeCards {
     float radius = 0.f;
     constexpr uint32_t GEOMETRY = 0;
     ommlod_OmmBakeSetup setup = {};
-    if (ommlod_computeBakeInstances(bake.instances.data(), to_bake.data(), &scale, &radius, head.box_low.data(), head.box_high.data(), nullptr, &GEOMETRY, 1, nullptr, 0.f, 0) != 2
+    if (ommlod_computeBakeInstances(bake.instances.data(), to_bake.data(), &scale, &radius, head.box_low.data(), head.box_high.data(), nullptr, &GEOMETRY, 1, nullptr, 8.f, 0) != 2
         || ommlod_computeOmmBakeSetup(&setup, descs.data(), CARDS, SUPER_SAMPLE, 1) != 0 || setup.paramsCount != PARAMS) {
       return Fail("NVIDIA's setup refused it");
     }
@@ -721,7 +762,7 @@ class TreeCards {
     if (!bake.micromaps) return Abandon("no memory for its micromaps");
     const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC triangles = {.IndexFormat = DXGI_FORMAT_UNKNOWN,
                                                                 .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                                                                .VertexCount = CARDS * 3,  // createOmmFromAABB's indices are 0 to 8
+                                                                .VertexCount = CARDS * 3,  // in their order (Opacity asks)
                                                                 .VertexBuffer = {.StartAddress = work + bake.corners_at, .StrideInBytes = 12}};
     const D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {.OpacityMicromapIndexBuffer = {.StartAddress = work + bake.links_at, .StrideInBytes = 4},
                                                                 .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT,
@@ -775,14 +816,12 @@ class TreeCards {
     const tree_species::Head& head = bake.tree->head;
     Card card = {.species = head.species, .box_low = head.box_low, .box_high = head.box_high, .bottom_level = bake.placed, .bytes = bake.compacted, .micromaps = std::move(bake.micromaps)};
     std::copy_n(bake.cards.vertexPositions, card.corners.size(), card.corners.begin());
-    const bool stands = host_.stands(list, std::move(card));
-    // Not when the add-on has sent another tree under this number since: that one's state is there already.
-    if (std::ranges::none_of(waiting_, [&](const std::shared_ptr<const Tree>& other) { return other->head.species == head.species; })) {
-      if (stands) {
-        SetState(head.species, tree_species::STATE_BAKED);
-      } else {
-        Refuse(head.species, "no room for its corners");
-      }
+    if (!host_.stands(list, std::move(card))) {
+      GiveUp("no room for its corners");
+      return;
+    }
+    if (!bake.replaced) {
+      SetState(head.species, tree_species::STATE_BAKED);
     }
     bake_.reset();
   }

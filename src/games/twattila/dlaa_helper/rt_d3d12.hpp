@@ -6579,7 +6579,11 @@ class RtScene12 {
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       // Other trees come under the same numbers: the cards go here, also those the last frame drew, with their states in the add-on's table.
-      tree_cards_.Forget(own_value_);
+#if defined(RENODX_RECORDER)
+      // RENODX_TW_TEST_TREE_CARDS=states (tests only, a planted fault): the add-on is not told.
+      if (tree_cards_test_ != L"states")
+#endif
+        tree_cards_.Forget(own_value_);
       std::erase_if(meshes_, [&](auto& entry) {
         if (entry.second.card == 0) return false;
         ReleaseMesh(&entry.second);
@@ -13837,8 +13841,6 @@ class RtScene12 {
                                                            .Buffer = {.NumElements = map_view.Buffer.NumElements, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
     device_->CreateUnorderedAccessView(map, nullptr, &written_view, Descriptor(BODY_TABLE_WRITTEN));
   }
-  // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
-  // EnsureCache makes it).
   // The far trees' rows, blocks and records in the table that starts at `table`; null views before tree_cards_ has made them.
   void WriteTreeCardViews(UINT table) {
     const auto write = [&](ID3D12Resource* buffer, uint64_t bytes, UINT descriptor) {
@@ -13850,6 +13852,8 @@ class RtScene12 {
     write(tree_cards_ready_ ? tree_cards_.Rows() : nullptr, TreeCards::ROWS_BYTES, TREE_ROWS);
     write(tree_cards_ready_ ? tree_cards_.Store() : nullptr, TreeCards::STORE_BYTES, TREE_STORE);
   }
+  // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
+  // EnsureCache makes it).
   void WriteNullPathDescriptors() {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -20498,13 +20502,24 @@ class RtScene12 {
     // Kept frames 1 (v24, a new scene): the addon forgot every mesh, so the static ones it did not draw go too (rvm_ n3; they
     // held records for RELEASE_FRAMES).
     std::erase_if(meshes_, [&](auto& entry) {
-      if (entry.second.card != 0) return false;  // its tree is not sent again while its state says "baked"
+#if defined(RENODX_RECORDER)
+      // RENODX_TW_TEST_TREE_CARDS=sweep (tests only, a planted fault): the cards go with the unseen meshes.
+      if (tree_cards_test_ != L"sweep")
+#endif
+        if (entry.second.card != 0) return false;  // its tree is not sent again while its state says "baked"
       const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
       const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second);
       return true;
     });
+#if defined(RENODX_RECORDER)
+    // With RENODX_TW_TEST_TREE_CARDS set (tests only) the log has the number of far trees' cards that stand, each time it changes.
+    if (const auto standing = std::ranges::count_if(meshes_, [](const auto& entry) { return entry.second.card != 0; });
+        !tree_cards_test_.empty() && std::exchange(tree_cards_told_, standing) != standing) {
+      slow_report_ += std::format("{}[TW ray tracing] Far trees: {} cards stand (frame {}).", slow_report_.empty() ? "" : "\n", standing, scene_frame);
+    }
+#endif
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
     // session; drawn_grass_release_frames_: RELEASE_FRAMES, or the KAT's switch, Initialize).
     for (DynamicBlas& idle : drawn_grass_) {
@@ -25307,6 +25322,14 @@ class RtScene12 {
   std::future<bool> tree_cards_making_;
   bool tree_cards_asked_ = false;  // made, or refused: once a device
   bool tree_cards_ready_ = false;
+#if defined(RENODX_RECORDER)
+  const std::wstring tree_cards_test_ = [] {  // RENODX_TW_TEST_TREE_CARDS (test\tw_tree_cards\helper.cpp)
+    std::array<wchar_t, 16> text = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_TREE_CARDS", text.data(), static_cast<DWORD>(text.size()));
+    return std::wstring(text.data());
+  }();
+  ptrdiff_t tree_cards_told_ = 0;
+#endif
   static constexpr uint32_t SHORT_MASKS_LISTS = 600;  // lists in a row with a mask that has no room (some seconds)
   uint32_t short_masks_lists_ = 0;
   ComPtr<ID3D12PipelineState> omm_mask_pipeline_;  // rt_omm_mask

@@ -10,13 +10,18 @@
 //           least; it is printed before ours is run. The first share itself must stay under 5 %, or the wiring is wrong.
 //           The picture's texel at a leaf record's UV or one of its 8 neighbours passes the alpha test: 99 % of the records.
 //           The mean crown value over the records: within 0.02 of the processor's.
+//           Triangle 0 lies at 3/4 of the box's height, 1 and 2 stand through its middle, square to x and to z (NVIDIA's plant, turned y up).
 //           Told: light let through by the cards against the mesh over 26 directions, records, requests.
 //   life    A list that never ran: the tree is baked all the same. A new scene: every state is NONE at once and the add-on's rule (a tree goes
-//           only at NONE) brings each back. A tree with an index past its corners: refused, not baked.
+//           only at NONE) brings each back. A tree with an index past its corners: refused, not baked; and refused it stays when an older tree
+//           under its number is still being baked. A leafy tree whose picture's finest mip goes between the two passes: no cards and no state
+//           but READ until it is whole again, then the cards of an undisturbed bake (as far apart as two of those, 0.1 % at least).
 //   stump   The trees' height against the game's own card: 0.8 of it at least.
-// Planted faults (run.ps1): solid (change (a) left out), picture (the leaf's picture swapped for a closed one), flag (no micromap flag at the
-// cards' ray: told only, undefined behaviour), shade (change (b) left out: told only, darker), and as builds of their own Gone writing READ
-// (life) and the upright places alone (stump).
+// Planted faults (run.ps1, which looks for the line each must fail at; exit 2: a row before the fault's own was red): solid (change (a) left
+// out), picture (another tree's leaves), shade (change (b) left out: darker), flag (no micromap flag at the cards' ray: told only, undefined
+// behaviour), and as builds of their own Gone writing READ and the leaves asked for once (life), the upright places alone (stump) and the box
+// as it is, y up, for the library (bake).
+// The helper's own half (rt_d3d12.hpp) is helper.cpp's.
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -86,6 +91,12 @@ int failures = 0;
 void Check(bool right, const std::string& what) {
   std::printf("%s %s\n", right ? "ok  " : "FAIL", what.c_str());
   if (!right) ++failures;
+}
+bool planted = false;  // a fault of the command line
+// A row that must be right with a planted fault too: red, the fault was never asked, and that is not "caught".
+void Need(bool right, const std::string& what) {
+  Check(right, what);
+  if (planted && !right) std::exit(2);
 }
 
 // ---- the trees ---------------------------------------------------------------------------------------------------------------------------
@@ -484,7 +495,7 @@ struct Card {
     back->Unmap(0, nullptr);
     return result;
   }
-  // Picture `id` of the table: the finest mip of each subject's leaves at 1 + its place; the last one is closed everywhere.
+  // Picture `id` of the table: the finest mip of each subject's leaves at 1 + its place.
   bool PutPictures(const std::vector<Subject>& subjects) {
     std::vector<HitTextureEntry> entries(PICTURES);
     const auto put = [&](uint32_t id, const D3D12_RESOURCE_DESC& desc, const uint8_t* bytes, uint32_t row_bytes, uint32_t rows) {
@@ -516,9 +527,6 @@ struct Card {
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = leaves.width, .Height = leaves.height, .DepthOrArraySize = 1, .MipLevels = 1, .Format = leaves.format, .SampleDesc = {.Count = 1}};
       if (!put(static_cast<uint32_t>(index) + 1, desc, leaves.Mip(0).data(), ((leaves.width + 3) / 4) * leaves.block_bytes, (leaves.height + 3) / 4)) return false;
     }
-    const uint32_t white = 0xFFFFFFFFu;
-    const D3D12_RESOURCE_DESC closed = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 1, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1}};
-    if (!put(PICTURES - 1, closed, reinterpret_cast<const uint8_t*>(&white), 4, 1)) return false;
     table = Buffer(entries.size() * sizeof(entries[0]), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     void* data = nullptr;
     table->Map(0, nullptr, &data);
@@ -555,7 +563,8 @@ struct Player {
   std::array<std::vector<uint8_t>, 16> opacity;
   TreeCards cards;
   uint32_t requests = 0;
-  bool closed_leaves = false;  // the planted fault: another picture than the leaves'
+  bool other_leaves = false;  // the planted fault: the next tree's picture
+  bool leaves_whole = true;
 
   bool Create(std::span<const uint8_t> kernel) {
     mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(trees::Block), trees::BlockName(GetCurrentProcessId()).c_str());
@@ -567,7 +576,7 @@ struct Player {
     return refusal.empty() && cards.Open(GetCurrentProcessId())
            && cards.Create(card->device.Get(), card->queue.Get(), card->heap.Get(), Card::BAKE_FIRST, HitTextures::RANGES, kernel,
                            {
-                               .whole = [](uint32_t) { return true; },
+                               .whole = [this](uint32_t) { return leaves_whole; },
                                .bind =
                                    [this](ID3D12GraphicsCommandList* list) {
                                      D3D12_GPU_DESCRIPTOR_HANDLE pictures = card->heap->GetGPUDescriptorHandleForHeapStart();
@@ -596,7 +605,7 @@ struct Player {
     const trees::Tree& tree = (*subjects)[species - 1].tree;
     block->head = tree.head;
     block->head.species = species;
-    block->head.leaf_texture = (tree.head.bands == 0 ? 0 : (closed_leaves ? Card::PICTURES - 1 : species));
+    block->head.leaf_texture = (tree.head.bands == 0 ? 0 : (other_leaves ? (species % static_cast<uint32_t>(subjects->size())) + 1 : species));
     uint8_t* data = block->data.data();
     const auto put = [&](const void* bytes, size_t count) {
       std::memcpy(data, bytes, count);
@@ -795,6 +804,22 @@ std::array<double, 3> LightThrough(const Scene& scene) {
   return result;
 }
 
+// The class's own cards (rt_tree_cards.hpp Opacity), from the box turned as there.
+void MakeCards(const trees::Tree& tree, ommlod_OmmResult* cards) {
+  ommlod_OmmOptions options = ommlod_getDefaultOmmOptions();
+  options.targetOmmSubdivisionLevel = 4.f;
+  options.targetOmmScale = 5.f;
+  options.superSampleSubdivisionLevel = 2;
+  options.flags = ommlod_OmmFlagTriangle;
+  const std::array<float, 3> low = {tree.head.box_low[2], tree.head.box_low[0], tree.head.box_low[1]};
+  const std::array<float, 3> high = {tree.head.box_high[2], tree.head.box_high[0], tree.head.box_high[1]};
+  ommlod_createOmmFromAABB(cards, low.data(), high.data(), 0, &options);
+  for (size_t corner = 0; corner < 9; ++corner) {
+    float* place = cards->vertexPositions + (corner * 3);
+    std::rotate(place, place + 1, place + 3);
+  }
+}
+
 void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& fault) {
   struct Reference {
     ommlod_OmmResult cards = {};
@@ -807,12 +832,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
   for (size_t index = 0; index < subjects.size(); ++index) {
     Reference& reference = references[index];
     const trees::Tree& tree = subjects[index].tree;
-    ommlod_OmmOptions options = ommlod_getDefaultOmmOptions();  // the class's own numbers (rt_tree_cards.hpp Opacity)
-    options.targetOmmSubdivisionLevel = 4.f;
-    options.targetOmmScale = 5.f;
-    options.superSampleSubdivisionLevel = 2;
-    options.flags = ommlod_OmmFlagTriangle;
-    ommlod_createOmmFromAABB(&reference.cards, tree.head.box_low.data(), tree.head.box_high.data(), 0, &options);
+    MakeCards(tree, &reference.cards);
     reference.cards.sourceTriangleCount = tree.indices.size() / 3;
     reference.cards.perSourceTriangleGroup = static_cast<uint32_t*>(std::calloc(reference.cards.sourceTriangleCount, 4));
     reference.cards.perSourceTriangleMaterial = static_cast<uint32_t*>(std::calloc(reference.cards.sourceTriangleCount, 4));
@@ -840,7 +860,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
       right = right && BakeOnProcessor(&scene, &reference.cards, &baked);
       scene.cover = nullptr;
     }
-    Check(right, subjects[index].name + ": NVIDIA's bake on the processor");
+    Need(right, subjects[index].name + ": NVIDIA's bake on the processor");
     if (!right) return;
   }
 
@@ -848,7 +868,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
   {
     Player solid = {.card = card, .subjects = &subjects};
     if (!solid.Create({std::data(TREE_CARD_BAKE_SOLID), std::size(TREE_CARD_BAKE_SOLID)}) || !solid.Settle(400)) {
-      Check(false, "the bake without the alpha test ran");
+      Need(false, "the bake without the alpha test ran");
       return;
     }
     for (uint32_t index = 0; index < subjects.size(); ++index) {
@@ -857,7 +877,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
       if (solid.Take(index + 1, references[index].cards, &baked)) {
         shares = Compare(baked, references[index].solid);
       }
-      Check(std::ranges::max(shares) < 0.05, std::format("{}: without the alpha test like NVIDIA's processor bake: {}", subjects[index].name, Text(shares)));
+      Need(std::ranges::max(shares) < 0.05, std::format("{}: without the alpha test like NVIDIA's processor bake: {}", subjects[index].name, Text(shares)));
       std::ranges::transform(shares, references[index].bar.begin(), [](double share) { return std::max(share * 1.25, 0.001); });
       std::printf("     its bar: %s\n", Text(references[index].bar).c_str());
     }
@@ -868,9 +888,9 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
   if (fault == "solid") kernel = {std::data(TREE_CARD_BAKE_SOLID), std::size(TREE_CARD_BAKE_SOLID)};
   if (fault == "flag") kernel = {std::data(TREE_CARD_BAKE_FLAG), std::size(TREE_CARD_BAKE_FLAG)};
   if (fault == "shade") kernel = {std::data(TREE_CARD_BAKE_SHADE), std::size(TREE_CARD_BAKE_SHADE)};
-  Player player = {.card = card, .subjects = &subjects, .closed_leaves = fault == "picture"};
+  Player player = {.card = card, .subjects = &subjects, .other_leaves = fault == "picture"};
   if (!player.Create(kernel) || !player.Settle(400)) {
-    Check(false, "the bake ran");
+    Need(false, "the bake ran");
     return;
   }
   std::printf("%zu trees in %u requests\n", subjects.size(), player.requests);
@@ -881,7 +901,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     Reference& reference = references[index];
     Baked baked;
     if (!player.Take(index + 1, reference.cards, &baked)) {
-      Check(false, subject.name + ": baked");
+      Need(false, subject.name + ": baked");
       continue;
     }
     const Shares shares = Compare(baked, reference.alpha);
@@ -900,15 +920,57 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     reference.scene.cover = &baked;
     const auto light = LightThrough(reference.scene);
     const TreeCards::Card& stands = player.standing.at(index + 1);
+    // 7c takes a face's axis by this order.
+    constexpr std::array<size_t, 3> AXIS = {1, 0, 2};
+    const auto& box = subject.tree.head;
+    for (size_t at = 0; at < AXIS.size(); ++at) {
+      const size_t axis = AXIS[at];
+      const float share = (at == 0 ? 0.75f : 0.5f);
+      const float place = (box.box_low[axis] * (1.f - share)) + (box.box_high[axis] * share);
+      bool there = true;
+      for (size_t corner = 0; corner < 3; ++corner) there = there && std::abs(stands.corners[(at * 9) + (corner * 3) + axis] - place) < 1e-3f;
+      Check(there, std::format("{}: card {} stands square to {} at {:.3f}", subject.name, at, "xyz"[axis], place));
+    }
     std::printf("     told: %zu records, mean light ratio %.4f (the processor's %.4f); closed over 26 directions: mesh %.4f, cards %.4f, most apart %.4f; bottom level %llu B\n", ours.records, ours.light,
                 theirs.light, light[0], light[1], light[2], static_cast<unsigned long long>(stands.bytes));
   }
   if (!fault.empty()) std::printf("FAULT %s: %u of %u leafy trees caught\n", fault.c_str(), leafy_caught, leafy);
   // The planted faults that must show do so on every leafy tree: here "caught" is the failure run.ps1 wants.
-  if ((fault == "solid" || fault == "picture") && leafy_caught != leafy) failures = 0;
+  if ((fault == "solid" || fault == "picture" || fault == "shade") && (leafy == 0 || leafy_caught != leafy)) failures = 0;
+}
+
+// The first tree's picture loses its finest mip between the two passes.
+void LeavesGo(Card* card, const std::vector<Subject>& subjects) {
+  const std::vector<Subject> one = {subjects.front()};
+  ommlod_OmmResult cards = {};
+  MakeCards(one[0].tree, &cards);
+  std::array<Baked, 3> baked;  // two undisturbed, then the disturbed one
+  for (size_t play = 0; play < baked.size(); ++play) {
+    Player player = {.card = card, .subjects = &one};
+    if (!player.Create({std::data(TREE_CARD_BAKE), std::size(TREE_CARD_BAKE)})) {
+      Check(false, "the class was made for one tree");
+      return;
+    }
+    if (play == 2) {
+      player.Request();
+      Check(one[0].tree.head.bands != 0 && !player.opacity[1].empty() && player.block->states[0] == trees::STATE_READ, "a leafy tree's first pass ran");
+      player.leaves_whole = false;
+      for (int request = 0; request < 4; ++request) player.Request();
+      Check(player.block->states[0] == trees::STATE_READ && player.standing.empty(), "leaves that go between the two passes: no cards without them");
+      player.leaves_whole = true;
+    }
+    Check(player.Settle(100) && player.Take(1, cards, &baked[play]), std::format("one tree's bake {} ends with cards", play));
+  }
+  const Shares undisturbed = Compare(baked[1], baked[0]);
+  const Shares disturbed = Compare(baked[2], baked[0]);
+  bool within = true;
+  for (size_t number = 0; number < disturbed.size(); ++number) within = within && disturbed[number] <= std::max(undisturbed[number], 0.001);
+  Check(within, std::format("whole again, an undisturbed bake's cards: {} (two of those: {})", Text(disturbed), Text(undisturbed)));
+  ommlod_destroyOmmResult(&cards);
 }
 
 void Life(Card* card, const std::vector<Subject>& subjects) {
+  LeavesGo(card, subjects);
   Player player = {.card = card, .subjects = &subjects};
   if (!player.Create({std::data(TREE_CARD_BAKE), std::size(TREE_CARD_BAKE)})) {
     Check(false, "the class was made");
@@ -936,6 +998,13 @@ void Life(Card* card, const std::vector<Subject>& subjects) {
   player.Send(1, 0x7FFFFFFFu);
   for (int request = 0; request < 3; ++request) player.Request();
   Check(player.block->states[0] == trees::STATE_REFUSED, "a tree with an index past its corners is refused");
+  // The same while the older tree under its number is baked: that one's end changes nothing.
+  player.cards.Gone(1);
+  player.Request();
+  Check(player.block->states[0] == trees::STATE_READ, "the tree comes again");
+  player.Send(1, 0x7FFFFFFFu);
+  for (int request = 0; request < 8; ++request) player.Request();
+  Check(player.block->states[0] == trees::STATE_REFUSED, "refused it stays when the older bake ends");
 }
 }  // namespace
 
@@ -955,6 +1024,7 @@ int main(int argc, char** argv) {
       packs.emplace_back(argument);
     }
   }
+  planted = !fault.empty();
   const trees::Index index(packs);
   const std::vector<Subject> subjects = ReadSubjects(index, std::clamp<size_t>(std::strtoul(argv[2], nullptr, 10), 1, 6));
   if (subjects.empty()) return 2;
