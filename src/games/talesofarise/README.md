@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with the upscaler off and frame generation off, the video memory of the add-on's DLSS, FSR or XeSS is given back. Before,
+  it stayed taken until the game was restarted. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).

@@ -30,6 +30,7 @@
 #include "../../utils/swapchain.hpp"
 #include "../talesofarise_dlss/post_filters.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -978,6 +979,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
+  // The upscaler is off (the rays need one too) and frame generation's window hidden: the shared textures and the helper's
+  // DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when it comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; talesofarise::upscaling::Use().upscaler == 0 && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // The game's device is going away: frame generation's and Reflex's objects on it with it.
