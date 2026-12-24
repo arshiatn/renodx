@@ -46,6 +46,7 @@ constexpr std::array<float, 4> EMPTY = {};
 
 // The stage radial blur's strength, copied back without a wait (it is a few frames old).
 static Microsoft::WRL::ComPtr<ID3D11Buffer> strength_copy;
+static const ID3D11Device* strength_device = nullptr;  // the copy's, compared only
 static bool strength_copy_pending = false;
 static std::atomic<float> strength = 0.f;
 
@@ -149,6 +150,7 @@ inline bool OnStageRadialBlur(reshade::api::command_list* cmd_list) {
         Microsoft::WRL::ComPtr<ID3D11Device> device;
         context->GetDevice(device.GetAddressOf());
         device->CreateBuffer(&desc, nullptr, internal::strength_copy.GetAddressOf());
+        internal::strength_device = device.Get();
       }
       if (internal::strength_copy != nullptr) {
         const UINT row_start = (first_constant + STRENGTH_ROW) * ROW_BYTES;
@@ -161,13 +163,12 @@ inline bool OnStageRadialBlur(reshade::api::command_list* cmd_list) {
   return OnSkyLightPass<0>(cmd_list);
 }
 
-// destroy_device: the copy belongs to that device.
+// destroy_device: the copy belongs to that device. Never asked of the copy itself: ReShade answers a buffer's GetDevice with
+// its own device object, whose last reference is gone here; letting go of a new one would destroy it a second time.
 inline void OnDestroyDevice(const ID3D11Device* device) {
-  if (internal::strength_copy == nullptr) return;
-  Microsoft::WRL::ComPtr<ID3D11Device> owner;
-  internal::strength_copy->GetDevice(owner.GetAddressOf());
-  if (owner.Get() != device) return;
+  if (internal::strength_device != device) return;
   internal::strength_copy.Reset();
+  internal::strength_device = nullptr;
   internal::strength_copy_pending = false;
 }
 
