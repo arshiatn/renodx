@@ -4,6 +4,8 @@
 // T1 RTX Remix's step: her lines as C++ (double and float) beside ours, 32 pushes, 300 steps, the window moved by 0, 1 and 700 cells, places below
 //    0: heights within 1e-6 m, the shown slopes within 2e-4 (16-bit floats).
 // T2 no seam: a push on the wrap line (world cell 0) against the same push 500 cells away: the same picture, shifted, within 1e-6 m.
+// T2b the waves fade out before the window ends (wiring row 22): every cell's weight within 1e-3 of 1 - smoothstep(.30, .44 of the side) of the larger
+//    of its two ways from the eye: 1 at .30, .5 at .37, 0 at .44. Both sizes.
 // T3 the game's bits: five shaders, patched, nothing bound / a picture of zeros / weight 0: >= 99.9 % of the pixels have in all four targets the
 //    bits of one of two drawings of the game's shader.
 // T4 the waves are where they are: a sine of known slopes, the normal within .0045 of normalize(n + w (W - up)), >= 99.9 % of the pixels, five shaders.
@@ -11,7 +13,7 @@
 // T6 time: the same walk at 30, 60 and 120 frames a second: mean steepness within 3 %; time stopped: the same bits.
 // Planted faults, each must turn its test red: F1 the dent's rim left out (T1) | F2 the push not scaled by the way walked (T6) | F3 last frame's window
 // handed over as this frame's (T1) | F5 the push picture laid like the wrapped state (T2) | F8 level 0 only (T5) | F11 slopes x and z changed over (T4;
-// F11b in the step: T1) | F13 the water's time .1 s off (T0).
+// F11b in the step: T1) | F12b the fade ends at half the side (T2b) | F13 the water's time .1 s off (T0).
 // Then the pictures: 160 made men and 12 horses wade through the recorded river for 6 s, drawn by the game's plane shader (pictures.py).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder> <out>
 #include "../tw_water_light/scene.hpp"
@@ -98,6 +100,7 @@ struct Remix {
 
   Remix(const wading::Size& of) : size(static_cast<int>(of.cells)), cell_size(static_cast<T>(of.metres)), state(size_t{of.cells} * of.cells), next(state.size()), slopes(state.size()) {}
 
+  // The places as Frame hands them to the card: 32-bit floats from the window's first cell.
   void Step(std::array<int, 2> origin, std::array<int, 2> old_origin, const std::vector<Disturbance>& disturbances) {
     const auto wrap = [&](int value) { return ((value % size) + size) % size; };
     const auto inside = [&](int x, int z, const std::array<int, 2>& window) { return x >= window[0] && z >= window[1] && x - window[0] < size && z - window[1] < size; };
@@ -124,8 +127,8 @@ struct Remix {
         velocity *= absorb;
         level *= absorb;
         for (const auto& [place, push] : disturbances) {
-          const double dx = x + 0.5 - place[0];
-          const double dz = z + 0.5 - place[1];
+          const double dx = x - origin[0] + 0.5 - static_cast<float>(place[0] - origin[0]);
+          const double dz = z - origin[1] + 0.5 - static_cast<float>(place[1] - origin[1]);
           if (std::abs(dx) > 5. || std::abs(dz) > 5.) continue;
           const T squared = static_cast<T>(((dx * dx) + (dz * dz)) / (1.5 * 1.5));
           if (squared < T(9)) velocity -= static_cast<T>(push) * (std::exp(T(-2) * squared) - (T(0.25) * std::exp(T(-0.5) * squared)));
@@ -232,6 +235,37 @@ void SeamTests() {
   Must(device->CreateComputeShader(laid->GetBufferPointer(), laid->GetBufferSize(), nullptr, wrapped.step.ReleaseAndGetAddressOf()), "F5");
   const auto [passed, said] = judge(wrapped);
   Bar(!passed, "T2 planted fault F5 the push picture laid like the wrapped state, must be red: " + said);
+}
+
+void FadeTests() {
+  const Pushes pushes;
+  const auto judge = [&](wading::Field field) {
+    const double cells = field.size.cells;
+    const std::array<double, 2> eye = {10.4, -700.8};  // in cells
+    Frame(&field, pushes, eye[0] * field.size.metres, eye[1] * field.size.metres, wading::STEP_SECONDS, {});
+    const auto shown = Read<Half4>(field.shown.Get());
+    const auto origin = field.OriginAt(eye[0] * field.size.metres, eye[1] * field.size.metres);
+    const auto wrap = [&](int value) { return static_cast<size_t>(((value % static_cast<int>(cells)) + static_cast<int>(cells)) % static_cast<int>(cells)); };
+    double off = 0.;
+    for (int z = origin[1]; z < origin[1] + static_cast<int>(cells); ++z) {
+      for (int x = origin[0]; x < origin[0] + static_cast<int>(cells); ++x) {
+        const double away = std::max(std::abs(x + 0.5 - eye[0]), std::abs(z + 0.5 - eye[1])) / cells;
+        const double along = std::clamp((away - 0.30) / 0.14, 0., 1.);
+        off = std::max(off, std::abs(Half(shown[(wrap(z) * static_cast<size_t>(cells)) + wrap(x)][2]) - (1. - (along * along * (3. - (2. * along))))));
+      }
+    }
+    const auto weight = [&](double away) { return Half(shown[(wrap(-701) * static_cast<size_t>(cells)) + wrap(static_cast<int>(std::lround(eye[0] + (away * cells))))][2]); };
+    return std::pair{off <= 1e-3, std::format("{} cells a side: the weight at most {:.5f} off; at .30, .37, .44 of the side {:.3f} {:.3f} {:.3f}", field.size.cells, off, weight(0.30), weight(0.37), weight(0.44))};
+  };
+  for (const auto& size : {wading::WHOLE_SIZE, wading::SMALL_SIZE}) {
+    const auto [right, text] = judge(MakeField(size));
+    Bar(right, "T2b " + text);
+  }
+  auto wide = MakeField(wading::WHOLE_SIZE);
+  const auto late = Planted("wading_waves_step.cs_5_0.hlsl", "cs_5_0", "0.44f * size", "0.5f * size");
+  Must(device->CreateComputeShader(late->GetBufferPointer(), late->GetBufferSize(), nullptr, wide.step.ReleaseAndGetAddressOf()), "F12b");
+  const auto [passed, said] = judge(wide);
+  Bar(!passed, "T2b planted fault F12b the fade ends at half the side, must be red: " + said);
 }
 
 // A shown picture of the test's own, slopes `slope` at a cell's middle in metres.
@@ -566,6 +600,7 @@ int main(int argc, char** argv) {
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   scene.SetSun(45., 40.);
   SeamTests();
+  FadeTests();
   TimeTests();
   ShaderTests(game_shaders);
   RiverTests(game_shaders, argv[4]);
