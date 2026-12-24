@@ -72,6 +72,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     if (found) {
 #if defined(PT_RESTCV)
       const uint2 last_place = uint2(pt_last_place);
+      // The library's last try takes the pixel's old place whatever stands there: fair for a path, which is weighed by its light, but a
+      // colour counts by its frames alone. ReSTCV turns an unlike surface away, and the new path's whole light stands.
+      // src: ReSTCV TemporalReuse.cs.slang:51-57, :146.
+      const bool alike = RTXDI_IsValidNeighbor(RAB_GetSurfaceNormal(surface), RAB_GetSurfaceNormal(last_surface), RAB_GetSurfaceLinearDepth(surface) + motion.z,
+                                               RAB_GetSurfaceLinearDepth(last_surface), settings.normalThreshold, settings.depthThreshold);
 #endif
       // RTXDI's shorter history where many pixels hold the same path. Falcor's form has the same, off as released.
       // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:407-415.
@@ -159,12 +164,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
         const uint place = PtRestcvPlace(pixel, 0u);
         const float3 own_part = own.M * pt_restcv[place] + last.M * own.weightSum * (own_share * own.targetFunction - own_share_there * own_target_there * own_jacobian);
         const float3 last_part = last.M * (last_colour + last.weightSum * (last_share_here * last_target_here * last_jacobian - last_share_there * last_target_there));
-        pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + last.M);
+        if (alike) pt_restcv[place] = (PtRestcvFinite(own_part) + PtRestcvFinite(last_part)) / (own.M + last.M);
 #if defined(PT_RESTCV_TEST)
         const uint row = (pixel.y * bounce_width + pixel.x) * 4u;
         pt_restcv_rows[row] = float4(last_target_here * last_jacobian, last_share_here);
         pt_restcv_rows[row + 1u] = float4(own_target_there * own_jacobian, own_share);
-        pt_restcv_rows[row + 2u] = float4(last_place, last.M, 1.f);
+        pt_restcv_rows[row + 2u] = float4(last_place, last.M, alike ? 1.f : 0.f);
         pt_restcv_rows[row + 3u] = float4(last_asked, 0.f);
 #endif
 #endif
