@@ -368,6 +368,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
     state.render_size = render_size;
     state.depth_size = {depth_desc.Width, depth_desc.Height};
   }
+  // The frame's first write into the shared textures.
+  twattila::dlaa_bridge::BeforeSharedWrites(context);
   twattila::rt_scene::WriteSun(context, toward_sun);
   if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
   {
