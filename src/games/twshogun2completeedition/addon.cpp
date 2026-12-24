@@ -727,6 +727,7 @@ const Values RAYS_RESET = {
     {"RayTracedDebugLog", 0.f},
     {"RayTracedDebugView", 0.f},
     {"RayTracedSceneTest", 0.f},
+    {"WaterCaustics", 0.f},  // Graphics 2 of 2's row, which RT/PT turns on (RAYS_PRESET)
 };
 // rt_scene's Debug View values (Off, its effects, All; the others: nothing here makes them).
 struct RaysDebugView {
@@ -2225,7 +2226,7 @@ void BuildRuntimeData() {
       },
       ray_button("RT/PT",
                  "Every ray-traced effect and path tracing on, as ATN plays; the rest of this section at its default\n"
-                 "(restart the game). Turns the Global Illumination on, and Ray Reconstruction where DLSS runs without it.",
+                 "(restart the game). Turns the Global Illumination and Water caustics on, and Ray Reconstruction where DLSS runs without it.",
                  [] {
                    renodx::utils::settings::UpdateSettings(RAYS_RESET);
                    renodx::utils::settings::UpdateSettings(twattila::graphics_page::RAYS_PRESET);
@@ -2237,7 +2238,7 @@ void BuildRuntimeData() {
                  }),
       ray_button("No RT/PT (Recommended)", "Every ray-traced effect off, their sliders kept (restart the game).",
                  [] { renodx::utils::settings::UpdateSettings(RAYS_OFF); }),
-      ray_button("Reset", "Every ray-traced effect off, this section's sliders at their defaults (restart the game).",
+      ray_button("Reset", "Every ray-traced effect and Water caustics off, this section's sliders at their defaults (restart the game).",
                  preset(RAYS_OFF, RAYS_RESET)),
       ray_toggle("RayTracedSunShadows", &rt_sliders.sun_shadows, "Ray-traced sun shadows",
                  "The sun's shadows from rays instead of the game's shadow maps: also where those miss things or end.\n"
