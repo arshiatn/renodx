@@ -26,6 +26,8 @@
 // W6 the first release's second step after that limit takes under 500 ms (its five presents, paced, take 1000).
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
+// P1 (only with a helper built with TEST_FG_LOG_SIMULATION, which writes them): each simulation end that Reflex gets has its
+//    frame's start before it, also on the first frame after a pause. Must fail P1: CONTROL_FG_END_WITHOUT_START.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <winternl.h>
@@ -44,6 +46,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -356,6 +359,14 @@ int Child(bool switch_part) {
   }
   for (const auto& [kind, count] : warnings) std::printf("WARNING x %u: %s\n", count, kind.c_str());
   check(errors == 0, std::format("S1 {} errors of Streamline", errors));
+  if (const std::vector<long> starts = Numbers(log, "Simulation start ", "start "); !starts.empty()) {
+    const std::set<long> started(starts.begin(), starts.end());
+    const std::vector<long> ends = Numbers(log, "Simulation end ", "end ");
+    const auto alone = std::ranges::count_if(ends, [&](long frame_number) { return !started.contains(frame_number); });
+    check(!ends.empty() && alone == 0, std::format("P1 {} of {} simulation ends without their start ({} starts)", alone, ends.size(), starts.size()));
+  } else {
+    std::puts("NOT RUN: P1, this helper was not built with TEST_FG_LOG_SIMULATION");
+  }
   bridge_api::Shutdown();
   DestroyWindow(window);
   std::printf("FG IDLE RELEASE (%s): %s\n", (switch_part ? "switch" : "idle"), (failures == 0) ? "ALL PASSED" : "FAILED");

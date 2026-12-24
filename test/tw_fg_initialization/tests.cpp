@@ -154,6 +154,25 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   fg::OnOpenOverlay(&runtime, false, {});
   CHECK(frame(false) && shared.fg_multiplier == 2 && shared.reset == 1 && shows(HDR10_PIXEL));
   CHECK(frame(false) && shared.reset == 0);
+  // The game minimised (a window never shown): one request hides the helper's window, then none until it is back.
+  runtime.window = CreateWindowExW(0, L"STATIC", L"tw_fg_minimised", WS_OVERLAPPEDWINDOW | WS_MINIMIZE, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+  CHECK(IsIconic(runtime.window) != FALSE);
+  CHECK(frame(false) && shared.fg_multiplier == 0);
+  CHECK(!frame(false) && !frame(false));
+  DestroyWindow(std::exchange(runtime.window, nullptr));
+  CHECK(frame(false) && shared.fg_multiplier == 2 && shared.fg_inputs == 1);
+  // The game's pause menu: the frames go on without their inputs, one log line a change.
+  static bool menu = false;
+  twattila::frame_generation::SetMenuOpen([]() noexcept { return menu; });
+  const int lines = log_lines;
+  CHECK(frame(false) && shared.fg_inputs == 1 && shared.fg_hudless_valid == 1 && log_lines == lines);
+  menu = true;
+  CHECK(frame(false) && shared.fg_multiplier == 2 && shared.fg_inputs == 0 && shared.fg_hudless_valid == 0);
+  CHECK(log_lines == lines + 1 && last_line.find("menu open") != std::string::npos);
+  CHECK(frame(false) && shared.fg_inputs == 0 && log_lines == lines + 1);
+  menu = false;
+  CHECK(frame(false) && shared.fg_inputs == 1 && shared.fg_hudless_valid == 1 && shows(HDR10_PIXEL));
+  CHECK(log_lines == lines + 2 && last_line.find("menu closed") != std::string::npos);
   // An add-on that gives no SDR shader (every other game): HDR10's, whatever its flag says.
   fg::state.objects = {};
   fg::state.sdr_linear_pixel_code = {};
@@ -190,7 +209,7 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
                                       sdr_code, &sdr_linear_output);
   CHECK(fg::state.sdr_linear_pixel_code.data() == sdr_code.data() && fg::state.sdr_linear_output == &sdr_linear_output);
   twattila::frame_generation::Uninstall();
-  CHECK(fg::state.sdr_linear_pixel_code.empty() && fg::state.sdr_linear_output == nullptr);
+  CHECK(fg::state.sdr_linear_pixel_code.empty() && fg::state.sdr_linear_output == nullptr && fg::state.menu_open == nullptr);
   for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) {
     CloseHandle(std::exchange(*handle, nullptr));
   }
@@ -199,7 +218,8 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   bridge.fg_frame.Reset();
   bridge.fg_frame_rtv.Reset();
   bridge.fg_hudless.Reset();
-  std::puts("PASS: an scRGB chain in SDR: both passes by the add-on's flag, one reset a change (kept through the menu), the screenshot key");
+  std::puts("PASS: an scRGB chain in SDR: both passes by the add-on's flag, one reset a change (kept through the menu), the screenshot key; "
+            "no request while minimised, no inputs under the game's menu");
 }
 
 int main() {

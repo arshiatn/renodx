@@ -493,6 +493,10 @@ class FrameGeneration12 {
     // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
     // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
     // Only behind its start: the first frame after a pause, or after a wait that ran out, had none.
+    // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_END_WITHOUT_START sends it always.
+#if defined(CONTROL_FG_END_WITHOUT_START)
+    simulation_started_ = frame;
+#endif
     if (std::exchange(simulation_started_, {}) == frame) Marker(sl::PCLMarker::eSimulationEnd, token);
     // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
     if (version_ >= 36 && shared->fg_left_click != 0) {
@@ -821,7 +825,14 @@ class FrameGeneration12 {
     return true;
   }
 
+  // Tests only (RENODX_TW_CONTROL_DEFINES): TEST_FG_LOG_SIMULATION writes the simulation's two marks into the log.
   void Marker(sl::PCLMarker marker, sl::FrameToken* token) {
+#if defined(TEST_FG_LOG_SIMULATION)
+    if (token != nullptr && (marker == sl::PCLMarker::eSimulationStart || marker == sl::PCLMarker::eSimulationEnd)) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("Simulation {} {}", (marker == sl::PCLMarker::eSimulationStart ? "start" : "end"), static_cast<uint32_t>(*token)).c_str());
+    }
+#endif
     if (token != nullptr) set_marker_(marker, *token);
   }
 
