@@ -909,6 +909,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
   constexpr const char* LAST = "17";
+  constexpr const char* BATTLE_REVISION = "BattleRowsRevision";  // the battle rows' own
+  constexpr const char* BATTLE_LAST = "2";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -921,9 +923,9 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, the revision is the last one, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, both revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
-    std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}};
+    std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -942,15 +944,17 @@ static bool SavedFiles(Scene* /*scene*/) {
   };
   bool ok = true;
   const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
-                     {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"}};
+                     {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
+                     {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
+                     {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
   const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
   // From every revision that was ever on a player's PC, and the one just before this block's.
   for (const char* revision : {"4", "8", "9", "10", "12"}) {
     start(revision, old);
     ok = left("the old defaults", others) && ok;
   }
-  // From revision 14 only the torches' row falls: a cache turned off since 13 was a choice.
-  start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}});
+  // From revision 14 only the torches' row and the battle rows fall: a cache turned off since 13 was a choice.
+  start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"SoldiersAhead", "0"}});
   ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
@@ -976,11 +980,12 @@ static bool SavedFiles(Scene* /*scene*/) {
     start("10", cell.saved);
     ok = left(cell.what, cell.wanted) && ok;
   }
-  // The cache and the torches turned off after the change.
+  // The cache, the torches and a battle row turned off after the change.
   config[{presets[0], "RayTracedSharc"}] = "0";
   config[{presets[0], "RayTracedPathTorchLight"}] = "0";
+  config[{presets[0], "SoldiersAhead"}] = "0";
   RunRevisions();
-  ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && ok;
+  ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && config.contains({presets[0], "SoldiersAhead"}) && ok;
   // Each number higher than the one before it: a lower one would never run.
   ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
   config.clear();
