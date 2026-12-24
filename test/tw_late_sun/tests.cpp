@@ -26,8 +26,10 @@
 //   case=sigma steps=<letter><frames>,... (sigma.ps1 runs the rows and judges them): the camera still, the ground, water 2 m and ropes 4 m over it, both
 //              late layers asked in every frame with nothing waited for between them. A step's letter: H hard shadows, B the soft sun of
 //              Ray Tracing Denoiser at Built-in (SIGMA without history, OP-066), N at NRD, R under Ray Reconstruction. Each frame's textures
-//              as hashes. guides=<up | slope | away>: G-buffer guides sent, their normal up, a slope's, turned from the sun. jitter=1: the
-//              request names a jitter, the rays' places as without. softness=<degrees> (else 1). dump=<file>: the last frame's ground, 8 bits a pixel.
+//              as hashes. guides=<up | slope | away>: G-buffer guides sent, their normal up, a slope's, turned from the sun. jitter=: how a
+//              host hands its camera over (rt_core.hpp Camera), the rays' places as without. 1: the request's words name a jitter (the Total War
+//              games' shared anti-aliasing); rows: the rows hold it, the words are 0 (every other host but R.U.S.E.); half: no jitter, but the rows
+//              hold D3D9's half pixel, which the words take out (R.U.S.E.); half_drawn: that and a jitter. softness=<degrees> (else 1). dump=<file>: the last frame's ground, 8 bits a pixel.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -375,12 +377,28 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> no_tint(PIXELS * 4);
     const std::string_view softness_word = ValueOf(argc, argv, "softness=");
     const float asked_softness = softness_word.empty() ? 1.f : static_cast<float>(std::atof(std::string(softness_word).c_str()));
+    const std::string_view hand_over = ValueOf(argc, argv, "jitter=");
+    const std::array<float, 2> drawn = ((hand_over.empty() || hand_over == "half") ? std::array<float, 2>{} : std::array{0.375f, -0.125f});
+    jitter = drawn;
+    if (!hand_over.empty() && hand_over != "1") {
+      const float half_pixel = (hand_over.starts_with("half") ? 0.5f : 0.f);
+      const std::array<float, 2> to_clip = {2.f / static_cast<float>(width), -2.f / static_cast<float>(height)};
+      for (size_t axis = 0; axis < 2; ++axis) {
+        float shear = 0.f;
+        for (size_t column = 0; column < 4; ++column) {
+          float& moved = view.view_projection[(axis * 4) + column];
+          moved += (drawn[axis] + half_pixel) * to_clip[axis] * view.view_projection[12 + column];
+          if (column < 3) shear += moved * view.view_projection[12 + column];
+        }
+        // The jitter less what the rows hold (ruse\ray_tracing.hpp).
+        jitter[axis] = ((half_pixel != 0.f) ? drawn[axis] - (shear / to_clip[axis]) : 0.f);
+      }
+    }
     std::istringstream list{std::string(steps)};
     for (std::string step; std::getline(list, step, ',');) {
       route = (step[0] == 'N') ? RT_NRD : ((step[0] == 'R') ? RT_RECONSTRUCTED : 0u);
       softness = (step[0] == 'H') ? 0.f : asked_softness;
       for (int left = std::atoi(step.c_str() + 1); left > 0; --left) {
-        if (HasWord(argc, argv, "jitter=1")) jitter = {0.375f, -0.125f};
         Check(trace(), "a frame traced");
         game.context->CopyResource(copies[0][0].Get(), bridge.rt_visibility.texture.Get());
         game.context->CopyResource(copies[0][1].Get(), bridge.rt_tint.texture.Get());

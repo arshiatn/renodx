@@ -24,6 +24,7 @@
 // T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
 //    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
 //    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
+//    And the sun's softness goes with every trace but a set's first under Ray Reconstruction: hard there.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -124,6 +125,7 @@ struct Words {
   uint32_t paths = 0;
   uint32_t restir = 0;
   uint32_t scene = 0;
+  float sun_softness = 0.f;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -706,8 +708,10 @@ static bool Sharing(Scene* scene) {
   scene->settings.unified = false;
   scene->settings.ray_reconstruction = true;
   scene->settings.reuse_balanced = 1;  // Basic: the paths' sky apart from the shared samples
+  float sun_softness = -1.f;  // of the last frame's trace
   const auto word = [&](bool reconstructing) {
     const Bounced frame = BounceFrame(scene, {.reconstructing = reconstructing});
+    sun_softness = (frame.trace.has_value() ? frame.trace->sun_softness : -1.f);
     return frame.bounce.has_value() ? frame.bounce->paths : UINT32_MAX;
   };
   for (int frame = 0; frame < 160; ++frame) word(true);
@@ -716,11 +720,16 @@ static bool Sharing(Scene* scene) {
     EXPECT((paths & (REUSE | RECONSTRUCTED)) == (reconstructing ? RECONSTRUCTED : REUSE));
     EXPECT((paths & bridge_api::RT_PATH_AMBIENT) != 0u && ((paths & bridge_api::RT_PATH_SKY_APART) != 0u) == !reconstructing);
   }
+  // The sun's softness goes with the trace in every frame but a set's first under Ray Reconstruction: hard there, no denoiser is made for it.
+  const float softness = scene->settings.sun_softness;
+  EXPECT(softness > 0.01f && sun_softness == softness);
   // A set's first frame: Ray Reconstruction chosen, not answered yet.
   bridge_api::bridge.reconstruction_answered = false;
   const uint32_t first = word(false);
+  const float first_softness = sun_softness;
   scene->settings.ray_reconstruction = false;
   const uint32_t first_without = word(false);
+  EXPECT(first_softness == 0.f && sun_softness == softness);
   bridge_api::bridge.reconstruction_answered = true;
   scene->settings.ray_reconstruction = true;
   EXPECT((first & (REUSE | RECONSTRUCTED)) == 0u && (first_without & (REUSE | RECONSTRUCTED)) == REUSE);
@@ -729,6 +738,7 @@ static bool Sharing(Scene* scene) {
   const bool missed = !bridge_api::Evaluate(scene->context.Get(), WIDTH, HEIGHT, 0.f, 0.f, false, 0);
   bridge_api::bridge.failed = false;
   const uint32_t after_missed = word(false);
+  EXPECT(sun_softness == 0.f);
   bridge_api::bridge.reconstruction_answered = true;
   EXPECT(missed && (after_missed & (REUSE | RECONSTRUCTED)) == 0u);
   // The rows that read the shared samples.
@@ -1113,7 +1123,8 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags,
+                         .sun_softness = shared->rt_sun_softness});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

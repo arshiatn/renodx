@@ -1,6 +1,8 @@
 # The sun's soft shadows at Built-in, SIGMA without history (OP-066), in the real helper: tests.cpp's case=sigma, its rows and their judge.
 # The rows' numbers are the brief's; every bar was written before the first run.
-#   T5   the rays SIGMA gets (NRD_INPUT_HASH build): without a drawn jitter the same in every frame, with one 4 patterns in turn.
+#   T5   the rays SIGMA gets (NRD_INPUT_HASH build): without a drawn jitter the same in every frame, with one 4 patterns in turn,
+#        however the host hands it over: named by the request's words (the Total War games), held by the camera's rows (every other host),
+#        both, with D3D9's half pixel (R.U.S.E.).
 #   T6   a surface whose guides' normal is turned from the sun: no light at any pixel.
 #   T6b  the bed's guides do not change the water's or the ropes' shadow.
 #   T8   NRD, Ray Reconstruction and hard shadows: every texture as the helper before the change.
@@ -9,6 +11,8 @@
 #   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD.
 #   T14  one denoiser is made, 334 MiB +- 2 at 3840 x 2160.
 #   T11  the debug layer has no word on any of it, and both layers are filtered (partly lit pixels).
+#        It can not see a view written while the card still reads it (Built-in to NRD: EnsureNrd's wait): tests.cpp waits for the card
+#        behind every frame, and a missing wait is not to be planted on the card. That one is by reading.
 # Each has its planted fault or a row that must differ (RENODX_TW_TEST_SIGMA_FAULT, the recorder's helper reads it), which must fail it.
 param(
   # Helper folders of build.ps1, all recorder builds (RENODX_TW_RECORDER_BUILD): this tree's; the same with NRD_INPUT_HASH; of before
@@ -36,6 +40,10 @@ $rows = @(
   'hard_before|before||steps=H8',
   'still|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8', 'jittered|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=1',
   'noise_turns|hash|fault=noise_turns RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8',
+  'rows_jitter|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=rows', 'half_still|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=half',
+  'half_jitter|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=half_drawn',
+  'words_rows|hash|fault=words_alone RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=rows',
+  'words_half|hash|fault=words_alone RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=half',
   'layer|now|RENODX_TW_D3D12_DEBUG=1|steps=N4,B6,N4,B4,H2,B2 guides=slope')
 if (-not $JudgeOnly) {
   . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
@@ -99,11 +107,18 @@ foreach ($row in $rows) {
   $first = (Frames $name) | Select-Object -Last 1
   "row $name`: $((Frames $name).Count) frames; last: ground $($first.Pixels[0] -join '/') water $($first.Pixels[1] -join '/') ropes $($first.Pixels[2] -join '/') (pixels / no light / partly lit)$($first.Status)"
 }
-$still = Inputs 'still'; $jittered = Inputs 'jittered'; $turns = Inputs 'noise_turns'
-"inputs still: $($still -join ' ')"; "inputs jittered: $($jittered -join ' ')"; "inputs noise_turns: $($turns -join ' ')"
-Say ($still.Count -eq 8 -and @($still | Sort-Object -Unique).Count -eq 1) 'T5 without a drawn jitter SIGMA gets the same rays in every frame'
-Say ($jittered.Count -eq 8 -and @($jittered[0..3] | Sort-Object -Unique).Count -eq 4 -and "$($jittered[0..3])" -eq "$($jittered[4..7])") 'T5 with a drawn jitter 4 patterns take turns'
-Say ($turns.Count -eq 8 -and @($turns | Sort-Object -Unique).Count -gt 1) 'PLANTED FAULT T5 noise that always turns: seen'
+# Still: 8 frames of the same rays. In turn: 4 patterns, then the same 4.
+function Still([string]$name) { $of = Inputs $name; $of.Count -eq 8 -and @($of | Sort-Object -Unique).Count -eq 1 }
+function InTurn([string]$name) { $of = Inputs $name; $of.Count -eq 8 -and @($of[0..3] | Sort-Object -Unique).Count -eq 4 -and "$($of[0..3])" -eq "$($of[4..7])" }
+foreach ($name in 'still', 'jittered', 'rows_jitter', 'half_still', 'half_jitter', 'noise_turns', 'words_rows', 'words_half') { "inputs ${name}: $((Inputs $name) -join ' ')" }
+Say (Still 'still') 'T5 without a drawn jitter SIGMA gets the same rays in every frame'
+Say (InTurn 'jittered') 'T5 with a drawn jitter 4 patterns take turns (the words name it)'
+Say (InTurn 'rows_jitter') 'T5 with a drawn jitter 4 patterns take turns (the rows hold it)'
+Say (Still 'half_still') 'T5 without a drawn jitter the same rays in every frame (D3D9''s half pixel in rows and words)'
+Say (InTurn 'half_jitter') 'T5 with a drawn jitter 4 patterns take turns (D3D9''s half pixel in rows and words)'
+Say (InTurn 'noise_turns') 'PLANTED FAULT T5 noise that always turns: seen'
+Say (Still 'words_rows') 'PLANTED FAULT T5 the words asked alone, the rows hold the jitter: seen (still)'
+Say (InTurn 'words_half') 'PLANTED FAULT T5 the words asked alone, D3D9''s half pixel: seen (in turn)'
 $away = Frames 'away'; $dropped = Frames 'guides_dropped'
 Say ($away.Count -eq 2 -and @($away | Where-Object { $_.Pixels[0][0] -gt 1000000 -and $_.Pixels[0][1] -eq $_.Pixels[0][0] }).Count -eq 2) 'T6 a surface turned from the sun has no light'
 Say ($dropped.Count -eq 2 -and @($dropped | Where-Object { $_.Pixels[0][1] -lt $_.Pixels[0][0] }).Count -eq 2) 'PLANTED FAULT T6 guides dropped: seen'

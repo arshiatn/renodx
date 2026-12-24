@@ -138,6 +138,8 @@ $mutants = @(
      Edit = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused && tw_unified_mutant != 52, asked.unified)' },
   @{ N = 54; Gate = 12; File = 'dlaa_bridge.hpp'; What = 'a missed evaluation leaves its answer standing'; Anchor = 'bridge.reconstruction_answered = evaluated;'
      Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' },
+  @{ N = 70; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame under Ray Reconstruction makes a denoiser for the sun'; Anchor = '((reconstructed && !dlaa_bridge::bridge.reconstructing) ? 0.f : runtime.settings.sun_softness)'
+     Edit = '((reconstructed && !dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 70) ? 0.f : runtime.settings.sun_softness)' },
   # Gates 13, 14 and 16: Attila 64's program alone; 15: the other games'.
   @{ N = 55; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
      Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 55);' },
