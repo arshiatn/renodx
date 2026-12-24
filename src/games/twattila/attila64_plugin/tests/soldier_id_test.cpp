@@ -975,7 +975,8 @@ void RunBench() {
   // adds of one model's rows and `parts` rigid parts through the rigid model add's stand-in, with the model's rows or
   // with rows of their own. The same calls four ways, forth and back (A B C D D C B A) in each round: without the hooks;
   // the row as it was (the parts' stub in, a card's key for every soldier); the parts' sites the game's; that, and a
-  // card's key for the cards alone, as it ships. A form's time in a round is the mean of its two runs less the mean of
+  // card's key for the cards alone, as it ships. Each run is two frames, the second one timed: a frame's table has its
+  // size from the keys of the frame before, which must be the same form's. A form's time in a round is the mean of its two runs less the mean of
   // the round's two runs without the hooks. No bar.
   static constexpr uint32_t MIX_SOLDIERS = 47000;
   enum MixForm : uint8_t { MIX_NO_HOOKS, MIX_BEFORE, MIX_PARTS_OFF, MIX_SHIPPED, MIX_FORMS };
@@ -1042,14 +1043,19 @@ void RunBench() {
         form = static_cast<MixForm>((run < MIX_FORMS) ? run : (2u * MIX_FORMS) - 1u - run);
         soldier_id::state.rigid_parts = form == MIX_BEFORE;
         bench_submit = ((form == MIX_NO_HOOKS) ? mix_called : submit_hook);
-        const auto start = std::chrono::steady_clock::now();
-        loop.Run(MIX_SOLDIERS, [](uint32_t soldier) {
-          bench_submit(display.data(), &objects[soldier], records.data() + (size_t{soldier} * soldier_id::RECORD_BYTES),
-                       SUBMIT_HANDLE, SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
-        });
-        sums[form] += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 2.;
-        ++mix_counter;
-        std::memcpy(display.data() + soldier_id::DISPLAY_FRAME, &mix_counter, sizeof(mix_counter));
+        for (const bool timed : {false, true}) {
+          const auto start = std::chrono::steady_clock::now();
+          loop.Run(MIX_SOLDIERS, [](uint32_t soldier) {
+            bench_submit(display.data(), &objects[soldier],
+                         records.data() + (size_t{soldier} * soldier_id::RECORD_BYTES), SUBMIT_HANDLE,
+                         SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
+          });
+          const double time =
+              std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+          sums[form] += (timed ? time / 2. : 0.);
+          ++mix_counter;
+          std::memcpy(display.data() + soldier_id::DISPLAY_FRAME, &mix_counter, sizeof(mix_counter));
+        }
         if (form != MIX_NO_HOOKS) {
           totals[form] = soldier_id::TotalsOf(
               soldier_id::state.tables[soldier_id::Unpack(soldier_id::state.frame.load()).number % soldier_id::TABLES]);
