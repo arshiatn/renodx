@@ -617,14 +617,31 @@ inline bool MemoryMapOn() {
 // or below 3: the 3rd, as the switch removed before it took a number, so older jobs remove where they did. Tales of
 // Arise's add-on (talesofarise_dlss rt_shadows.hpp) reads the same switch as presence only (its own device at its 3rd
 // trace): with n > 3 in a Tales run the two devices go at different traces.
-inline uint32_t TestRemovalTrace() {
-  static const uint32_t trace = [] {
-    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return 0u;
+// RENODX_TW_TEST_REMOVAL=heap:<n> (R-668 A1): removed as the process asks for its n-th pool heap instead (PoolHeaps), so
+// that a mapping is refused by a removed device. Anything but a decimal number from 1 after "heap:": neither, `ignored`
+// (one line on the ready report). Not for a Tales run (above).
+struct TestRemovalValues {
+  uint32_t trace = 0;
+  uint32_t heap = 0;
+  bool ignored = false;
+};
+inline const TestRemovalValues& TestRemoval() {
+  static const TestRemovalValues values = [] {
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return TestRemovalValues{};
     std::array<wchar_t, 16> value = {};
+    // 16 or more: the size the value needs, nothing written (an old job's long text: the 3rd trace).
     GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", value.data(), static_cast<DWORD>(value.size()));
-    return std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u);
+    constexpr std::wstring_view HEAP = L"heap:";
+    if (std::wstring_view(value.data()).starts_with(HEAP)) {
+      const wchar_t* digits = value.data() + HEAP.size();
+      wchar_t* rest = nullptr;
+      const unsigned long heap = std::wcstoul(digits, &rest, 10);
+      if (*digits < L'0' || *digits > L'9' || *rest != L'\0' || heap == 0) return TestRemovalValues{.ignored = true};
+      return TestRemovalValues{.heap = static_cast<uint32_t>(heap)};
+    }
+    return TestRemovalValues{.trace = std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u)};
   }();
-  return trace;
+  return values;
 }
 inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
@@ -2652,6 +2669,9 @@ class RtScene12 {
     if (TestPoolHeaps().ignored) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_POOL_HEAPS ignored (not <first>[,<most>] in decimal, first <= 24, most <= 64).";
     }
+    if (TestRemoval().ignored) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_REMOVAL ignored (heap:<n>: a decimal number from 1).";
+    }
     if (const TemplatesRefusedTest& refused_test = TestTemplatesRefused(); refused_test.from != UINT32_MAX) {
       slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATES_REFUSED={}{}", (refused_test.sizes ? "sizes:" : (refused_test.once ? "once:" : "")),
                                   refused_test.from);
@@ -3161,7 +3181,7 @@ class RtScene12 {
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Removed() const { return FAILED(RemovedReason()); }
   // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed as a GPU hang removes it.
-  void TestRemove() {
+  void TestRemove() const {
     if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) {
       device5->RemoveDevice();
     }
@@ -6755,10 +6775,10 @@ class RtScene12 {
     if (!visibility_) return false;
     TakeEye(shared, version);
     // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
-    // (TestRemove, TestRemovalTrace). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
+    // (TestRemove, TestRemoval). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
     // worker (R-1539's A/A lever).
     static uint32_t test_traces = 0;
-    if (++test_traces == TestRemovalTrace()) {
+    if (++test_traces == TestRemoval().trace) {
       if (std::array<wchar_t, 16> lag = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL_LAG_MS", lag.data(), static_cast<DWORD>(lag.size())) != 0) {
         const DWORD lag_ms = std::wcstoul(lag.data(), nullptr, 10);
@@ -13207,6 +13227,7 @@ class RtScene12 {
     std::vector<ComPtr<ID3D12Heap>> heaps;
     HRESULT refused = S_OK;
   };
+  // RENODX_TW_TEST_REMOVAL=heap:<n>: the device goes as the process asks for its n-th one.
   PoolHeapsMade PoolHeaps(uint32_t count) const {
     const D3D12_HEAP_DESC desc = {.SizeInBytes = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT},
                                   .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
@@ -13214,7 +13235,11 @@ class RtScene12 {
     PoolHeapsMade made;
     for (uint32_t index = 0; index < count; ++index) {
       ComPtr<ID3D12Heap> heap;
-      if (test_heaps_asked.fetch_add(1, std::memory_order_relaxed) >= TestPoolHeaps().most) {
+      const uint32_t asked = test_heaps_asked.fetch_add(1, std::memory_order_relaxed);
+      if (asked + 1 == TestRemoval().heap) {
+        TestRemove();
+      }
+      if (asked >= TestPoolHeaps().most) {
         made.refused = E_OUTOFMEMORY;
       } else {
         made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
@@ -13230,6 +13255,18 @@ class RtScene12 {
     if (ranges.free.empty()) return size;
     const auto& [offset, count] = *ranges.free.rbegin();
     return (offset + count == size) ? offset : size;
+  }
+
+  // Asked at a refusal: a removed device refuses everything, which says nothing about its memory (no limit is lowered then,
+  // main.cpp makes a new scene). One line a scene. False: the device lives, the memory is short.
+  [[nodiscard]] bool RefusedByRemoval(std::string_view during) {
+    const HRESULT reason = RemovedReason();
+    if (SUCCEEDED(reason)) return false;
+    if (!std::exchange(removal_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] The device was removed (0x{:08X}) while {}.", (slow_report_.empty() ? "" : "\n"),
+                                  static_cast<uint32_t>(reason), during);
+    }
+    return true;
   }
 
   // The made heaps' tiles not mapped yet.
@@ -13267,7 +13304,7 @@ class RtScene12 {
   // the 5090: 1,024 tiles in one range 0.3 ms, in 1,024 calls 80 ms). Nothing is unmapped while the scene lives (the pools
   // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made (one
   // line each, `what` names the regions: "the pools", "Mega Geometry's room"). False: no memory for them (the region
-  // stays as it was; the line says CreateHeap's first failure).
+  // stays as it was; the line says CreateHeap's first failure) or a removed device (its own line).
   [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what) {
     if (!tiled_pools_) return true;
     struct Run {
@@ -13303,9 +13340,11 @@ class RtScene12 {
       }
       const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
       if (FreePoolTiles() < tiles) {
-        slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {} (CreateHeap 0x{:08X}).",
-                                    (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
-                                    static_cast<uint32_t>(refused));
+        if (!RefusedByRemoval(std::format("{} MB of {} were being mapped", (tiles * POOL_TILE_BYTES) >> 20, what))) {
+          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {} (CreateHeap 0x{:08X}).",
+                                      (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
+                                      static_cast<uint32_t>(refused));
+        }
         return false;
       }
       slow_report_ += std::format("{}[TW ray tracing] Waited {:.1f} ms for memory: the next {} MB of {}.",
@@ -16373,7 +16412,7 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
                                     placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
         need_event_ = "a placed room growth";
-      } else {
+      } else if (!RefusedByRemoval("the placed instances' room was being made")) {
         placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
         room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
         slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
@@ -16664,6 +16703,7 @@ class RtScene12 {
     // again 524 K for 186 K, the third), made on a worker and put in at the first request after (no memory for it: the
     // tier below, the room stays).
     const auto clusters_tier_below = [&] {
+      if (RefusedByRemoval("Mega Geometry's room was being made")) return;
       const auto below = std::ranges::find_if(CLUSTER_TIERS, [&](uint32_t tier) { return tier < cluster_limit_; });
       cluster_limit_ = std::max(cluster_room_, (below != CLUSTER_TIERS.end()) ? *below : cluster_room_);
       room_note_ = std::format("No memory: {} clusters at most | ", cluster_limit_);
@@ -19489,7 +19529,8 @@ class RtScene12 {
     // filter) makes them only at its set's first traced frame, before its first answer, and ExpireHistory gives them back
     // once unused. No memory for them: hard shadows (the trace without its soft rays) until the next set tries again.
     const bool soft_asked = (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f;
-    if (soft_asked && !reconstructed && !sun_rays_refused_ && !EnsureSunRays(frame)) {
+    if (soft_asked && !reconstructed && !sun_rays_refused_ && !EnsureSunRays(frame)
+        && !RefusedByRemoval("the soft shadows' rays were being made")) {
       sun_rays_refused_ = true;
       slow_report_ += std::format("{}[TW ray tracing] No memory for the soft shadows' rays: hard shadows until the next set.", slow_report_.empty() ? "" : "\n");
     }
@@ -19512,7 +19553,9 @@ class RtScene12 {
         {.region = POOL_CORNER_PLACES, .end = CORNER_PLACES_BYTES},
     }};
     need_.pools = pools_used;
-    if (!MapPools(pools_used, "the pools")) return skip("Ray tracing: no memory for its pools");
+    if (!MapPools(pools_used, "the pools")) {
+      return skip(Removed() ? "Ray tracing: its device was removed" : "Ray tracing: no memory for its pools");
+    }
     vertex_peak_ = std::max(vertex_peak_, vertex_end);
     dynamic_triangles_peak_ = std::max(dynamic_triangles_peak_, dynamic_triangles_used);
     dynamic_uvs_peak_ = std::max(dynamic_uvs_peak_, dynamic_uvs_used);
@@ -24739,6 +24782,7 @@ class RtScene12 {
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
   std::string slow_report_;
+  bool removal_said_ = false;  // RefusedByRemoval's line
   uint32_t slow_reports_ = 0;
   std::string garbage_example_;
   uint64_t garbage_example_time_ = 0;
