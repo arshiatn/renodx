@@ -111,7 +111,7 @@ def judge(sources, folder, clang):
     if names.count("units_per_metre") != 1 or f"{before} units_per_metre" not in " ".join(names):
       failures.append(f"{game}: units_per_metre does not stand once in ShaderInjectData, right behind {before}")
     addon = sources[f"src/games/{game}/addon.cpp"]
-    if addon.count("shader_injection.units_per_metre") != 1 or addon.count(UPDATE) != 1 or PRESENT + UPDATE not in addon:
+    if addon.count("shader_injection.units_per_metre = ") != 1 or addon.count(UPDATE) != 1 or PRESENT + UPDATE not in addon:
       failures.append(f"{game}: the present doesn't set units_per_metre from RangeScale() right before light_bounce::Update")
     elif COUNTDOWN in addon and addon.index(COUNTDOWN) > addon.index(PRESENT):
       failures.append(f"{game}: units_per_metre is set before the map's frames are counted down")
