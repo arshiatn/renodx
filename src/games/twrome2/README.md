@@ -6,7 +6,8 @@
   in game.)
 - Changed: **DLSS, FSR and XeSS run before bloom, exposure and tone mapping**, the place NVIDIA's guide asks for. Depth of field,
   heat haze, god rays, fog of war and film grain are drawn over the finished picture at your display's size and no longer go
-  through the upscaler. While a unit's selection ring is on screen they run right before the tone mapper. (Not run in game.)
+  through the upscaler. From the first selection ring of a unit on, until the game is closed, they run right before the tone
+  mapper. (Not run in game.)
 - New row **DLSS Input (Experimental)**: Before Tone Mapping (default); After, Linear or After, Square Root: DLSS runs where it
   did, on the finished picture. (Not run in game.)
 - Fixed: below 100 % render scale the god rays start at the sun, and the heat haze under the High depth of field is as wide as at
