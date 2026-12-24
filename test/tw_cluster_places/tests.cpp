@@ -253,6 +253,7 @@ enum class Fault : uint8_t {
   GRASS_TAKES_PROMISED,      // no bytes kept free for a mesh's later draws where grass is let in
   GRASS_TAKES_PLACES,        // no places by count
   NEW_SET_FIRST,             // nothing kept free for the known soldiers behind a set without sizes
+  GAP_TO_PLANTS,             // a plant in the gap a left-out soldier is too large for
   OWED_LEFT_OUT,             // the draws without a still copy that come behind a swaying one
   // These lose clusters, not the card (TestFullCard).
   GROWTH_IN_ONE_PIECE,  // refused, it gets nothing and lowers the limit
@@ -672,7 +673,8 @@ class Model {
             const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
             const auto mesh_fits = [&](uint64_t clusters_to_spare, uint64_t bytes_to_spare) {
               return run_needs + clusters_to_spare <= run_room
-                     && (!templated_run || budget.Fits(bytes_used, mesh.blocks * CLUSTER_BLOCK_BYTES, bytes_kept + bytes_to_spare));
+                     && (!templated_run || ((!placed_left_out || fault_ == Fault::GAP_TO_PLANTS)
+                                            && budget.Fits(bytes_used, mesh.blocks * CLUSTER_BLOCK_BYTES, bytes_kept + bytes_to_spare)));
             };
             mesh.asked = true;
             mesh.in = mesh_fits(0, 0);
@@ -1630,6 +1632,19 @@ const std::vector<Planted> PLANTED = {
           Repeat(model, 5, {.draws = {{1, 200, false, true, true}, {2, 300, false, false, true}, {1, 200, false, true, true}}, .ask_and_wait = true});
         },
         .met = [](const Model& good) { return good.coverage.swaying == 10 && good.coverage.draws_left_out == 5; },
+    },
+    // 128 MB hold 11 of 12 soldiers of 11 MB; the plant behind them would fit in what is left.
+    {
+        .name = "S8b a plant sways in the gap a left-out soldier is too large for",
+        .fault = Fault::GAP_TO_PLANTS,
+        .rule = Rule::PLANTS_LAST,
+        .limit = ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->Send(1, 5000);
+          model->Send(2, 100);
+          Repeat(model, 5, {.draws = {{1, 12}, {2, 5, false, true}}, .ask_and_wait = true});
+        },
+        .met = [](const Model& good) { return good.coverage.standing_still == 5 && good.coverage.draws_left_out == 5; },
     },
     // 384 MB hold 60 known soldiers; 100 of a new model stand in front of them, 855 MB while their sizes are away.
     {
