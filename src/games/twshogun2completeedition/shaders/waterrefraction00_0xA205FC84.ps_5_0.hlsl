@@ -1,6 +1,7 @@
 // waterrefraction.hlsl ps30_main_4_channel: the lit scene copied for the rivers, lakes and the sea, which bend and show it
 // (its alpha the water's depth), and the ground's upward normal for their foam. The game cuts the copy at 1, so bright sand
-// under clear shallow water was flat; an HDR picture keeps the light above 1. The depth stays cut: the waters read it as 0 to 1.
+// under clear shallow water was flat; an HDR picture keeps the light above 1, up to a half float's largest value
+// (an infinity would turn into a NaN in the waters' mix). The depth stays cut: the waters read it as 0 to 1.
 #include "../shared.h"
 
 cbuffer camera_VS_PS : register(b0)
@@ -22,7 +23,7 @@ void main(
   const float2 tc = (v0.xy + g_texel_offset) / screen_size.xy;
   // The game's tex2Dlod(sampler, tc.xyyy): its mip is tc.y. Kept.
   const float4 lit = s_light_accumulation_buffer.SampleLevel(s_light_accumulation_buffer_s, tc, tc.y);
-  o0 = float4(SHOGUN_HDR_PICTURE ? max(lit.rgb, 0.f) : saturate(lit.rgb), saturate(lit.a));
+  o0 = float4(SHOGUN_HDR_PICTURE ? min(max(lit.rgb, 0.f), 65504.f) : saturate(lit.rgb), saturate(lit.a));
 
   uint2 size;
   gbuffer_colour_texture.GetDimensions(size.x, size.y);

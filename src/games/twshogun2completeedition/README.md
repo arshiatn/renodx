@@ -16,7 +16,8 @@
   map's **flags** in view now have theirs; they were missing. (Tested on an RTX 5090, not run in game.)
 - Changed (HDR): the **glow** around fires, torches and bright skies keeps its strength and its colour. The game cut it at white
   in each colour, so the glow of a big fire was weak and yellow to white; now it is orange as the fire. **Bloom** still scales it.
-  The lens flares' ghosts stay as they were. (Tested on an RTX 5090, not run in game.)
+  The lens flares' ghosts stay nearly as they were; beside very bright fires they differ (Recommended has them off).
+  (Tested on an RTX 5090, not run in game.)
 - Fixed (HDR): very bright sand under clear, shallow water is no longer flat: the water shows the ground's light above white too.
   (Tested on an RTX 5090, not run in game.)
 

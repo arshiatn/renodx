@@ -3903,8 +3903,9 @@ static void TestAmbientIntoGame(const std::string& games) {
 //     HDR: where no cut acts the game's chain, bit for bit; an even white of 1 and of 4 come out 4 times apart (the game's the same);
 //     an orange keeps its channels' ratios within 1 %, past the bright pass' limit too (NVIDIA's: a luminance over 4 scaled to 4,
 //     checked on the bright pass alone, lone bright pixels too); on discs (fires) and skies no texel's luminance is under the game's; the ghosts alone
-//     (g_bloom_amount 0) the game's on even pictures, their gap on discs printed; infinities and NaNs in the scene give a finite glow.
-//     The water's copy in HDR: the light above 1 as it came, the depth and the normal the game's.
+//     (g_bloom_amount 0) the game's on even pictures, their gap on discs printed; infinities and NaNs in the scene give a finite glow, nowhere under
+//     the game's (without the bright pass' guard they become black holes: the blurs' floor turns a NaN into 0).
+//     The water's copy in HDR: the light above 1 as it came, an infinity as 65504, the depth and the normal the game's.
 struct GlowPass {
   ComPtr<ID3D11PixelShader> bright;
   ComPtr<ID3D11PixelShader> blur_down;
@@ -4268,6 +4269,13 @@ static void TestGlow(const std::string& games, const std::string& folder) {
     }
     CHECK(bad == 0, "glow, HDR: Rendering Mode %.0f: %zu texels negative, infinite or NaN from a scene with such texels", mode, bad);
   }
+  const auto broken_game = values(glow.Chain(glow.game, broken.Get(), nullptr, 0.1f, 0.f));
+  const auto broken_ours = values(glow.Chain(ours, broken.Get(), hdr.Get(), 0.1f, 0.f));
+  size_t holes = 0;
+  for (size_t index = 0; index < broken_ours.size(); ++index) {
+    holes += (luminance(broken_ours[index]) >= (luminance(broken_game[index]) * 0.998f) - 1e-6f) ? 0 : 1;
+  }
+  CHECK(holes == 0, "glow, HDR: %zu texels darker than the game's around infinities and NaNs", holes);
 
   // The water's copy.
   const auto lit = noise(WIDTH, HEIGHT, -0.5f, 3.f, 28);
@@ -4293,6 +4301,17 @@ static void TestGlow(const std::string& games, const std::string& folder) {
   const size_t normal_off = differing(our_water[1], game_water[1]);
   std::printf("water's copy, HDR: %zu values above 1 kept that the game cuts\n", above);
   CHECK(wrong == 0 && normal_off == 0 && above > 0, "water's copy, HDR: %zu values wrong, %zu normals not the game's, %zu above 1", wrong, normal_off, above);
+  const auto lone_infinity = HalfPicture(WIDTH, HEIGHT, [&](UINT x, UINT y) {
+    const float light = (x == WIDTH / 2 && y == HEIGHT / 2) ? infinity : 0.5f;
+    return std::array<float, 4>{light, light, light, 0.5f};
+  });
+  const auto infinity_copy = values(glow.Refraction(ours, lone_infinity.Get(), normals.Get(), hdr.Get())[0]);
+  size_t not_finite = 0;
+  for (const auto& texel : infinity_copy) {
+    not_finite += std::ranges::all_of(texel, [](float value) { return std::isfinite(value); }) ? 0 : 1;
+  }
+  const float kept = infinity_copy[(static_cast<size_t>(HEIGHT / 2) * WIDTH) + (WIDTH / 2)][0];
+  CHECK(not_finite == 0 && kept == 65504.f, "water's copy, HDR: an infinite texel comes out as %.0f, %zu texels not finite", kept, not_finite);
 }
 
 int main(int argc, char** argv) {

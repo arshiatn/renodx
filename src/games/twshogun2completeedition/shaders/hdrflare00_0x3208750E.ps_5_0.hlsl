@@ -1,8 +1,9 @@
 // hdr_lenseflare.hlsl ps30_main_lense_flare: the bloom target x g_bloom_amount plus lens flare ghosts from it (7
 // scaled, mirrored copies, tinted); the tonemap adds it to the scene. HDR: the bloom x Bloom, the ghosts x Lens
 // Flares (v24: Bloom scaled the whole target in the tonemap, ghosts too).
-// An HDR picture's glow arrives uncut (glowblur.hlsli); the ghosts read it cut at 1 as in the game (a big fire's red ghost
-// was up to 13 times stronger without).
+// An HDR picture's glow arrives uncut (glowblur.hlsli); the ghosts read it cut at 1 (a big fire's red ghost was up to 13
+// times stronger without). That is the game's ghost on even light; beside lights over 4 it differs, as one cut after both
+// blurs replaces the game's two and the bright pass limits by luminance.
 #include "../shared.h"
 
 cbuffer lense_flare_PS : register(b0)
