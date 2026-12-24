@@ -9,7 +9,8 @@
 // as the game's does toward the camera. As the game's, a card has no width closer than the
 // game's start distance (the 3D tree, 54D2CFBD, stands there) or under the campaign's shroud (the game's t0 and s0, as bound).
 // t1 (SceneShader::sun_slot): rt_sun, its first texel the direction toward the sun.
-// RT_BILLBOARD_SCALE: the game's card scale (Pharaoh's twin CE5AA8D1: 0.47).
+// RT_BILLBOARD_SCALE: the game's card scale (Pharaoh's twin CE5AA8D1: 0.47). RT_BILLBOARD_LEVEL_START: the start
+// distance measured on the level (CE5AA8D1).
 #include "../twattila/rt_capture.hlsli"
 
 #ifndef RT_BILLBOARD_SCALE
@@ -48,7 +49,13 @@ void main(
   const float spread = 1.f + frac(0.01f * float(((cell.y ^ cell.x) * 0x07d3adeb) >> 12));
   const float3 from_camera = v4 - camera_pos_and_start_dist_squared.xyz;
   const float seen = (tex_shroud.SampleLevel(sam_s, shroud_remap.xy * world.xz + shroud_remap.zw, 0).w > 0.352941185f) ? 1.f : 0.f;
-  const float width = (dot(from_camera, from_camera) * spread < camera_pos_and_start_dist_squared.w) ? 0.f : (v1 * seen) * RT_BILLBOARD_SCALE;
+  // Troy's DF8EAF69 measures it in 3D, Pharaoh's CE5AA8D1 on the level.
+#ifdef RT_BILLBOARD_LEVEL_START
+  const float away = dot(from_camera.xz, from_camera.xz);
+#else
+  const float away = dot(from_camera, from_camera);
+#endif
+  const float width = (away * spread < camera_pos_and_start_dist_squared.w) ? 0.f : (v1 * seen) * RT_BILLBOARD_SCALE;
 
   world.xz += width * float2(from_sun.y, -from_sun.x);
   world_uv = RtWorldUv(world, float2(v3.x, 1.f - v3.y));

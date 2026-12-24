@@ -287,9 +287,11 @@ static void TestCardLean(const std::string& game_folder, const std::string& buil
         const std::array<float, 3> sun = {across * level_x, up, across * level_z};
         std::vector<ComPtr<ID3D11Buffer>> constants;
         if (campaign) {
-          // The identity, but for the 0.004 the game takes off its depth; no start distance; the shroud's one texel.
+          // The identity, but for the 0.004 the game takes off its depth; the shroud's one texel. At two of the four headings a start
+          // distance: at 75 degrees Pharaoh's camera (measured on the level) is inside it, Troy's (in 3D) is not.
           const std::array<float, 24> values = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.004f, 0.f, 0.f, 0.f, 1.f,
-                                                sun[0] * CAMERA_DISTANCE, sun[1] * CAMERA_DISTANCE, sun[2] * CAMERA_DISTANCE};
+                                                sun[0] * CAMERA_DISTANCE, sun[1] * CAMERA_DISTANCE, sun[2] * CAMERA_DISTANCE,
+                                                (heading > 180.f) ? 4e9f : 0.f};
           constants = {ConstantBuffer(values.data(), sizeof(values))};
         } else {
           auto camera = CAMERA;

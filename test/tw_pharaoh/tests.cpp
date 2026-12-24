@@ -53,7 +53,8 @@
 //    constants with the time running. The rows that differ on purpose are named with the reason. CONTROL: 1 cm on the vertex's place is seen.
 // 18. The far trees' cards in the rays lean and come forward toward the sun as the game's do toward its camera (97C53219, CE5AA8D1, Troy's
 //    E25688ED, DF8EAF69; the shadow pass EB2A56A1, B320F789): the game's own shaders with the camera 100 km toward the sun, at 15, 45 and 75
-//    degrees and 4 headings. CONTROL: the upright card (the captures before) and rt_sun with its sign turned are off.
+//    degrees and 4 headings, the campaign cards' start distance at two of them. CONTROL: the upright card (the captures before) and rt_sun
+//    with its sign turned are off.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
