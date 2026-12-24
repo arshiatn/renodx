@@ -59,7 +59,15 @@ float4 BendLightCoordinate(float4 light_projection, float light_z, int2 viewport
 void BuildDispatchList(float4 light_coordinate, int2 min_render_bounds, int2 max_render_bounds, int wave_size,
                        out DispatchData dispatches[8], out int dispatch_count)
 {
+  // RenoDX: the light's pixel cut off, as the rays start from it (bend_sss_gpu.hlsli ComputeWavefrontExtents: floor). Bend
+  // rounds it here: with the light just past the picture, or a multiple of the wave size from a bound, a whole outermost
+  // line of pixels could get no ray for a frame. [The fault and the cure, this and the pixel of room below: Community
+  // Shaders PR 3346, the method alone.] BEND_SSS_TEST_LIST (tests only): 1 Bend's list, 2 without the room, 3 without the cut.
+#if defined(BEND_SSS_TEST_LIST) && BEND_SSS_TEST_LIST != 2
   const int2 light_xy = int2((int)(light_coordinate.x + 0.5f), (int)(light_coordinate.y + 0.5f));
+#else
+  const int2 light_xy = int2(floor(light_coordinate.xy));
+#endif
 
   // Make the bounds inclusive, relative to the light.
   const int biased_bounds[4] = {
@@ -83,13 +91,19 @@ void BuildDispatchList(float4 light_coordinate, int2 min_render_bounds, int2 max
   for (int q = 0; q < 4; q++) {
     // Quads 0 and 3 needs to be +1 vertically, 1 and 2 need to be +1 horizontally.
     const bool vertical = (q == 0 || q == 3);
+    // RenoDX: a pixel of room at both ends of the other axis (above).
+#if defined(BEND_SSS_TEST_LIST) && BEND_SSS_TEST_LIST != 3
+    const int2 room = int2(0, 0);
+#else
+    const int2 room = vertical ? int2(1, 0) : int2(0, 1);
+#endif
 
     // Bounds relative to the quadrant.
     const int bounds[4] = {
-        max(0, ((q & 1) ? biased_bounds[0] : -biased_bounds[2])) / wave_size,
-        max(0, ((q & 2) ? biased_bounds[1] : -biased_bounds[3])) / wave_size,
-        max(0, (((q & 1) ? biased_bounds[2] : -biased_bounds[0]) + wave_size * (vertical ? 1 : 2) - 1)) / wave_size,
-        max(0, (((q & 2) ? biased_bounds[3] : -biased_bounds[1]) + wave_size * (vertical ? 2 : 1) - 1)) / wave_size,
+        max(0, ((q & 1) ? biased_bounds[0] : -biased_bounds[2]) - room.x) / wave_size,
+        max(0, ((q & 2) ? biased_bounds[1] : -biased_bounds[3]) - room.y) / wave_size,
+        max(0, (((q & 1) ? biased_bounds[2] : -biased_bounds[0]) + room.x + wave_size * (vertical ? 1 : 2) - 1)) / wave_size,
+        max(0, (((q & 2) ? biased_bounds[3] : -biased_bounds[1]) + room.y + wave_size * (vertical ? 2 : 1) - 1)) / wave_size,
     };
 
     if ((bounds[2] - bounds[0]) > 0 && (bounds[3] - bounds[1]) > 0) {
