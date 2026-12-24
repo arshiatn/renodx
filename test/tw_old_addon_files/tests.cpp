@@ -2,18 +2,22 @@
 // lays the files out next to each other (itself under the new files' names, a file with a version alone for an old add-on, which
 // always works), starts every new file as ReShade would, and reads what each says: off or not, its page's one line, the log's.
 // `old_addon_files.exe` runs the table; a copy started with "addon" is one add-on file. The exit code is the failures' count.
+#define ImTextureID ImU64
+
 #include <windows.h>
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
 
 #include "src/games/twattila/old_addon_files.hpp"
 
