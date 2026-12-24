@@ -1,10 +1,14 @@
 {
- "commit": "f2fcb022288b1d1bc1b96faccb3e0316f791a08b",
- "epoch": 1798146151,
- "asked": 1798146167,
+ "commit": "2bf69b5e92921f0331f8564560706647e035038c",
+ "epoch": 1798146388,
+ "asked": 1798146448,
  "jobs": [
   {
-   "target": "tests",
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
    "arch": "x64"
   }
  ],
