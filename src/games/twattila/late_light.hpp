@@ -235,8 +235,8 @@ struct Drawn {
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
-  // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under that test
-  // and on the depth its own depth-only draw left. Null: after it, by its depth alone.
+  // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under its own depth
+  // and stencil test, writing neither. Null: after it, by its depth alone.
   ComPtr<ID3D11DepthStencilState> tested_depth;
   UINT stencil_reference = 0;
 };
@@ -442,9 +442,9 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   }
   if (!objects.depth_view) return false;
   ComPtr<ID3D11DepthStencilState> tested_depth;  // Drawn's
+  // Front faces alone: the river refuses its backs (they leave no depth), and has no depth-only draw before it to go behind.
   if (depth_state_desc.StencilEnable != FALSE && depth_state_desc.FrontFace.StencilFunc != D3D11_COMPARISON_ALWAYS) {
     depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-    depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;
     depth_state_desc.StencilWriteMask = 0;
     // The runtime hands out one object for each kind of state.
     if (FAILED(device->CreateDepthStencilState(&depth_state_desc, tested_depth.GetAddressOf()))) return false;
@@ -598,6 +598,13 @@ inline void OnBind(ID3D11DeviceContext* native) {
   if (const auto& light_target = targets[internal::GROUPS.at(internal::pending.layer).light_target]; light_target) light_target->GetResource(light.GetAddressOf());
   if (depth_target) depth_target->GetResource(depth.GetAddressOf());
   if (light != internal::pending.light || depth != internal::pending.depth) {
+    // The sea's depth-only draw and the ships' stencil bodies can stand between two waters: the G-buffer's targets without the light,
+    // on the waters' depth. They read neither, so the group goes on (no recorded frame has bodies and placed water: the order is not known).
+    ComPtr<ID3D11Resource> first;
+    if (targets[0]) {
+      targets[0]->GetResource(first.GetAddressOf());
+    }
+    if (!internal::GROUPS.at(internal::pending.layer).solid && !light && first && first != internal::pending.light && depth == internal::pending.depth) return;
     internal::Resolve(native, Trigger::BIND);
   }
 }

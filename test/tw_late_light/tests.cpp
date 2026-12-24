@@ -505,6 +505,7 @@ void BindShadow(ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* t
 struct WaterDraw {
   size_t water = RIVER;
   const Mesh* mesh = nullptr;
+  std::function<void()> before;  // what the game draws between the water before and this one
 };
 // A fault's hands on a run: after the module took a draw, before the game's; after the game's; before the mix.
 struct Hooks {
@@ -527,7 +528,8 @@ void Clear() {
 uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
   uint32_t taken_draws = 0;
   for (size_t at = 0; at < draws.size(); ++at) {
-    const auto& [index, mesh] = draws[at];
+    const auto& [index, mesh, before] = draws[at];
+    if (before) before();
     BindGame(waters[index]);
     BindMesh(*mesh);
     context->PSSetShader(waters[index].today.Get(), nullptr, 0);
@@ -550,7 +552,8 @@ uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
 // The waters drawn once with `build`, its t49 and t50: the reference.
 std::vector<uint32_t> Reference(std::span<const WaterDraw> draws, bool whole_light, ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* tint) {
   Clear();
-  for (const auto& [index, mesh] : draws) {
+  for (const auto& [index, mesh, before] : draws) {
+    if (before) before();
     BindGame(waters[index]);
     BindMesh(*mesh);
     context->PSSetShader((whole_light ? waters[index].whole_light : waters[index].today).Get(), nullptr, 0);
@@ -928,25 +931,41 @@ Result Thin(const Hooks& hooks = {}) {
   return {changed == 0 && pixels > 100000, std::format("{} solid pixels, {} changed", pixels, changed)};
 }
 
+ComPtr<ID3D11DepthStencilState> StencilState(D3D11_DEPTH_WRITE_MASK write, UINT8 read_mask, const D3D11_DEPTH_STENCILOP_DESC& front, const D3D11_DEPTH_STENCILOP_DESC& back) {
+  const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = write, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL, .StencilEnable = TRUE, .StencilReadMask = read_mask, .StencilWriteMask = 0xFF, .FrontFace = front, .BackFace = back};
+  ComPtr<ID3D11DepthStencilState> made;
+  device->CreateDepthStencilState(&desc, &made);
+  return made;
+}
+// The seas from here on as recorded: drawn where the stencil is 0, their motion at targets 6 and 7.
+void SeaAsRecorded() {
+  for (auto& target : scene.sea_motion) {
+    if (!target.texture) target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  }
+  static const auto outside_bodies = StencilState(D3D11_DEPTH_WRITE_MASK_ALL, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_COMPARISON_EQUAL}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_ZERO, D3D11_COMPARISON_NEVER});
+  scene.sea_depth = outside_bodies;
+}
+
 // C9: the sea as the game draws it with ships near (states of the recorded frames, 10 of 56 with the sea): its depth alone, which
 // writes stencil 0; closed bodies that leave another number where the sea's surface lies inside them (written where the depth
 // test fails, on both sides); then placed water and the sea, which is drawn where the stencil is 0. At both ends each pixel is the
 // game's own draw's, inside a body (5 to 30 % of the view) the light that was there; nothing of the late surface lies in it; the
 // stencil and the moving sea's targets are as after the game's draws alone.
-Result Hull(const View& view, size_t water) {
+// `behind`: the depth-only draw 2 depth steps farther than the sea's own, as another vertex shader may leave it.
+// `between`: the placed water first, then the depth-only draw and the bodies.
+Result Hull(const View& view, size_t water, bool behind = false, bool between = false) {
   MakeScene(view);
-  for (auto& target : scene.sea_motion) {
-    if (!target.texture) target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
-  }
-  const auto state = [](D3D11_DEPTH_WRITE_MASK write, UINT8 read_mask, const D3D11_DEPTH_STENCILOP_DESC& front, const D3D11_DEPTH_STENCILOP_DESC& back) {
-    const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = write, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL, .StencilEnable = TRUE, .StencilReadMask = read_mask, .StencilWriteMask = 0xFF, .FrontFace = front, .BackFace = back};
-    ComPtr<ID3D11DepthStencilState> made;
-    device->CreateDepthStencilState(&desc, &made);
+  SeaAsRecorded();
+  static const auto depth_alone = StencilState(D3D11_DEPTH_WRITE_MASK_ALL, 0, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
+  static const auto body = StencilState(D3D11_DEPTH_WRITE_MASK_ZERO, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_DECR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
+  static const auto a_step_behind = [] {
+    D3D11_RASTERIZER_DESC desc = {};
+    scene.cull_back->GetDesc(&desc);
+    desc.DepthBias = 2;
+    ComPtr<ID3D11RasterizerState> made;
+    device->CreateRasterizerState(&desc, &made);
     return made;
-  };
-  static const auto depth_alone = state(D3D11_DEPTH_WRITE_MASK_ALL, 0, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
-  static const auto body = state(D3D11_DEPTH_WRITE_MASK_ZERO, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_DECR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
-  static const auto outside_bodies = state(D3D11_DEPTH_WRITE_MASK_ALL, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_COMPARISON_EQUAL}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_ZERO, D3D11_COMPARISON_NEVER});
+  }();
   static const Mesh ship = [] {
     Mesh made;
     for (uint32_t corner = 0; corner < 8; ++corner) made.vertices.push_back({(corner & 1u) != 0u ? 4.f : -4.f, (corner & 2u) != 0u ? 1.f : -1.f, (corner & 4u) != 0u ? 14.f : 6.f});
@@ -956,15 +975,19 @@ Result Hull(const View& view, size_t water) {
     return made;
   }();
   static const Mesh berth = Grid({9.0, 0.0}, 0.3, 0.0, 8.0, 25.0, 0.1);
-  scene.sea_depth = outside_bodies;
-  scene.ship = [water] {
+  scene.ship = [water, behind] {
     BindGame(waters[water]);
+    // The G-buffer without the light, as recorded; the add-on tells the module of each bind.
+    const std::array<ID3D11RenderTargetView*, 3> targets = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get()};
+    context->OMSetRenderTargets(3, targets.data(), scene.depth.dsv.Get());
+    late_light::OnBind(context.Get());
     context->PSSetShader(nullptr, nullptr, 0);
     const auto draw = [](const Mesh& mesh, const ComPtr<ID3D11DepthStencilState>& state) {
       BindMesh(mesh);
       context->OMSetDepthStencilState(state.Get(), 0);
       context->DrawIndexedInstanced(static_cast<UINT>(mesh.indices.size()), 1, 0, 0, 0);
     };
+    if (behind) context->RSSetState(a_step_behind.Get());
     draw(sea, depth_alone);
     context->RSSetState(scene.rasterizer.Get());
     draw(ship, body);
@@ -973,7 +996,8 @@ Result Hull(const View& view, size_t water) {
   const auto before = Read<uint32_t>(scene.depth.texture.Get());
   const uint32_t ground = Read<uint32_t>(scene.light.texture.Get())[0];
   constexpr size_t PLACED_WATER = 2;
-  const std::array<WaterDraw, 2> draws = {{{PLACED_WATER, &berth}, {water, &sea}}};
+  std::array<WaterDraw, 2> draws = {{{PLACED_WATER, &berth}, {water, &sea}}};
+  if (between) draws[1].before = std::exchange(scene.ship, nullptr);
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
   constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
   context->ClearRenderTargetView(black.rtv.Get(), ONE.data());
@@ -1016,7 +1040,7 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   for (auto& target : desc.RenderTarget) target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   desc.RenderTarget[3] = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
   device->CreateBlendState(&desc, &scene.blend);
-  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  const std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   const std::span<const WaterDraw> draws = std::span(BOTH).first(layers);
   const auto got = Late(draws, Between, hooks);
   auto result = Within(got, BetweenReference(draws, Between), 2);
@@ -1028,7 +1052,7 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
 // game's own draw and the module's mix from them, in codes, and each pixel where those two lie more than 2 codes apart.
 // Told only: C4 judges.
 std::string BlendingAgainstFloats() {
-  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  const std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
   const auto got = Late(BOTH, Between);
   const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
@@ -1038,7 +1062,7 @@ std::string BlendingAgainstFloats() {
   const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
   Clear();
   context->ClearRenderTargetView(wide.rtv.Get(), GROUND.data());
-  for (const auto& [index, mesh] : BOTH) {
+  for (const auto& [index, mesh, before] : BOTH) {
     BindGame(waters[index]);
     BindMesh(*mesh);
     const std::array<ID3D11RenderTargetView*, 4> targets = {nullptr, nullptr, nullptr, wide.rtv.Get()};
@@ -1335,6 +1359,14 @@ Result Kept(const View& view) {
     const auto before = State();
     const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1};
     const bool taken = late_light::internal::BeforeDraw(context.Get(), water.pixel_hash, water.vertex_hash, arguments);
+    if (where != nullptr) {
+      // At the game's own draw all but t49 and t50 is the game's.
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> lit;
+      context->PSGetShaderResources(49, 2, lit[0].GetAddressOf());
+      BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+      compare("before it", before);
+      BindShadow(lit[0].Get(), lit[1].Get());
+    }
     context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
     if (taken) {
       late_light::internal::AfterDraw(arguments);
@@ -1347,6 +1379,8 @@ Result Kept(const View& view) {
   Clear();
   draw(waters[RIVER], "river draw", false);
   draw(waters[PLANE], "plane draw with a view above the targets", true);
+  SeaAsRecorded();
+  draw(waters[SEA], "sea draw in its own states", false);
   late_light::OnReader(context.Get());
   // At each trigger the game's next pass is bound: other targets, the light buffer as a view at t6.
   for (const auto trigger : {late_light::Trigger::COPY, late_light::Trigger::BIND, late_light::Trigger::READER}) {
@@ -1442,6 +1476,10 @@ Result Triggers() {
   BindGame(waters[RIVER]);
   late_light::OnBind(context.Get());
   const bool bind_ignored = late_light::Waiting();
+  const std::array<ID3D11RenderTargetView*, 3> bodies = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get()};
+  context->OMSetRenderTargets(3, bodies.data(), scene.depth.dsv.Get());
+  late_light::OnBind(context.Get());
+  const bool bodies_ignored = late_light::Waiting();
   late_light::OnCopy(context.Get(), scene.gbuffer[0].texture.Get());
   const bool copy_ignored = late_light::Waiting();
   late_light::OnCopy(context.Get(), scene.light.texture.Get());
@@ -1451,7 +1489,8 @@ Result Triggers() {
   late_light::OnPresent();
   const bool dropped = !late_light::Waiting();
   late_light::Release();
-  return {bind_ignored && copy_ignored && mixed && dropped, std::format("the same targets ignored {}, another copy ignored {}, the light's copy mixes {}, dropped at the present {}", bind_ignored, copy_ignored, mixed, dropped)};
+  return {bind_ignored && bodies_ignored && copy_ignored && mixed && dropped,
+          std::format("the same targets ignored {}, the ships' bodies {}, another copy {}, the light's copy mixes {}, dropped at the present {}", bind_ignored, bodies_ignored, copy_ignored, mixed, dropped)};
 }
 void BlendAt(size_t target, bool independent) {
   D3D11_BLEND_DESC desc = {.IndependentBlendEnable = independent};
@@ -2094,6 +2133,8 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("C8", "the smoke's shadow map over the water", Smoke(), false);
   for (size_t water = SEA; water < waters.size(); ++water) Report("C9", std::format("{}, ships", waters[water].name), Hull(FULL, water), false);
   Report("C9", "sea, ships, Quality", Hull(QUALITY, SEA), false);
+  Report("C9", "sea, ships, the depth-only draw 2 steps behind", Hull(FULL, SEA, true), false);
+  Report("C9", "placed water, then ships, then the sea", Hull(FULL, SEA, false, true), false);
   for (size_t water = 0; water < waters.size(); ++water) Report("C10", waters[water].name, NoSun(water), false);
   for (const auto& condition : Conditions()) Report("S1", condition.name, Unchanged(condition), false);
   for (const View& view : VIEWS) Report("S2", view.name, Kept(view), false);
@@ -2244,6 +2285,8 @@ void Faults() {
   combine("C8", "the smoke left out", "visibility *= 1.f - late_smoke.Load(pixel);", "", Smoke);
   plant("C9", "the sea's stencil test left out", 36, [] { return Hull(FULL, SEA); });
   plant("C9", "the two draws write the stencil", 38, [] { return Hull(FULL, SEA); });
+  plant("C9", "the two draws ask for the same depth", 39, [] { return Hull(FULL, SEA, true); });
+  plant("C9", "the ships' bodies end the late draws", 40, [] { return Hull(FULL, SEA, false, true); });
   for (size_t water = 0; water < waters.size(); ++water) {
     late_light::Release();
     host_state.bright_in_dark = true;
@@ -2276,6 +2319,7 @@ void Faults() {
   plant("S2", "a moving draw's bindings kept over the mix", 37, KeptMoving);
   plant("S3", "a second group starts anew", 15, SecondGroup);
   plant("S3", "every bind ends the late draws", 17, Triggers);
+  plant("S3", "the ships' bodies end them", 40, Triggers);
   plant("S3", "the light's copy does not", 18, Triggers);
   plant("S3", "the present drops nothing", 26, Triggers);
   plant("S3", "another blending taken", 16, OtherBlend);

@@ -108,6 +108,8 @@ if ($Step -ne 'run') {
     @(36, 'if (depth_state_desc.StencilEnable != FALSE &&', 'if (!Planted(36) && depth_state_desc.StencilEnable != FALSE &&'),
     @(37, 'host.restore_bindings(native);', 'if (!Planted(37)) host.restore_bindings(native);'),
     @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
+    @(39, 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;', 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; if (Planted(39)) depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;'),
+    @(40, 'if (!internal::GROUPS.at(internal::pending.layer).solid &&', 'if (!Planted(40) && !internal::GROUPS.at(internal::pending.layer).solid &&'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
   foreach ($place in $places) {
