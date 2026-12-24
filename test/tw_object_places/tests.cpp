@@ -684,6 +684,8 @@ class Game {
     last = counts;
     for (Object& object : objects) object.moves = false;
     context_->ClearState();
+    // Not by the clock: on a busy PC a new scene comes over a second after the last one, a missed load to kept_casters::SceneReturn.
+    core::internal::runtime.scene_tick = GetTickCount64();
     core::Update(SETTINGS);
     ++frame_;
     return counts;
@@ -1690,12 +1692,12 @@ void ReaderB(Game* game) {
   Stand(game, 5);
   game->Forget();
   game->strict = true;
+  // Where the camera stood, looking the other way: no jump and no look at the old level's places takes its things, the reset alone does.
   for (Object& object : game->objects) {
-    object.place[1] -= 100.f;
+    object.place[1] -= 60.f;
     object.written = false;
   }
-  game->eye[1] -= 100.f;
-  game->yaw = 0.f;
+  game->yaw = 3.1415927f;
   Tell(game, "B12", "R9 the scene forgotten, another level", Stand(game, 10));
 
   const auto buffer = game->Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);

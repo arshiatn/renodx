@@ -276,6 +276,8 @@ class Game {
       }
     }
     context_->ClearState();
+    // Not by the clock: on a busy PC a new scene comes over a second after the last one, a missed load to kept_casters::SceneReturn.
+    core::internal::runtime.scene_tick = GetTickCount64();
     core::Update(SETTINGS);
     return missing;
   }
