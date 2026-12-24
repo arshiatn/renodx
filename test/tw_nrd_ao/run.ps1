@@ -45,7 +45,8 @@ $mutants = @(
   @('open_share/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', ' && (path_flags & PATH_AO_OPEN_SHARE) == 0u', ''),  # hit distances where the open share is asked
   @('nvidia/sail_from_behind', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # the turn left out
   @('nvidia/blade_leaning_over_ground', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = 0.f'),  # an up normal turned into the ground
-  @('no_guides/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f', '-guide_normals[id.xy].xyz.zxy'),  # guides read where none are
+  @('no_guides/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '(nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f', '-guide_normals[id.xy].xyz.zxy'),  # guides read where none are
+  @('open_share_guides/solid_at_90', 'rt_trace.cs_6_5.hlsl', '(nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u)', '((path_flags & PATH_GUIDES) != 0u)'),  # Faster AO's rays around the guide, without the test below (R-3047)
   @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '? reached : (float)escaped', '? (float)escaped : (float)escaped'),  # the open share's
   @('nvidia/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '!= 0u) ambient_signal[id.xy] = nrd_signal;', '!= 0u) ambient_signal[id.xy] = 2.f - nrd_signal;'),
   @('nvidia/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = nrd_signal;', ''),  # not written
