@@ -5,16 +5,17 @@
 
 // Which of last frame's bodies is which of this one's (R-2735): the helper's rt_compact and rt_place with BODIES and rt_body_links on the
 // graphics card, in the helper's order (rt_d3d12.hpp), over four small frames, against the table made here from who is who. Frame 2
-// draws in another order: soldiers new, gone, with another cluster set, left out by the range, two with one past, one of whom the game draws nothing any more (RT_SEVERED); carts that move, a row
-// of equal stakes that moves up by one, a thing drawn twice at one place, meshes captured again, things kept undrawn; and the
+// draws in another order: soldiers new, gone, with another cluster set, left out by the range, two with one past, one of whom the game
+// draws nothing any more and one it draws in part (RT_SEVERED); carts that move, a row of equal stakes that moves up by one, a thing drawn twice at one place, meshes captured again, things kept undrawn; and the
 // processor's meshes: one that stays, one of three instances, one new, one gone, one of other triangles. Frame 3 comes after a frame that no trace saw, frame 4 repeats it.
 // Each planted fault has to change the table of the last frame it plays: frame 2, or 5 for the table's reset, whose lines in the
-// helper are looked at too.
+// helper are looked at too. Last, a kept point on a triangle that a cut crosses: there on the part that stands, gone on the other.
 // tests.exe <repository> <dxc folder>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_body_map.h"
 #include "../../src/games/twattila/dlaa_helper/rt_body_pairs.hpp"
 #include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_rt_pt/check.hpp"
 #include "../tw_rt_pt/gpu.hpp"
 
@@ -62,6 +64,7 @@ struct Soldier {
   uint32_t past = 0;                // whose past the add-on gives him (0: his own)
   uint32_t no_answer = UNKNOWN;     // what it writes where he has none
   bool cut = false;                 // all of him is cut off (SEVERED): in the lists, without a past
+  bool across = false;              // the cut crosses each of his triangles: he keeps his past
 };
 struct Unit {
   uint32_t set;
@@ -187,7 +190,7 @@ class Scene {
       if (!unit.bodies) now.cloth = clusters;
       for (const Soldier& soldier : unit.soldiers) {
         for (uint32_t vertex = 0; vertex < set.clusters * 3; ++vertex) {
-          vertices.push_back({static_cast<float>(vertex % 3), static_cast<float>(vertex % 2), soldier.far_off ? 500.f : 10.f, soldier.cut ? -1.f : 1.f});
+          vertices.push_back({static_cast<float>(vertex % 3), static_cast<float>(vertex % 2), soldier.far_off ? 500.f : 10.f, (soldier.cut || (soldier.across && vertex % 3 == 0)) ? -1.f : 1.f});
         }
         if (unit.bodies) {
           const auto record = static_cast<uint32_t>(now.soldier_records.size());
@@ -432,7 +435,7 @@ inline std::vector<Frame> Frames() {
   // answer links again: pairs copied too late would take theirs.
   const Frame second = {
       .units = {{1, true, {{20}, {9}, {7}, {8, true}}}, {1, false, {{0}, {0}}}, {2, true, {{2}, {21}, {10}}},
-                {0, true, {{22, false, 0, MOVED | 3}, {5}, {1}, {.id = 3, .cut = true}, {6}}, true}, {1, true, {{30, false, 7}}}},
+                {0, true, {{22, false, 0, MOVED | 3}, {5}, {.id = 1, .across = true}, {.id = 3, .cut = true}, {6}}, true}, {1, true, {{30, false, 7}}}},
       .rigid = {{20, {{0, 40.f}, {0, 30.f}, {0, 12.f}}, false, false}, {12, {{9, 21.f}, {8, 2.f}}, false, true, false}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
                 {13, {{10, 7.f}}}, {14, {{12, 0.f}}, true}, {16, {{13, 0.f}}, true}, {21, {{0, 14.f}}, false, false, true, true}, {28, {{0, 2.775f, -16.965f}, {0, 13.075f, 3.265f}}, false, false}},
       .ground = {{6, 1, 45, 70}, {1, 1, 40, 900}, {5, 3, 44, 60}, {3, 1, 42, 31}, {4, 1, 46, 50}},
@@ -515,6 +518,69 @@ inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fa
   Check(different != 0, std::format("planted fault '{}' is seen: {} pairs differ", name, different));
 }
 
+// How many of the kept points on a triangle whose first corner is cut off (-1; the others 1: gone where they weigh less than half together) get
+// another answer than by hand: as a cluster that may be cut, as one that may not, as an alpha-tested one with its first corner marked and
+// without a mark. FREE: not run.
+inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const std::string& helper) {
+  Kernel kernel;
+  if (helper.empty() || !gpu->Compile((test / "kept_point.hlsl").string(), helper, {}, &kernel)) return FREE;
+  constexpr uint32_t MASKED = 1u << 16;  // rt_scene.hlsli RECORD_MASKED, in a record's third word
+  constexpr uint32_t CUT = 0x80000000u;  // RECORD_SEVERED
+  // The clusters' records from 1 on, as the map says.
+  constexpr std::array<std::array<uint32_t, 4>, 5> RECORDS_HELD = {{{}, {0, CORNER_STATIC_TRIANGLES, 0, CUT}, {0, CORNER_STATIC_TRIANGLES, 0, 0},
+                                                                   {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}, {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}}};
+  std::vector<std::array<float, 4>> corners;
+  for (const float first : {-1.f, -1.f, std::bit_cast<float>(RT_SEVERED_UV), 1.f}) {
+    corners.insert(corners.end(), {{0.f, 0.f, 0.f, first}, {1.f, 0.f, 0.f, 1.f}, {0.f, 1.f, 0.f, 1.f}});
+  }
+  std::array<std::array<uint32_t, 2>, RECORDS_HELD.size()> places = {};
+  std::vector<std::array<uint32_t, 4>> points;
+  std::vector<uint32_t> expected;
+  for (uint32_t cluster = 0; cluster < 4; ++cluster) {
+    places[cluster + 1] = {cluster * 3, CORNERS_IN_ORDER};
+    for (const auto& [second, third] : {std::pair{0.05f, 0.05f}, std::pair{0.4f, 0.05f}, std::pair{0.2f, 0.25f}, std::pair{0.3f, 0.3f}, std::pair{0.9f, 0.05f}, std::pair{0.05f, 0.9f}}) {
+      const auto step = [](float value) { return static_cast<uint32_t>(std::lround(value * 65535.f)); };
+      points.push_back({BODY_CLUSTER | cluster, 0, step(second) | (step(third) << 16), 0});
+      expected.push_back((cluster == 1 || cluster == 3 || (cluster == 0 && second + third > 0.5f)) ? 1u : 0u);
+    }
+  }
+  const auto count = static_cast<UINT>(points.size());
+  const uint32_t first_record = 1;
+  const uint64_t pool_bytes = uint64_t{CORNER_PLACES_OFFSET} + sizeof(places);
+  const ComPtr<ID3D12Resource> record_data = gpu->Upload(RECORDS_HELD.data(), sizeof(RECORDS_HELD));
+  const ComPtr<ID3D12Resource> corner_data = gpu->Upload(corners.data(), corners.size() * 16);
+  const ComPtr<ID3D12Resource> point_data = gpu->Upload(points.data(), points.size() * 16);
+  const ComPtr<ID3D12Resource> place_data = gpu->Upload(places.data(), sizeof(places));
+  const ComPtr<ID3D12Resource> first_data = gpu->Upload(&first_record, sizeof(first_record));
+  const ComPtr<ID3D12Resource> pool = gpu->Writable(pool_bytes);
+  const ComPtr<ID3D12Resource> map = gpu->Writable(BODY_MAP_CLUSTERS);
+  const ComPtr<ID3D12Resource> unused = gpu->Writable(256);
+  const ComPtr<ID3D12Resource> answers = gpu->Writable(uint64_t{count} * 4);
+  gpu->List()->CopyBufferRegion(pool.Get(), CORNER_PLACES_OFFSET, place_data.Get(), 0, sizeof(places));
+  gpu->List()->CopyBufferRegion(map.Get(), BODY_MAP_FIRST_CLUSTER_RECORD, first_data.Get(), 0, sizeof(first_record));
+  gpu->Execute();
+  if (!gpu->Run(kernel,
+                {{"records", {.resource = record_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = static_cast<UINT>(RECORDS_HELD.size())}},
+                 {"scene_vertices", {.resource = corner_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = static_cast<UINT>(corners.size())}},
+                 {"position_pool", {.resource = pool.Get(), .elements = static_cast<UINT>(pool_bytes / 4)}},
+                 {"cluster_sets", {.resource = unused.Get(), .elements = 64}},
+                 {"body_map", {.resource = map.Get(), .elements = BODY_MAP_CLUSTERS / 4}},
+                 {"scene_instances[0]", {.resource = unused.Get(), .elements = 64}},
+                 {"scene_instances[1]", {.resource = unused.Get(), .elements = 64}},
+                 {"kept_points", {.resource = point_data.Get(), .elements = count, .stride = 16}},
+                 {"answers_written", {.resource = answers.Get(), .elements = count, .stride = 4}}},
+                {}, {count, 1, 1})) {
+    return FREE;
+  }
+  const std::vector<uint8_t> bytes = gpu->ReadBuffer(answers.Get(), uint64_t{count} * 4);
+  if (bytes.empty()) return FREE;
+  std::vector<uint32_t> said(count);
+  std::memcpy(said.data(), bytes.data(), bytes.size());
+  uint32_t wrong = 0;
+  for (uint32_t point = 0; point < count; ++point) wrong += (said[point] != expected[point]) ? 1u : 0u;
+  return wrong;
+}
+
 // The helper's lines that give the table a new value: all of them, and those that lose the count of the scenes.
 inline std::array<uint32_t, 2> Resets(const std::string& host) {
   constexpr std::string_view RESET = "body_table_ = {";
@@ -541,7 +607,7 @@ int main(int count, char** arguments) {
   {
     Scene scene(&gpu, &kernels, Fault::NONE);
     const std::vector<Frame> frames = Frames();
-    // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5 and 1 (3 each; 3 is cut), the cloth's 4; frame 4: the
+    // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5 and 1 (3 each; 1 is cut across, 3 is cut off), the cloth's 4; frame 4: the
     // 11 in the rays but 30 and 3, 3 of 2 clusters and 7 of 3. The TLAS: frame 2: 4 of the processor's, 3 plants (one in view), the 2 whose keys are alike, 2 carts,
     // 3 fences, 4 stakes, the one drawn twice, 2 walls out of view, the one of a moving mesh; frames 3 and 4: the processor's 7, and all 23 that
     // are placed (the carts' old places too); frame 5, with a new table: those that are placed.
@@ -581,6 +647,7 @@ int main(int count, char** arguments) {
        {std::array<std::string, 4>{"set", "rt_compact.cs_6_5.hlsl", "there.x != BODY_NONE && there.y == body.y", "there.x != BODY_NONE"},
         std::array<std::string, 4>{"left_out", "rt_compact.cs_6_5.hlsl", "if (left_out || record >= BODY_SOLDIER_ROOM) return;", "if (record >= BODY_SOLDIER_ROOM) return;"},
         std::array<std::string, 4>{"gone", "rt_compact.cs_6_5.hlsl", "set_cluster, left_out, !gone);", "set_cluster, left_out, true);"},
+        std::array<std::string, 4>{"cut_across", "rt_compact.cs_6_5.hlsl", "set_cluster, left_out, !gone);", "set_cluster, left_out, !cut);"},
         std::array<std::string, 4>{"half_key", "rt_place.cs_6_5.hlsl", "scratch.Load(ScratchChecks() + slot * 4u) == key.y) return slot + 1u;", "true) return slot + 1u;"},
         std::array<std::string, 4>{"in_view", "rt_place.cs_6_5.hlsl", "if (slot_word == 0u && item >= instance_count", "if (false && item >= instance_count"},
         std::array<std::string, 4>{"moving", "rt_place.cs_6_5.hlsl", "if ((blas.x | blas.y) != 0u) {", "if ((blas.x | blas.y) != 0u && (blas.x & 1u) == 0u) {"}}) {
@@ -591,6 +658,11 @@ int main(int count, char** arguments) {
     }
     Faulty(&gpu, changed, name + " not looked at", Fault::NONE);
   }
+  const std::filesystem::path test = std::filesystem::path(arguments[1]) / "test\\tw_rt_bodies";
+  const uint32_t wrong = KeptPoints(&gpu, test, sources.string());
+  Check(wrong == 0, std::format("a kept point is gone where the cut took it, and only there ({:d} of 24 wrong)", static_cast<int32_t>(wrong)));
+  const uint32_t planted = KeptPoints(&gpu, test, Changed(sources, "kept_not_asked", "rt_body_place.hlsli", " && StandsAt(records[record], record, hit.y, barycentrics)", ""));
+  Check(planted == 9, std::format("planted fault 'kept_not_asked': 9 points of the parts cut off count as there ({:d})", static_cast<int32_t>(planted)));
   gpu.PrintMessages();
   std::printf("%s: %d failures\n", (failures == 0) ? "PASS" : "FAIL", failures);
   return (failures == 0) ? 0 : 1;

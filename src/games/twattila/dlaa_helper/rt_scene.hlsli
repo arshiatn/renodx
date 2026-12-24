@@ -383,24 +383,25 @@ uint3 CornerPlaces(uint record_index, uint primitive) {
   return place.x + corner;
 }
 
+// Whether a soldier's cut leaves this point of its triangle (RECORD_SEVERED): the corners' value mixed by the barycentrics against the game's
+// limit, at the hit [NV: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74, visibility.slangh:392-433]. [OURS OP-312: the value
+// less its limit in the corner's fourth number; Remix has it in a colour buffer.]
+bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentrics) {
+  if ((record.w & RECORD_SEVERED) == 0u) return true;
+  const uint3 places = CornerPlaces(record_index, primitive);
+  const float3 fourth = float3(scene_vertices[places.x].w, scene_vertices[places.y].w, scene_vertices[places.z].w);
+  if (((record.z >> 16) & RECORD_MASKED) != 0u) return !any(asuint(fourth) == RT_SEVERED_UV);  // [OURS OP-313 TEMP: the whole triangle; its w holds the UV]
+  return !(dot(fourth, float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f);
+}
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
-// A soldier's cut first (RECORD_SEVERED): the corners' value mixed by the barycentrics against the game's limit, at the hit [NV: RTX Remix
-// a437ee8 opaque_surface_material_blending.slangh:73-74, visibility.slangh:392-433]. [OURS OP-312: the value less its limit in the corner's
-// fourth number; Remix has it in a colour buffer.]
+// A soldier's cut first (StandsAt).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
-  if ((record.w & RECORD_SEVERED) != 0u) {
-    const uint3 places = CornerPlaces(record_index, primitive);
-    const float3 fourth = float3(scene_vertices[places.x].w, scene_vertices[places.y].w, scene_vertices[places.z].w);
-    if (((record.z >> 16) & RECORD_MASKED) != 0u) {
-      if (any(asuint(fourth) == RT_SEVERED_UV)) return false;  // [OURS OP-313 TEMP: the whole triangle; its w holds the UV]
-    } else if (dot(fourth, float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f) {
-      return false;
-    }
-  }
+  if (!StandsAt(record, record_index, primitive, barycentrics)) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
   // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2

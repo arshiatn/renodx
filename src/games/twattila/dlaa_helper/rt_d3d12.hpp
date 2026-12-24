@@ -3824,6 +3824,19 @@ class RtScene12 {
       }
       records->second = masked;
     }
+    // A static alpha-tested record from before the cut's mark: its top bit is a cut-off's sign, and that is 0 here (Record's cutoff_of).
+    if (const auto records = resources.find("records"); records != resources.end()) {
+      std::vector<uint8_t>& signless = widened.emplace_back(records->second.begin(), records->second.end());
+      for (size_t index = 0; index < STATIC_RECORDS && sizeof(recording::BufferHeader) + ((index + 1) * 16) <= signless.size(); ++index) {
+        std::array<uint32_t, 4> record = {};
+        uint8_t* const at = signless.data() + sizeof(recording::BufferHeader) + (index * 16);
+        std::memcpy(record.data(), at, sizeof(record));
+        if (((record[2] >> 16) & RECORD_MASKED) == 0 || (record[3] & RECORD_SEVERED) == 0) continue;
+        record[3] = 0;
+        std::memcpy(at, record.data(), sizeof(record));
+      }
+      records->second = signless;
+    }
     // The device's own choices must be the recording's (the pools' sizes and the passes depend on them).
     const auto recorded = [&](const char* name, auto* value) { std::memcpy(value, fields[name].data(), sizeof(*value)); };
     bool recorded_clusters = false;
@@ -16558,7 +16571,8 @@ class RtScene12 {
       std::array<wchar_t, 32> value = {};
       return (GetEnvironmentVariableW(L"RENODX_TW_OWN_CUTOFF", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::wcstof(value.data(), nullptr) : 0.f;
     }();
-    // Never below 0, nor -0: a record has RECORD_SEVERED there, and no mask has a value below 0 (a game's constants may ask for one).
+    // Never below 0, nor -0: a record has RECORD_SEVERED there, and no mask has a value below 0 (a game's constants may ask for one) [NV:
+    // RTXPT 303b408 SubInstanceData.h:59-62 clamps it before it goes beside the flags].
     const auto cutoff_of = [](float own) { return (harness_cutoff > 0.f) ? harness_cutoff : ((own > 0.f) ? own : 0.f); };
 #if defined(RENODX_RECORDER)
     const bool drops_far = drop_.FarOff();  // the drop tool's distance: rt_compact marks, rt_sway leaves out
