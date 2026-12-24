@@ -31,6 +31,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../twattila/ao_pass.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/light_count.hpp"
@@ -1608,8 +1609,10 @@ constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {
 }};
 
 // The shadow map size and cascades, before the game builds its shadows (Pharaoh's place); Ray-Traced Shadows Only as OnPresent's.
-void OnInitDevice(reshade::api::device*) {
-  const bool sun_shadows = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
+void OnInitDevice(reshade::api::device* device) {
+  // No rays in the game's DirectX 12 mode: its own cascades.
+  const bool sun_shadows = device->get_api() == reshade::api::device_api::d3d11
+                           && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   // Under the rays the game's size: the row is hidden there, and only the water and the smoke still read the maps.
   twtroy::shadow_map::Install(sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
                               shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f);
@@ -1681,8 +1684,9 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
-  twtroy::shadow_map::Set(rt_settings.sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                          shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
+  twtroy::shadow_map::Set((rays_can_run && rt_settings.sun_shadows) ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
+                          shadow_cascades_row != 0.f && rays_can_run && rt_settings.shadows_only);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -1816,6 +1820,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {

@@ -71,6 +71,8 @@ with DLSS: no smear.
 
 ## Next release: notes draft
 
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, its
+  colours came out wrong. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

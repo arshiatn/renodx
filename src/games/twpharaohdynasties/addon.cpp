@@ -34,6 +34,7 @@
 #include "../../utils/settings.hpp"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/contact_shadows_off.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/light_count.hpp"
@@ -2547,14 +2548,16 @@ constexpr std::array<twattila::ao_readers::AoReader, 4> AO_READERS = {{
 }};
 
 // The shadow map size and cascades, before the game builds its shadows.
-void OnInitDevice(reshade::api::device*) {
+void OnInitDevice(reshade::api::device* device) {
   // After the at-start tests' thread (one writer at a time), as at present.
   if (at_start_done.load()) {
     tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   }
+  // No rays in the game's DirectX 12 mode: its own cascades.
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-      shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
+      shadow_cascades_row != 0.f && device->get_api() == reshade::api::device_api::d3d11
+          && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
 // What only the campaign map draws: its ground (rigidterrain's; both in all 14 of ATN's campaign traces, in no battle's)
@@ -2624,8 +2627,9 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                                      shadow_cascades_row != 0.f && rt_settings.sun_shadows);
+                                      shadow_cascades_row != 0.f && rays_can_run && rt_settings.sun_shadows);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -2700,6 +2704,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {

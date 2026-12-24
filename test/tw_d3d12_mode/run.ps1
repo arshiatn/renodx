@@ -1,14 +1,26 @@
 # A game's DirectX 12 mode under the add-on (tests.cpp as d3d12_mode.exe beside ReShade as dxgi.dll), on the graphics card:
 #   d3d11_plain, d3d12_plain        ReShade alone: the game's own pictures and swap chain
-#   d3d11, d3d12                    with -Addon (Warhammer's; its rays' shadows and Two Shadow Cascades Under Rays on)
+#   d3d11, d3d12                    with -Addon (Warhammer's, or -Game's; its rays' shadows and Two Shadow Cascades Under Rays on)
 #   d3d11_before, d3d12_before      with -Control, the same add-on without d3d11_alone::Configure and its API checks. In d3d12 one
 #                                   tone mapper alone is drawn there: the hooks without a check would call a D3D12 object as a D3D11 one
+# -Game twwarhammer2, twtroy, twpharaohdynasties: its shaders, waters and the readers of the particle layer, without -Control and the
+# cascades (the test's setup bytes are Warhammer's). PASS: d3d12 = d3d12_plain in every picture and its chain left RGBA8; CONTROL: in
+# d3d11 the same add-on makes an HDR chain and other pictures.
 # PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, 4 cascades; d3d11 = d3d11_before in every picture, its chain
 # an HDR one, some pictures not the game's, 2 cascades, the light meter's fix drawn. CONTROL: d3d12_before must fail that.
 # -Dump: the game's .cso folder (only read). -SkipBuild: the exe built before. RENODX_TW_TEST_STEP=build: the exe alone.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Addon = '', [string]$Control = '',
-      [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer_pack\cso', [switch]$SkipBuild, [switch]$NoLock)
+      [ValidateSet('twwarhammer', 'twwarhammer2', 'twtroy', 'twpharaohdynasties')][string]$Game = 'twwarhammer',
+      [string]$Dump = '', [switch]$SkipBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+if ($Dump -eq '') { $Dump = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
+# Hooked beside the replaced pixel shaders: a water, a sun, the particle layer's readers; then the light meter's compute shader.
+$hooked, $meterHash = @{
+  twwarhammer = @('0x44B4A2F0', '0x230F2241'), '0x96BCFCBB'
+  twwarhammer2 = @('0x8686041E', '0x060623DD'), '0xA50883CE'
+  twtroy = @('0x50583F38', '0x0EFE48EB', '0x56D3757C', '0x0C12E608', '0xB18957BA', '0x36D6DB61', '0x510F88E4', '0x6A0A3F5D', '0x34E339A1'), '0xF9B80B32'
+  twpharaohdynasties = @('0x4CA0D9CC', '0x24FD1318', '0x979C5DD9', '0x976C1C74', '0x3C41551E', '0x3348243E', '0xE6643826', '0x5237C183', '0xB2CE170B'), '0xBAF987B3'
+}[$Game]
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $exe = Join-Path $OutDir 'bin\d3d12_mode.exe'
@@ -25,20 +37,22 @@ if (-not $SkipBuild) {
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { 'd3d12_mode built, not run'; exit 0 }
 
 $reshade = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\reshade_suites\reshade680_amd64\ReShade64.dll'
-# The game's pixel shaders that the add-on replaces, a battle water's and a sun's (their draws are hooked).
-$shaders = @('0x44B4A2F0', '0x230F2241' | ForEach-Object { @(Get-ChildItem -LiteralPath $Dump -Filter "$_.ps_*.cso")[0].FullName })
-$shaders += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src\games\twwarhammer\shaders') -Filter '*.ps_*.hlsl' | ForEach-Object {
+# The game's pixel shaders that the add-on replaces and the hooked ones.
+$shaders = @($hooked | ForEach-Object { @(Get-ChildItem -LiteralPath $Dump -Filter "$_.ps_*.cso")[0].FullName })
+$shaders += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "src\games\$Game\shaders") -Filter '*.ps_*.hlsl' | ForEach-Object {
   if ($_.Name -notmatch '_(0x[0-9A-F]{8})\.') { throw "no hash in $($_.Name)" }
   $code = @(Get-ChildItem -LiteralPath $Dump -Filter "$($Matches[1]).ps_*.cso")
   if ($code.Count -eq 0) { throw "$($Matches[1]) is not in $Dump" }
   $code[0].FullName })
-$meter = Join-Path $Dump '0x96BCFCBB.cs_5_0.cso'
+$shaders = @($shaders | Select-Object -Unique)
+$meter = @(Get-ChildItem -LiteralPath $Dump -Filter "$meterHash.cs_*.cso")[0].FullName
 $toneMapper = Join-Path $Dump '0xD275C403.ps_4_0.cso'
 $arms = [ordered]@{
   d3d11_plain = @('', 'd3d11', $meter, $shaders); d3d12_plain = @('', 'd3d12', $meter, $shaders)
   d3d11 = @($Addon, 'd3d11', $meter, $shaders); d3d12 = @($Addon, 'd3d12', $meter, $shaders)
   d3d11_before = @($Control, 'd3d11', $meter, $shaders); d3d12_before = @($Control, 'd3d12', 'none', @($toneMapper))
 }
+if ($Game -ne 'twwarhammer') { $arms.Remove('d3d11_before'); $arms.Remove('d3d12_before') }
 $results = @{}
 foreach ($name in $arms.Keys) {
   $library, $api, $dispatched, $drawn = $arms[$name]
@@ -47,7 +61,7 @@ foreach ($name in $arms.Keys) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Copy-Item -LiteralPath $exe -Destination $dir
   Copy-Item -LiteralPath $reshade -Destination (Join-Path $dir 'dxgi.dll')
-  if ($library -ne '') { Copy-Item -LiteralPath $library -Destination (Join-Path $dir 'renodx-twwarhammer.addon64') }
+  if ($library -ne '') { Copy-Item -LiteralPath $library -Destination (Join-Path $dir "renodx-$Game.addon64") }
   @('[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini', '[OVERLAY]', 'TutorialProgress=4',
     '[renodx]', 'SwapChainEncoding=0', '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
     'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') |
@@ -76,6 +90,13 @@ $new12, $new11, $plain12, $plain11, $old12, $old11 = 'd3d12', 'd3d11', 'd3d12_pl
 $equal, $count = Get-Equal $new12 $plain12
 Test-Row "d3d12: $equal of $count pictures the game's, exit $($new12.exit)" ($new12.exit -eq 0 -and $plain12.exit -eq 0 -and $count -eq $shaders.Count -and $equal -eq $count)
 Test-Row "d3d12: the swap chain stays as the game asked, format $($new12.chain)" ($new12.chain -eq $RGBA8 -and $new12.log.Contains('ShouldModifySwapchain(Abort from ignored device api'))
+if ($Game -ne 'twwarhammer') {
+  $own, $count = Get-Equal $new11 $plain11
+  Test-Row "CONTROL d3d11: the add-on at work: chain format $($new11.chain), $($count - $own) of $count pictures not the game's, exit $($new11.exit)" ($new11.exit -eq 0 -and $new11.chain -ne $RGBA8 -and $count -eq $shaders.Count -and ($count - $own) -ge 10)
+  if ($failed) { "D3D12 MODE ${Game}: $failed FAILED"; exit 1 }
+  "D3D12 MODE ${Game}: ALL PASS"
+  exit 0
+}
 Test-Row "d3d12: the game's 4 cascades ($($new12.cascades.start), $($new12.cascades.end)), its own light meter" ($new12.cascades.start -eq 4 -and $new12.cascades.end -eq 4 -and -not $new12.log.Contains($meterLine))
 $equal, $count = Get-Equal $new11 $old11
 $own, $null = Get-Equal $new11 $plain11
