@@ -477,6 +477,8 @@ foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA
 }
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
+# The far trees' cards (rt_tree_cards.hpp): NVIDIA's ommlod bake of dx12_forest_ray_tracing 86e32b7 (Apache License 2.0, ommlod\LICENSE).
+Dxc -nologo -T cs_6_9 -E main -O3 -HV 2021 -enable-16bit-types -I "$PSScriptRoot\ommlod" -Fh "$out\tree_card_bake.h" -Vn TREE_CARD_BAKE "$PSScriptRoot\tree_card_bake.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   $own = if ($shader[0] -eq 'rt_cache_fill') { $hits } else { $regir }
   Dxc -nologo -T cs_6_5 -E main -O3 @own -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
@@ -720,10 +722,10 @@ $cxx = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS'
   "-imsvc$root\external\Streamline\include") + $nvapi_include + $omm_include + $aftermath_include + $fsr_include + $xess_include + $nrd_include + $nrd_defines + $neeat_include + $recorder_include + $control_defines
 Push-Location $root
 try {
-  # RTX Remix's and RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
-  $others_cpp = @("$("$PSScriptRoot".Substring("$root".Length + 1))\remix\rtx_texture_streaming.cpp") + $regir_cpp
+  # RTX Remix's, ommlod's and RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
+  $others_cpp = @('remix\rtx_texture_streaming.cpp', 'ommlod\ommlod_omm.cpp', 'ommlod\ommlod_omm_bake.cpp' | ForEach-Object { "$("$PSScriptRoot".Substring("$root".Length + 1))\$_" }) + $regir_cpp
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @others_cpp "/Fo$out/"
-  if ($LASTEXITCODE -ne 0) { throw "RTX Remix's or RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
+  if ($LASTEXITCODE -ne 0) { throw "RTX Remix's, ommlod's or RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
   # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
   # finds in kernels\, before $out, headers of the same names that only declare them, so a C++ change reads none of the
   # bytes' 180 MB of text. Each is a span without its size, so a changed shader leaves main.cpp's text, and its cached
