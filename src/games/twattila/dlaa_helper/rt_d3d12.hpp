@@ -17610,7 +17610,7 @@ class RtScene12 {
       // The smoke itself after the sprite soldiers and far trees (`capture_order`): two BLASes, so that the fog's
       // rays meet the cards without the smoke, which they read from the addon's map (rt_smoke_map.hlsli).
       size_t smoke_count = 0;
-      while (smoke_count != sun_alone_count && (unit_sources[unit_sources.size() - 1 - smoke_count][3] & RECORD_SMOKE) != 0) {
+      while (smoke_count != sun_alone_count && (unit_sources[unit_sources.size() - 1 - smoke_count].record_flags & RECORD_SMOKE) != 0) {
         ++smoke_count;
       }
       sun_cards_count = static_cast<uint32_t>(sun_alone_count - smoke_count);
