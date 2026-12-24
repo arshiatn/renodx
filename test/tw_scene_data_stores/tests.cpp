@@ -580,7 +580,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     if (cluster_index < templated) {
       next_place += uint64_t{instance_blocks} * made.instances * 128;
       scene.template_offsets.resize(std::max(scene.template_offsets.size(), made.template_first + made.clusters.size()));
-      for (uint32_t place = 0; place < scene.template_offsets.size(); ++place) scene.template_offsets[place] = place * 5;
+      for (uint32_t place = 0; place < scene.template_offsets.size(); ++place) scene.template_offsets[place] = (1u << 25) + (place * 5);  // every place needs the high word
     }
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       for (uint32_t local = 0; local < made.clusters.size(); ++local, ++cluster_index) {

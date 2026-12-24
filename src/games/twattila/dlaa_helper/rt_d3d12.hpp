@@ -1345,7 +1345,7 @@ class RtScene12 {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    // Mega Geometry: the CLASes (placed by the driver, their addresses in clas_addresses_), the units' cluster BLAS (at
+    // Mega Geometry: the CLASes (their addresses in clas_addresses_: the instantiated ones' are ours, the built run's the driver's), the units' cluster BLAS (at
     // cluster_blases_, their addresses in cluster_destination_), the scratch and the arguments, all with room for a frame's
     // clusters (ClusterRoom); the sequential 8-bit indices; a slot's captures' arguments and records written by the CPU
     // (cluster_data), its compact draws' table and new sets (compact_data); the sets' pool. A cluster has at most
@@ -3672,7 +3672,7 @@ class RtScene12 {
         nvapi("templates", [](RtScene12* scene) { return std::addressof(scene->templates_); }),
         nvapi("template_destinations", [](RtScene12* scene) { return std::addressof(scene->template_destinations_); }),
         nvapi("template_sizes", [](RtScene12* scene) { return std::addressof(scene->template_sizes_); }),
-        nvapi("template_offsets", [](RtScene12* scene) { return std::addressof(scene->template_offsets_); }),
+        buffer("template_offsets", [](RtScene12* scene) { return std::addressof(scene->template_offsets_); }),
         nvapi("template_geometry", [](RtScene12* scene) { return std::addressof(scene->template_geometry_); }),
         nvapi("sway_arguments", [](RtScene12* scene) { return std::addressof(scene->sway_arguments_); }),
         nvapi("sway_lists", [](RtScene12* scene) { return std::addressof(scene->sway_lists_); }),
@@ -4710,7 +4710,7 @@ class RtScene12 {
           CopyClusterSizes(list, &upload_slot, {.templates = template_builds});
         }
         template_builds = 0;
-        const bool done = built == NVAPI_OK && flush();
+        const bool done = built == NVAPI_OK && flush() && list != nullptr;
         if (done) {
           TakeTemplateSizes(&upload_slot);
           ReadClusterSizes(&upload_slot);
@@ -10974,7 +10974,7 @@ class RtScene12 {
                     + ((built_limit_ != 0) ? (cluster_room_bytes_[0] - instantiated_bytes_) * need_.built_clusters / built_limit_ : 0);
     parts[7].need = cluster_room_bytes_[1] * clusters / cluster_room_;
     parts[8].need = clusters * 8;
-    parts[9].need = (need_.templated_clusters * 40) + (need_.built_clusters * 64);  // ArgumentsLayout
+    parts[9].need = ArgumentsLayout{.templated = static_cast<uint32_t>(need_.templated_clusters), .built = static_cast<uint32_t>(need_.built_clusters)}.Bytes();
     for (size_t index = 0; index < cluster_room_bytes_.size(); ++index) {
       NeedPart& part = parts[6 + std::min<size_t>(index, 4)];
       part.held += tiled_pools_ ? pool_regions_[POOL_ROOM + index].mapped : cluster_room_bytes_[index];
@@ -11787,7 +11787,7 @@ class RtScene12 {
     ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
     ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
                    // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
-    ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool)
+    ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool); rt_compact's: template_offsets_
 #if defined(NRD_SAMPLER_ARMS)
     ROOT_NRD_SAMPLER,  // b5: R-1931's lab sampler constants (rt_nrd_sampler.hpp NrdSamplerConstants)
 #else
@@ -13590,7 +13590,7 @@ class RtScene12 {
 #elif defined(RENODX_TW_PLACES_ONLY)
 #error RENODX_TW_PLACES_ONLY needs a recorder build
 #endif
-  static constexpr uint64_t CHECK_PLACES_BASE = 0x2'FFFF'0000;  // crosses 4 GB after its first 64 KB
+  static constexpr uint64_t CHECK_PLACES_BASE = 0x2'FFFF'F000;  // crosses 4 GB after its first 4 KB
   // A line of the step log rt_cluster_places.hpp describes, in the one request that tells it; `request` is part of the writer's name.
   void TellStep(StepKind kind, std::string_view buffer, uint64_t first = 0, uint64_t bytes = 0, std::string_view writer = "-", uint64_t request = 0) {
 #if defined(RENODX_RECORDER)
@@ -13675,9 +13675,14 @@ class RtScene12 {
       const std::vector<SizedDraw> draws = std::exchange(slot->sized_draws, {});
       std::vector<uint64_t> first_blocks;
       uint64_t blocks = 0;
+      size_t across = SIZE_MAX;  // the draw that lies across 4 GB: the only one whose places need the shader's carry
       for (const SizedDraw& draw : draws) {
+        const uint64_t start = CHECK_PLACES_BASE + (blocks * CLUSTER_BLOCK_BYTES);
         first_blocks.push_back(blocks);
         blocks += uint64_t{draw.places.blocks} * draw.instances;
+        if ((start >> 32) != ((CHECK_PLACES_BASE + (blocks * CLUSTER_BLOCK_BYTES) - 1) >> 32)) {
+          across = first_blocks.size() - 1;
+        }
       }
       std::vector<uint64_t> places;
       std::vector<uint32_t> asked;
@@ -13718,9 +13723,10 @@ class RtScene12 {
       }
       slow_report_ += std::format("\n[TW ray tracing] Test: asked cluster sizes {}: {} clusters, {} of them at the most ({} bytes); real {} bytes, asked {} bytes, "
                                   "places {} bytes; {} of no draw, {} past their asked size, {} overlapping, {} past the end, {} between blocks, {} not at the summed "
-                                  "place{}{}.",
+                                  "place{}; {}{}.",
                                   failed ? "FAIL" : "ok", count, waiting, cluster_most_blocks_ * CLUSTER_BLOCK_BYTES, real_bytes, asked_bytes, blocks * CLUSTER_BLOCK_BYTES,
                                   unknown, faults.too_large, faults.overlapping, faults.past_budget, faults.misaligned, elsewhere, first,
+                                  (across == SIZE_MAX) ? std::string("no draw lies across 4 GB") : std::format("draw {} of {} lies across 4 GB", across, draws.size()),
 #if defined(RENODX_TW_PLACES_ONLY)
                                   " (a RENODX_TW_PLACES_ONLY build)"
 #else
@@ -13798,6 +13804,8 @@ class RtScene12 {
         D3D12_RESOURCE_BARRIER{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV},
         Transition(template_sizes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
     list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
+    TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "question");
+    TellStep(StepKind::WAIT, STEP_ALL);
     list->CopyBufferRegion(slot->template_sizes.Get(), 0, template_sizes_.Get(), 0, uint64_t{templates} * 4);
     const auto copied = Transition(template_sizes_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list->ResourceBarrier(1, &copied);
@@ -18540,6 +18548,10 @@ class RtScene12 {
               .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &run_desc};
           return NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &run_params);
         };
+        if (clas_built && templated_clusters != 0) {
+          TellStep(StepKind::READ, STEP_CLAS, 0, instantiated_bytes_, "instances");
+          TellStep(StepKind::READ, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "instances", own_value_ + 1);
+        }
         if (clas_built && cluster_count != 0 && !cluster_blases_apart_) {
           if (const NvAPI_Status batched = build_blases(0, blas_arg_count); batched == NVAPI_OK) {
             for (uint32_t arg = 0; arg < blas_arg_count; ++arg) cluster_built[arg_blases[arg]] = true;
@@ -22565,7 +22577,7 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
   // RENODX_TW_PLAY_BODIES' file: the soldiers in the rays and the TLAS's instances by what the table knows of last frame's scene
   // (`same`: with the number they had), then the pixels by what their shown bounce point lies on. `draws`: rt_compact's entries.
-  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, 16>> draws, uint32_t instances, uint32_t list,
+  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, RT_DRAW_ROWS * 4>> draws, uint32_t instances, uint32_t list,
                               const std::filesystem::path& path) {
     std::vector<std::span<const uint32_t>> words;  // the table, the answers, this scene's instances, last scene's, the reservoirs
     for (const Readback& read : reads) {
@@ -24522,7 +24534,7 @@ class RtScene12 {
     // RENODX_TW_PLAY_BODIES=1: beside each kept Light Bounce of ReSTIR PT with bodies, bodies_<stem>.txt: how much of the scene the
     // table knows, and on what the shown bounce points lie (WriteBodyCounts).
     static const bool count_bodies = GetEnvironmentVariableW(L"RENODX_TW_PLAY_BODIES", nullptr, 0) != 0;
-    std::vector<std::array<uint32_t, 16>> compact_draws;
+    std::vector<std::array<uint32_t, RT_DRAW_ROWS * 4>> compact_draws;
     if (count_bodies && outputs_kept && request == 2 && pt_frame_ == frame && pt_bodies_) {
       const uint64_t slice = PtSizesOf(pt_size_[0], pt_size_[1]).slice_reservoirs * uint64_t{PT_RESERVOIR_BYTES};
       CopyToReadback(list, "body_map", body_table_.map.Get(), COMMON, digest_reads.get());

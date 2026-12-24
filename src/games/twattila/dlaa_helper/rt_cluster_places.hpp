@@ -240,7 +240,8 @@ inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<con
 // byte range, in the order recorded, the scratch every cluster call writes among them. The log starts with what the request
 // finds: a MAP for each buffer's mapped bytes, a WRITE for what earlier requests left in it, a WAIT on STEP_ALL (a read-back
 // still needs its own, the fence). A writer's name says which request's data it is ("compact:41", a set's "sized:12" with its
-// templates' request), else what an earlier request left would pass for this one's.
+// templates' request), else what an earlier request left would pass for this one's. The lines stand by hand beside the calls and
+// barriers they name: the log proves the order written down, D3D12's debug layer that the barriers are there.
 enum class StepKind : uint8_t {
   MAP,
   WRITE,      // by a shader or a cluster call
