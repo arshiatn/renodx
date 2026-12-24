@@ -621,6 +621,30 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                            return false;
                          },
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
+    // Custom's size. Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
+    page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
+    const auto custom_scale = [&](std::function<bool()> shown) {
+      return new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .label = "Custom Render Scale",
+          .section = section,
+          .tooltip = "The size the game is drawn at (100%: your resolution), applied when you let go.\n"
+                     "Below 33% the upscalers' own modes end.",
+          .on_draw = [b] {
+            static int percent = 100;
+            static bool dragging = false;
+            if (!dragging) percent = static_cast<int>(b.aa->render_scale);
+            ImGui::SliderInt("Custom Render Scale", &percent, feature_settings::MIN_CUSTOM_SCALE, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+            dragging = ImGui::IsItemActive();
+            const bool let_go = ImGui::IsItemDeactivatedAfterEdit();
+            if (let_go) {
+              renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
+            }
+            return let_go;  // true: saved
+          },
+          .is_visible = std::move(shown),
+      };
+    };
     if (b.upscaling_mode != nullptr) {
       const auto mode_shown = [b, upscaling] { return upscaling() && b.upscaling_mode_found(); };
       page.Add(new Setting{
@@ -636,27 +660,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Ultra Performance (33.3%)", "Custom"},
           .is_visible = mode_shown,
       });
-      // Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
-      page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
-      page.Add(new Setting{
-          .value_type = SettingValueType::CUSTOM,
-          .label = "Custom Render Scale",
-          .section = section,
-          .tooltip = "The size the game is drawn at, applied when you let go.",
-          .on_draw = [b] {
-            static int percent = 100;
-            static bool dragging = false;
-            if (!dragging) percent = static_cast<int>(b.aa->render_scale);
-            ImGui::SliderInt("Custom Render Scale", &percent, feature_settings::MIN_CUSTOM_SCALE, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
-            dragging = ImGui::IsItemActive();
-            const bool let_go = ImGui::IsItemDeactivatedAfterEdit();
-            if (let_go) {
-              renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
-            }
-            return let_go;  // true: saved
-          },
-          .is_visible = [b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; },
-      });
+      page.Add(custom_scale([b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; }));
     }
     if (b.below_100_detail != nullptr) {
       page.Add(new Setting{
@@ -732,8 +736,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = scale_rows,
     });
     if (b.upscaling_mode == nullptr) {
-      page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = scale_rows,
-                 .tooltip = "The size the game is drawn at (100%: Native). Below 33% the upscalers' own modes end."});
+      page.Add(custom_scale([b, scale_rows] { return scale_rows() && feature_settings::DlssMode(*b.aa) == feature_settings::CUSTOM_MODE; }));
     }
     // Under the upscaling mode it goes with (ATN: players at Ultra Performance never found it at the page's end); the
     // presets leave it, as the rest of this section.

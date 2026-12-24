@@ -12,6 +12,8 @@
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
 // D7 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
 //    its DLL missing, DLSS refused).
+// D8 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
+//    at each step of a pull, is not drawn.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -189,6 +191,18 @@ int main() {
   const bool fix_running = grass_fix != nullptr && grass_fix->is_enabled();
   bridge.reconstructing = false;
   Check(fix_chosen && !fix_running, "D7 Grass Shadow Fix greyed while Ray Reconstruction denoises, not where it is only chosen");
+  // D8.
+  const auto scales_shown = [&](float dlss_mode) {
+    sliders.dlss_mode = dlss_mode;
+    return std::ranges::count_if(attila, [](const Setting* setting) { return setting->label == "Custom Render Scale" && setting->is_visible(); });
+  };
+  const Setting* live_scale = find(attila, "AntiAliasingRenderScale");
+  sliders.method = 5.f;
+  const auto under_custom = scales_shown(static_cast<float>(feature::CUSTOM_MODE));
+  const bool live_hidden = live_scale != nullptr && !live_scale->is_visible();
+  const auto under_quality = scales_shown(2.f);
+  sliders.dlss_mode = 0.f;
+  Check(under_custom == 1 && under_quality == 0 && live_hidden, "D8 one Custom Render Scale, applied when let go, under Custom alone");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

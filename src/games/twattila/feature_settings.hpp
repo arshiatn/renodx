@@ -124,7 +124,7 @@ constexpr size_t CUSTOM_MODE = DLSS_MODE_SCALES.size();
 constexpr size_t AUTO_MODE = CUSTOM_MODE + 1;
 // Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
 static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
-constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
+constexpr int MIN_CUSTOM_SCALE = 1;  // Custom's lowest (whole at 1% in Warhammer III).
 
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
 inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; }
