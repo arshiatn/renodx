@@ -847,7 +847,8 @@ class RtScene12 {
     };
     if (std::filesystem::exists(agility / L"D3D12Core.dll")
         && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(),
+        // The SDK path is UTF-8 [DirectX-Specs D3D12Redistributable.md:209]; string() is the ANSI code page's and throws for a name outside it.
+        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, reinterpret_cast<const char*>((agility / L"").u8string().c_str()),
                                                         IID_PPV_ARGS(factory.GetAddressOf())))) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
