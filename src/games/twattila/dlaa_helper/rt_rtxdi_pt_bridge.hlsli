@@ -703,7 +703,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary) {
-      // [OURS] 30, until R-2381's eye at 0, not with PT_BODY_POINTS=3 (PT_LEAVING_PLACE): the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
+      // [OURS] 30, until R-2381's eye at 0: the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
       // the hit, with that direction's lobe density (a cosine lobe's base colour / pdf is the same in every direction, so
       // the throughput keeps its factor). Reason: its rays leave SurfaceOffset off the depth buffer's point, millimetres to
       // decimetres, so with the traced ray's own start the shift's Jacobian and reconnection, which start at the surface
