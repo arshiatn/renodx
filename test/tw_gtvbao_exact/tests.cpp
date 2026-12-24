@@ -29,7 +29,8 @@
 //   100 %     the shader before against this one: 0 pixels apart as written, none by more than 1 / 255 as built
 //   50, 58 %  the view in the corner of larger textures against textures of the view's own size: every pixel of the view the same bits, 1
 //             past it, though the depth there holds a near surface and the targets old values. Full and Half, with Depth Levels too
-//   post      a post in front of a wall: its shade reaches as many pixels at 50 % as at 100 %; its lean is printed
+//   post      a post in front of a wall: its shade (what it takes from the AO of the same wall without it: a flat wall has a little of
+//             its own) reaches as many pixels at 50 % as at 100 %; its lean is printed
 //   CONTROL   the shader before, and a camera that says the view fills the screen: over a tenth of the pixels apart; the shader before
 //             reaches more than 1.7 times as far
 //   Warhammer III's two passes, which include a changed file: the same bytes
@@ -1032,20 +1033,24 @@ int TestShare(const std::string& before_root, const std::string& after_root) {
     return metres;
   };
   struct Shade {
-    std::array<int, 2> reach = {};    // left and right of the post: pixels to the last column darker than 0.998
+    std::array<int, 2> reach = {};    // left and right of the post: pixels to the last column more than 0.002 darker than the wall without it
     std::array<double, 2> dark = {};  // and the darkness summed over them
+    double wall = 0.;                 // the wall's own darkness, a column's mean
   };
-  const auto shade_of = [](const std::vector<uint16_t>& ao, const ShareView& in) {
+  const auto shade_of = [](const std::vector<uint16_t>& ao, const std::vector<uint16_t>& wall, const ShareView& in) {
     Shade shade;
     const int middle_x = static_cast<int>(in.view[0] / 2), middle_y = static_cast<int>(in.view[1] / 2);
     const int post = static_cast<int>(std::lround(in.view[0] / (2.f * 1.0264f * 39.f)));  // half its width
     for (int side = 0; side < 2; ++side) {
       for (int step = post + 1; step < middle_x; ++step) {
-        double sum = 0.;
+        double taken = 0., open = 0.;
         for (int row = -(post / 2); row < post / 2; ++row) {
-          sum += ao[(static_cast<size_t>(middle_y + row) * in.screen[0]) + (side == 0 ? middle_x - 1 - step : middle_x + step)] / 65535.;
+          const size_t pixel = (static_cast<size_t>(middle_y + row) * in.screen[0]) + (side == 0 ? middle_x - 1 - step : middle_x + step);
+          taken += (int{wall[pixel]} - int{ao[pixel]}) / 65535.;
+          open += wall[pixel] / 65535.;
         }
-        const double darkness = 1. - (sum / ((post / 2) * 2));
+        const double darkness = taken / ((post / 2) * 2);
+        shade.wall += (1. - (open / ((post / 2) * 2))) / (2. * (middle_x - post - 1));
         if (darkness > 0.002) {
           shade.reach[side] = step - post;
         }
@@ -1054,7 +1059,8 @@ int TestShare(const std::string& before_root, const std::string& after_root) {
     }
     return shade;
   };
-  const auto boxes_1080 = to_depth(BoxPlace(1920, 1080)), boxes_1088 = to_depth(BoxPlace(1920, 1088)), boxes_58 = to_depth(BoxPlace(2227, 1253)), post = to_depth(post_place({1920, 1080}));
+  const auto boxes_1080 = to_depth(BoxPlace(1920, 1080)), boxes_1088 = to_depth(BoxPlace(1920, 1088)), boxes_58 = to_depth(BoxPlace(2227, 1253)), post = to_depth(post_place({1920, 1080})),
+             wall = to_depth(std::vector<float>(size_t{1920} * 1080, 40.f));
   constexpr const char* BOXES = "ssao_radius=4 ssao_quality=2";
   constexpr const char* POST = "ssao_radius=2 ssao_quality=3 ssao_thickness=2 ssao_directions=2";
   // The view's pixels that are not those of textures of the view's own size, the pixels past the view that are not open, and the shaded share.
@@ -1148,17 +1154,19 @@ int TestShare(const std::string& before_root, const std::string& after_root) {
       }
       const ShareView corner = {.screen = {3840, 2160}, .view = {1920, 1080}, .viewport = {1920, 1080}, .half = half};
       const auto alone = draw(pass, upsample, post, whole_1080, POST), cured = draw(pass, upsample, post, corner, POST), today = draw(before_pass, before_upsample, post, corner, POST);
+      const auto alone_wall = draw(pass, upsample, wall, whole_1080, POST), cured_wall = draw(pass, upsample, wall, corner, POST), today_wall = draw(before_pass, before_upsample, wall, corner, POST);
       if (!ran) {
         check(false, name + " post: not run");
         continue;
       }
-      const auto reach_of = [&](const char* what, const std::vector<uint16_t>& ao, const ShareView& in) {
-        const Shade shade = shade_of(ao, in);
-        std::printf("  %s post, %s: shade reaches %d pixels left, %d right; darkness %.2f left, %.2f right (lean %+.1f %%)\n", name.c_str(), what, shade.reach[0], shade.reach[1], shade.dark[0],
-                    shade.dark[1], 100. * (shade.dark[1] - shade.dark[0]) / std::max(shade.dark[1] + shade.dark[0], 1e-9));
+      const auto reach_of = [&](const char* what, const std::vector<uint16_t>& ao, const std::vector<uint16_t>& bare, const ShareView& in) {
+        const Shade shade = shade_of(ao, bare, in);
+        std::printf("  %s post, %s: shade reaches %d pixels left, %d right; darkness %.2f left, %.2f right (lean %+.1f %%); the wall's own %.4f\n", name.c_str(), what, shade.reach[0], shade.reach[1],
+                    shade.dark[0], shade.dark[1], 100. * (shade.dark[1] - shade.dark[0]) / std::max(shade.dark[1] + shade.dark[0], 1e-9), shade.wall);
         return shade.reach[0] + shade.reach[1];
       };
-      const int alone_reach = reach_of("100 %", alone, whole_1080), cured_reach = reach_of("50 %", cured, corner), today_reach = reach_of("50 % before (CONTROL)", today, corner);
+      const int alone_reach = reach_of("100 %", alone, alone_wall, whole_1080), cured_reach = reach_of("50 %", cured, cured_wall, corner),
+                today_reach = reach_of("50 % before (CONTROL)", today, today_wall, corner);
       check(alone_reach > 20 && cured_reach == alone_reach && today_reach > alone_reach * 1.7,
             name + " post: the same reach at 50 %, " + std::to_string(static_cast<double>(today_reach) / std::max(alone_reach, 1)) + " times as far before");
     }
