@@ -1,17 +1,13 @@
 {
- "commit": "a6134828aceade4e1b4549c1591a9e5f0e30125f",
- "epoch": 1798153476,
- "asked": 1798153556,
+ "commit": "c70562f044b25b970d61bb2ed53cf5f77ee03b4d",
+ "epoch": 1798153627,
+ "asked": 1798153647,
  "jobs": [
   {
-   "target": "tests",
+   "target": "twattila",
    "arch": "x64"
   }
  ],
- "rows": [
-  "dxbc_tokens",
-  "dlss_rows",
-  "divinity_pages"
- ],
+ "rows": [],
  "plants": []
 }
