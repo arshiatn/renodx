@@ -18,6 +18,7 @@ TOOLS = os.path.join(ROOT, 'tools')
 VSWHERE = r'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
 KIT = r'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64'
 # The presets' names, build folders and vcvarsall words.
+TOOLSET = '14.44'  # Visual Studio 2022's compiler libraries, as in the presets (v143)
 ARCHES = {'x64': ('build', 'x64', '.addon64'), 'x86': ('build32', 'amd64_x86', '.addon32')}
 ERROR = re.compile(r'(\berror\b\s*(:|[A-Z]+\d+)|^FAILED:|CMake Error|ninja: error)')
 WARNING = re.compile(r'\bwarning\b\s*(:|[A-Z]+\d+)')
@@ -140,7 +141,7 @@ def build():
     # The Visual Studio environment (headers, libraries, rc), then the pinned tools in front of it.
     vs = subprocess.run([VSWHERE, '-latest', '-products', '*', '-property', 'installationPath'], check=True, capture_output=True, text=True).stdout.strip()
     bat = os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'vcvarsall.bat')
-    env = dict(line.split('=', 1) for line in subprocess.run(f'cmd /s /c ""{bat}" {vcvars} >nul && set"', check=True, capture_output=True, text=True).stdout.splitlines() if '=' in line)
+    env = dict(line.split('=', 1) for line in subprocess.run(f'cmd /s /c ""{bat}" {vcvars} -vcvars_ver={TOOLSET} >nul && set"', check=True, capture_output=True, text=True).stdout.splitlines() if '=' in line)
     path_key = next(k for k in env if k.upper() == 'PATH')
     env[path_key] = os.pathsep.join([os.path.join(TOOLS, 'llvm', 'bin'), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), env[path_key]])
     env['SOURCE_DATE_EPOCH'] = str(r['epoch'])
@@ -177,7 +178,7 @@ def build():
     lines = list(dict.fromkeys(log[-1]))
     errors = [line for line in lines if ERROR.search(line)]
     if code != 0:
-        print('\n'.join(log[-1][-60:]))
+        print('\n'.join(line[:1500] for line in log[-1][-400:]))
         for line in errors[:400]:
             say('ERROR', line.strip()[:400])
     built = log[min(1, len(log) - 1)]
