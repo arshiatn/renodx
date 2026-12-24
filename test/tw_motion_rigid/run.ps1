@@ -11,6 +11,7 @@
 # -SeaTake <a recording's folder with frame_29904 and frame_29905> -SeaMotion <file>: only the part "sea_p7" (sea.hpp), which writes the file for
 # test\tw_game_draws\run.ps1 -Motion. -OutDir: where the exes are.
 # -CardsTake <a "draws" take's folder with far soldiers in its first two frames>: only the part "cards_take" (cards.hpp).
+# Part "provoking" (provoking.hpp) with RENODX_TW_TEST_LAYER=1 in the environment: on a debug device, its row "layer" too.
 # -Faults: only these of $Controls (names, 'none': the test alone). A ticket is given back after 3 minutes and asked for again between two exes.
 param([switch]$NoLock, [switch]$Cost, [string]$SeaTake = '', [string]$SeaMotion = '', [string]$CardsTake = '', [string]$OutDir = '', [string]$Parts = 'all', [string]$Faults = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
@@ -89,7 +90,31 @@ $Controls = @(
   @{ Name = 'surface_in_the_games'; Part = 'surface'; From = 'std::ranges::fill(surface_slots, nullptr);'; To = '' },
   @{ Name = 'surface_blended'; Part = 'surface'; From = 'return !target.BlendEnable && target.RenderTargetWriteMask'; To = 'return target.RenderTargetWriteMask' },
   @{ Name = 'cards_table_late'; Part = 'cards'; File = 'soldier_passes.hpp'; From = 'passes->keys_frame == table.frame'; To = '(passes->keys_frame != 0 && passes->keys_frame + 1 >= table.frame)' },
-  @{ Name = 'cards_no_depth_target'; Part = 'cards'; From = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();'; To = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = nullptr;' }
+  @{ Name = 'cards_no_depth_target'; Part = 'cards'; From = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();'; To = 'drawn_targets[dxbc::MOTION_DEPTH_TARGET] = nullptr;' },
+  @{ Name = 'provoking_list_a_number_lost'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '0x731F, 0x7340'; To = '0x7320, 0x7340' },
+  @{ Name = 'provoking_list_any_vendor'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'return gpu.vendor == AMD && std::ranges'; To = 'return std::ranges' },
+  @{ Name = 'provoking_cards_raw_everywhere'; Part = 'provoking'; From = '(dlaa_bridge::OnNvidia() || provoking) && dynamic_views);'; To = 'dynamic_views);' },
+  @{ Name = 'provoking_cards_key_unasked'; Part = 'provoking'; From = 'soldiers->provoking == soldier_motion::ProvokingIndex::LISTED_CARDS && '; To = '' },
+  @{ Name = 'provoking_cards_fetch_row'; Part = 'provoking'; From = 'const bool asks_order = INDEXED && by_provoking'; To = 'const bool asks_order = INDEXED && fetch_vertices.load(std::memory_order_relaxed) && by_provoking' },
+  @{ Name = 'provoking_cards_every_card'; Part = 'provoking'; File = 'soldier_host.hpp'; From = ' : soldier_motion::ProvokingIndex::LISTED_CARDS);'; To = ' : soldier_motion::ProvokingIndex::EVERY_CARD);' },
+  @{ Name = 'provoking_device_once'; Part = 'provoking'; From = 'const dlaa_bridge::Gpu gpu = dlaa_bridge::ReadGpu(device);'; To = 'static const dlaa_bridge::Gpu gpu = dlaa_bridge::ReadGpu(device);' },
+  @{ Name = 'provoking_draws_refused_table_late'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '.order_offset = static_cast<UINT>(*range.order_place * VALUE_BYTES)}'; To = '.order_offset = static_cast<UINT>((*range.order_place + 1) * VALUE_BYTES)}' },
+  @{ Name = 'provoking_draws_refused_pool_in_16_bits'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '(*range.index_place - draw.first_index) * VALUE_BYTES)'; To = '(*range.index_place - draw.first_index) * 2)' },
+  @{ Name = 'provoking_draws_refused_place_lost'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '.index_offset = static_cast<UINT>((*range.index_place - draw.first_index) * VALUE_BYTES),'; To = '.index_offset = 0,' },
+  @{ Name = 'provoking_draws_check_unasked'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '(!checking && state.check.phase != Phase::RIGHT)'; To = 'false' },
+  @{ Name = 'provoking_draws_context_left'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'context1->SwapDeviceContextState(game_state.Get(), nullptr);'; To = '' },
+  @{ Name = 'provoking_draws_as_in_a_twin'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'place = std::max(place, end);'; To = '' },
+  @{ Name = 'provoking_draws_two_forms'; Part = 'provoking'; File = 'provoking_index.hpp'; From = "  // The place is at or behind the start in the game's buffer, so at or behind the draw's first index.`n"; To = "  static uint32_t found = 0;`n  if (!checking && ++found % 2 == 0) return std::nullopt;`n" },
+  @{ Name = 'provoking_picture_no_table'; Part = 'provoking'; From = 'drawn_vertex_shader = fetch->with_order.Get();'; To = 'drawn_vertex_shader = fetch->with_record.Get();' },
+  @{ Name = 'provoking_write_after_the_return'; Part = 'provoking'; From = "  provoking_index::Forget(reinterpret_cast<ID3D11Resource*>(resource), later);`n  const auto* buffer = reinterpret_cast<const ID3D11Resource*>(resource);`n  if (buffer == nullptr || (waiting_meshes.load(std::memory_order_relaxed) & MeshBit(buffer)) == 0) return;`n"; To = "  const auto* buffer = reinterpret_cast<const ID3D11Resource*>(resource);`n  if (buffer == nullptr || (waiting_meshes.load(std::memory_order_relaxed) & MeshBit(buffer)) == 0) return;`n  provoking_index::Forget(reinterpret_cast<ID3D11Resource*>(resource), later);`n" },
+  @{ Name = 'provoking_write_first_range_alone'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '    range = (static_cast<ID3D11Resource*>(range->first.buffer) == buffer ? Drop(range, &gone) : std::next(range));'; To = "    if (static_cast<ID3D11Resource*>(range->first.buffer) == buffer) {`n      Drop(range, &gone);`n      break;`n    }`n    ++range;" },
+  @{ Name = 'provoking_write_late_answer'; Part = 'provoking'; File = 'provoking_index.hpp'; From = ' || range->second.version != part.version'; To = '' },
+  @{ Name = 'provoking_write_deferred_unheard'; Part = 'provoking'; From = 'reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateMeshCommand);'; To = '' },
+  @{ Name = 'provoking_back_before_the_record'; Part = 'provoking'; From = 'if (our_indices_bound) {'; To = 'if (false) {' },
+  @{ Name = 'provoking_back_input_layout'; Part = 'provoking'; From = "  if (kept.our_index_buffer) {`n    internal::RestoreIndexBuffer(native);`n  }`n"; To = '' },
+  @{ Name = 'provoking_back_readers'; Part = 'provoking'; File = 'vertex_fetch.hpp'; From = 'if (bound.buffer == nullptr || bound.buffer != order_indices'; To = 'if (true || bound.buffer != order_indices' },
+  @{ Name = 'provoking_long_places_kept'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'state.pool.taken.erase(*range->second.index_place);'; To = '' },
+  @{ Name = 'provoking_long_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'std::array{c, a, b}'; To = 'std::array{a, c, b}' }
 )
 if ($Faults -notin 'all', 'none') {
   $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })
@@ -101,9 +126,18 @@ if ($Step -ne 'run') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $testBuild
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
-  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include", '/I', "$repairRoot\external\json\include")
-  $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'advapi32.lib')
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:motion_rigid.exe @libraries
+  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include", '/I', "$repairRoot\external\json\include", '/I', "$repairRoot\external\meshoptimizer\src")
+  $sources = @("$PSScriptRoot\tests.cpp", "$repairRoot\external\meshoptimizer\src\indexgenerator.cpp")
+  $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'dxguid.lib', 'd3dcompiler.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'dbghelp.lib')
+  # Every includer sees a changed file at the tree's own place, and soldier_host.hpp the plugin's link without the ray tracing behind it (plugin_link.hpp).
+  function New-Overlay([string]$Name, [hashtable]$Files) {
+    $Files['attila64_plugin_link.hpp'] = Join-Path $PSScriptRoot 'plugin_link.hpp'
+    $entries = foreach ($file in $Files.Keys) { '{"name":"' + $file + '","type":"file","external-contents":"' + $Files[$file].Replace('\', '/') + '"}' }
+    $overlay = Join-Path $testBuild "$Name.overlay.json"
+    [IO.File]::WriteAllText($overlay, '{"version":0,"case-sensitive":"false","roots":[{"name":"' + $twattila.Replace('\', '/') + '","type":"directory","contents":[' + ($entries -join ',') + ']}]}')
+    '-Xclang', '-ivfsoverlay', '-Xclang', $overlay
+  }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'motion_rigid' -Files @{}) @includes @sources /Fe:motion_rigid.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'motion rigid test compile failed' }
   foreach ($control in $Controls) {
     $file = $(if ($control.File) { $control.File } else { 'object_motion.hpp' })
@@ -111,9 +145,8 @@ if ($Step -ne 'run') {
     if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "$file has no single '$($control.From)'" }
     $changed = Join-Path $testBuild "$($control.Name)\src\games\twattila"
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
-    Copy-Item -LiteralPath (Join-Path $twattila 'object_motion.hpp') -Destination $changed -Force  # it includes a changed file beside it
     [IO.File]::WriteAllText((Join-Path $changed $file), $header.Replace($control.From, $control.To))
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /I (Join-Path $testBuild $control.Name) @includes "$PSScriptRoot\tests.cpp" "/Fe:motion_rigid_$($control.Name).exe" @libraries
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name $control.Name -Files @{ $file = (Join-Path $changed $file) }) @includes @sources "/Fe:motion_rigid_$($control.Name).exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "motion rigid control compile failed ($($control.Name))" }
   }
 }

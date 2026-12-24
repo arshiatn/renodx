@@ -86,6 +86,7 @@
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
 //           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
+//   T-PROVOKING (part "provoking") the triangle numbers from meshoptimizer's provoking index buffer: provoking.hpp has its bars.
 //   T-SEA   (parts "sea", "sea_p7") the battle sea's own motion: sea.hpp has its bars; with soldiers in one frame: T-PASSES' last rows.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
@@ -122,16 +123,21 @@
 #include "src/games/twattila/fast_geometry_shader.hpp"
 #include "src/games/twattila/object_motion.hpp"
 #include "src/games/twattila/pass_dump.hpp"
+#include "src/games/twattila/soldier_host.hpp"
 
 #include "../tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 static size_t growth_lines = 0;  // the soldiers' records' (T-NUMBERS)
 static size_t pair_lines = 0;    // no second pair of targets (T-PASSES)
+static size_t right_lines = 0;    // the picture check of provoking_index.hpp (T-PROVOKING): right
+static size_t refusal_lines = 0;  // and given up
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   std::printf("log: %s\n", message);
   growth_lines += (std::string_view(message).find("soldiers' records have room") != std::string_view::npos ? 1u : 0u);
   pair_lines += (std::string_view(message).find("second pair of targets") != std::string_view::npos ? 1u : 0u);
+  right_lines += (std::string_view(message).find("check right.") != std::string_view::npos ? 1u : 0u);
+  refusal_lines += (std::string_view(message).find("the card's own from now on") != std::string_view::npos ? 1u : 0u);
 }
 
 // ReShade's events: who listens to each now, and an event raised to them.
@@ -4078,6 +4084,8 @@ static void TestSoldierNumbers() {
   // The first second after a start (SoldierNumber=first): NVIDIA's shader has no answer yet, nor is it gone.
   const twattila::soldier_motion::GeometryNumbers no_answer_yet = {
       .primitive_id_first = true, .ask = fast::Ask, .find = [](uint32_t) -> ID3D11GeometryShader* { return nullptr; }, .gone = [](uint32_t) { return false; }};
+  auto card_first = by_card;
+  card_first.primitive_id_first = true;
   auto nvidia_first = with_nvidia;
   nvidia_first.primitive_id_first = true;
   const Seen game = run({.name = "the game's own draws", .motion = false});
@@ -4118,6 +4126,7 @@ static void TestSoldierNumbers() {
                                  {.name = "behind NVIDIA's fast geometry shader, the vertices read by the shader", .soldiers = with_nvidia, .fetch = true, .wait_checked = true},
                                  {.name = "by SV_PrimitiveID, the vertices read by the shader", .soldiers = by_primitive_id, .fetch = true},
                                  {.name = "another card's: SV_PrimitiveID, the vertices the game's way", .soldiers = by_card, .fetch = true, .vendor = 0x1002},
+                                 {.name = "another card's, as the add-on installs it", .soldiers = card_first, .fetch = true, .vendor = 0x1002},
                                  {.name = "the vertices read by the shader", .soldiers = by_vertex, .fetch = true},
                                  {.name = "the vertices read by the shader, behind a geometry shader", .soldiers = with_geometry, .fetch = true},
                                  {.name = "by the vertex number, 16-bit motion asked for", .soldiers = by_vertex, .half = true},
@@ -5138,6 +5147,7 @@ static void TestSurface() {
 }
 
 #include "./cards.hpp"
+#include "./provoking.hpp"
 
 int main(int argc, char** argv) try {
   Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
@@ -5152,7 +5162,7 @@ int main(int argc, char** argv) try {
     const auto adapter = tw_test::Adapter();
     Require(adapter != nullptr, "no adapter");
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (GetEnvironmentVariableA("RENODX_TW_TEST_LAYER", nullptr, 0) != 0 ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
   }
   mock_device.native = device;
   cmd_list.owner = &mock_device;
@@ -5195,7 +5205,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake},
+      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test},
   };
   if (only != "all") {
     std::vector<std::string> names;

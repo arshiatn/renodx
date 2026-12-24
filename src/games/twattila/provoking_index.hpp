@@ -708,7 +708,8 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
   // The picture check.
   Check& check = state.check;
   const auto place = [&check](UINT range) {
-    return Find({.buffer = check.indices.Get(), .format = DXGI_FORMAT_R16_UINT, .first_index = CHECK_FIRST_INDEX + (range * CHECK_INDICES), .index_count = CHECK_INDICES}, true);
+    // Bound at an offset, as the game's may be: the pool's own offset is not 0 then.
+    return Find({.buffer = check.indices.Get(), .format = DXGI_FORMAT_R16_UINT, .offset = CHECK_FIRST_INDEX * 2, .first_index = range * CHECK_INDICES, .index_count = CHECK_INDICES}, true);
   };
   switch (check.phase) {
     case Phase::CODE: {
@@ -802,7 +803,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
         native->IASetVertexBuffers(vertex_fetch::FIRST_VERTEX_SLOT, static_cast<UINT>(streams.size()), streams.data(), STRIDES.data(), starts.data());
         native->IASetIndexBuffer(places[draw]->indices, DXGI_FORMAT_R32_UINT, places[draw]->index_offset);
         native->VSSetConstantBuffers(dxbc::RECORD_BUFFER, 1, check.first_records[draw].GetAddressOf());
-        native->DrawIndexedInstanced(CHECK_INDICES, CHECK_INSTANCES, CHECK_FIRST_INDEX + (draw * CHECK_INDICES), 0, 0);
+        native->DrawIndexedInstanced(CHECK_INDICES, CHECK_INSTANCES, draw * CHECK_INDICES, 0, 0);
       }
       native->ClearState();  // of the check's own state: it holds nothing of the pool's
       context1->SwapDeviceContextState(game_state.Get(), nullptr);
