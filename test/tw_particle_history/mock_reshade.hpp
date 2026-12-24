@@ -64,7 +64,7 @@ struct CommandList : command_list {
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> native;
   uint64_t get_native() const override { return reinterpret_cast<uint64_t>(native.Get()); }
   device* get_device() override { return owner; }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { throw std::runtime_error("unexpected mock call: get_private_data"); }
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }  // no pipeline state is tracked here
   void set_private_data(const uint8_t guid[16], const uint64_t data) override { throw std::runtime_error("unexpected mock call: set_private_data"); }
   void barrier(uint32_t count, const resource* resources, const resource_usage* old_states, const resource_usage* new_states) override { throw std::runtime_error("unexpected command list call: barrier"); }
   void begin_render_pass(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds = nullptr) override { throw std::runtime_error("unexpected command list call: begin_render_pass"); }
