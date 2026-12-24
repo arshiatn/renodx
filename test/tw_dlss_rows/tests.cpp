@@ -14,7 +14,8 @@
 //    its DLL missing, DLSS refused).
 // D8 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
 //    at each step of a pull, is not drawn.
-// D9 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open.
+// D9 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open
+//    (a note without a key is no row: it shows by its own condition).
 // D10 (12-24, OLD25 S5) every label's percent sign twice: a slider's labels are formats, a lone sign is not shown.
 // D11 (12-24, OLD25 S6) Frame Rate Limit: 0 off, never below 20.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -212,7 +213,7 @@ int main() {
   for (auto setting = attila.rbegin(); setting != attila.rend(); ++setting) {
     if ((*setting)->section != page::RT_SECTION) continue;
     if ((*setting)->value_type == renodx::utils::settings::SettingValueType::TEXT && (*setting)->label.empty()) break;
-    forgotten += " " + ((*setting)->key.empty() ? (*setting)->label : (*setting)->key);
+    if (!(*setting)->key.empty()) forgotten += " " + (*setting)->key;
   }
   Check(forgotten.empty(), "D9 no row left over behind the last section:" + (forgotten.empty() ? std::string(" none") : forgotten));
   // D10.
