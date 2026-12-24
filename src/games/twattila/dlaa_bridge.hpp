@@ -769,7 +769,10 @@ inline bool Start(ID3D11Device* device) {
     STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
     if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                         nullptr, &startup, &information)) {
-      return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+      const DWORD error = GetLastError();
+      return fail_start((error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                            ? std::string("DLAA: renodx-tw-dlaa64.exe not found next to the addon.")
+                            : std::format("DLAA: Windows did not start renodx-tw-dlaa64.exe (error {}; 5 or 225: a virus scanner blocks it).", error));
     }
   }
   bridge.process = information.hProcess;
@@ -1176,7 +1179,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
 // too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
-// warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
+// starts or warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
 // warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
 // Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
@@ -1191,7 +1194,10 @@ inline void PublishEmptySet() {
   shared.value = 0;
   bridge.value = 0;
   Publish({});
-  if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
+  if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire);
+      (ready == 0 || ready == READY_WARMING) && first_answer_ms == 0) {
+    return;
+  }
   ResetEvent(bridge.done);
   SetEvent(bridge.request);
   Answer(20000, false);
