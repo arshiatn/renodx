@@ -34,6 +34,7 @@ $mutants = @(
   @('H3', 'light_bounce_nrd.hpp', 'frame.units_per_metre, quarter_,', '1.f, quarter_,'),
   @('H4', 'light_bounce_nrd.hpp', 'context->CSSetConstantBuffers(CAMERA_SLOT, static_cast<UINT>(game_constants.size()), game_constants.data());', ''),
   @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'length(LoadGeometry(texel.xy, 0u, 0u).position)', 't_sh0.Load(texel).w'),  # NRD's own alpha
+  @('H1', 'light_bounce_nrd.hpp', 'frame.units_per_metre, screen_motion, settings, error);', 'frame.units_per_metre, screen_motion, [&] { nrd::ReblurSettings off = settings; off.diffusePrepassBlurRadius = off.minBlurRadius = off.maxBlurRadius = 0.f; return off; }(), error);'),  # no passes over neighbours
   @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_')
 )
 
