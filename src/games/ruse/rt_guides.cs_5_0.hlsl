@@ -59,8 +59,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (water.w > 0.5f) {
           const float4 surface = mul(to_clip, float4(water.xyz / water.w * 1024.f + eye.xyz, 1.f));
           const float surface_depth = surface.z / surface.w;
-          if (surface.w > 0.f && surface_depth < depth) u_start[pixel] = asuint(surface_depth);
-          roughness = WATER_ROUGHNESS;
+          // Behind it (a sprite drawn over the water: it leaves the water's guide as it is) the pixel shows no water.
+          if (surface.w > 0.f && surface_depth < depth) {
+            u_start[pixel] = asuint(surface_depth);
+            roughness = WATER_ROUGHNESS;
+          }
         }
       }
     }
