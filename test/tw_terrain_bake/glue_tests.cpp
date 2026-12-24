@@ -133,6 +133,18 @@ static BOOL skipping_value = FALSE;
 static ComPtr<ID3D11Predicate> game_predicate;  // bound at every draw, with an output view beside the targets
 static bool predicate_seen = true;              // the snapshots tell both from none
 
+// A layer's draw with a shader of the add-on's in the game's place, as mods::shader's on_replace leaves it bound: this one writes 0.
+static ComPtr<ID3D11PixelShader> own_shader;  // none: the game's draws
+static int own_draws = 0;
+static bool own_stays = true;  // bound still after its draw
+constexpr auto BindOwnShader = []<typename Context>(Context&) -> action::CallbackResult<Context> {
+  if (own_shader) {
+    context->PSSetShader(own_shader.Get(), nullptr, 0);
+    ++own_draws;
+  }
+  return {};
+};
+
 static bool ReportDraw(UINT count, bool indexed) {
   std::array<ID3D11SamplerState*, lod_bias::SLOTS> game_samplers = {};
   if (upscaler_biases) {
@@ -152,6 +164,7 @@ static bool ReportDraw(UINT count, bool indexed) {
     bind_output(probe_output_views[0].Get());
   }
   const Snapshot before = TakeSnapshot();
+  const int own_draws_before = own_draws;
   const bool skipped = (indexed ? Fire<Event::draw_indexed>(static_cast<reshade::api::command_list*>(commands.get()), count, 1u, 0u, 0, 0u)
                                 : Fire<Event::draw>(static_cast<reshade::api::command_list*>(commands.get()), count, 1u, 0u, 0u));
   if (!skipped) {
@@ -161,7 +174,13 @@ static bool ReportDraw(UINT count, bool indexed) {
       context->Draw(count, 0);
     }
   }
-  glue_state_changes += (TakeSnapshot() == before ? 0 : 1);
+  if (own_draws == own_draws_before) {
+    glue_state_changes += (TakeSnapshot() == before ? 0 : 1);
+  } else {
+    ComPtr<ID3D11PixelShader> bound;
+    context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+    own_stays = own_stays && bound == own_shader;
+  }
   if (game_predicate) {
     context->SetPredication(nullptr, FALSE);
     bind_output(nullptr);
@@ -412,6 +431,7 @@ int main(int count, char** arguments) {
 
   MakeGameObjects();
   // As the add-on attaches: its callbacks first, command_action takes the events that they ask for.
+  action::Register(BindOwnShader, {.shader_hash = 0x60A41D54, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   for (const auto& shader : terrain::SHADERS) {
     action::Register(CountedOnDraw, {.shader_hash = shader.hash, .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   }
@@ -513,6 +533,30 @@ int main(int count, char** arguments) {
   WaitForCard();
   std::printf("  the levels' memory %.0f MiB, by their formats %.0f\n", static_cast<double>(UsedMemory() - empty) / 1048576., levels_bytes() / 1048576.);
   Present();
+
+  // 1b. The layers drawn with a shader of the add-on's (Sharper Ground): the levels have the game's.
+  {
+    const auto level_bytes = [&]() {
+      GameFrame(view_a);
+      output = HandOver();
+      std::vector<std::vector<uint8_t>> bytes;
+      for (const auto& sum : runtime.bake.sums) bytes.push_back(ReadTexture(sum.Get()));
+      Present();
+      return bytes;
+    };
+    const auto game_levels = level_bytes();
+    Require(IsBaked(output), "a baked frame");
+    constexpr std::string_view SOURCE = "void main(out float4 a : SV_Target0, out float4 b : SV_Target1, out float4 c : SV_Target2) { a = b = c = 0.f; }";
+    ComPtr<ID3DBlob> code;
+    CHECK_HR(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, code.GetAddressOf(), nullptr));
+    CHECK_HR(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, own_shader.GetAddressOf()));
+    const auto own_levels = level_bytes();
+    own_shader.Reset();
+    std::printf("  %d layer draws with a shader of the add-on's\n", own_draws);
+    bar("two frames of the game's shader give the same levels", level_bytes() == game_levels);
+    cell("with a shader of the add-on's in the layers' draws the levels are the game's, byte for byte", own_draws != 0 && own_levels == game_levels);
+    bar("and it is bound still after each of them", own_stays);
+  }
 
   // 2. A frame that nobody ends; what it left must not come into the next.
   GameFrame(view_a);
@@ -849,6 +893,7 @@ int main(int count, char** arguments) {
   expected_bytes = levels_bytes();
   BeforeFree();
   before = UsedMemory();
+  action::Unregister(BindOwnShader);
   action::Unregister(CountedOnDraw);
   terrain::Uninstall();
   Present();

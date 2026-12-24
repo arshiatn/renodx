@@ -119,6 +119,8 @@ namespace {
 // `if constexpr (ATTILA64)`, so the 32-bit add-on compiles none of it.
 constexpr bool ATTILA64 = sizeof(void*) == 8;
 
+float sharper_ground_row = 0.f;  // Sharper Ground (ground_blend.hlsli)
+
 // The port: a tone mapper target without an upgrade (a renderer asking for another 8-bit format) keeps the HDR output
 // 8-bit. A game target that is already RGBA16F (as on 32-bit) needs no clone. Said once; reset at detach.
 std::atomic_bool tone_mapper_target_warned = false;
@@ -387,6 +389,15 @@ void BuildRuntimeData() {
     custom_shaders.erase(0x72799792);
     if constexpr (ATTILA64) {
       renodx::utils::log::i("[Total War] Sun disc jitter: off (RENODX_TW_TEST_SUN_JITTER): the game's shader");
+    }
+  }
+  // Sharper Ground (ground_blend00, ground_blend01), 64-bit: off, the game's own shader draws. Ours reads no b13.
+  for (const uint32_t hash : {0x60A41D54u, 0x9AE10D4Fu}) {
+    if constexpr (ATTILA64) {
+      custom_shaders[hash].on_replace = [](reshade::api::command_list*) { return sharper_ground_row != 0.f; };
+      custom_shaders[hash].on_inject = [](reshade::api::command_list*) { return false; };
+    } else {
+      custom_shaders.erase(hash);
     }
   }
 
@@ -3749,6 +3760,18 @@ void ConfigureAddon() {
       .max = 2.f,
       .format = "%.2f",
   });
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "SharperGround",
+        .binding = &sharper_ground_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Sharper Ground (Experimental)",
+        .section = twattila::feature_settings::AA_SECTION,
+        .tooltip = "Keeps stones and grass blades crisp where ground textures blend, in battles and on the campaign map.\n"
+                   "Does nothing at the lowest Terrain setting.",
+    });
+  }
 
   // Appended Settings (Output)
   {
