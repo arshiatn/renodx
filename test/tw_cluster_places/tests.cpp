@@ -43,8 +43,9 @@ enum class Rule : uint8_t { WRITER,
                             RESERVED,
                             WHOLE_MESH,
                             PLANTS_LAST,
-                            KNOWN_FIRST };
-constexpr std::array<const char*, 15> RULE_NAMES = {
+                            KNOWN_FIRST,
+                            CAPTURES_BEFORE_GRASS };
+constexpr std::array<const char*, 16> RULE_NAMES = {
     "WRITER (a read's bytes were last written by the expected writer)",
     "WAIT (a wait lies between a write and its read, for the processor's the fence)",
     "OVERWRITE (a wait lies between a use of bytes and the next write over them)",
@@ -60,6 +61,7 @@ constexpr std::array<const char*, 15> RULE_NAMES = {
     "WHOLE_MESH (a mesh sways in all its draws or in none)",
     "PLANTS_LAST (no plant sways while a draw without a still copy is left out, or a capture by count)",
     "KNOWN_FIRST (no soldier whose sizes are known is left out behind one of a set without sizes)",
+    "CAPTURES_BEFORE_GRASS (no grass without a still copy comes in while a capture is left out by count)",
 };
 
 struct Finding {
@@ -252,6 +254,7 @@ enum class Fault : uint8_t {
   PROMISED_LEFT_OUT,         // a mesh's later draws, once its first one is in
   GRASS_OWED_NOTHING,        // grass without a still copy that comes behind a swaying draw
   PLANTS_BEFORE_CAPTURES,    // the plants' clusters taken from the room before the captures'
+  GRASS_BEFORE_CAPTURES,     // those of the grass without a still copy
   NEW_SET_FIRST,             // nothing kept free for the known soldiers behind a set without sizes
   GAP_TO_PLANTS,             // a plant in the gap a left-out soldier is too large for
   OWED_LEFT_OUT,             // the draws without a still copy that come behind a swaying one
@@ -565,12 +568,13 @@ class Model {
     if (rooms.room > cluster_limit) {
       machine.findings.push_back({Rule::RESERVED, std::format("{} clusters, {} at most", rooms.room, cluster_limit)});
     }
-    // What it lets in of the draws whose sizes are known, in their order: they come before the run from triangles.
+    // What it lets in of the draws whose sizes are known, in their order: they come before the run from triangles, the grass behind it.
     uint64_t known_clusters = 0;
     uint64_t known_blocks = 0;
     for (const Draw& draw : frame.draws) {
       const Set& set = sets.at(draw.set);
-      if (!by_templates(set) || !set.places.settled || (draw.still_copy && fault_ != Fault::PLANTS_BEFORE_CAPTURES)) continue;
+      if (!by_templates(set) || !set.places.settled || (draw.still_copy && fault_ != Fault::PLANTS_BEFORE_CAPTURES)
+          || (draw.grass && !draw.still_copy && fault_ != Fault::GRASS_BEFORE_CAPTURES)) continue;
       const uint64_t instances = std::min<uint64_t>(draw.instances, (rooms.room - known_clusters) / set.clusters);
       known_clusters += instances * set.clusters;
       known_blocks += instances * set.places.blocks;
@@ -737,6 +741,9 @@ class Model {
         templated.push_back({.set = &set, .instances = instances, .first_block = run_blocks, .unit = draw.unit});
         run_blocks += uint64_t{set.places.blocks} * instances;
         templated_clusters += set.clusters * instances;
+        if (draw.grass && !draw.still_copy && built_asked < built_wanted && !built_refused) {
+          machine.findings.push_back({Rule::CAPTURES_BEFORE_GRASS, std::format("request {}: {} of set {} in, {} of {} clusters from triangles have room", request_, instances, draw.set, built_asked, built_wanted)});
+        }
       }
     }
     for (const auto& [key, mesh] : meshes) {
@@ -1686,6 +1693,22 @@ const std::vector<Planted> PLANTED = {
           return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 0 && good.coverage.swaying == 30 && good.coverage.standing_still == 70;
         },
     },
+    // The same limit, 40,000 of soldiers, 30,000 captures and 80,000 of grass that is captured every frame: 61,000 of it have room. On
+    // paper: 131,072 - 40,000 - 30,000 = 61,072. With the grass first 11,072 are left for the captures.
+    {
+        .name = "S12 the grass without a still copy pushes captures out of the room",
+        .fault = Fault::GRASS_BEFORE_CAPTURES,
+        .rule = Rule::CAPTURES_BEFORE_GRASS,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->cluster_limit = 131072;
+          model->Send(1, 1000);
+          model->Send(2, 100);
+          Repeat(model, 5, {.draws = {{1, 40}, {2, 800, false, false, true}}, .captures = 30000, .ask_and_wait = true});
+          std::printf("grass  %llu clusters from templates and %llu captures left out in five requests\n", model->coverage.placed, model->coverage.captures_left_out);
+        },
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.placed == 5 * (40000 + 61000); },
+    },
 };
 
 void TestPlanted() {
@@ -1853,7 +1876,7 @@ void TestFullCard() {
   const Outcome crowd_past_room = sudden_crowd(Fault::SOLDIERS_PAST_ROOM);
   Check(crowd_past_room.placed == 163000 && crowd_past_room.captures == 0, "sudden crowd: bytes for soldiers past the room aren't seen");
   std::printf("caught bytes for soldiers past the room: %llu captures in (else %llu)\n", crowd_past_room.captures, crowd.captures);
-  // sea1's 200,454 clusters, no answer in time: 131,048 come in, so 1,120 MB are the most they can need.
+  // sea1's 200,454 clusters, no answer in time: at most 131,048 come in, so 1,120 MB are the most they can need.
   const auto late_start = [&](Fault fault) {
     Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
     model.cluster_limit = 131072;

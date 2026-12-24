@@ -17300,23 +17300,21 @@ class RtScene12 {
         return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
       };
       // What the room lets in of the templates' draws whose sizes are known, in the draws' order below: a soldier who can't come in holds
-      // no bytes.
+      // no bytes. Not the grass: where the room is short the captures come before it.
       const uint64_t known_room = std::min(cluster_room_, planted_room);
       uint64_t known_clusters = 0;
       uint64_t known_blocks = 0;
-      for (const bool grass_run : {false, true}) {
-        for (uint32_t index = 0; index < compact_count; ++index) {
-          const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-          const auto found = sets_.find(draw.set);
-          if (found == sets_.end()) continue;
-          const ClusterSet& set = found->second;
-          const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-          const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-          if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
-          const uint64_t instances = std::min<uint64_t>(draw.instances, (known_room - known_clusters) / set.clusters);
-          known_clusters += instances * set.clusters;
-          known_blocks += instances * set.places.blocks;
-        }
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+        const auto found = sets_.find(draw.set);
+        if (found == sets_.end()) continue;
+        const ClusterSet& set = found->second;
+        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+        if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
+        const uint64_t instances = std::min<uint64_t>(draw.instances, (known_room - known_clusters) / set.clusters);
+        known_clusters += instances * set.clusters;
+        known_blocks += instances * set.places.blocks;
       }
       // No more than they leave of the room, and than the scratch holds: the rest is left out whatever clas_ has.
       auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, cluster_room_ - known_clusters));
@@ -17444,8 +17442,9 @@ class RtScene12 {
       }
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
       // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
-      // The order here: the templates' draws whose sizes are known, the draws from triangles, the captures, then the sets without sizes
-      // (a load under way: vk_lod_clusters scene_streaming.cpp:2640-2653) and the plants with a still copy.
+      // [OURS OP-381: the order; hers is the threads' chance] Soldiers from templates with known sizes, draws from triangles, captures, grass
+      // without a still copy, sets without sizes (a load under way: vk_lod_clusters scene_streaming.cpp:2640-2653), plants with a still
+      // copy: last who has something to stand in [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:37-41].
       const uint64_t placed_need = known_blocks * CLUSTER_BLOCK_BYTES;
       const uint64_t built_share = std::min(built_need, clas_budget_.mapped - std::min(placed_need, clas_budget_.mapped));
       built_fit = clas_budget_.BuiltThatFit(clas_budget_.mapped - built_share, 0, built_asked, built_batch);
