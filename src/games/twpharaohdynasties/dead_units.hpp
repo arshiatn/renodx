@@ -27,9 +27,8 @@
 // in xmm0 (the display's distance for its size, +0x248, plus (random - 0.5) x the fade width, +0x25c; a mounted
 // soldier's from its mount), then comiss xmm0, xmm10 (the camera's distance); jb: a flat sprite. That comiss and jb go
 // through Detours to a stub that first multiplies a dead soldier's distance by the slider, then runs them (the
-// trampoline Detours builds from them, its jb widened to the sprite path, then back after the jb). As the add-on's other
-// code hooks (renodx::utils::detour): the game's threads are stopped while the 6 bytes change, and one inside them is
-// moved out, so no thread runs half-written code.
+// trampoline Detours builds from them, its jb widened to the sprite path, then back after the jb). The game's threads run
+// on while the 6 bytes change (Hook).
 namespace twpharaohdynasties::dead_units {
 
 namespace internal {
@@ -56,8 +55,12 @@ static uint8_t* stub = nullptr;  // while the hook is in (the memory stays after
 static std::atomic<float>* scale = nullptr;  // in the stub
 
 // The hook as Detours takes it: the pointer it moves to the trampoline is the stub's own slot.
+// CALLER_GUARANTEES_QUIESCENCE: no soldier is updated at the first presents nor once the game let its device go (the
+// detach). Stopping the threads instead can hang the game: Detours allocates after it stopped the first one, which may
+// hold the heap's lock.
 inline std::array<renodx::utils::detour::Function, 1> Hook() {
-  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub))};
+  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub),
+                                          renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE)};
 }
 
 inline std::string Install(const tw::engine_tweaks::Sections& sections) {
