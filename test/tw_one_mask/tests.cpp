@@ -3,11 +3,12 @@
 // open or covered, never both and never neither (Therrien, Levesque and Gilet 2023, "Screen Space Indirect Lighting with
 // Visibility Bitmask", Algorithm 1 with sec. 3.2). At 3840 x 2160 on the graphics card, Attila's shaders of this tree.
 //
-// Form `today`: the two passes as players have them, each with its own march and mask: ao_bitmask at full size (12.5 m, its
+// Form `today`: the two passes of today, each with its own march and mask: ao_bitmask at full size (12.5 m, its
 // depth levels bound, all 16 directions of its noise tile x its 6 turns) and light_bounce_trace_screen_reach at Quarter (20 m,
 // its 64 noise frames), their means at the bounce's texels (each one's top-left pixel). It MUST FAIL here: that is what R-745
-// cures. The shipped 3/4 size of the ambient occlusion is not drawn. Not here yet, their shaders come with the one march: its
-// own form, the sum after the resolve and the denoiser, the sum at the full-size pixel.
+// cures. Not as players have them: the ambient occlusion's 3/4 size and its R16G16 (here full size, R32G32), the bounce's
+// Checkerboard and Temporal Smoothing (off; the mean over its 64 frames is the same). Not here yet, their shaders come with
+// the one march: its own form, the sum after the resolve and the denoiser, the sum at the full-size pixel.
 //
 // Scenes, eye 6 m over the ground, 12 degrees down, 45 degrees high: a room's corner (nothing open in the picture), a street
 // 10 m wide between houses 8 m high, the ground before a wall 15 m high (24 m from the eye). With a frames folder (<take>:
@@ -46,6 +47,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 #include "src/games/twattila/light_bounce.h"
 
 namespace attila {
@@ -114,11 +116,13 @@ int CompileAll(const std::string& source, const std::string& target) {
   const D3D_SHADER_MACRO macros[] = {
       {"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}, {"AO_TEST_NOISE_OFFSET", "1"}, {nullptr, nullptr}};
   for (const auto& [file, profile] : SHADERS) {
+    // As fxc: ao_bitmask includes shaders\ssao00, whose own includes start at that folder.
+    tw_ssr_test::RelativeInclude includes(source);
     const std::string path = source + "\\" + file + ".hlsl";
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
     // As the build's fxc line: /O3, backwards compatible.
-    if (FAILED(D3DCompileFromFile(std::wstring(path.begin(), path.end()).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", profile,
+    if (FAILED(D3DCompileFromFile(std::wstring(path.begin(), path.end()).c_str(), macros, &includes, "main", profile,
                                   D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
       std::printf("%s: not compiled: %s\n", file, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
       return 3;
