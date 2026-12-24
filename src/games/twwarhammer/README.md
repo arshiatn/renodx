@@ -3,6 +3,8 @@
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: **Rendering Mode SDR** and preset **Off** show the game's own bloom again (blockier, and flickering around small bright
+  lights, as in the game). The HDR modes keep the smoother one. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
@@ -734,7 +736,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
   Attila's 16 and 107 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
   Attila. Engine value lookup is one pass for all names (a search per name took minutes with 1000+). engine_values.txt lists them.
 - Bloom less blocky (Rome II's fix): the high passes average every source pixel a bloom texel covers (twattila/bloom_high_pass.hlsli; stock:
-  one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (the tone mappers; stock: one bilinear tap).
+  one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (the tone mappers; stock: one bilinear tap). Since
+  2026-12-25 the HDR modes only: Rendering Mode SDR has the game's own taps.
 - Sky Debanding (Attila's, twattila/sky.hlsli) on skydome main / gbuffer, in Extra, default Off.
 - No screen-space reflections added: the game has none to improve (cube maps only); a new pass is a
   follow-up.

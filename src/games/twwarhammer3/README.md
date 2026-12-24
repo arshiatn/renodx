@@ -2,6 +2,8 @@
 
 ### Fix round (2026-12-24; built only, not run in game)
 
+- Changed: **Rendering Mode SDR** and preset **Off** show the game's own bloom again (a little blockier around bright lights, as in
+  the game). The HDR modes keep the smoother one.
 - Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved
   for the rays no longer coarsens the game's own sun shadows (also with the game's anti-aliasing not on TAA, where no ray runs), and
   8192 no longer takes 1.5 GB under the rays.
@@ -961,7 +963,7 @@ v29 is used twice: the zip twwarhammer3_v29.zip (2026-10-28, its README ends at 
   Attila's 16 and 1185 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
   Attila. Engine value lookup is one pass for all names (a search per name took minutes with 1000+). engine_values.txt lists them.
 - Bloom less blocky (Rome II's fix): the tone mapper reads the bloom with a cubic B-spline over 4 x 4 texels (stock: one bilinear tap). Its bright
-  pass is full resolution (no blocks there).
+  pass is full resolution (no blocks there). Since 2026-12-25 the HDR modes only: Rendering Mode SDR has the game's own tap.
 - No screen-space reflections added: the game has none to improve (cube maps only); a new pass is a
   follow-up.
 

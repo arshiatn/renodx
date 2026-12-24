@@ -3,6 +3,8 @@
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: **Rendering Mode SDR** and preset **Off** show the game's own bloom again (blockier, and flickering around small bright
+  lights, as in the game). The HDR modes keep the smoother one. (Not run in game.)
 - Fixed: **Reset** sets Video Dithering too. The tooltips of MAX and Water Clarity say what they do.
 - Fixed: when the camera jumps, Ambient Occlusion and Global Illumination, reflections and smoke no longer show
   a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
@@ -662,7 +664,8 @@ Build: `cmake --build --preset clang-x86-release --target renodx-twthronesofbrit
 - Bloom less blocky (ATN): the high passes average the game's high pass of every source pixel a bloom texel covers
   (twattila/bloom_filter.hlsli BloomHighPassAveraged, the game's per pixel as BloomHighPassTap in bloom.hlsli; stock: one
   tap, small bright sources popping in and out as blocks), and the tone mappers read the bloom with a cubic B-spline
-  over 4 x 4 texels (SampleBloomSmooth; stock: one bilinear tap, blocks and diamonds around bright sources).
+  over 4 x 4 texels (SampleBloomSmooth; stock: one bilinear tap, blocks and diamonds around bright sources). Since 2026-12-25 the HDR
+  modes only: Rendering Mode SDR has the game's own taps.
 
 ## v15 (2026-10-23)
 

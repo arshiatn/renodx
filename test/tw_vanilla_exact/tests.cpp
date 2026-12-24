@@ -23,8 +23,8 @@
 // Each shader: EXACT (the full set within TOLERANCE of the game's output or of its 8-bit target's clamp), accepted (R6:
 // the exact set within, the full set not, a shader that adds or makes bloom: the bloom smoothing, accepted by ATN as
 // intended 2026-11-16, its size reported), FAIL. Never accepted: the manifest's StockBloom "stock" (the 14th field;
-// R-2337d S12), tone mappers whose Rendering Mode SDR reads the bloom with the game's own tap (Attila's t00, t09) and
-// the high passes that make it with the game's own tap there (Attila's bloom00, bloom01) and, since R-3067, those of every bloom_filter.hlsli game:
+// R-2337d S12, R-3067), the tone mappers and depth of field composites whose Rendering Mode SDR reads the bloom with the
+// game's own tap and the high passes that make it with the game's own tap there (every game with bloom_filter.hlsli):
 // the full set not within is FAIL.
 // The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K
 // but not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is

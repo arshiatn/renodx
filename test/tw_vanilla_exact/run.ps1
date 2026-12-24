@@ -179,12 +179,12 @@ $table = [ordered]@{
   # the UI, cinematics and fire02 (their control not caught: outputs the inputs here don't move); sharpening, chromatic
   # aberration, menuvideo00, Troy's ui03 and photo02 / 04 (the Gamma Correction check, made for the tone mappers, on a pass
   # that takes the tone mapper's output); compute shaders (autoexposure00); passes with their own WARP tests (fog, AO, SSR).
-  # Pharaoh's DOF composite (dof00 / 01, R-210): a pixel shader that reads the frame from a RWTexture2D and writes it back
+  # Pharaoh's and Troy's DOF composite (dof00 / 01, R-210): a pixel shader that reads the frame from a RWTexture2D and writes it back
   # (tests.cpp: the texture's copy is the draw's output).
   # PharaohLight: its unit indicators, drawn into the light buffer before the tone mapper.
   'Troy'        = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
-                     Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01)_'
-                     NoGamma = '^menuvideo01_'; StockBloom = '^(t0[1236]|bloom0[01])_' }
+                     Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01|dof0[01])_'
+                     NoGamma = '^menuvideo01_'; StockBloom = '^(t0[1236]|bloom0[01]|dof0[01])_' }
   'Pharaoh'     = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
                      Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome|fxaa)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
                      StockBloom = '^(t0[1-4]|bloom0[01]|dof0[01])_' }
@@ -280,9 +280,10 @@ $table = [ordered]@{
   # The four newer SDR presets (Reset, Rendering Mode SDR, Output SDR: the button, and a first start without Windows HDR):
   # the tone mappers on the scene ramp at Output SDR (Peak, Paper White and UI white 100 nits) with Gamma Correction as
   # Reset leaves it, against the game's bytes.
-  'TroySdr'     = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; Shaders = '^t\d+_'; Settings = 'swap_chain_encoding=2,gamma_correction=1' }
+  'TroySdr'     = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; Shaders = '^t\d+_'; Settings = 'swap_chain_encoding=2,gamma_correction=1'
+                     StockBloom = '^t0[1236]_' }
   'WH2Sdr'      = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^t\d+_'
-                     Settings = 'swap_chain_encoding=2,gamma_correction=1' }
+                     Settings = 'swap_chain_encoding=2,gamma_correction=1'; StockBloom = '^t00_' }
   'RomeRSdr'    = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^t\d+_'
                      Settings = 'swap_chain_encoding=2,gamma_correction=1'
                      Registers = @{ '^t\d+_' = 'cb0[0]=u3840,u2160,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8' } }

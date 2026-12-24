@@ -2,6 +2,8 @@
 
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
+- Changed: **Rendering Mode SDR** and preset **Off** show the game's own bloom again (blockier, and flickering around small bright
+  lights, as in the game). The HDR modes keep the smoother one.
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
   ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
@@ -643,7 +645,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twtroy.addon64`
   Attila's 16 and 1185 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
   Attila. Engine value lookup is one pass for all names (a search per name took minutes with 1000+). engine_values.txt lists them.
 - Bloom less blocky (Rome II's fix): the high passes average every source pixel a bloom texel covers (twattila/bloom_high_pass.hlsli; stock:
-  one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (hdr_to_screen's glow and the DOF composites; stock: one bilinear tap).
+  one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (hdr_to_screen's glow and the DOF composites; stock: one bilinear tap). Since
+  2026-12-25 the HDR modes only: Rendering Mode SDR has the game's own taps.
 - Engine values (new here): Graphics (Experimental) holds their status line.
 - Sky Debanding (Pharaoh's, twpharaohdynasties/sky_deband.hlsli) on the battle skydome (0x934FE258), in Extra,
   default Off.
