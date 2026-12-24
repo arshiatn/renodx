@@ -827,8 +827,10 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
     write_core_bit(plugin::CORE_HAND_OVER_POINT, *hand_over, plugin::ROW_HAND_OVER, "Battle Hand-over");
     internal::hand_over_written = hand_over;
   }
-  // Steady Shadow Maps: the add-on owns the bit, its hooks read it at every map.
-  if (BlockV2() && internal::steady_shadows_written != steady_shadows) {
+  // Steady Shadow Maps: the add-on owns the bit while the plugin offers the row (a row that is out writes no bit, as
+  // Battle Hand-over's); its hooks read it at every map.
+  if (BlockV2() && (RowsOffered() & plugin::RowBit(plugin::ROW_STEADY_SHADOWS)) != 0
+      && internal::steady_shadows_written != steady_shadows) {
     write_core_bit(plugin::CORE_STEADY_SHADOWS, steady_shadows, plugin::ROW_STEADY_SHADOWS, "Steady Shadow Maps");
     internal::steady_shadows_written = steady_shadows;
   }

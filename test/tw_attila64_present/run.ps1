@@ -492,6 +492,13 @@ $effectsCases['plugin_hand_over_saved_off'] = @{ plugin = '1 65539 0 2 65539 0 0
 $effectsCases['plugin_hand_over_saved_on'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
                                                 ini = @('BattleHandOver=1'); revision = 7; bits = 117; line = "$handOver on"
                                                 forbid = @("$handOver off") }
+# Steady Shadow Maps: a v2 block offering its row (rows 0x20000003), core_wanted 5. On by default without ray-traced sun
+# shadows: its bit 256 written (309), its line. Off saved: 53, its "off" line. Every case above offers no such row: no bit.
+$steadyMaps = '[Total War] 64-bit Attila: Steady Shadow Maps'
+$effectsCases['plugin_steady_shadows_on'] = @{ plugin = '1 536870915 0 2 536870915 0 0 5'; ini = @(); bits = 309
+                                               line = "$steadyMaps on"; forbid = @("$steadyMaps off") }
+$effectsCases['plugin_steady_shadows_saved_off'] = @{ plugin = '1 536870915 0 2 536870915 0 0 5'; ini = @('GraphicsSteadyShadowMaps=0')
+                                                      bits = 53; line = "$steadyMaps off"; forbid = @("$steadyMaps on") }
 foreach ($name in $effectsCases.Keys) {
   $case = $effectsCases[$name]
   $rows = ($case.plugin -split ' ')[1]
