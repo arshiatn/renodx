@@ -10,7 +10,8 @@
 - Changed: **GT-VBAO** ambient occlusion is cleaned up the way NVIDIA's own sample does it: **Temporal Smoothing** and
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
-  (Tested on an RTX 5090, not run in game.)
+  Its smoothing now follows moving soldiers, banners, grass and leaves by the game's own motion vectors, as NVIDIA's does; ships,
+  sails and ropes too while DLSS or FSR runs. Thin moving things keep no old shadow. (Tested on an RTX 5090, not run in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 

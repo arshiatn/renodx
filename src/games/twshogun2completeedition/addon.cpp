@@ -54,6 +54,7 @@
 #include "./foliage_light.hpp"
 #include "./frame_trace.hpp"
 #include "./game_dlss.hpp"
+#include "./game_velocity.hpp"
 #include "./grass_distance.hpp"
 #include "./model_detail.hpp"
 #include "./object_velocity.hpp"
@@ -573,6 +574,13 @@ constexpr auto OnAoFilterSunDraw = []<typename Context>(Context& command) -> ren
   static std::atomic_bool applied_logged = false;
   if (!applied_logged.exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i(std::format("[Shogun 2] AO filter: applied at a sun light draw ({} x {})", viewport.Width, viewport.Height));
+  }
+  // Once each: whether the game writes its motion vectors with every Anti-Aliasing choice is known with its DLSS alone.
+  static std::array<std::atomic_bool, 2> motion_logged = {};
+  if (const bool there = static_cast<bool>(twshogun2::game_velocity::Take());
+      !motion_logged[there ? 1 : 0].exchange(true, std::memory_order_relaxed)) {
+    renodx::utils::log::i(std::format("[Shogun 2] AO filter: the game's motion vectors at the sun light: {}",
+                                      (there ? "there" : "not there (camera motion only)")));
   }
   return {};
 };
@@ -2532,8 +2540,18 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     twattila::frame_history::render_width.store(0u, std::memory_order_relaxed);
     twattila::frame_history::render_height.store(0u, std::memory_order_relaxed);
   }
+  // Its history moves with the game's own motion vectors, and the redraws DLSS gets (velocity_merge.cs's order).
   twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .denoise = ao_denoise},
-                              {.take = tw::line_sweep_ao::TakeResult, .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f)});
+                              {
+                                  .take = tw::line_sweep_ao::TakeResult,
+                                  .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f),
+                                  .motion = [] {
+                                    return twattila::ao_filter::GameMotion{
+                                        .velocity = twshogun2::game_velocity::Take(),
+                                        .redrawn = twshogun2::object_velocity::Redrawn(),
+                                    };
+                                  },
+                              });
   // The helper's frame generation and upscaler (the bridge: what it serves this frame, upscaling.hpp), Reflex; Ray
   // Reconstruction with a ray-traced effect only. Without the helper (the HDR-only download): the game's DLSS alone.
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
@@ -2985,6 +3003,9 @@ bool AttachAddon() {
   }
   twattila::ao_filter::Install(AO_FILTER_DRAWS);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(twshogun2::game_velocity::OnBindRenderTargets);
+  reshade::register_event<reshade::addon_event::present>(twshogun2::game_velocity::OnPresent);
+  reshade::register_event<reshade::addon_event::destroy_device>(twshogun2::game_velocity::OnDestroyDevice);
   // Light Bounce (twattila/light_bounce.hpp): the sun light draws (ray_tracing.hpp's, replaced here).
   twattila::light_bounce::Install(twshogun2::ray_tracing::SUN_DRAWS);
 
@@ -3119,6 +3140,10 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnAoFilterSunDraw);
   twattila::ao_filter::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(twshogun2::game_velocity::OnBindRenderTargets);
+  reshade::unregister_event<reshade::addon_event::present>(twshogun2::game_velocity::OnPresent);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twshogun2::game_velocity::OnDestroyDevice);
+  twshogun2::game_velocity::Uninstall();
   twshogun2::foliage_light::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twshogun2::foliage_light::OnDestroyDevice);
   twshogun2::screen_space_shadows::Uninstall();
