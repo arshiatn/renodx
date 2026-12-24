@@ -27,10 +27,10 @@
 //       camera, a card's mark stands on cards alone, and where a pixel and its four neighbours lie on one plane it is that plane's: at most
 //       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so each kind's shaders are
 //       asked alone, in two ways. Where the four neighbours have the pixel's own normal within a quarter of a degree (a whole facet) that is
-//       the plane's: at most 1 % off. And where a tenth or more of a shader's pixels lie on such planes: at most a quarter of these off. Fewer
-//       than a tenth are the picture of triangles of 1 to 3 pixels, whose five pixels lie on one plane by chance: right normals are off there,
-//       half of them and more, but never as a facet. The shipped places' pass (rt_positions_eye) hands each on where the place is the draw's
-//       own, else 0 (99.99 %).
+//       the plane's: at most 5 % off (stairs whose steps are .8 to 1.25 pixels high are off with right normals). And where the diagonal
+//       neighbours lie on the plane too (nine pixels), whatever the normals say: at most a quarter off. Five pixels alone are no question to a
+//       shader: triangles of 1 to 3 pixels lie on one plane by chance, half of their right normals and more are off there. The shipped places'
+//       pass (rt_positions_eye) hands each on where the place is the draw's own, else 0 (99.99 %).
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
 //   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
 //   more than half of S6's planes; each kind's normals mirrored, all of them and every second pixel's, must fail its S6; places without the
@@ -1023,11 +1023,13 @@ struct Faces {
     size_t off = 0;     // of the flat ones
     size_t facets = 0;  // the flat ones whose four neighbours have the pixel's own normal within a quarter of a degree
     size_t facets_off = 0;
+    size_t nine = 0;    // the flat ones whose four diagonal neighbours lie on the plane too
+    size_t nine_off = 0;
 
-    static constexpr size_t LEAST = 1000;  // fewer are not judged
-    [[nodiscard]] bool FacetsAsked() const { return facets >= LEAST; }
-    [[nodiscard]] bool FlatAsked() const { return flat >= LEAST && flat * 10 >= pixels; }
-    [[nodiscard]] bool Wrong() const { return (FacetsAsked() && facets_off * 100 > facets) || (FlatAsked() && off * 4 > flat); }
+    // Fewer are not judged.
+    [[nodiscard]] bool FacetsAsked() const { return facets >= 1000; }
+    [[nodiscard]] bool NineAsked() const { return nine >= 300; }
+    [[nodiscard]] bool Wrong() const { return (FacetsAsked() && facets_off * 20 > facets) || (NineAsked() && nine_off * 4 > nine); }
   };
   std::map<std::string, std::map<uint32_t, Shader>> kinds;  // by the kind of draw and its pixel shader
 
@@ -1131,6 +1133,18 @@ static Faces JudgeFaces(const Plan& plan, const Pictures& plain, const Pictures&
         })) {
       ++shader.facets;
       shader.facets_off += (off ? 1u : 0u);
+    }
+    const size_t column = at % width;
+    if (column == 0 || column + 1 == width) continue;
+    const std::array<size_t, 4> corners = {at - width - 1, at - width + 1, at + width - 1, at + width + 1};
+    if (std::ranges::all_of(corners, [&](size_t one) {
+          const auto corner = place_of(one);
+          if (!corner) return false;
+          const Place away = minus(*corner, *place);
+          return std::abs(dot(plane, away)) < 2e-3 * std::sqrt(dot(plane, plane) * dot(away, away));
+        })) {
+      ++shader.nine;
+      shader.nine_off += (off ? 1u : 0u);
     }
   }
   return faces;
@@ -1270,17 +1284,17 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
         std::format("{:.3f} % of {} more than half a degree off, {:.5f} rad in the mean", Percent(faces.off, faces.flat), faces.flat, faces.sum / std::max<size_t>(faces.flat, 1)));
   for (const auto& [kind, shaders] : faces.kinds) {
     bool facets_asked = false;
-    bool flat_asked = false;
+    bool nine_asked = false;
     for (const auto& [hash, shader] : shaders) {
       facets_asked = facets_asked || shader.FacetsAsked();
-      flat_asked = flat_asked || shader.FlatAsked();
+      nine_asked = nine_asked || shader.NineAsked();
       if (shader.flat == 0) continue;
-      std::printf("    %s, %08X: %zu pixels, %zu flat (%.1f %%), %zu of them off (%.1f %%)%s; %zu as a facet, %zu of them off%s\n", kind.c_str(), hash, shader.pixels, shader.flat,
-                  Percent(shader.flat, shader.pixels), shader.off, Percent(shader.off, shader.flat), (shader.FlatAsked() ? "" : " NOT ASKED"), shader.facets, shader.facets_off,
-                  (shader.FacetsAsked() ? "" : " NOT ASKED"));
+      std::printf("    %s, %08X: %zu pixels, %zu flat (%.1f %%), %zu of them off (%.1f %%); %zu as a facet, %zu of them off%s; %zu of nine on the plane, %zu of them off%s\n", kind.c_str(), hash,
+                  shader.pixels, shader.flat, Percent(shader.flat, shader.pixels), shader.off, Percent(shader.off, shader.flat), shader.facets, shader.facets_off,
+                  (shader.FacetsAsked() ? "" : " NOT ASKED"), shader.nine, shader.nine_off, (shader.NineAsked() ? "" : " NOT ASKED"));
     }
-    if (!facets_asked && !flat_asked) {
-      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 flat pixels it may be asked of)\n", kind.c_str());
+    if (!facets_asked && !nine_asked) {
+      std::printf("  NOT JUDGED: S6 the normals of %s (no shader with 1000 pixels of whole facets or 300 of nine on a plane)\n", kind.c_str());
       continue;
     }
     const std::string wrong = faces.Wrong(kind);
@@ -1288,7 +1302,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
     if (facets_asked) {
       Check(!JudgeFaces(plan, plain, ours, Mirrored::ALL, kind).Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind));
     }
-    if (flat_asked) {
+    if (nine_asked) {
       Check(!JudgeFaces(plan, plain, ours, Mirrored::EVERY_SECOND, kind).Wrong(kind).empty(), std::format("PLANTED every second normal of {} mirrored must be found", kind));
     }
   }
