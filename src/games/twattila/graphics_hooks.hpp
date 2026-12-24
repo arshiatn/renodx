@@ -139,7 +139,8 @@ constexpr uint8_t SOLDIER_ALIVE = 1;
 // Soldiers as Sprites (a foot soldier, a rider, an elephant, a gun with its crew), not measured.
 constexpr std::array<float, 4> SOLDIER_HEIGHTS = {1.8f, 2.6f, 4.f, 3.f};
 
-// The soldiers' bone matrices go to animation textures (pages) of 512 x 672 texels (6 or 10, made by +0x184d800).
+// The soldiers' bone matrices go to animation textures (pages) of 768 x 512 texels of 16 bytes, 6.0 MiB each (6 or 10,
+// made by +0x184d800; the 0x2a0 = 672 in that call is the texture's flags, no height).
 // bool __thiscall PackAnimations(Manager* pages, ... 2, List* items, uint32_t* next, uint32_t end) (+0x1893cc0) packs
 // the model manager's soldier items [*next, end) into them, page by page, *next past the last one that fit (an item
 // whose pose was packed in this call takes that pose's rows). The items: one list (+0xd8: count +0xdc, items +0xe0) for
@@ -149,8 +150,8 @@ constexpr std::array<float, 4> SOLDIER_HEIGHTS = {1.8f, 2.6f, 4.f, 3.f};
 // every pass's items [0, count), whichever pass draws soldiers first (in ATN's battles the sun's cascades; the 8x trace's
 // "0 to 418030 of 418030" counts those items, not soldiers). Then each pass draws the part of its range the pages hold
 // and packs and draws the rest (+0x17fbb80). Items left over by the first pack keep an older frame's offset in the passes
-// that don't pack again: huge stretched shadows jumping around in big fights (ATN, 8x unit sizes; v12's taller pages made
-// soldiers vanish: most likely the 32-bit game's address space). Big Battle Fix: while items are left over there, unit
+// that don't pack again: huge stretched shadows jumping around in big fights (ATN, 8x unit sizes; v12's "taller pages" made
+// soldiers vanish: it had changed those flags). Big Battle Fix: while items are left over there, unit
 // detail and animation distances come in (fewer 3D, individually animated soldiers), then slowly back out. Before every
 // pack, object motion records the soldiers drawn since the last one (object_motion.hpp FlushUnitRecords: their bones are
 // gone after it).

@@ -221,12 +221,15 @@ $pieces = @(
 $blockText = Read-Source 'attila64_plugin\plugin_block.h'
 $pluginText = Read-Source 'attila64_plugin\main.cpp'
 # Load Soldiers Ahead, Cached Particle Count, Battle Step First, Soldier Pack on Several Cores, Early Soldier Sort and Faster
-# Soldier Part Copy on since they were measured in the game (R-1542): the plugin's default 1, the add-on's binding and row from
+# Soldier Part Copy on since they were measured in the game (R-1542), Pack Only Drawn Soldiers and Skip Mouse Picking Lists
+# since they were built (the same picture): the plugin's default 1, the add-on's binding and row from
 # it, what a missing key means the same.
 foreach ($row in @(@('SoldiersAhead', 'soldiers_ahead_row', 'SOLDIERS_AHEAD_DEFAULT', 'SOLDIERS_AHEAD_DEFAULT'),
                    @('CachedParticleCount', 'particle_count_row', 'PARTICLE_COUNT_ROW_DEFAULT', 'CACHED_PARTICLE_COUNT_DEFAULT'),
                    @('StepPiecesFirst', 'step_pieces_row', 'STEP_PIECES_ROW_DEFAULT', 'STEP_PIECES_FIRST_DEFAULT'),
                    @('PackRows', 'soldier_pack_row', 'SOLDIER_PACK_DEFAULT', 'PACK_ROWS_DEFAULT'),
+                   @('PackDrawnOnly', 'pack_drawn_only_row', 'PACK_DRAWN_ONLY_ROW_DEFAULT', 'PACK_DRAWN_ONLY_DEFAULT'),
+                   @('PickingLists', 'picking_lists_row', 'PICKING_LISTS_ROW_DEFAULT', 'PICKING_LISTS_DEFAULT'),
                    @('EarlySoldierSort', 'early_soldier_sort_row', 'EARLY_SOLDIER_SORT_ROW_DEFAULT', 'EARLY_SOLDIER_SORT_DEFAULT'),
                    @('PartCopyWide', 'part_copy_row', 'PART_COPY_DEFAULT', 'PART_COPY_DEFAULT'))) {
   $key, $binding, $default, $pluginDefault = $row

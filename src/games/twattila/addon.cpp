@@ -1807,6 +1807,12 @@ float soldier_runs_row = SOLDIER_RUNS_ROW_DEFAULT;
 // the plugin's key's.
 constexpr float SOLDIER_PACK_DEFAULT = (twattila::attila64_plugin::PACK_ROWS_DEFAULT != 0 ? 1.f : 0.f);
 float soldier_pack_row = SOLDIER_PACK_DEFAULT;
+// Pack Only Drawn Soldiers and Skip Mouse Picking Lists (the port only): the plugin's PackDrawnOnly and PickingLists at the
+// next start (MirrorSwitch). Their defaults are the plugin's keys' (on: the same picture, less main-thread time).
+constexpr float PACK_DRAWN_ONLY_ROW_DEFAULT = (twattila::attila64_plugin::PACK_DRAWN_ONLY_DEFAULT != 0 ? 1.f : 0.f);
+float pack_drawn_only_row = PACK_DRAWN_ONLY_ROW_DEFAULT;
+constexpr float PICKING_LISTS_ROW_DEFAULT = (twattila::attila64_plugin::PICKING_LISTS_DEFAULT != 0 ? 1.f : 0.f);
+float picking_lists_row = PICKING_LISTS_ROW_DEFAULT;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
@@ -2692,6 +2698,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    parallel_node_clears_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
                                                    soldier_pack_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PACK_DRAWN_ONLY,
+                                                   pack_drawn_only_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PICKING_LISTS,
+                                                   picking_lists_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
@@ -4608,6 +4618,26 @@ void ConfigureAddon() {
                    "+ Less main-thread time in big battles, same picture. - More work for the other cores.",
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
+    });
+    add_switch_row({
+        .key = "PackDrawnOnly",
+        .binding = &pack_drawn_only_row,
+        .default_value = PACK_DRAWN_ONLY_ROW_DEFAULT,
+        .label = "Pack Only Drawn Soldiers (restart)",
+        .tooltip = "The game also prepares soldiers for views it is not drawing right now. Skip them.\n"
+                   "+ Same picture, less main-thread time in big battles. - Not measured in the game yet.",
+        .plugin_row = PluginRow::BONE_FLUSH,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PACK_DRAWN_ONLY,
+    });
+    add_switch_row({
+        .key = "PickingLists",
+        .binding = &picking_lists_row,
+        .default_value = PICKING_LISTS_ROW_DEFAULT,
+        .label = "Skip Mouse Picking Lists (restart)",
+        .tooltip = "The game keeps a second list of all soldiers for the mouse and never uses it. Skip it.\n"
+                   "+ Same picture, less CPU work in big battles. - Not measured in the game yet.",
+        .plugin_row = PluginRow::BONE_FLUSH,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PICKING_LISTS,
     });
     // Greyed while Soldier Runs is on: its marks load the same data.
     add_switch_row({
