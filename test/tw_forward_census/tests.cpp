@@ -116,6 +116,7 @@ struct Fixture {
   Target atlas;
   Target motion;
   Target motion_depth;
+  Target face;
   std::unique_ptr<bridge::Shared> shared = std::make_unique<bridge::Shared>();
   ComPtr<ID3D11Buffer> mesh_a;
   ComPtr<ID3D11Buffer> mesh_b;
@@ -186,6 +187,7 @@ bool Setup(Fixture* fixture) {
   CHECK(MakeTarget(f.device.Get(), ATLAS, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT, &f.atlas));
   CHECK(MakeTarget(f.device.Get(), SIZE, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, &f.motion));
   CHECK(MakeTarget(f.device.Get(), SIZE, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, &f.motion_depth));
+  CHECK(MakeTarget(f.device.Get(), SIZE, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, &f.face));
   f.context->ClearDepthStencilView(f.depth.depth.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
   const D3D11_BUFFER_DESC mesh_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
   CHECK(SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_a)) && SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_b))
@@ -431,16 +433,18 @@ bool Census(Fixture* fixture, Change change, std::string* log) {
   if (change == Change::FOG_PLACE) {
     CHECK(Draw(&f, {.pixel_shader = FOG, .colours = {colour}, .blend = blended(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA), .mesh = f.mesh_b.Get()}));
   }
-  // 3: another forward pass, alpha, on the frame's depth. The reader wrote its motion in its draw: its two targets, not
+  // 3: another forward pass, alpha, on the frame's depth. The reader wrote its normal and motion in its draw: its three targets, not
   // blending, are still bound (the add-on puts the game's back after the census's look).
   D3D11_BLEND_DESC kept_blend = blended(D3D11_BLEND_SRC_ALPHA, change == Change::BLEND ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA);
   kept_blend.IndependentBlendEnable = TRUE;
-  kept_blend.RenderTarget[6] = kept_blend.RenderTarget[7] = Blend(false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO);
-  motion::drawn_target_views[0].store(reinterpret_cast<uint64_t>(change == Change::MOTION_TARGET ? nullptr : f.motion.target.Get()));
-  motion::drawn_target_views[1].store(reinterpret_cast<uint64_t>(f.motion_depth.target.Get()));
+  kept_blend.RenderTarget[5] = kept_blend.RenderTarget[6] = kept_blend.RenderTarget[7] = Blend(false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO);
+  // In DRAWN_SLOTS' order.
+  motion::drawn_target_views[0].store(reinterpret_cast<uint64_t>(f.face.target.Get()));
+  motion::drawn_target_views[1].store(reinterpret_cast<uint64_t>(change == Change::MOTION_TARGET ? nullptr : f.motion.target.Get()));
+  motion::drawn_target_views[2].store(reinterpret_cast<uint64_t>(f.motion_depth.target.Get()));
   motion::targets_kept.store(change != Change::MOTION_IN_DRAW && change != Change::FOG_PLACE);
   CHECK(Draw(&f, {.pixel_shader = OTHER[0],
-                  .colours = {colour, nullptr, nullptr, nullptr, nullptr, nullptr, f.motion.target.Get(), f.motion_depth.target.Get()}, .depth = depth,
+                  .colours = {colour, nullptr, nullptr, nullptr, nullptr, f.face.target.Get(), f.motion.target.Get(), f.motion_depth.target.Get()}, .depth = depth,
                   .blend = kept_blend, .mesh = f.mesh_b.Get()}));
   motion::targets_kept.store(false);
   // 4: the reader again, blending (premultiplied, alpha to coverage), other instances, outside the main view.
@@ -535,8 +539,8 @@ constexpr std::string_view EXPECTED =
     "4096\t4096\t4096\t0\t0\tmesh/instance\tmesh/instance\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt1 64x64 f27 v29 ds 64x64 f39 v40\t"
     "blend false 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\topaque\t2,3,4,5,6,7\ttrue\t-\n"
     "3\t00B0264C\t5CE0E002\tother forward\t-\t-\tfalse\t-\ttrue\ttrue\ttrue\tfalse\tindexed\t3\t1\t"
-    "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt6 64x64 f16 v16 (motion) rt7 64x64 f41 v41 (motion) ds 64x64 f39 v40\t"
-    "blend true 5/6/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS "\t" STEPS_2 "\tfalse\talpha\t1,2,3,4,5,6 (motion),7 (motion)\tfalse\tthe last frame\n"
+    "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt5 64x64 f42 v42 (normal) rt6 64x64 f16 v16 (motion) rt7 64x64 f41 v41 (motion) ds 64x64 f39 v40\t"
+    "blend true 5/6/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS "\t" STEPS_2 "\tfalse\talpha\t1,2,3,4,5 (normal),6 (motion),7 (motion)\tfalse\tthe last frame\n"
     "4\t001EE3E0\t5CE0E001\treader\trigid\tvanilla\tfalse\tgather_5_0/sm5_0\tfalse\ttrue\ttrue\tfalse\tindexed\t3\t2\t"
     "2048\t2048\t0\t2048\t0\tmesh/-\tmesh/-\tvp 32x32 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
     "blend true 2/6/1 a 2/1/1 mask F a2c true factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\tpremultiplied\t1,2,3,4,5,6,7\tfalse\tthis frame\n"
