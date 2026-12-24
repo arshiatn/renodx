@@ -1904,6 +1904,7 @@ inline void Install() {
   // copies, and a tree's and a unit's first draw into the maps (b0's rows 10 to 13: that map's matrix).
   twattila::frame_trace::Install({
       .camera_screen_register = internal::SCREEN_SIZE / 4,
+      .camera_offset_register = 38,
       .camera_viewport_register = internal::VIEWPORT / 4,
       .value_hashes = {0xD409F9B5, 0xA5FC3927, 0x379B000C, 0x1405BFB4, 0xE6BCBA8A, 0xC883E3FA, 0x800F7F7F, 0xD5DCC85F, 0xD75E6E2B, 0xBADA4FE3},
       .on_demand = true,
