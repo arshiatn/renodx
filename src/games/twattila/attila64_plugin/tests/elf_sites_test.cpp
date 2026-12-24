@@ -134,6 +134,7 @@ int wmain(int argc, wchar_t** argv) {
                                effect_calls::ADD_CALL.ranges, effect_calls::TYPE_CALL.ranges,
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(pack_window::SCENE_VIEWS_CODE),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
@@ -1010,6 +1011,16 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
              "early soldier sort: a site's window is the file's");
     }
+    const Site& scene_views = pack_window::SCENE_VIEWS_SITE;
+    Expect(std::memcmp(at(scene_views.address - SITE_MARGIN), scene_views.window.data(),
+                       scene_views.length + (2 * SITE_MARGIN)) == 0
+               && battle_step::Fnv1a<uint64_t>(at(pack_window::SCENE_VIEWS_CODE[0].address), pack_window::SCENE_VIEWS_CODE[0].length)
+                      == pack_window::SCENE_VIEWS_CODE[0].hash
+               && calls(0x30b169d, scene_views.address) && calls(0x30b0e1f, scene_views.address),
+           "picking lists: the site's window, the code behind it and its two callers are the file's");
+    // lea rax, [r14 + r9 + 0x7c8]: a pass kind's word, 32 bytes a kind.
+    Expect(word_at(0x30b2ae4 + 4) + (0x20 * 0x5f) == pack_window::SCENE_PICKING_MASK,
+           "picking lists: the word is pass kind 0x5f's");
     // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
     Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
                && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,

@@ -20,8 +20,9 @@
 #include "battle_step.hpp"
 #include "loader_api.h"
 #include "pack_rows.hpp"
+#include "sites.h"
 
-// Pack Only Drawn Soldiers (value key PackDrawnOnly).
+// Pack Only Drawn Soldiers (value key PackDrawnOnly) and Skip Mouse Picking Lists (value key PickingLists).
 //
 // A scene node keeps one list of soldier parts, sorted by view type, and each type's range in it. The first view of a
 // frame packs the bones of the whole list, one animation texture after the other, although some types are drawn by
@@ -34,6 +35,10 @@
 // [NV: dxvk-remix rtx_geometry_utils.cpp:289, bones go with the draw that needs them, nothing else is sent] a view packs
 // what it draws. [OURS OP-351: the game has one sorted list and one window of it, so the drawn types become one run of
 // that list.] It goes up only: a frame without sun maps finds last frame's in the set, below the picture.
+//
+// The picking lists: the scene notes for each pass kind which views want a model listed. Nobody ever writes the picking
+// view's word, so it holds what the memory held before, and by chance every soldier is listed once more.
+// SceneViewsEntry clears it in front of the game's own function, as that does for the kinds it knows.
 namespace twattila::attila64_plugin::pack_window {
 
 using battle_step::At;
@@ -74,6 +79,30 @@ inline constexpr std::array<uint8_t, 0x63> VIEW_TYPE_OF_KIND = [] {
 // The pass kinds in which the scene node draws its soldiers (its switch at 0x33f6120).
 inline constexpr std::array<uint32_t, 9> SOLDIER_KINDS = {0x00, 0x05, 0x0d, 0x0e, 0x15, 0x1e, 0x45, 0x49, 0x5f};
 
+// The picking lists' site, outside SITES like the early soldier sort's two (early_sort.hpp): a step of its own in main.cpp.
+inline constexpr uint32_t SCENE_VIEWS = 0x30b2930;
+inline constexpr size_t SCENE_PICKING_MASK = 0x13a8;  // the word of pass kind 0x5f: 0x7c8 + 0x20 a kind (0x30b2ae4)
+inline constexpr Site SCENE_VIEWS_SITE = {
+    .address = SCENE_VIEWS,
+    .length = 5,
+    .row = ROW_BONE_FLUSH,
+    .kind = SITE_HOOK,
+    .window = {
+        0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28, 0x49, 0x89,
+        0xfe, 0x49, 0x8b, 0x86, 0x78,
+    },
+};
+// The function behind the hook, up to the end of its loop over the scene's views.
+inline constexpr std::array<battle_step::CodeRange, 1> SCENE_VIEWS_CODE = {{
+    {.address = SCENE_VIEWS + 5, .length = 0x1d8, .hash = 0x3ed9761acec1b32d},
+}};
+static_assert(std::ranges::none_of(SITES, [](const Site& site) {
+  return site.address < SCENE_VIEWS_CODE[0].address + SCENE_VIEWS_CODE[0].length
+         && site.address + site.length > SCENE_VIEWS - SITE_MARGIN;
+}), "no site of SITES within the site's window or inside the hashed code");
+using SceneViewsFn = void(ATTILA64_GAME_CALL*)(uint8_t* scene);
+
 // What a scene node's views left behind.
 struct Node {
   const uint8_t* node = nullptr;
@@ -91,7 +120,7 @@ inline constexpr uint32_t BIG_LIST = 20000;  // parts: the log's "big frame"
 // The drawing thread's, but for `on` and `start_pending`.
 struct State {
   // The pack's hook is in and the game's code is the code that was read, checked at the game's start. Without it every
-  // call is the game's.
+  // call is the game's, the picking lists' too: an emptied picking list needs the flagged pack's cure (hooks.hpp).
   std::atomic<bool> on = false;
   std::atomic<bool> start_pending = false;
   bool drawn_only = false;
@@ -100,6 +129,7 @@ struct State {
   bool left_out_logged = false;
   bool refusal_logged = false;
   const LoaderApi* loader = nullptr;
+  SceneViewsFn scene_views = nullptr;
 };
 static State state;
 
@@ -231,6 +261,16 @@ static void LogViews(uint8_t* node, uint32_t drawn) noexcept {
   state.loader->log("renodx_attila64: pack rows: views in %llu ms, %u frames (type: drawn, rows now, pack calls, parts)%s",
                     static_cast<unsigned long long>(now - views.since), views.frames, words.data());
   views = {.on = true, .since = now, .frames = 1};
+}
+
+// SCENE_VIEWS' replacement: the game's function by a tail call, behind the word it does not know. In this order: should
+// a scene ever list the picking view, the game's own write stands. Never written anywhere else, since other threads list
+// models by it while a frame runs. Not noexcept, as hooks.hpp's entries are not (a guaranteed tail call).
+static ATTILA64_GAME_CALL void SceneViewsEntry(uint8_t* scene) {
+  if (state.on.load(std::memory_order_acquire)) {
+    At<uint64_t>(scene, SCENE_PICKING_MASK) = 0;
+  }
+  [[clang::musttail]] return state.scene_views(scene);
 }
 
 }  // namespace twattila::attila64_plugin::pack_window

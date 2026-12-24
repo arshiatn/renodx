@@ -703,6 +703,11 @@ inline constexpr int PACK_ROWS_CHECK = 2;
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_PACK_DRAWN_ONLY[] = L"PackDrawnOnly";
 inline constexpr int PACK_DRAWN_ONLY_DEFAULT = 1;
+// Skip Mouse Picking Lists for the next start, a whole number (ProfileInt): 0 leaves its hook out, so by chance the game
+// lists every soldier once more for the mouse; any other number, or no key, keeps those lists empty (pack_window.hpp
+// SceneViewsEntry). The same picture. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_PICKING_LISTS[] = L"PickingLists";
+inline constexpr int PICKING_LISTS_DEFAULT = 1;
 // Early Soldier Sort for the next start, a whole number (ProfileInt): 0 leaves its two hooks out, so the
 // game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
 // the lists are counted at both places; a test's, never a player's); any other number, or no key, starts it before

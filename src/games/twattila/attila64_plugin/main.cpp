@@ -341,6 +341,8 @@ DetailPoolStart billboard_pool_start;
 // The early soldier sort's two sites as its hooks left them (early_sort.hpp), for the game-start compare.
 AppliedSite scene_update_site;
 AppliedSite node_free_site;
+// The picking lists' site the same way (pack_window.hpp).
+AppliedSite scene_views_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -2069,6 +2071,29 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           std::memory_order_relaxed);
     }
   }
+  // The picking lists (pack_window.hpp), a piece of its own behind the bone flush row, whose hook takes a flagged pack's
+  // last part: with an empty picking list behind it the game would never end such a pack. Its hook leaves the word alone
+  // until the game's start has checked that row's code.
+  if (const int picking_key = values_int(INI_PICKING_LISTS, PICKING_LISTS_DEFAULT); picking_key == 0) {
+    loader->log("renodx_attila64: picking lists: the game's (PickingLists 0 in [Attila64Plugin.Values])");
+  } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) == 0) {
+    loader->log("renodx_attila64: picking lists: the game's (the bone flush row is out)");
+  } else {
+    Refusal refusal = CheckSite(pack_window::SCENE_VIEWS_SITE, FOREIGN).refusal;
+    if (refusal == REFUSAL_NONE
+        && !battle_step::CheckCodeRanges(pack_window::SCENE_VIEWS_CODE, {},
+                                         "renodx_attila64: picking lists: game code differs (%#x+%#x)", *loader)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(pack_window::SCENE_VIEWS_SITE, reinterpret_cast<void*>(&pack_window::SceneViewsEntry),
+                           &scene_views_site);
+      pack_window::state.scene_views = reinterpret_cast<pack_window::SceneViewsFn>(scene_views_site.original);
+    }
+    if (refusal != REFUSAL_NONE) {
+      loader->log("renodx_attila64: picking lists: the game's (%s)", REFUSAL_WORDS[refusal]);
+    }
+  }
   // The soldier runs row: the block for its copies of the game's two loops, which the game's first start fills
   // (soldier_runs.hpp PlaceCopies). Its code is checked there alone: both other parties that write into the two loops do
   // so after this init. Here, before the memo's step, because nothing may take code memory behind that one.
@@ -3172,6 +3197,10 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     pack_window::state.on.store(pack_code_read, std::memory_order_release);
     if (!pack_code_read) {
       loader->log("renodx_attila64: soldiers: the game packs every list of a frame (its code changed since init)");
+    }
+    if (scene_views_site.applied) {
+      const bool off = pack_code_read && SiteUnchanged(pack_window::SCENE_VIEWS_SITE, scene_views_site);
+      loader->log("renodx_attila64: picking lists: %s", (off ? "off" : "the game's (code changed since init)"));
     }
   }
   if (clears_start || pack_start) {
