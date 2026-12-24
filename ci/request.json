@@ -1,15 +1,13 @@
 {
- "commit": "bb495ad10aafea31aff0f9c8762bb76c353a2c99",
- "epoch": 1798149413,
- "asked": 1798149432,
+ "commit": "71d68a7d4a33704d47162641fbaa809053f3de69",
+ "epoch": 1798149931,
+ "asked": 1798149991,
  "jobs": [
   {
-   "target": "tests",
+   "target": "twwarhammer3",
    "arch": "x64"
   }
  ],
- "rows": [
-  "cluster_places"
- ],
+ "rows": [],
  "plants": []
 }
