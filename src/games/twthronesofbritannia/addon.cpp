@@ -189,6 +189,7 @@ void ApplyResetPreset() {
       {"v31_highlight_hue_shift", 0.13f},
       {"v31_highlight_saturation_shift", 0.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
 }
@@ -2053,7 +2054,7 @@ void ConfigureAddon() {
           .label = "MAX",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting at its maximum. Heavy.",
+          .tooltip = "Distances, animation, reflections and Shadow Map Size at their maximum; grass and tests stay. Heavy.",
           .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },
       },
       new renodx::utils::settings::Setting{
@@ -2117,7 +2118,7 @@ void ConfigureAddon() {
       },
       unit_distance(0, "GraphicsUnitDetailSmall", "Unit Detail: Foot Soldiers", "foot soldiers"),
       unit_distance(1, "GraphicsUnitDetailMedium", "Unit Detail: Cavalry", "cavalry"),
-      unit_distance(2, "GraphicsUnitDetailLarge", "Unit Detail: Elephants", "elephants and other large units"),
+      unit_distance(2, "GraphicsUnitDetailLarge", "Unit Detail: Large Units", "large units"),
       unit_distance(3, "GraphicsUnitDetailHuge", "Unit Detail: Artillery", "artillery and other huge units"),
       tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
                                 "Where dead soldiers turn into flat sprites, x the living ones' distance.\n"
@@ -2297,7 +2298,7 @@ void ConfigureAddon() {
       .default_value = 1.f,
       .label = "Water Clarity",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "How far you see into rivers and lakes in battles. 1: the game's; higher: clearer water.",
+      .tooltip = "How far you see into rivers, lakes and the sea. 1: the game's; higher: clearer water.",
       .min = 0.25f,
       .max = 16.f,
       .format = "%.2f",

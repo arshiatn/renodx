@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Fixed: **Reset** sets Video Dithering too. The tooltips of MAX and Water Clarity say what they do.
 - Fixed: when the camera jumps, Ambient Occlusion and Global Illumination, reflections and smoke no longer show
   a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
