@@ -5054,7 +5054,16 @@ class RtScene12 {
         Paths(*block, version, request.header.request == 3);
     }
     if (Lost()) {
-      *report = std::format("the device was lost at {}", request.path.filename().string());
+      // Lost() also stands for a wait that ran out on a live device (WaitFor): a crowded card, not a removed one.
+      const HRESULT reason = RemovedReason();
+      std::string why = "a request could not be recorded on a live device";
+      if (FAILED(reason)) {
+        why = std::format("removed, reason 0x{:08X}", static_cast<uint32_t>(reason));
+      } else if (timed_out_) {
+        why = std::format("not removed: the GPU did not finish within {} ms, fence {} of {}", std::max(FENCE_TIMEOUT, test_fence_wait_ms),
+                          stall_.completed, stall_.wanted);
+      }
+      *report = std::format("the device was lost at {} ({})", request.path.filename().string(), why);
       return false;
     }
     return true;
@@ -9306,7 +9315,11 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           const bool restcv = pt_frame.reuse.restcv;
+#if defined(CONTROL_RESTCV_NRD_TWIN_FORGOTTEN)  // tests only: NRD's distance is then nobody's of this frame
+          constexpr PtKernel initial_restcv = PT_INITIAL_RESTCV;
+#else
           const PtKernel initial_restcv = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_RESTCV_NRD : PT_INITIAL_RESTCV);
+#endif
           const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
           const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
 #if defined(CONTROL_RESTCV_FAST_SHOWS_KEPT)  // tests only
