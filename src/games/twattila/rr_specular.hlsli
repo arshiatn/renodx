@@ -17,6 +17,8 @@ static const float LEAST_REFLECT_ALPHA = 0.0064f;  // either lobe's narrowest (l
 // A reflection's GGX alpha by the G-buffer's roughness (1 - gloss): GGX as wide as the game's own lights' highlight on it
 // (a Gaussian whose share within 0.5 degrees is gloss^2); `squared_lobe` (Squared Lobe): roughness^2. The helper's
 // reflections' rays, NRD's guide (rt_nrd_front.hlsl) and Ray Reconstruction's roughness guide (aa_rr_guides) all.
+// The fit: alpha = the standard deviation (radians) of the game's highlight over the reflection's angle: 0.95 to 1.05 of it at
+// gloss 0.25 to 0.8, 1.19 at 0.9, 1.35 at 0.95. Equal widths at half the height would be 0.915 of it.
 float ReflectAlphaOf(float roughness, bool squared_lobe) {
   if (squared_lobe) return max(roughness * roughness, LEAST_REFLECT_ALPHA);
   const float gloss = 1.f - roughness;
