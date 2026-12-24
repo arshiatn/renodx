@@ -61,7 +61,7 @@ void BuildDispatchList(float4 light_coordinate, int2 min_render_bounds, int2 max
 {
   // RenoDX: the light's pixel cut off, as the rays start from it (bend_sss_gpu.hlsli ComputeWavefrontExtents: floor). Bend
   // rounds it here: with the light just past the picture, or a multiple of the wave size from a bound, a whole outermost
-  // line of pixels could get no ray for a frame. [The fault and the cure, this and the pixel of room below: Community
+  // line of pixels got no ray (stayed lit) for as long as the light stood there. [The fault and the cure, this and the pixel of room below: Community
   // Shaders PR 3346, the method alone.] BEND_SSS_TEST_LIST (tests only): 1 Bend's list, 2 without the room, 3 without the cut.
 #if defined(BEND_SSS_TEST_LIST) && BEND_SSS_TEST_LIST != 2
   const int2 light_xy = int2((int)(light_coordinate.x + 0.5f), (int)(light_coordinate.y + 0.5f));
