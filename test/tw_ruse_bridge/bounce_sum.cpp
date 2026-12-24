@@ -1,4 +1,4 @@
-// R.U.S.E.'s ground light as light (src/games/ruse/rt_texels.cs_5_0.hlsl, ru_scene_patches.py patch_ground_light) on the
+// R.U.S.E.'s ground light as light (src/games/ruse/rt_texels.cs_5_0.hlsl, ground_texel.hlsli, ru_scene_patches.py patch_ground_light) on the
 // graphics card: a known bounce, occlusion and ambient through the add-on's texel pass on D3D11 into s14 (RGBA16F, as
 // shipped), then a full-screen quad with the game's own pixel shader and with ours on D3D9, 256 x 144, constants of the
 // recorded frame (u1_trace_200820), read back from 32-bit float targets (in 16-bit floats the difference of two pixels
@@ -15,6 +15,9 @@
 // e. Path-Traced, a pixel no path answered for: the game's bits, in both forms.
 // f. Path-Traced with Keep the Game's Flat Light: paths that bring the game's ambient give the game's pixel, 0.2 %; half
 //    of it: darker by A x half the ambient's light, 1 %.
+// g. Half occlusion with Keep the Game's Flat Light: dec(ours) - dec(game's) = A x (bounce - half the ambient's light), 1 %.
+// h. The add-on's own pass at the trace point (ShadeGround: GT-VBAO alone, and in GT-VBGI's march) over the census ground:
+//    with Keep the Game's Flat Light its texel is 1 and the ambient's light times what it kept without, less that light.
 // The team piece: its print (alpha 0.5) the game's bits, else the bounce times its lit share.
 // Then each planted fault alone, which must fail its own letters and no letter it can't reach.
 #include "test/tw_ruse_bridge/scene.hpp"
@@ -420,6 +423,13 @@ int main(int argc, char** argv) {
             judge('e', std::format("no path's answer, flat light {}, pixels apart", flat ? 1 : 0).c_str(),
                   bits_apart(ours_with(scene, {.light = sky, .replaced = true, .flat = flat, .answered = false}).colour, game), 0.0);
           }
+          for (const float share : {0.f, 0.1f}) {
+            const Colour bounced = scaled(SUNLIT, share);
+            judge('g', std::format("flat light, half occlusion, bounce {:.0f} %, sun {}, print {}", 100.f * share, sun ? 1 : 0, print).c_str(),
+                  light_error(ours_with(scene, {.light = bounced, .occlusion = 0.5f, .flat = true}), game,
+                              [&, lit = lit](size_t index, size_t channel) { return ((bounced[channel] * Ramp(index)) - (0.5f * sky[channel])) * lit; }),
+                  0.01);
+          }
           // The ramp's light less the whole ambient: at the middle column the paths bring the game's own.
           const Drawn kept = ours_with(scene, {.light = sky, .occlusion = 0.5f, .replaced = true, .flat = true});
           double middle = 0;
@@ -456,7 +466,7 @@ int main(int argc, char** argv) {
 
   // The planted faults: the texel pass from its source with `from` replaced by `to`, or a shader from the faults folder.
   // Each must fail every one of `red` and nothing else.
-  const std::filesystem::path source_path = std::filesystem::path(__FILE__).parent_path() / "../../src/games/ruse/rt_texels.cs_5_0.hlsl";
+  const std::filesystem::path shader_folder = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/ruse").lexically_normal();
   const auto planted = [&](const char* name, const Build& broken, const std::set<std::string>& red) {
     std::printf("planted: %s\n", name);
     const std::set<std::string> seen = run(broken);
@@ -465,8 +475,12 @@ int main(int argc, char** argv) {
     CHECK(caught);
   };
   const auto broken_texels = [&](std::string_view from, std::string_view to) {
-    const std::vector<uint8_t> file = ReadFile(source_path.lexically_normal().string());
+    const std::vector<uint8_t> file = ReadFile((shader_folder / "rt_texels.cs_5_0.hlsl").string());
+    const std::vector<uint8_t> shared = ReadFile((shader_folder / "ground_texel.hlsli").string());
     std::string source(file.begin(), file.end());
+    constexpr std::string_view INCLUDE = "#include \"./ground_texel.hlsli\"";
+    REQUIRE(source.find(INCLUDE) != std::string::npos);
+    source.replace(source.find(INCLUDE), INCLUDE.size(), std::string(shared.begin(), shared.end()));
     const size_t at = source.find(from);
     REQUIRE(at != std::string::npos && source.find(from, at + 1) == std::string::npos);
     source.replace(at, from.size(), to);
@@ -481,14 +495,118 @@ int main(int argc, char** argv) {
     broken.shaders[hash].plain = from_file(faults + std::format("\\fault_{}\\ground_light_{:08X}.cso", fault, hash));
     return broken;
   };
-  planted("wiring: the texel in gamma", broken_texels("= float4(kept, light);", "= float4(kept, pow(max(light, 0.f), 1.f / 2.2f));"),
-          {"a 02D5FDC4", "a 0653874F", "a 2A6BD488", "d 02D5FDC4", "d 0653874F", "d 2A6BD488", "f 02D5FDC4", "f 0653874F", "f 2A6BD488"});
-  planted("wiring: the ambient left beside the paths", broken_texels("(found && flags.w == 0u) ? 0.f : 1.f", "1.f"),
-          {"d 02D5FDC4", "d 0653874F", "d 2A6BD488"});
-  planted("wiring: the ambient out where no path answered", broken_texels("(found && flags.w == 0u)", "(flags.w == 0u)"),
-          {"e 02D5FDC4", "e 0653874F", "e 2A6BD488"});
-  planted("formula: the surface's colour not decoded", broken_shader(0x02D5FDC4, "albedo"), {"a 02D5FDC4", "d 02D5FDC4", "f 02D5FDC4"});
+  const auto letters = [](std::string_view which) {
+    std::set<std::string> all;
+    for (const char letter : which) {
+      for (const Tested& tested : TESTED) all.insert(std::format("{} {:08X}", letter, tested.hash));
+    }
+    return all;
+  };
+  planted("wiring: the light in gamma", broken_texels("light = max(light * strength.x, 0.f);", "light = pow(max(light * strength.x, 0.f), 1.f / 2.2f);"),
+          letters("adfg"));
+  planted("wiring: the ambient left beside the paths", broken_texels("occlusion = found ? 0.f : 1.f;", "occlusion = 1.f;"), letters("df"));
+  planted("wiring: the ambient out where no path answered", broken_texels("occlusion = found ? 0.f : 1.f;", "occlusion = 0.f;"), letters("e"));
+  planted("wiring: the occlusion left on the ambient too", broken_texels("return float4(1.f, light", "return float4(occlusion, light"), letters("fg"));
+  planted("formula: the ambient not decoded", broken_texels("pow(max(ambient, 0.f), 2.2f)", "max(ambient, 0.f)"), letters("fg"));
+  planted("formula: the surface's colour not decoded", broken_shader(0x02D5FDC4, "albedo"), {"a 02D5FDC4", "d 02D5FDC4", "f 02D5FDC4", "g 02D5FDC4"});
   planted("formula: the bounce over the haze", broken_shader(0x0653874F, "haze"), {"b 0653874F"});
+
+  // h. The add-on's pass: the bridge's shared textures alone, no helper (scale.cpp T7's frame).
+  {
+    constexpr UINT RENDER_WIDTH = 1280;
+    constexpr UINT RENDER_HEIGHT = 720;
+    host->SetRenderTarget(1, nullptr);
+    for (DWORD sampler = 0; sampler < 16; ++sampler) host->SetTexture(sampler, nullptr);
+    mock::Device proxy_device;
+    proxy_device.native = devices.proxy;
+    renodx::utils::device_proxy::proxy_device_reshade = &proxy_device;
+    struct HostDevice : mock::Device {
+      IDirect3DDevice9Ex* host = nullptr;
+      uint64_t get_native() const override { return reinterpret_cast<uint64_t>(host); }
+      reshade::api::device_api get_api() const override { return reshade::api::device_api::d3d9; }
+    } host_device;
+    host_device.host = host;
+    GameList command_list;
+    command_list.owner = &host_device;
+    command_list.Bind(0);
+    const std::array<float, 16> inverse_float = ToFloat(Inverse(ToDouble(VIEW_PROJECTION)));
+    const Ground ground = MakeGround(ToDouble(inverse_float));
+    GroundDraw ground_draw;
+    const std::vector<uint8_t> ground_vs = ReadFile(census + R"(\0xF01502EA.vs_3_0.cso)");
+    REQUIRE(!ground_vs.empty());
+    REQUIRE(SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(ground_vs.data()), ground_draw.shader.GetAddressOf())));
+    constexpr std::array<D3DVERTEXELEMENT9, 2> GROUND_LAYOUT = {{{0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}, D3DDECL_END()}};
+    REQUIRE(SUCCEEDED(host->CreateVertexDeclaration(GROUND_LAYOUT.data(), ground_draw.layout.GetAddressOf())));
+    const ComPtr<IDirect3DPixelShader9> flat_ps = pixel_shader(Compile(FLAT_PS, "ps_3_0")->GetBufferPointer());
+    const ComPtr<IDirect3DTexture9> depth = MakeTarget(host, INTZ, D3DUSAGE_DEPTHSTENCIL, RENDER_WIDTH, RENDER_HEIGHT);
+    const ComPtr<IDirect3DTexture9> pre_pass = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, RENDER_WIDTH, RENDER_HEIGHT);
+    const ComPtr<IDirect3DTexture9> mask = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, RENDER_WIDTH, RENDER_HEIGHT);
+    REQUIRE(depth != nullptr && pre_pass != nullptr && mask != nullptr);
+    const ComPtr<IDirect3DSurface9> depth_surface = Level(depth.Get());
+    const auto texels_of = [&](bool bounce, float flat, const Colour& ambient) {
+      rays::ReleaseHost();
+      rays::state = rays::State{};
+      auto& state = bridge::state;
+      state = bridge::State{};
+      state.display_width = state.width = RENDER_WIDTH;
+      state.display_height = state.height = RENDER_HEIGHT;
+      state.frame = 5;
+      std::ranges::copy(VIEW_PROJECTION, state.camera.begin());
+      std::ranges::copy(inverse_float, state.camera.begin() + 16);
+      state.camera_valid = true;
+      const auto handle = [](const auto& object) { return reinterpret_cast<uint64_t>(object.Get()); };
+      bridge::OnInitDepthView(&host_device, {}, reshade::api::resource_usage::depth_stencil,
+                              reshade::api::resource_view_desc(reshade::api::resource_view_type::texture_2d, reshade::api::format::intz, 0, 1, 0, 1),
+                              {handle(depth_surface)});
+      rays::state.vbao = true;
+      rays::state.bounce = bounce;
+      rays::state.flat_occlusion = !bounce;
+      rays::state.flat_light = flat;
+      rays::state.ambient_colour = ambient;
+      rays::state.prepass_depth = handle(depth_surface);
+      rays::state.ground_mask = handle(mask);
+      host->SetRenderTarget(0, Level(pre_pass.Get()).Get());
+      host->SetDepthStencilSurface(depth_surface.Get());
+      host->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, 1.f, 0);
+      host->SetRenderState(D3DRS_ZENABLE, TRUE);
+      host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+      host->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+      DrawGround(host, ground_draw, flat_ps.Get(), ground, &VIEW_PROJECTION, VIEW_PROJECTION);
+      host->SetDepthStencilSurface(nullptr);
+      REQUIRE(SUCCEEDED(host->BeginScene()));
+      const bool shaded = rays::ShadeGround(&command_list);
+      host->EndScene();
+      REQUIRE(shaded && rays::state.bounce_frame == state.frame && rays::state.ground_light.host != nullptr);
+      return ReadHost(host, rays::state.ground_light.host_surface.Get(), 8);
+    };
+    for (const bool bounce : {false, true}) {
+      const std::vector<uint8_t> kept = texels_of(bounce, 0.f, AMBIENT);
+      // The pixels whose texel isn't what it should be, and those with an occlusion to see.
+      const auto wrong = [&](const std::vector<uint8_t>& texels) {
+        std::array<size_t, 2> counts = {};
+        for (size_t index = 0; index < size_t{RENDER_WIDTH} * RENDER_HEIGHT; ++index) {
+          const float occlusion = Half(kept, index * 4);
+          bool right = Half(texels, index * 4) == 1.f;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const float light = Decode(AMBIENT[channel]);
+            right = right && Half(kept, (index * 4) + 1 + channel) == 0.f
+                    && std::abs(Half(texels, (index * 4) + 1 + channel) + ((1.f - occlusion) * light)) <= 0.001f * light;
+          }
+          counts[0] += right ? 0 : 1;
+          counts[1] += (occlusion < 0.99f) ? 1 : 0;
+        }
+        return counts;
+      };
+      const auto [bad, occluded] = wrong(texels_of(bounce, 1.f, AMBIENT));
+      const auto [control, seen] = wrong(texels_of(bounce, 1.f, {}));
+      std::printf("h %s: %zu pixels wrong of %zu occluded; without the ambient %zu wrong\n", bounce ? "GT-VBGI" : "GT-VBAO alone", bad, occluded, control);
+      CHECK(bad == 0 && occluded > 1000 && control > 1000);
+    }
+    rays::ReleaseHost();
+    rays::state = rays::State{};
+    bridge::state = bridge::State{};
+    renodx::utils::device_proxy::proxy_device_reshade = nullptr;
+  }
 
   std::printf("%s: bounce as light, %d failed checks\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;

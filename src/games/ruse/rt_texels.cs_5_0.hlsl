@@ -11,6 +11,8 @@
 //   at its own distance;
 // - with REFLECTION_TEXELS the helper's reflections (the light, the share of rays that met a surface) into the water
 //   shaders' s13 texel, gamma 2.2 as their cube map (its share blends it over that).
+#include "./ground_texel.hlsli"
+
 #ifdef REFLECTION_TEXELS
 Texture2D<float4> t_reflection : register(t0);
 #else
@@ -38,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   if (id.x >= texels.w || id.y >= flags.z) return;
   const float4 position = t_positions.Load(int3(id.xy, 0));
-  const float occlusion = (flags.y != 0u) ? t_occlusion.Load(int3(id.xy, 0)) : 1.f;
+  float occlusion = (flags.y != 0u) ? t_occlusion.Load(int3(id.xy, 0)) : 1.f;
   float3 light = 0.f;
   bool found = false;
   if (position.w > 0.f) {
@@ -63,15 +65,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   light = max(light * strength.x, 0.f);  // [NV: KickStart_Composite_cs.hlsl:55]
-  float kept = occlusion;
   if (flags.x != 0u) {
-    // Path-Traced Ambient: the paths' sky in, the game's ambient out of the shading [NV: RTXGI-DDGI docs/Integration.md:117,
-    // Volume Blending: ambient x (1 - the volume's weight, 1)]. With Keep the Game's Flat Light it leaves the finished
-    // colour, as light: final = shown + (new - old) [Debevec 1998, section 6]. No texel here (last frame showed the sky):
-    // nothing added, the ambient stays [NV: KickstartRT_Composite.cpp:127].
-    kept = (found && flags.w == 0u) ? 0.f : 1.f;
-    if (found && flags.w != 0u) light -= pow(max(ambient.rgb, 0.f), 2.2f);
+    // Path-Traced Ambient: the paths' sky in, the game's ambient out [NV: RTXGI-DDGI docs/Integration.md:117, Volume
+    // Blending: ambient x (1 - the volume's weight, 1)]. No texel here (last frame showed the sky): nothing added, the
+    // ambient stays [NV: KickstartRT_Composite.cpp:127].
+    occlusion = found ? 0.f : 1.f;
   }
-  u_texel[id.xy] = float4(kept, light);
+  u_texel[id.xy] = GroundTexel(occlusion, light, ambient.rgb, flags.w != 0u);
 #endif
 }

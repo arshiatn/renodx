@@ -1962,17 +1962,33 @@ void ConfigureAddon() {
       }
     }
   }
-  settings.push_back(new renodx::utils::settings::Setting{
-      .key = "RuseKeepFlatLight",
-      .binding = &ruse::ray_tracing::state.flat_light,
-      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 0.f,
-      .label = "Keep the Game's Flat Light (Experimental)",
-      .section = GI_SECTION,
-      .tooltip = "With the Path-Traced Ground Light Bounce: open ground stays as bright as the game shows it,\n"
-                 "shade gets less dark. Off: the paths' light alone, darker, NVIDIA's way.",
-      .is_enabled = [] { return ruse::ray_tracing::state.traced_bounce == 2; },
-  });
+  {
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "RuseKeepFlatLight",
+        .binding = &ruse::ray_tracing::state.flat_light,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Keep the Game's Flat Light (Experimental)",
+        .section = GI_SECTION,
+        .tooltip = "With the Path-Traced Ground Light Bounce: open ground stays as bright as the game shows it,\n"
+                   "shade gets less dark. Off: the paths' light alone, darker, NVIDIA's way.\n"
+                   "Ground ambient occlusion gets much weaker with it. Without the Ground Light Bounce: restart after changing it.",
+        .is_enabled = [] {
+          return ruse::ray_tracing::state.traced_bounce == 2 || ruse::ray_tracing::state.ambient || ruse::ray_tracing::state.vbao;
+        },
+        .is_global = true,
+    };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    settings.push_back(setting);
+    // The occlusion as light needs the light's shaders: over the ambient occlusion's, whose texel has no light.
+    ruse::ray_tracing::state.flat_occlusion = setting->GetValue() != 0.f && !ruse::ray_tracing::state.bounce
+                                              && (ruse::ray_tracing::state.ambient || ruse::ray_tracing::state.vbao);
+    if (ruse::ray_tracing::state.flat_occlusion) {
+      for (const auto& [hash, code] : ruse::ray_tracing::GROUND_LIGHT_SHADERS) {
+        custom_shaders[hash] = {.crc32 = hash, .code = code};
+      }
+    }
+  }
   {
     auto* setting = new renodx::utils::settings::Setting{
         .key = "RuseWaterReflections",
