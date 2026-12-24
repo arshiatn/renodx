@@ -10445,7 +10445,7 @@ class RtScene12 {
         denoised = signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
                                         traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
         if (denoised) {
-          signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
+          signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM, late_tint_.Get());
         }
       }
 #endif

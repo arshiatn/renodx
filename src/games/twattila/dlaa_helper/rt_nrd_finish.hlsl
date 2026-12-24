@@ -78,7 +78,7 @@ Texture2D<float4> positions : register(t1);
 #endif
 #if defined(NRD_FINISH_SUN)
 RWTexture2D<unorm float> written : register(u0);
-RWTexture2D<unorm float4> tint : register(u1);  // Coloured Shadows' filter, 1 - the colour; a null view without it
+RWTexture2D<unorm float4> tint : register(u1);  // Coloured Shadows' filter, 1 - the colour; a null view without it, but for the late surfaces
 #elif defined(NRD_FINISH_AMBIENT)
 RWTexture2D<unorm float> written : register(u0);
 #elif defined(NRD_FINISH_REFLECT_OCCLUSION)
@@ -123,7 +123,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float brightest = max(shadow.y, max(shadow.z, shadow.w));
   written[id.xy] = brightest;
   // No light: no filter, as rt_sun_pixel.hlsli leaves it (some of the game's lights read the colour without the shadow).
-  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 0.f);
+  // Alpha: late_combine.ps_5_0.hlsl's "traced"; nothing reads the ground's.
+  tint[id.xy] = float4((brightest > 0.f) ? 1.f - shadow.yzw / brightest : 0.f, 1.f);
 #elif defined(NRD_FINISH_AMBIENT) || defined(NRD_FINISH_REFLECT_OCCLUSION)
   // The denoised mean of 2 t / (t + f) read out as t / (t + f), a miss 1.
   // [OURS OP-243: NVIDIA's is saturate(2 t / (t + f)) (README.md:942), 1 already where half the rays met something at f: 0.882
