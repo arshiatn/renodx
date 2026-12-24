@@ -2,6 +2,7 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All

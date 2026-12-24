@@ -71,6 +71,7 @@ with DLSS: no smear.
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)
 - Fixed: **Three Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
