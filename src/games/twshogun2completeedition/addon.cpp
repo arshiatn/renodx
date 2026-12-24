@@ -638,6 +638,7 @@ const Values GRAPHICS_RESET = {
     {"SSRResolution", 1.f}, {"ParticleResolution", 0.f}, {"SSSSamples", 0.f}, {"SSSStability", 0.f},
     {"ShadowMapResolution", 0.f}, {"ShadowMapStability", 0.f}, {"GrassDistance", 0.f}, {"ModelDetail", 0.f},
     {"TerrainDetail", 0.f}, {"UnitDetail", 0.f}, {"UnitAnimation", 0.f}, {"UnitVariety", 0.f},
+    {"SunShadowSoftness", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f},
 };
 // ATN's presets (as the other Total War games'): ambient occlusion Faster / Heavier (Recommended, the defaults) / Reset
 // (the game's), Global Illumination Faster (Recommended) / Heavier (More accurate) / Reset (off, the defaults).
@@ -1866,7 +1867,7 @@ void BuildRuntimeData() {
           .section = graphics_section,
           .group = "graphics-presets",
           .tooltip = "SSR resolution Full, Particle resolution Off, Shadow samples 4x,\n"
-                     "both shadow stabilities Steadier, Terrain detail Finest everywhere; the rest default.",
+                     "both shadow stabilities Steadier, Terrain detail Finest everywhere; the rest default (More Options stay).",
           .on_change = preset(GRAPHICS_RESET, {{"SSSSamples", 2.f}, {"SSSStability", 1.f}, {"ShadowMapStability", 1.f}, {"TerrainDetail", 1.f}}),
       },
       new Setting{
@@ -1874,10 +1875,10 @@ void BuildRuntimeData() {
           .label = "Reset",
           .section = graphics_section,
           .group = "graphics-presets",
-          .tooltip = "Graphics options back to their defaults.",
+          .tooltip = "Graphics options back to their defaults (More Options stay).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(GRAPHICS_RESET);
-            renodx::utils::settings::UpdateSettings({{"WaterClarity", 1.f}, {"WaterCaustics", 0.f}, {"DlssSquareRoot", 0.f}});
+            renodx::utils::settings::UpdateSettings({{"DlssSquareRoot", 0.f}});
             for (const auto& test : EngineTests()) renodx::utils::settings::UpdateSetting(test.key, 1.f);
           },
       },
