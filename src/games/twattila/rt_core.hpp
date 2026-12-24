@@ -7173,8 +7173,10 @@ inline void Update(const Settings& settings) {
   if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
     runtime.wanted_tick = tick;
   } else if (runtime.objects.device && tick > runtime.wanted_tick + 15000) {
+    // The cut-outs' shared pages too (104 MB), with every mesh that names one of their textures.
+    internal::ForgetScene();
+    hit_textures::pages.Reset();
     runtime.objects = {};
-    runtime.limit_reads.clear();
   }
   // Its full set pool dropped sets (v16): each sent again as it is drawn.
   if (const uint32_t state = dlaa_bridge::CompactState(); state != runtime.compact_state) {
