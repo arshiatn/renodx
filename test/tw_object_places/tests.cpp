@@ -22,7 +22,8 @@
 //   B13 a shape that changes;   B14 one mesh to the view and the shadow maps;   B16 rt_place without a list writes what it wrote before;
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
 //   still things alone;   B23 a scene that no frame draws any more;   B24 a frame that comes to no trace, then one that does;   B25 captures to
-//   one place in one submission, a read of each before the next one;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
+//   one place in one submission, a read of each before the next one;   B26 a still mesh cut out by its pixel shader's mask, first drawn with
+//   Leaf Micromaps off or their room full, keeps its holes;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
 // Planted faults (faults.py: one build with all of them, chosen by `fault <n>`; each must FAIL its bar).
 #include <windows.h>
 #include <d3d11.h>
@@ -158,6 +159,7 @@ struct Object {
   bool every_frame = false;       // the host has it captured every frame (skinned, waving)
   uint32_t passes = 1;            // the picture's passes that draw it
   bool cut_out = false;           // by a mask, its cut-off the picture's own in the picture, the shadow maps' in them
+  bool clipped = false;           // by the mask of its pixel shader (SceneShader::clip_cut_outs)
   uint32_t run = 1;               // instances of one draw without rows of their own, all at its place
   uint32_t stray = 0;             // drawn without indices while index buffer 1 or 2 is still bound (0: with indices)
   bool written = false;  // its constants as they are now
@@ -715,6 +717,10 @@ class Game {
       }
       static const core::MaskLimit CUT_OFF = core::LimitAt(0.4f);
       if (object.cut_out) CutOut(&shader, &CUT_OFF);
+      if (object.clipped) {
+        shader.clip_cut_outs = true;
+        context_->PSSetShaderResources(0, 1, mask_.GetAddressOf());
+      }
       const uint32_t read = core::internal::runtime.object_report.read;
       if (object.stray != 0) {
         action::CommandContext<action::DrawArguments> plain = {.cmd_list = &cmd_list_, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
@@ -2102,6 +2108,21 @@ void Materials(Game* game) {
 }
 
 // B16: jobs that say nothing of a list: rt_place writes the same bytes as the one before RT_PLACE_LISTED.
+// B26: a still mesh cut out by its pixel shader's mask. Leaf Micromaps are off, as a full room of theirs: no reason to capture it solid, which
+// it would then stay. The mock's pixel shader has no hash.
+void Clipped(Game* game) {
+  static constexpr std::array<core::PixelMask, 1> MASKS = {{{.pixel_shader = 0, .slot = 0}}};
+  Begin(game, CRY_ONE);
+  core::cut_out_masks = MASKS;
+  game->masks_there = true;
+  game->Add({.name = "a grille", .mesh = 1, .place = {4.f, 0.f, 0.f}, .clipped = true});
+  const Worst worst = Stand(game, 6);
+  const auto holed = std::ranges::count_if(core::internal::runtime.known, [](const auto& entry) { return entry.second.mask.word != 0; });
+  Tell(game, "B26", "a grille first drawn without room for moving leaves keeps its holes", worst, worst.still == 1 && holed == 1);
+  core::cut_out_masks = {};
+  game->masks_there = false;
+}
+
 void OldPlaces() {
   using namespace place_card;
   Card& card = twattila::dlaa_bridge::test_card->card;
@@ -2218,6 +2239,7 @@ int main(int argc, char** argv) {
   if (asked("B25")) {
     for (int style = 0; style < STYLES; ++style) ReadBetween(&game, static_cast<Style>(style));
   }
+  if (asked("B26")) Clipped(&game);
   if (asked("L")) Materials(&game);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   std::fflush(stdout);

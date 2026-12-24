@@ -21,6 +21,7 @@ FAULTS = [
     (11, "B4", "a turn counted as a cut", CORE, "PlaceObjects(native, camera, kept_cut);", None),
     (12, "B5", "the drawn ones not counted", PLACES, "if (cut || count_ >= OBJECTS_TO_KEEP) {", "if (cut || count_ - (tw_fault == 12 ? tw_drawn(groups_, frame) : 0) >= OBJECTS_TO_KEEP) {"),
     (13, "B8", "the lines for an endless view left out", PLACES, "(std::abs(slope) < 1e-6f ? 1e6f : (-start / slope))", "((tw_fault != 13 && std::abs(slope) < 1e-6f) ? 1e6f : (-start / slope))"),
+    (48, "B26", "a still mesh asks for the moving ones' room", CORE, "const bool cut_out_room = !(dynamic || sway) || ", "const bool cut_out_room = (tw_fault != 48 && !(dynamic || sway)) || "),
     (14, "B9", "a tiny first copy's mesh for the large ones, too", CORE, "if (smallest < SMALL && smallest > 0.f) {", "if (tw_fault != 14 && smallest < SMALL && smallest > 0.f) {"),
     (41, "B5", "the inverse's rows for the offsets from the eye", CORE, "(host.clip_relative ? camera.relative_inverse : camera.inverse_view_projection)", "(host.clip_relative ? (tw_fault == 41 ? camera.inverse_view_projection : camera.relative_inverse) : camera.inverse_view_projection)"),
     (42, "I", "the read-backs never taken", CORE, "      object_places::TakeReadbacks(native);\n", "      if (tw_fault != 42) object_places::TakeReadbacks(native);\n"),

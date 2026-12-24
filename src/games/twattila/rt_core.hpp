@@ -4221,11 +4221,11 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   // A unit stays solid (left out, it would lose its shadow) without room for its corners, or with Leaf Micromaps off (rays that skip alpha
-  // tests would pass through it for good).
+  // tests would pass through it for good). What stands still takes nothing from that room, and is captured once: solid then, it stayed so.
   if (unit && cut_out) {
     runtime.tree_asked += triangles * 3;
   }
-  const bool cut_out_room = !(shader.dynamic || shader.clip_cut_outs)
+  const bool cut_out_room = !(dynamic || sway) || !(shader.dynamic || shader.clip_cut_outs)
                             || (runtime.settings.micromaps && runtime.tree_corners + (triangles * 3) <= runtime.tree_share);
   if (cut_out && (!cut_out_room || ((!place || sway) && opacity.word == 0))) {
     cut_out = false;
