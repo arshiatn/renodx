@@ -180,6 +180,7 @@ void ApplyResetPreset() {
       {"motion_blur_camera", 1.f},
       {"motion_blur_object", 1.f},
       {"depth_of_field", 1.f},
+      {"skin_curve", 0.f},
       {"video_highlights", 0.f},
       {"video_dithering", 1.f},
   });
@@ -1054,11 +1055,12 @@ void BuildRuntimeData() {
           .default_value = 0.1f,
           .label = "AO Thickness",
           .section = "Ambient Occlusion",
-          .tooltip = "How thick things are taken to be: thicker shades more behind them (metres).",
+          .tooltip = "How thick things are taken to be: thicker shades more behind them (metres).\n"
+                     "Also for the Light Bounce.",
           .min = 0.01f,
           .max = 1.f,
           .format = "%.2f m",
-          .is_enabled = [] { return shader_injection.ao_method == 1.f; },
+          .is_enabled = [] { return shader_injection.ao_method == 1.f || shader_injection.light_bounce > 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "ssao_quality",
