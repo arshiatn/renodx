@@ -23056,6 +23056,7 @@ class RtScene12 {
     listed_places_ = objects.listed_places;
 #if defined(RENODX_NEEAT)
     neeat_.state.Forget();
+    neeat_frame_ = UINT32_MAX;  // else a play's first paths could take the last play's lists for their own
 #endif
     regir_frame_ = shifted(objects.regir_frame);  // else a play's first frame could take the last play's cells for its own
     // The next trace reads the array the snapshot's last one shaded, whatever the shift [NV: RTXDI-Library

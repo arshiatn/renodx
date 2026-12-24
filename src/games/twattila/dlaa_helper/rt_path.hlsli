@@ -1587,8 +1587,14 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
     const float3 albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : HitAlbedo(hit, hit_normal);
     if (SunLightGiven()) {
       // The lights picked by the hit's own position (no frame): Validate's look at a reservoir's surface picks what its
-      // path did (REUSE_TEST_SEEN_LIGHTS_FRAME, tests: keyed by the frame too).
-      light_there = SeenDiffuseLight(pixel, hit, hit_normal, albedo, uint4(asuint(hit_key.xy), asuint(hit_key.z) ^ (((reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u) ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS));
+      // path did (REUSE_TEST_SEEN_LIGHTS_FRAME, tests: keyed by the frame too). NVIDIA's adaptive light sampling: by the frame
+      // always, its lists are new each frame [NV: RTXPT PathTracer\PathTracerNEE.hlsli, the sample's index in every seed].
+#if defined(PATH_NEEAT)
+      const bool by_frame = TORCH_NEEAT || (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
+#else
+      const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
+#endif
+      light_there = SeenDiffuseLight(pixel, hit, hit_normal, albedo, uint4(asuint(hit_key.xy), asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS));
     } else {
       // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x the kept
       // shade (as an unseen surface's) in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
