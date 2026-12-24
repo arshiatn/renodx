@@ -103,6 +103,8 @@ $Controls = @(
   @{ Name = 'provoking_cards_fetch_row'; Part = 'provoking'; From = 'const bool asks_order = INDEXED && by_provoking'; To = 'const bool asks_order = INDEXED && fetch_vertices.load(std::memory_order_relaxed) && by_provoking' },
   @{ Name = 'provoking_cards_every_card'; Part = 'provoking'; File = 'soldier_host.hpp'; From = ' : soldier_motion::ProvokingIndex::LISTED_CARDS);'; To = ' : soldier_motion::ProvokingIndex::EVERY_CARD);' },
   @{ Name = 'provoking_device_once'; Part = 'provoking'; From = 'const dlaa_bridge::Gpu gpu = dlaa_bridge::ReadGpu(device);'; To = 'static const dlaa_bridge::Gpu gpu = dlaa_bridge::ReadGpu(device);' },
+  @{ Name = 'provoking_again_refusal_lost'; Part = 'provoking'; File = 'provoking_index.hpp'; From = "  internal::state.refused = refused;`n"; To = '' },
+  @{ Name = 'provoking_draws_refused_rows_unwritten'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '(mapped.pData) + (draw * DRAW_ROWS)'; To = '(mapped.pData)' },
   @{ Name = 'provoking_draws_refused_table_late'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '.order_offset = static_cast<UINT>(*range.order_place * VALUE_BYTES)}'; To = '.order_offset = static_cast<UINT>((*range.order_place + 1) * VALUE_BYTES)}' },
   @{ Name = 'provoking_draws_refused_pool_in_16_bits'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '(*range.index_place - draw.first_index) * VALUE_BYTES)'; To = '(*range.index_place - draw.first_index) * 2)' },
   @{ Name = 'provoking_draws_refused_place_lost'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '.index_offset = static_cast<UINT>((*range.index_place - draw.first_index) * VALUE_BYTES),'; To = '.index_offset = 0,' },
@@ -115,14 +117,16 @@ $Controls = @(
   @{ Name = 'provoking_write_first_range_alone'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '    range = (static_cast<ID3D11Resource*>(range->first.buffer) == buffer ? Drop(range, &gone) : std::next(range));'; To = "    if (static_cast<ID3D11Resource*>(range->first.buffer) == buffer) {`n      Drop(range, &gone);`n      break;`n    }`n    ++range;" },
   @{ Name = 'provoking_write_late_answer'; Part = 'provoking'; File = 'provoking_index.hpp'; From = ' || range->second.version != part.version'; To = '' },
   @{ Name = 'provoking_write_deferred_unheard'; Part = 'provoking'; From = 'reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateMeshCommand);'; To = '' },
+  @{ Name = 'provoking_write_other_device_deaf'; Part = 'provoking'; From = "  if (provoking) {`n    provoking_index::Listen(true);"; To = "  {`n    provoking_index::Listen(provoking);" },
   @{ Name = 'provoking_back_before_the_record'; Part = 'provoking'; From = 'if (our_indices_bound) {'; To = 'if (false) {' },
   @{ Name = 'provoking_back_input_layout'; Part = 'provoking'; From = "  if (kept.our_index_buffer) {`n    internal::RestoreIndexBuffer(native);`n  }`n"; To = '' },
   @{ Name = 'provoking_back_readers'; Part = 'provoking'; File = 'vertex_fetch.hpp'; From = 'if (bound.buffer == nullptr || bound.buffer != order_indices'; To = 'if (true || bound.buffer != order_indices' },
   @{ Name = 'provoking_long_places_kept'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'state.pool.taken.erase(*range->second.index_place);'; To = '' },
   @{ Name = 'provoking_long_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'std::array{c, a, b}'; To = 'std::array{a, c, b}' },
   @{ Name = 'provoking_kin_mirrored'; Part = 'provoking'; File = 'provoking_index.hpp'; From = '      range->second.indices = std::move(made);'; To = "      for (size_t at = 0; at < made.size(); at += 3) std::swap(made[at + 1], made[at + 2]);`n      range->second.indices = std::move(made);" },
-  @{ Name = 'provoking_unknown_lost_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the picture check could not be read");'; To = '' },
-  @{ Name = 'provoking_unknown_indices_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the game''s indices could not be read");'; To = '' }
+  @{ Name = 'provoking_unknown_lost_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse(std::format("the picture check could not be read (0x{:08X})", static_cast<uint32_t>(result)));'; To = '' },
+  @{ Name = 'provoking_unknown_indices_unseen'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse(std::format("the game''s indices could not be read (0x{:08X})", static_cast<uint32_t>(result)));'; To = '' },
+  @{ Name = 'provoking_unknown_check_waits'; Part = 'provoking'; File = 'provoking_index.hpp'; From = 'Refuse("the picture check''s own indices were refused");'; To = '' }
 )
 if ($Faults -notin 'all', 'none') {
   $unknown = @($Faults.Split(',') | Where-Object { $_ -notin $Controls.Name })
@@ -174,10 +178,12 @@ if ($Step -ne 'run') {
     @{ Exe = 'C:\Program Files\LLVM\bin\clang-cl.exe'; Note = $control.Name; Folder = $testBuild
       Arguments = $flags + (New-Overlay -Name $control.Name -Files @{ $file = (Join-Path $changed $file) }) + $includes + $sources + @("/Fo$((Join-Path $testBuild $control.Name).Replace('\', '/'))/", "/Fe:motion_rigid_$($control.Name).exe") + $libraries }
   })
-  $index = 0
-  Invoke-SideBySide -Runs $programs -AtOnce 2 -Minutes 15 -NoTicket | ForEach-Object {
-    if ($_.Code -ne 0) { $_.Lines; throw "motion rigid control compile failed ($($programs[$index].Note))" }
-    ++$index
+  if ($programs.Count -ne 0) {
+    $index = 0
+    Invoke-SideBySide -Runs $programs -AtOnce 2 -Minutes 15 -NoTicket | ForEach-Object {
+      if ($_.Code -ne 0) { $_.Lines; throw "motion rigid control compile failed ($($programs[$index].Note))" }
+      ++$index
+    }
   }
 }
 if ($Step -eq 'build') { return }

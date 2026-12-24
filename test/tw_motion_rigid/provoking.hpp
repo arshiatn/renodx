@@ -7,19 +7,22 @@
 //   cards    SoldierNumber's five values on a real, a listed, an unlisted, an Intel and a nameless card: the form of brief section 1, raw views on the vertex
 //            buffers of NVIDIA's cards and where K is wanted alone, nothing of K's elsewhere; Fast Soldier Vertices off changes none of K's.
 //   device   the card asked of the soldiers' own device: unlisted, then listed: K, checked anew; the other way round: P.
+//   again    motion off and on again on the same device (anti_aliasing.hpp's Update): a refusal stays, every draw by P, no second line; without one nothing of
+//            the game's is held meanwhile, then K again: PICTURE.
 //   check    no draw by K before the picture check is right, its line once; every binding of the game's as it was after each step of it.
 //   draws    six ranges of two buffers (16 and 32 bits, bound at an offset, three that share indices): PICTURE in every frame, also where P turns to K; one
 //            form a range a frame; no draw by P once the ranges are ready; 100 frames of changing sets.
 //   picture  the game's own draw: depth and colours by PICTURE's bar.
 //   write    the game writes its indices: UpdateSubresource, CopySubresourceRegion, CopyResource, a part, a part of no range, all; before a frame's first draw; told on
-//            another thread; on a deferred context that runs 6 frames later; while the range is being made: PICTURE in every frame, that buffer's draws P in the next frame (after a
+//            another thread; on a deferred context that runs 6 frames later (one line in the log); while the range is being made; between the starts of a device on
+//            a card that is not listed and of one more on the listed card: PICTURE in every frame, that buffer's draws P in the next frame (after a
 //            deferred write for good), the other's K.
 //   back     behind a K draw with nothing bound between: a P draw, a second K draw, RestoreInputLayout, a draw of the game's own: PICTURE, the game's index
 //            buffer bound; every reader (vertex_fetch::GameIndexBuffer) sees the game's, also in the frame after the pool grew.
 //   long     2,000 presents of 320 random meshes that come and go: none refused, all ready within 100 presents, pool and table no longer than twice what is
 //            kept at once.
 //   late     at most 1 ms of the frame's thread's own time for any step; by the clock in the middle one of long's 20 groups.
-//   unknown  the check's shaders not there, a device that is lost in each phase of the check (D3D11On12 over a D3D12 device removed for good) and behind it, no
+//   unknown  the check's shaders not there, its own indices refused, a device that is lost in each phase of the check (D3D11On12 over a D3D12 device removed for good) and behind it, no
 //            ID3D11DeviceContext1, a Map that says the device is lost: P for good, one line, no crash.
 //   kin      (processor) the game's own soldier meshes (RENODX_TW_SOLDIER_MESHES, run.ps1): each triangle's first corner its number, its corners the game's
 //            in their turn, no table longer than vertices + triangles.
@@ -720,6 +723,40 @@ static void TestDevice() {
   }
 }
 
+static void TestAgain() {
+  const std::vector<Spec> specs = Draws();
+  const auto& state = pi::internal::state;
+  // The player's anti-aliasing off: the motion's objects go, no present steps this any more.
+  const auto turn_off = [] {
+    om::internal::RestoreBindings(context.Get());
+    context->ClearState();
+    const std::unique_lock lock(om::internal::state.mutex);
+    om::internal::state.objects = {};
+    for (auto& view : om::internal::drawn_target_views) view.store(0);
+    pi::internal::Release();
+  };
+  for (const bool refused : {true, false}) {
+    refusal_lines = 0;
+    Rig rig("");
+    const bool first = rig.Settle(specs);
+    if (refused) pi::Refuse("test");
+    turn_off();
+    const bool nothing = state.ranges.empty() && state.batches.empty() && !state.pool.buffer && !state.table.buffer;
+    size_t others = 0;  // draws of another form than P while it is refused
+    if (refused) {
+      for (int frame = 0; frame < 600; ++frame) {  // as long as Settle waits for K
+        rig.Frame(specs);
+        others += static_cast<size_t>(std::ranges::count_if(rig.forms, [](Form form) { return form != Form::CARD; }));
+        Sleep(1);
+      }
+    }
+    const bool settled = rig.Settle(specs, (refused ? Form::CARD : Form::PROVOKING));
+    Check(first && nothing && settled && others == 0 && pi::Wanted() != refused && refusal_lines == (refused ? 1u : 0u) && rig.early == 0 && rig.settling.Right(),
+          std::string("T-PROVOKING again: motion off and on, ") + (refused ? "refused before" : "not refused"),
+          std::format("{} meanwhile, then {}, {} draws of another form, {} lines; {}", (nothing ? "nothing" : "something held"), Forms(rig.forms), others, refusal_lines, rig.settling.Text()));
+  }
+}
+
 static void TestDraws() {
   const std::vector<Spec> specs = Draws();
   right_lines = 0;
@@ -775,13 +812,15 @@ static void TestPicture() {
   Check(settled && difference.Right(), "T-PROVOKING picture: the game's own", std::format("{}; {}", Forms(rig.forms), difference.Text()));
 }
 
-enum class Way : uint8_t { UPDATE, UPDATE_ALL, UPDATE_NO_RANGE, COPY_REGION, COPY_ALL, OTHER_THREAD, WHILE_MADE, DEFERRED_UPDATE, DEFERRED_COPY, BETWEEN_FRAMES, WAYS };
+enum class Way : uint8_t { UPDATE, UPDATE_ALL, UPDATE_NO_RANGE, COPY_REGION, COPY_ALL, OTHER_THREAD, WHILE_MADE, DEFERRED_UPDATE, DEFERRED_COPY, BETWEEN_FRAMES, OTHER_DEVICE, WAYS };
 constexpr std::array<const char*, static_cast<size_t>(Way::WAYS)> WAY_NAMES = {"UpdateSubresource of a part", "UpdateSubresource of all", "UpdateSubresource of a part no range has", "CopySubresourceRegion", "CopyResource",
                                                                                "told on another thread", "while the ranges are made", "UpdateSubresource on a deferred context", "CopySubresourceRegion on a deferred context",
-                                                                               "UpdateSubresource between a present and the first draw"};
+                                                                               "UpdateSubresource between a present and the first draw",
+                                                                               "behind the start of a device on a card that is not listed"};
 
 static void TestWrite() {
   const std::vector<Spec> specs = Draws();
+  deferred_lines = 0;
   for (size_t of = 0; of < WAY_NAMES.size(); ++of) {
     const auto way = static_cast<Way>(of);
     const bool deferred = way == Way::DEFERRED_UPDATE || way == Way::DEFERRED_COPY;
@@ -866,6 +905,17 @@ static void TestWrite() {
               context->ExecuteCommandList(commands.Get(), TRUE);
               break;
             }
+            case Way::OTHER_DEVICE: {
+              const auto start_device = [](const Card& card) {
+                SetCard(card);
+                Raise<reshade::addon_event::init_device>(static_cast<reshade::api::device*>(&mock_device));
+              };
+              start_device(UNLISTED);
+              tell_update(bytes);
+              context->UpdateSubresource(written.buffer.Get(), 0, &box, data, 0, 0);
+              start_device(LISTED);
+              break;
+            }
             case Way::BETWEEN_FRAMES: om::ClearMotionTargets(); [[fallthrough]];  // no draw waits for its passes now
             default:
               tell_update(bytes);
@@ -883,6 +933,7 @@ static void TestWrite() {
         [](const Rig&) {});
     Check(forms_right && difference.Right(), std::string("T-PROVOKING write: ") + WAY_NAMES[of], std::format("{} after it; {}", after, difference.Text()));
   }
+  Check(deferred_lines == 1, "T-PROVOKING write: the deferred ones in the log", std::format("{} lines", deferred_lines));
 }
 
 static void TestBack() {
@@ -1010,20 +1061,27 @@ static void TestLong() {
 
 static void TestUnknown() {
   const std::vector<Spec> specs = {Draws()[0]};
-  for (const bool no_code : {true, false}) {
+  constexpr std::array<const char*, 3> MISSING = {"the soldiers' shader never made", "an object that can not be made", "the check's own indices refused"};
+  for (size_t missing = 0; missing < MISSING.size(); ++missing) {
     refusal_lines = 0;
     Rig rig("");
-    if (no_code) {
+    if (missing == 0) {
       pi::sources.soldier_code = [](uint32_t) { return std::vector<uint8_t>(); };
-    } else {
+    } else if (missing == 1) {
       pi::sources.check_pixel_shader = {};
+    } else {
+      pi::sources.make = [](unsigned int* made, unsigned int* order, const unsigned int* indices, size_t index_count, size_t vertex_count) {
+        const size_t length = meshopt_generateProvokingIndexBuffer(made, order, indices, index_count, vertex_count);
+        std::swap(made[1], made[2]);  // a mirrored triangle
+        return length;
+      };
     }
     rig.Frame(specs);
     Require(pi::Wanted(), "K wanted on a listed card");
     for (uint64_t frame = 0; frame < pi::internal::KEPT_PRESENTS + 20 && pi::Wanted(); ++frame) rig.Frame(specs);
     for (int frame = 0; frame < 5; ++frame) rig.Frame(specs);
     Check(!pi::Wanted() && refusal_lines == 1 && Forms(rig.forms) == "P" && rig.early == 0,
-          std::string("T-PROVOKING unknown: ") + (no_code ? "the soldiers' shader never made" : "an object that can not be made"),
+          std::string("T-PROVOKING unknown: ") + MISSING[missing],
           std::format("{} after {} frames, {} lines", Forms(rig.forms), rig.frames, refusal_lines));
   }
 }
@@ -1270,7 +1328,7 @@ static void Test() {
   host = &soldier;
   const int failures_before = failures;
   // A control runs the row its name says.
-  const std::vector<std::pair<std::string, void (*)()>> rows = {{"list", TestList}, {"cards", TestCards}, {"device", TestDevice}, {"draws", TestDraws}, {"picture", TestPicture},
+  const std::vector<std::pair<std::string, void (*)()>> rows = {{"list", TestList}, {"cards", TestCards}, {"device", TestDevice}, {"again", TestAgain}, {"draws", TestDraws}, {"picture", TestPicture},
                                                                {"write", TestWrite}, {"back", TestBack}, {"long", TestLong}, {"unknown", TestUnknown}, {"unknown", TestLost}, {"kin", TestKin}, {"layer", TestLayer}};
   for (const auto& [name, test] : rows) {
     if (control_header.empty() || control_header.starts_with("provoking_" + name)) test();

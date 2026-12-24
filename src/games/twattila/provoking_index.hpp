@@ -65,7 +65,8 @@ using Microsoft::WRL::ComPtr;
 
 // "Notably, AMD RDNA1" (meshoptimizer README.md:830): the PCI numbers of the RX 5000 family, sorted. Linux amdgpu_drv.c pciidlist and AMD's GPUOpen
 // device_info.cpp agree on Navi 10 (7310 to 731F), Navi 12 (7360, 7362) and Navi 14 (7340 to 734F) but for 7343, AMD's alone; Cyan Skillfish (13DB to
-// 143F) is Linux' alone. NVIDIA's cards, named there too, keep her fast geometry shader (fast_geometry_shader.hpp).
+// 143F) is Linux' alone. The public list pci.ids (pci-ids.ucw.cz, version 2026.12.24) names 16 of the 22 and between 7310 and 7371 no other graphics part;
+// it has no line for 13FA, 13FC, 143F, 7318, 731A and 7343. NVIDIA's cards, named by meshoptimizer too, keep her fast geometry shader (fast_geometry_shader.hpp).
 constexpr uint32_t AMD = 0x1002;
 constexpr std::array<uint32_t, 22> SLOW_CARDS = {0x13DB, 0x13F9, 0x13FA, 0x13FB, 0x13FC, 0x13FE, 0x143F, 0x7310, 0x7312, 0x7318, 0x7319,
                                                  0x731A, 0x731B, 0x731E, 0x731F, 0x7340, 0x7341, 0x7343, 0x7347, 0x734F, 0x7360, 0x7362};
@@ -92,10 +93,10 @@ struct Draw {
   UINT first_index = 0;
   UINT index_count = 0;
 };
-struct Place {
-  ID3D11Buffer* indices = nullptr;
+struct Place {  // held: at the game's exit both may go while a draw is at work
+  ComPtr<ID3D11Buffer> indices;
   UINT index_offset = 0;
-  ID3D11Buffer* order = nullptr;
+  ComPtr<ID3D11Buffer> order;
   UINT order_offset = 0;
 };
 
@@ -231,6 +232,7 @@ struct Check {
   ComPtr<ID3D11Buffer> indices;
   ComPtr<ID3D11Buffer> vertices;
   ComPtr<ID3D11Buffer> rows;
+  std::array<std::array<float, CHECK_ROW_BYTES / 4>, size_t{2} * CHECK_INSTANCES> row_values = {};  // written into `rows` before each draw
   soldier_motion::FetchBuffers fetch;
   std::array<ComPtr<ID3D11Buffer>, 2> constants;  // b0, b2
   std::array<ComPtr<ID3D11Buffer>, 2> first_records;  // b10 of each draw
@@ -324,14 +326,16 @@ inline void Release() {
     state.worker = nullptr;
   }
   Ranges gone;
+  Pool gone_pool;
+  Pool gone_table;
   {
     const std::unique_lock lock(state.mutex);
     gone.swap(state.ranges);
+    std::swap(gone_pool, state.pool);
+    std::swap(gone_table, state.table);
     state.jobs.clear();
     asked_buffers = 0;
   }
-  state.pool = {};
-  state.table = {};
   state.batches.clear();
   std::destroy_at(&state.check);
   std::construct_at(&state.check);
@@ -423,12 +427,12 @@ inline bool MakeCheck(ID3D11Device* device, const std::vector<uint8_t>& code, Ch
     std::memcpy(at, place.data(), sizeof(place));
     std::memcpy(at + CHECK_LAYOUT[1].AlignedByteOffset, ONE_BONE.data(), sizeof(ONE_BONE));
   }
-  std::array<std::array<float, CHECK_ROW_BYTES / 4>, size_t{2} * CHECK_INSTANCES> rows = {};
-  for (size_t instance = 0; instance < rows.size(); ++instance) {
-    rows[instance][0] = 1.f;
-    rows[instance][5] = 1.f;
-    rows[instance][7] = 1.f - (static_cast<float>(instance) / 4.f);
-    rows[instance][10] = 1.f;
+  for (size_t instance = 0; instance < check->row_values.size(); ++instance) {
+    auto& row = check->row_values[instance];
+    row[0] = 1.f;
+    row[5] = 1.f;
+    row[7] = 1.f - (static_cast<float>(instance) / 4.f);
+    row[10] = 1.f;
   }
   constexpr std::array<std::array<float, 4>, 4> BONE = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {}}};
   constexpr size_t CONSTANTS = 256;  // registers: more than the shader names
@@ -448,6 +452,9 @@ inline bool MakeCheck(ID3D11Device* device, const std::vector<uint8_t>& code, Ch
   constexpr D3D11_RASTERIZER_DESC RASTERIZER = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_BACK, .DepthClipEnable = TRUE};
   constexpr UINT RAW = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
   constexpr UINT RAW_VERTICES = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
+  // As the game's own rows: the processor writes on while the card reads them by a raw view.
+  constexpr D3D11_BUFFER_DESC ROWS = {.ByteWidth = static_cast<UINT>(sizeof(check->row_values)), .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = RAW_VERTICES,
+                                      .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE, .MiscFlags = RAW};
   bool made = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
               && SUCCEEDED(device1->CreateDeviceContextState(state_flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, check->context_state.GetAddressOf()))
               && SUCCEEDED(device->CreateRasterizerState(&RASTERIZER, check->rasterizer.GetAddressOf()))
@@ -457,7 +464,7 @@ inline bool MakeCheck(ID3D11Device* device, const std::vector<uint8_t>& code, Ch
                                                      check->layout.GetAddressOf()))
               && make_buffer(static_cast<UINT>(indices.size() * sizeof(uint16_t)), D3D11_BIND_INDEX_BUFFER, 0, indices.data(), &check->indices)
               && make_buffer(static_cast<UINT>(vertices.size()), RAW_VERTICES, RAW, vertices.data(), &check->vertices)
-              && make_buffer(static_cast<UINT>(sizeof(rows)), RAW_VERTICES, RAW, rows.data(), &check->rows)
+              && SUCCEEDED(device->CreateBuffer(&ROWS, nullptr, check->rows.GetAddressOf()))
               && make_buffer(static_cast<UINT>(CONSTANTS) * REGISTER_BYTES, D3D11_BIND_CONSTANT_BUFFER, 0, camera.data(), check->constants.data())
               && make_buffer(static_cast<UINT>(CONSTANTS) * REGISTER_BYTES, D3D11_BIND_CONSTANT_BUFFER, 0, page.data(), &check->constants[1]);
   for (uint32_t draw = 0; draw < check->first_records.size() && made; ++draw) {
@@ -514,11 +521,14 @@ inline void End() {
   state.refused = false;
 }
 
-// Soldiers are drawn so on `device` (`gpu`: its card) from their picture check on.
+// Soldiers are drawn so on `device` (`gpu`: its card) from their picture check on. Again on the same device (the player's anti-aliasing was off and took the
+// motion's objects with it): made and checked anew, but a refusal stays.
 inline void Begin(ID3D11Device* device, const dlaa_bridge::Gpu& gpu) {
+  const bool refused = internal::state.device == device && internal::state.refused;
   End();
   internal::state.device = device;
   internal::state.gpu = gpu;
+  internal::state.refused = refused;
   Listen(true);
 }
 
@@ -578,17 +588,24 @@ inline std::optional<Place> Find(const Draw& draw, bool checking = false) {
     D3D11_BUFFER_DESC desc = {};
     draw.buffer->GetDesc(&desc);
     constexpr UINT READ_ONLY = D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
-    if (key.count == 0 || key.count % 3 != 0 || desc.Usage == D3D11_USAGE_DYNAMIC || (desc.BindFlags & ~READ_ONLY) != 0
-        || (key.first + key.count) * index_bytes > desc.ByteWidth || key.first + key.count > MOST_VALUES || state.refused_buffers.contains(draw.buffer)) {
+    const bool written_later = !checking && state.refused_buffers.contains(draw.buffer);  // the check's own is written by nobody: only an old address could match
+    // The processor's access: a write by Map tells nobody.
+    if (key.count == 0 || key.count % 3 != 0 || desc.Usage == D3D11_USAGE_DYNAMIC || desc.CPUAccessFlags != 0 || (desc.BindFlags & ~READ_ONLY) != 0
+        || (key.first + key.count) * index_bytes > desc.ByteWidth || key.first + key.count > MOST_VALUES || written_later) {
       range.state = Range::State::REFUSED;
+    }
+    static bool said = false;
+    if (written_later && !said) {
+      renodx::utils::log::i("[Total War] Soldier numbers: a mesh whose indices were written on a deferred context keeps the card's own numbers.");
+      said = true;
     }
     asked_buffers.fetch_or(BufferBit(draw.buffer), std::memory_order_release);
   }
   if (range.state != Range::State::READY || (!checking && state.check.phase != Phase::RIGHT)) return std::nullopt;
   // The place is at or behind the start in the game's buffer, so at or behind the draw's first index.
-  return Place{.indices = state.pool.buffer.Get(),
+  return Place{.indices = state.pool.buffer,
                .index_offset = static_cast<UINT>((*range.index_place - draw.first_index) * VALUE_BYTES),
-               .order = state.table.buffer.Get(),
+               .order = state.table.buffer,
                .order_offset = static_cast<UINT>(*range.order_place * VALUE_BYTES)};
 }
 
@@ -616,7 +633,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
     const HRESULT result = native->Map(batch.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) break;
     if (FAILED(result)) {
-      Refuse("the game's indices could not be read");
+      Refuse(std::format("the game's indices could not be read (0x{:08X})", static_cast<uint32_t>(result)));
       return;
     }
     const auto* const first = static_cast<const uint8_t*>(mapped.pData);
@@ -701,7 +718,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
     }
   }
   if (FAILED(failure)) {
-    Refuse("no memory for its index buffers");
+    Refuse(std::format("no memory for its index buffers (0x{:08X})", static_cast<uint32_t>(failure)));
     return;
   }
 
@@ -749,6 +766,18 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
       const bool first = place(0).has_value();
       if (const bool second = place(1).has_value(); first && second) {
         check.phase = Phase::CLEARING;
+        return;
+      }
+      // Refused, they would never come.
+      const bool refused = [&check] {
+        const std::shared_lock lock(state.mutex);
+        return std::ranges::any_of(state.ranges, [&check](const auto& entry) {
+          const auto& [key, range] = entry;
+          return key.buffer == check.indices.Get() && range.state == Range::State::REFUSED;
+        });
+      }();
+      if (refused) {
+        Refuse("the picture check's own indices were refused");
       }
       return;
     }
@@ -797,11 +826,17 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
         const auto offsets = vertex_fetch::PlaceNumbers(
             {.vertex_offset = CHECK_FIRST_VERTEX_BYTE, .vertex_stride = CHECK_VERTEX_BYTES, .row_offset = draw * CHECK_INSTANCES * CHECK_ROW_BYTES}, check.fetch.count);
         if (!offsets) continue;  // its pixels stay undrawn: refused below
-        const std::array<ID3D11Buffer*, 3> streams = {check.fetch.numbers.Get(), check.fetch.numbers.Get(), places[draw]->order};
+        // This draw's rows alone, the second's behind the first's while the card may still read those.
+        constexpr size_t DRAW_ROWS = size_t{CHECK_INSTANCES} * CHECK_ROW_BYTES;
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(native->Map(check.rows.Get(), 0, (draw == 0 ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE), 0, &mapped))) continue;
+        std::memcpy(static_cast<uint8_t*>(mapped.pData) + (draw * DRAW_ROWS), &check.row_values[size_t{draw} * CHECK_INSTANCES], DRAW_ROWS);
+        native->Unmap(check.rows.Get(), 0);
+        const std::array<ID3D11Buffer*, 3> streams = {check.fetch.numbers.Get(), check.fetch.numbers.Get(), places[draw]->order.Get()};
         constexpr std::array<UINT, 3> STRIDES = {vertex_fetch::NUMBER_BYTES, vertex_fetch::NUMBER_BYTES, VALUE_BYTES};
         const std::array<UINT, 3> starts = {(*offsets)[0], (*offsets)[1], places[draw]->order_offset};
         native->IASetVertexBuffers(vertex_fetch::FIRST_VERTEX_SLOT, static_cast<UINT>(streams.size()), streams.data(), STRIDES.data(), starts.data());
-        native->IASetIndexBuffer(places[draw]->indices, DXGI_FORMAT_R32_UINT, places[draw]->index_offset);
+        native->IASetIndexBuffer(places[draw]->indices.Get(), DXGI_FORMAT_R32_UINT, places[draw]->index_offset);
         native->VSSetConstantBuffers(dxbc::RECORD_BUFFER, 1, check.first_records[draw].GetAddressOf());
         native->DrawIndexedInstanced(CHECK_INDICES, CHECK_INSTANCES, draw * CHECK_INDICES, 0, 0);
       }
@@ -819,7 +854,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
       const HRESULT result = native->Map(check.readback.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
       if (result == DXGI_ERROR_WAS_STILL_DRAWING) return;
       if (FAILED(result)) {
-        Refuse("the picture check could not be read");
+        Refuse(std::format("the picture check could not be read (0x{:08X})", static_cast<uint32_t>(result)));
         return;
       }
       uint32_t wrong = 0;

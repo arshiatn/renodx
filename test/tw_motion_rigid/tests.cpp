@@ -134,12 +134,14 @@ static size_t growth_lines = 0;  // the soldiers' records' (T-NUMBERS)
 static size_t pair_lines = 0;    // no second pair of targets (T-PASSES)
 static size_t right_lines = 0;    // the picture check of provoking_index.hpp (T-PROVOKING): right
 static size_t refusal_lines = 0;  // and given up
+static size_t deferred_lines = 0;  // a mesh written on a deferred context
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   std::printf("log: %s\n", message);
   growth_lines += (std::string_view(message).find("soldiers' records have room") != std::string_view::npos ? 1u : 0u);
   pair_lines += (std::string_view(message).find("second pair of targets") != std::string_view::npos ? 1u : 0u);
   right_lines += (std::string_view(message).find("check right.") != std::string_view::npos ? 1u : 0u);
   refusal_lines += (std::string_view(message).find("the card's own from now on") != std::string_view::npos ? 1u : 0u);
+  deferred_lines += (std::string_view(message).find("written on a deferred context keeps") != std::string_view::npos ? 1u : 0u);
 }
 
 // ReShade's events: who listens to each now, and an event raised to them.

@@ -690,7 +690,7 @@ struct DeviceObjects {
     std::vector<std::optional<VertexShader>> vertex_shaders;
     bool primitive_id = false;     // GeometryNumbers::primitive_id on this card
     bool provoking = false;        // GeometryNumbers::provoking on this card (provoking_index.hpp, until it is refused)
-    std::set<std::pair<uint32_t, uint32_t>> second_passes;  // with it: the vertex and pixel shaders told of (depth tested again, not written)
+    std::set<std::tuple<uint32_t, uint32_t, bool>> second_passes;  // with it: the vertex and pixel shaders told of (depth tested again, not written), numbered or not
     bool targets_missing = false;  // no second pair of targets at this size: their draws as before
     soldier_motion::Records records;
     ComPtr<ID3D11Buffer> one_record;  // without D3D11.1's offsets
@@ -2066,6 +2066,16 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     release_targets();
     return false;
   }
+  // A second pass over soldiers needs the first one's depth to the bit, and turned corners may move the last one: which shaders draw so shows in a log alone.
+  const auto note_second_pass = [&](bool with_numbers) {
+    if (!soldiers.provoking || !in_draw || shader.kind != MotionKind::UNIT || depth_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO
+        || (depth_desc.DepthFunc != D3D11_COMPARISON_LESS_EQUAL && depth_desc.DepthFunc != D3D11_COMPARISON_EQUAL)) return;
+    const uint32_t pixel_hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
+    if (soldiers.second_passes.emplace(shader.hash, pixel_hash, with_numbers).second) {
+      renodx::utils::log::i("[Total War] Soldier numbers: a second pass on soldiers, ",
+                            std::format("vs 0x{:08X} ps 0x{:08X}, {}.", shader.hash, pixel_hash, (with_numbers ? "numbered" : "not numbered")));
+    }
+  };
   ID3D11PixelShader* pixel_shader = (shader.kind == MotionKind::UNIT ? objects.unit_pixel_shader : objects.wind_pixel_shader).Get();
   if (pixel_shader == nullptr || texture_desc.Width != view.width || texture_desc.Height != view.height
       || texture_desc.SampleDesc.Count != 1) {
@@ -2173,6 +2183,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_pixel_shader = patched_pixel_shader.Get();
     }
     if (!follows || game_targets[dxbc::MOTION_TARGET] != nullptr || game_targets[dxbc::MOTION_DEPTH_TARGET] != nullptr) {
+      note_second_pass(false);
       release_targets();
       return not_in_draw();
     }
@@ -2183,6 +2194,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_pixel_shader = patched_pixel_shader.Get();
     }
     if (drawn_pixel_shader == nullptr) {
+      note_second_pass(false);
       release_targets();
       return not_in_draw();
     }
@@ -2216,6 +2228,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return false;
   }
   if (in_draw && (!objects.drawn_motion_rtv || (numbered && soldiers.targets_missing))) {
+    note_second_pass(false);
     release_targets();
     return not_in_draw();
   }
@@ -2903,15 +2916,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // the game's, a pixel shader AddDrawNumbersToPixel refuses) keeps the camera's motion at its depth [OURS: NVIDIA gives every
   // visible object its own (DLSS PG p68 d); none is known behind a soldier].
   ID3D11VertexShader* drawn_vertex_shader = objects.draw_shaders[index].Get();
-  // A second pass over soldiers needs the first one's depth to the bit, and turned corners may move the last one: which shaders draw so shows in a log alone.
-  if (soldiers.provoking && in_draw && shader.kind == MotionKind::UNIT && depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO
-      && (depth_desc.DepthFunc == D3D11_COMPARISON_LESS_EQUAL || depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL)) {
-    const uint32_t pixel_hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader);
-    if (soldiers.second_passes.emplace(shader.hash, pixel_hash).second) {
-      renodx::utils::log::i("[Total War] Soldier numbers: a second pass on soldiers, ",
-                            std::format("vs 0x{:08X} ps 0x{:08X}, {}.", shader.hash, pixel_hash, (numbered ? "numbered" : "not numbered")));
-    }
-  }
+  note_second_pass(numbered);
   if (numbered) {
     // A geometry shader of the game's (none seen behind a soldier) would not hand the numbers on.
     if (game_geometry_shader) {
@@ -3519,7 +3524,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       auto& buffers = soldiers.fetch;
       ID3D11InputLayout* const layout = (order ? soldiers.shaders->order_layout : soldiers.shaders->fetch_layout).Get();
       // The third, vertex_fetch::ORDER_SLOT's, with `order` alone.
-      const std::array<ID3D11Buffer*, 3> numbers = {buffers.numbers.Get(), buffers.numbers.Get(), (order ? order->order : nullptr)};
+      const std::array<ID3D11Buffer*, 3> numbers = {buffers.numbers.Get(), buffers.numbers.Get(), (order ? order->order.Get() : nullptr)};
       const std::array<UINT, 3> number_offsets = {fetch_offsets[0], fetch_offsets[1], (order ? order->order_offset : 0)};
       constexpr std::array<UINT, 3> STRIDES = {vertex_fetch::NUMBER_BYTES, vertex_fetch::NUMBER_BYTES, vertex_fetch::NUMBER_BYTES};
       native->IASetInputLayout(layout);
@@ -3538,7 +3543,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       keep.our_input_layout.Reset();
     }
     if (order) {
-      native->IASetIndexBuffer(order->indices, DXGI_FORMAT_R32_UINT, order->index_offset);
+      native->IASetIndexBuffer(order->indices.Get(), DXGI_FORMAT_R32_UINT, order->index_offset);
       keep.index_buffer = index_buffer;
       keep.our_index_buffer = order->indices;
       keep.index_format = index_format;
@@ -3546,7 +3551,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       vertex_fetch::replaced_indices.store(index_buffer.Get(), std::memory_order_relaxed);
       vertex_fetch::replaced_index_format.store(index_format, std::memory_order_relaxed);
       vertex_fetch::replaced_index_offset.store(index_offset, std::memory_order_relaxed);
-      vertex_fetch::order_indices.store(order->indices, std::memory_order_relaxed);
+      vertex_fetch::order_indices.store(order->indices.Get(), std::memory_order_relaxed);
     } else if (numbered && keep.our_index_buffer) {
       ForgetIndexBuffer();  // the game's came back before the record
     }
@@ -3890,7 +3895,9 @@ inline void OnInitDevice(reshade::api::device* device) {
     renodx::utils::log::i("[Total War] Fast Soldier Vertices: off, this driver gives no views of buffers written on.");
   }
   const bool provoking = WantsProvoking(dlaa_bridge::ReadGpu(native));
-  provoking_index::Listen(provoking);  // before the game loads: its writes on deferred contexts
+  if (provoking) {
+    provoking_index::Listen(true);  // before the game loads: its writes on deferred contexts. Never off for another device's start: ranges may stand
+  }
   soldier_motion::HookMeshBuffers(native, (dlaa_bridge::OnNvidia() || provoking) && dynamic_views);
 }
 
