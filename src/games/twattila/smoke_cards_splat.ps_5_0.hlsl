@@ -4,8 +4,8 @@
  */
 
 // Smoke shadows without rays (smoke_map.hpp): what a puff lets through between the edges of a layer's two slices, multiplied
-// into them, as smoke_map_splat: the game's own picture of it (vfx00 0xACE33D5D: opacity x mix(this cell, the next).a, cut to 1
-// by the blend), its shade growing evenly along the light's way through a sphere.
+// into them, as smoke_map_splat: the game's own picture of it (vfx00 0xACE33D5D: opacity x mix(this cell, the next).a), cut to
+// 1, its shade growing evenly along the light's way through a sphere.
 Texture2DArray<float4> pictures : register(t0);  // the game's g_tex_diffuse
 SamplerState linear_clamp : register(s0);
 

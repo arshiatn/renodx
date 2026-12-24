@@ -19,7 +19,8 @@ cbuffer cb_vfx_gs_translation : register(b4)
 }
 
 // The pixel shader's ps_lighting_legacy_params (its cb6 from register 1536): x and y not 0
-// in a lit one: added to the scene, blocks nothing.
+// in a lit one: added to the scene, blocks nothing here. (On the screen what is under 0.1 opaque still blocks as smoke, less and
+// less up to 0.2.)
 cbuffer cb_vfx_ps_legacy : register(b5)
 {
   float4 ps_lighting_legacy_params[512];
@@ -38,7 +39,7 @@ cbuffer cb_vfx_ps_lighting : register(b6)
 struct SmokeCard
 {
   float3 middle;
-  float opacity;     // before the picture: up to 1.2, cut to 1 only after it, as the game's blend does
+  float opacity;     // before the picture: up to 1.2, cut to 1 only after it
   float3 side;       // half the card, along u
   uint kind;
   float3 up;         // half the card, against v
