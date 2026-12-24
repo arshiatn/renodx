@@ -756,7 +756,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
   talesofarise::dlss::Backend backend;
   bool super_resolution_ran = false;  // its feature is made (freed when another upscaler takes over)
-  int super_resolution_flags = 0;     // the create flags of its last request (a change makes the feature again)
   bool super_resolution_opened = false;  // this set's textures tried on D3D11
   // Ray Reconstruction (v3 addons with its guides): its D3D12 device and the addon's objects opened there (a new device
   // after a GPU reset removed it).
@@ -2517,7 +2516,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
-    bool upscale_changed = false;
     bool super_resolution_made_again = false;
     const bool asks_render_sizes = version >= 36 && shared->render_sizes_request != 0;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
@@ -2529,7 +2527,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
                                              shared->width, shared->height, shared->output_width, shared->output_height};
       if (asked != upscale_said) {
-        upscale_changed = true;
         upscale_said = asked;
         LogWithTime(std::format("[TW DLAA helper] Upscaling: {}, preset {}, {} x {} to {} x {}.",
                                 (other_upscaler() ? std::format("upscaler {}", asked[0]) : std::string(reconstructs ? "Ray Reconstruction" : "DLSS")),
@@ -2783,9 +2780,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // stand-in. So the addon's exposure (its texture, else its value; 0: none), AutoExposure only without one.
       const int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
                                | ((exposure_written || shared->dlss_exposure > 0.f) ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
-      // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
-      const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
-      super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
+      super_resolution_ran = true;
       // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
       answer_reconstruction_refused(shared->ray_reconstruction != 0);
@@ -2799,6 +2794,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
         const bool motion_direct = twattila::dlaa_helper::internal::MotionDirect();
         ID3D11Texture2D* motion_vectors = (motion_direct ? motion.Get() : motion_xy.Record(context.Get(), shared->width, shared->height));
+        const uint64_t features_released = backend.FeaturesReleased();
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
@@ -2820,6 +2816,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .preset = shared->preset,
                                                         .create_flags = create_flags,
                                                     });
+        // Another mode, preset or create flags made it again; another input size alone keeps it.
+        super_resolution_made_again = backend.FeaturesReleased() != features_released;
         // No nvngx_dlss.dll, NGX or the driver refuses: for good on a live device, so the addon runs FSR instead.
         if (version >= 30) {
           shared->dlss_refused = (backend.Unavailable() && SUCCEEDED(device->GetDeviceRemovedReason())) ? 1u : 0u;

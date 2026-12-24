@@ -8,10 +8,19 @@
 // `--real <folder>` (run.ps1 -Real; nvngx_dlss.dll and nvngx_dlssd.dll there): NGX's own answers at 3840 x 2160 for every
 // mode, printed; each mode it has a size for creates a DLSS and a Ray Reconstruction feature at exactly that size (D3D12).
 // No window.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <format>
+#include <random>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include "src/games/talesofarise_dlss/ngx_backend.hpp"
@@ -115,12 +124,169 @@ int Real(const std::wstring& folder) {
   std::printf(failures == 0 ? "PASS: NGX's own sizes\n" : "FAILED %d\n", failures);
   return failures == 0 ? 0 : 1;
 }
+
+// `--resize` (run.ps1 -Resize; nvngx_dlss.dll beside this exe, the card): the real backend at 3840 x 2160, its input's size
+// changed every few frames. NVIDIA's rule: one feature for a mode, each frame's own size handed over with it. Counted by the
+// backend's own lines. The input is noise around .5 and 100 outside the drawn size: a wrong size would bring that in.
+// Whether the history stays: the noise left in the output at the change, against the settled one's and a reset's.
+static uint32_t features_created = 0;
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(HMODULE, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(HMODULE) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  std::printf("  log: %s\n", message);
+  if (std::string_view(message).find("; created at ") != std::string_view::npos) ++features_created;
+}
+
+int Resize() {
+  using Microsoft::WRL::ComPtr;
+  namespace dlss = talesofarise::dlss;
+  constexpr uint32_t WIDTH = 3840;
+  constexpr uint32_t HEIGHT = 2160;
+  constexpr uint32_t CROP = 64;
+  int failures = 0;
+  const auto expect = [&](bool passed, const std::string& what) {
+    std::printf("%s %s\n", passed ? "ok  " : "FAIL", what.c_str());
+    if (!passed) ++failures;
+  };
+  ComPtr<IDXGIFactory1> factory;
+  ComPtr<IDXGIAdapter1> adapter;
+  CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+  for (UINT index = 0; factory && SUCCEEDED(factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf())); ++index) {
+    DXGI_ADAPTER_DESC1 desc = {};
+    adapter->GetDesc1(&desc);
+    if (desc.VendorId == 0x10DE) break;
+  }
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  if (!adapter || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                           device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+    std::puts("FAIL: no D3D11 device");
+    return 1;
+  }
+  const auto texture = [&](DXGI_FORMAT format, uint32_t width, uint32_t height, UINT bind, D3D11_USAGE usage = D3D11_USAGE_DEFAULT) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                       .SampleDesc = {.Count = 1}, .Usage = usage, .BindFlags = bind,
+                                       .CPUAccessFlags = (usage == D3D11_USAGE_STAGING ? static_cast<UINT>(D3D11_CPU_ACCESS_READ) : 0u)};
+    ComPtr<ID3D11Texture2D> made;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, made.GetAddressOf()))) expect(false, "a texture");
+    return made;
+  };
+  const auto color = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE);
+  const auto depth = texture(DXGI_FORMAT_R32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE);
+  const auto motion = texture(DXGI_FORMAT_R16G16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE);
+  const auto output = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  const auto readback = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, CROP, CROP, 0, D3D11_USAGE_STAGING);
+  if (failures != 0) return 1;
+  context->UpdateSubresource(depth.Get(), 0, nullptr, std::vector<float>(size_t{WIDTH} * HEIGHT, .5f).data(), WIDTH * sizeof(float), 0);
+  context->UpdateSubresource(motion.Get(), 0, nullptr, std::vector<uint32_t>(size_t{WIDTH} * HEIGHT, 0u).data(), WIDTH * sizeof(uint32_t), 0);
+  // Twice the picture's height of noise: each frame starts at another row.
+  std::vector<std::array<uint16_t, 4>> noise(size_t{WIDTH} * HEIGHT * 2);
+  std::mt19937 random(1);
+  std::array<uint16_t, 256> levels = {};
+  for (size_t level = 0; level < levels.size(); ++level) {
+    levels[level] = renodx::utils::float16::Encode(.25f + .5f * static_cast<float>(level) / 255.f);
+  }
+  const uint16_t one = renodx::utils::float16::Encode(1.f);
+  for (auto& texel : noise) {
+    const uint16_t value = levels[random() & 255u];
+    texel = {value, value, value, one};
+  }
+  const uint16_t outside = renodx::utils::float16::Encode(100.f);
+  const std::vector<std::array<uint16_t, 4>> padding(size_t{WIDTH} * HEIGHT, {outside, outside, outside, one});
+
+  dlss::Backend backend;
+  std::array<uint32_t, 2> drawn = {};
+  // One frame; false: not evaluated.
+  const auto frame = [&](uint32_t preset, std::array<uint32_t, 2> size, bool reset) {
+    if (size != std::exchange(drawn, size)) {
+      context->UpdateSubresource(color.Get(), 0, nullptr, padding.data(), WIDTH * sizeof(padding[0]), 0);
+    }
+    const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = size[0], .bottom = size[1], .back = 1};
+    context->UpdateSubresource(color.Get(), 0, &box, noise.data() + size_t{WIDTH} * (random() % HEIGHT), WIDTH * sizeof(noise[0]), 0);
+    return backend.Evaluate(context.Get(), {.color = color.Get(),
+                                            .depth = depth.Get(),
+                                            .motion_vectors = motion.Get(),
+                                            .output = output.Get(),
+                                            .width = size[0],
+                                            .height = size[1],
+                                            .reset = reset,
+                                            .output_width = WIDTH,
+                                            .output_height = HEIGHT,
+                                            .mode = dlss::Mode::DLSS_CUSTOM,
+                                            .preset = preset,
+                                            .create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
+                                                            | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure});
+  };
+  struct Crop {
+    double mean = 0.;
+    double noise = 0.;
+  };
+  const auto read = [&](uint32_t left, uint32_t top) {
+    const D3D11_BOX box = {.left = left, .top = top, .front = 0, .right = left + CROP, .bottom = top + CROP, .back = 1};
+    context->CopySubresourceRegion(readback.Get(), 0, 0, 0, 0, output.Get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Crop crop;
+    if (FAILED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return crop;
+    double squares = 0.;
+    for (uint32_t y = 0; y < CROP; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const std::byte*>(mapped.pData) + size_t{y} * mapped.RowPitch);
+      for (uint32_t x = 0; x < CROP; ++x) {
+        const double value = renodx::utils::float16::Decode(row[size_t{x} * 4]);
+        crop.mean += value;
+        squares += value * value;
+      }
+    }
+    context->Unmap(readback.Get(), 0);
+    crop.mean /= CROP * CROP;
+    crop.noise = std::sqrt(std::max(0., squares / (CROP * CROP) - crop.mean * crop.mean));
+    return crop;
+  };
+  // `frames` at one size; what of the picture is asked: the middle and the far corner stay noise around .5.
+  const auto run = [&](const std::string& name, uint32_t preset, std::array<uint32_t, 2> size, uint32_t frames, uint32_t expected_created) {
+    const uint32_t before = features_created;
+    bool evaluated = true;
+    for (uint32_t index = 0; index < frames; ++index) evaluated = frame(preset, size, false) && evaluated;
+    const Crop middle = read(WIDTH / 2, HEIGHT / 2);
+    const Crop corner = read(WIDTH - CROP, HEIGHT - CROP);
+    expect(evaluated && features_created - before == expected_created,
+           std::format("{}: {}x{}: {} features made, {} expected ({})", name, size[0], size[1], features_created - before, expected_created, backend.Status()));
+    expect(std::abs(middle.mean - .5) < .1 && std::abs(corner.mean - .5) < .1,
+           std::format("{}: {}x{}: the picture alone: middle {:.3f}, corner {:.3f}", name, size[0], size[1], middle.mean, corner.mean));
+  };
+  for (const uint32_t preset : {uint32_t{NVSDK_NGX_DLSS_Hint_Render_Preset_K}, uint32_t{NVSDK_NGX_DLSS_Hint_Render_Preset_L}}) {
+    const bool grows = preset == NVSDK_NGX_DLSS_Hint_Render_Preset_L;
+    const std::string name = (grows ? "L" : "K");
+    run(name + " late frame at the mode's share", preset, {2561, 1441}, 1, 1);
+    run(name + " then NVIDIA's size", preset, {2560, 1440}, 40, 0);
+    const double settled = read(WIDTH / 2, HEIGHT / 2).noise;
+    frame(preset, {2496, 1404}, false);
+    const double changed = read(WIDTH / 2, HEIGHT / 2).noise;
+    for (uint32_t index = 0; index < 40; ++index) frame(preset, {2496, 1404}, false);
+    frame(preset, {2496, 1404}, true);
+    const double restarted = read(WIDTH / 2, HEIGHT / 2).noise;
+    expect(restarted > 1.5 * settled, std::format("{} control: a reset is seen: noise {:.4f} settled, {:.4f} after it", name, settled, restarted));
+    expect(changed < (settled + restarted) / 2., std::format("{} the history stays at a new size: noise {:.4f}", name, changed));
+    run(name + " larger", preset, {2688, 1512}, 3, grows ? 1 : 0);
+    for (const auto& size : std::array<std::array<uint32_t, 2>, 5>{{{2624, 1476}, {2560, 1440}, {2688, 1512}, {2432, 1368}, {2688, 1512}}}) {
+      run(name + " dynamic resolution", preset, size, 3, 0);
+    }
+    run(name + " another mode", preset, {1920, 1080}, 3, 1);
+    run(name + " outside every range", preset, {1696, 954}, 3, 1);
+    run(name + " back inside", preset, {1920, 1080}, 3, 1);
+    run(name + " Ultra Performance, one size", preset, {1280, 720}, 3, 1);
+    run(name + " a pixel off it", preset, {1282, 721}, 3, 1);
+  }
+  backend.Reset();
+  std::printf(failures == 0 ? "PASS: resize\n" : "FAILED %d\n", failures);
+  return failures == 0 ? 0 : 1;
+}
 #endif
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
 #ifdef _WIN64
   if (argc == 3 && std::wstring_view(argv[1]) == L"--real") return Real(argv[2]);
+  if (argc == 2 && std::wstring_view(argv[1]) == L"--resize") return Resize();
 #endif
   int failures = 0;
   constexpr uint32_t L = NVSDK_NGX_DLSS_Hint_Render_Preset_L;
