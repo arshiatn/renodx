@@ -596,6 +596,12 @@ void TestOutOfView() {
       if (input.ComponentType != D3D_REGISTER_COMPONENT_UINT32) continue;
       for (auto& corner : corners) corner[input.Register].fill(std::bit_cast<float>(static_cast<uint32_t>(random() % 4)));  // the animation map's row
     }
+    // A triangle is one thing's, as in the game's draws: its corners differ by their position alone (one fade: all of a leaf or card, or none).
+    for (size_t index = 0; index < corners.size(); ++index) {
+      const auto place = corners[index][0];
+      corners[index] = corners[index - (index % 3)];
+      corners[index][0] = place;
+    }
     // RtCascadeLeaf's world, or the world alone (rt_outside_view's RT_LEAF, RT_WORLD).
     const UINT world_index = (shader.cascade_keep.data() == std::span<const uint8_t>(__rt_outside_view_leaf).data()) ? 2 : 0;
     context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
