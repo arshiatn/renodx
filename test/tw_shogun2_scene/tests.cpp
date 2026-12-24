@@ -14,8 +14,11 @@
 //    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both, two cloths of one buffer too. CONTROL: the two
 //    frames are apart.
 //    Every caster out of view that moves (TestOutOfView: SCENE_SHADERS' and the campaign's flags in a shadow map), through Capture: with
-//    a main view that sees nothing each corner is where its capture version puts it (tw_shogun2_shaders part 11: where the game's does),
+//    a main view that sees nothing each corner, under the game's own input layout, is where its capture version puts it with every input by its
+//    name (tw_shogun2_shaders part 11: where the game's does),
 //    bit for bit; with one that sees everything each triangle is a point. A triangle with a faded card's corner (no number) is not judged.
+//    Every version of ours that stands in for a vertex shader of the game's (TestInputRegisters: captures, rows, motion, records) has each
+//    input in the register the game's shader has it in: the game's input layout stays bound and feeds registers.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
@@ -146,8 +149,10 @@ ComPtr<ID3D11ShaderResourceView> View(ID3D11Resource* resource) {
 using Corner = std::array<std::array<float, 4>, 16>;  // an input register each
 using Values = std::vector<std::array<float, 4>>;
 
-// A Corner's input layout for the game's vertex shader `code` (null: it could not be made).
-ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code) {
+// A Corner's input layout for the game's vertex shader `code` (null: it could not be made); with `bound`: its elements by their names for that
+// shader, whatever registers it reads them from.
+ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code, std::span<const uint8_t> bound = {}) {
+  if (bound.empty()) bound = code;
   ComPtr<ID3D11ShaderReflection> reflection;
   D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
   D3D11_SHADER_DESC shader_desc = {};
@@ -157,10 +162,11 @@ ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code) {
     D3D11_SIGNATURE_PARAMETER_DESC input = {};
     reflection->GetInputParameterDesc(index, &input);
     const DXGI_FORMAT format = (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT;
-    elements.push_back({input.SemanticName, input.SemanticIndex, format, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    // The soldiers' v16 (0xA22FA941's TEXCOORD7, which nothing here reads) lies past a Corner: the last input's bytes.
+    elements.push_back({input.SemanticName, input.SemanticIndex, format, 0, std::min(input.Register, 15u) * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
   }
   ComPtr<ID3D11InputLayout> layout;
-  device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), layout.GetAddressOf());
+  device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), bound.data(), bound.size(), layout.GetAddressOf());
   return layout;
 }
 
@@ -180,14 +186,14 @@ Values ReadBuffer(ID3D11Buffer* buffer, UINT first, UINT count) {
 }
 
 // `count` outputs of `semantic`, from its index `first` on, of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
-// layout made from the game's vertex shader `layout_code`.
+// layout made from the game's vertex shader `layout_code` (`by_name`: its elements by their names for `code`).
 Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
-                 ID3D11Buffer* camera, ID3D11Buffer* motion, UINT first = 0) {
+                 ID3D11Buffer* camera, ID3D11Buffer* motion, UINT first = 0, bool by_name = false) {
   std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
   for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = first + index, .ComponentCount = 4});
   const UINT stride = count * 16;
   const auto corner_count = static_cast<UINT>(corners.size());
-  const auto layout = CornerLayout(layout_code);
+  const auto layout = CornerLayout(layout_code, by_name ? code : layout_code);
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11GeometryShader> stream;
   if (!layout
@@ -582,12 +588,15 @@ void TestOutOfView() {
   Check(casters.size() == 14, "out of view: %zu moving casters", casters.size());
   for (auto& shader : casters) {
     shader.foliage = false;  // no mask here
+    std::array<char, 9> name = {};
+    std::snprintf(name.data(), name.size(), "%08X", shader.hash);
+    const auto game = GameCode(name.data(), "vs");
     std::vector<Corner> corners(CORNERS);
     for (auto& corner : corners) {
       for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
     }
     ComPtr<ID3D11ShaderReflection> reflection;
-    D3DReflect(shader.capture_shader.data(), shader.capture_shader.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+    D3DReflect(game.data(), game.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
     D3D11_SHADER_DESC reflected = {};
     reflection->GetDesc(&reflected);
     for (UINT index = 0; index < reflected.InputParameters; ++index) {
@@ -605,9 +614,10 @@ void TestOutOfView() {
     // RtCascadeLeaf's world, or the world alone (rt_outside_view's RT_LEAF, RT_WORLD).
     const UINT world_index = (shader.cascade_keep.data() == std::span<const uint8_t>(__rt_outside_view_leaf).data()) ? 2 : 0;
     context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
-    const auto places = StreamOut(shader.capture_shader, shader.capture_shader, "TEXCOORD", 1, corners, constant_buffer.Get(), nullptr, world_index);
+    // The capture version alone, each input by its name; Capture below runs under the game's own layout, as in the game.
+    const auto places = StreamOut(shader.capture_shader, game, "TEXCOORD", 1, corners, constant_buffer.Get(), nullptr, world_index, true);
 
-    const auto layout = CornerLayout(shader.capture_shader);
+    const auto layout = CornerLayout(game);
     const auto vertex_buffer = Buffer(corners.data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
     const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
     const UINT stride = sizeof(Corner);
@@ -648,6 +658,55 @@ void TestOutOfView() {
   }
   runtime.objects = {};
   runtime.settings = {};
+}
+
+// D3D11 functional specification 8.1.3: an input layout is made against a shader's signature, and another shader drawn under it must have
+// each input in the same register.
+void TestInputRegisters() {
+  struct Version {
+    uint32_t hash;
+    const char* name;
+    std::span<const uint8_t> code;
+  };
+  // What SceneDraw picks by itself; the scene's list and the motion's follow.
+  std::vector<Version> versions = {
+      {.hash = rays::BANNER_VERTEX_SHADER, .name = "capture out of view", .code = __rt_capture_cascade_banner},
+      {.hash = rays::IMPOSTER_VERTEX_SHADER, .name = "capture", .code = __rt_capture_imposter},
+      {.hash = rays::TREE_BILLBOARD_VERTEX_SHADER, .name = "capture", .code = __rt_capture_tree_billboard},
+      {.hash = rays::TREE_BILLBOARD_3K_VERTEX_SHADER, .name = "capture", .code = __rt_capture_tree_billboard_3k},
+      {.hash = rays::DISPLACEMENT_VERTEX_SHADER, .name = "capture", .code = __rt_capture_displacement},
+      {.hash = rays::TERRAIN_PATCHES_VERTEX_SHADER, .name = "capture", .code = __rt_capture_terrain_patches},
+  };
+  for (const auto& shader : rays::SCENE_SHADERS) {
+    versions.push_back({.hash = shader.hash, .name = "capture out of view", .code = shader.capture_shader});
+    if (!shader.rows_shader.empty()) versions.push_back({.hash = shader.hash, .name = "rows", .code = shader.rows_shader});
+  }
+  for (const auto& shader : twshogun2::object_velocity::internal::MOTION_SHADERS) {
+    versions.push_back({.hash = shader.hash, .name = "motion", .code = shader.motion_shader});
+    if (!shader.record_shader.empty()) versions.push_back({.hash = shader.hash, .name = "record", .code = shader.record_shader});
+  }
+  const auto inputs = [](std::span<const uint8_t> code) {
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+    D3D11_SHADER_DESC desc = {};
+    if (reflection) reflection->GetDesc(&desc);
+    std::vector<std::tuple<std::string, UINT, UINT>> found;  // the semantic, its index, its register
+    for (UINT index = 0; index < desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.SystemValueType == D3D_NAME_UNDEFINED) found.emplace_back(input.SemanticName, input.SemanticIndex, input.Register);
+    }
+    return found;
+  };
+  for (const auto& version : versions) {
+    std::array<char, 9> name = {};
+    std::snprintf(name.data(), name.size(), "%08X", version.hash);
+    const auto game = inputs(GameCode(name.data(), "vs"));
+    const auto ours = inputs(version.code);
+    const auto elsewhere = std::ranges::count_if(ours, [&game](const auto& input) { return std::ranges::find(game, input) == game.end(); });
+    Check(!ours.empty() && elsewhere == 0, "input registers: 0x%08X, %s: %zu inputs of the game's %zu, %zu in another register", version.hash, version.name,
+          ours.size(), game.size(), static_cast<size_t>(elsewhere));
+  }
 }
 
 void TestCampaignTree() {
@@ -869,6 +928,7 @@ int main(int argc, char** argv) {
   TestScene();
   TestWaving();
   TestOutOfView();
+  TestInputRegisters();
   TestSoldiers();
   TestCampaignTree();
   TestSunMask();
