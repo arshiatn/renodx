@@ -56,6 +56,7 @@
 #include "./gpu_completion.hpp"
 #include "./rt_camera.hpp"
 #include "./rt_cluster_places.hpp"
+#include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
 #include "./rt_light_list.hpp"
 #include "./rt_micromap_texels.hpp"
@@ -3595,6 +3596,10 @@ class RtScene12 {
     AddChunk(&chunks, recording::CHUNK_FIELD, "pending_frees", std::as_bytes(std::span(frees)));
     std::vector<std::array<uint32_t, 4>> set_frees;
     for (const PendingSetFree& pending : pending_set_frees_) set_frees.push_back({pending.offset, pending.units, pending.template_first, pending.templates});
+    // A record has a set's own templates alone: a play gives the twins' places back and takes twins at its first request.
+    for (const auto& [key, set] : sets_) {
+      if (set.twin_first != UINT32_MAX) set_frees.push_back({0, 0, set.twin_first, set.clusters});
+    }
     AddChunk(&chunks, recording::CHUNK_FIELD, "pending_set_frees", std::as_bytes(std::span(set_frees)));
     for (const auto& [key, mesh] : meshes_) {
       const Journal& kept = journal_.at(key);
@@ -4572,35 +4577,14 @@ class RtScene12 {
       for (auto& [key, set] : sets_) {
         if (set.template_first == UINT32_MAX) continue;
         if (template_builds + set.clusters > TEMPLATE_BUILDS && !build_templates()) break;
-        size_requests.push_back(NewTemplates(key, &set));
+        size_requests.push_back(NewTemplates(key, &set, false));
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
-          const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-          // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
-          // remarks say to avoid (reads work but are prohibitively slow).
-          NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
-              .triangleCount = desc_triangles,
-              .vertexCount = desc_vertices,
-              .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-              .baseGeometryIndexAndFlags = static_cast<NvU32>(
-                  set.template_masked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                                      : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
-              .indexBufferStride = 1,
-              .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
-              .geometryIndexAndFlagsBufferStride = 4,
-              .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
-              .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
-              .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
-          };
-          if (set.micromaps) {
-            arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
-            arg.opacityMicromapIndexBufferStride = 4;
-            arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
-            arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
-          }
+          const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg =
+              TemplateArguments(set, cluster, set.template_masked, set.micromaps != nullptr);
           if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
-            const auto first_corner = set_poses_.at(key).begin() + desc_vertex;
+            const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
             told.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
-                            .expected = {first_corner, first_corner + desc_vertices}});
+                            .expected = {first_corner, first_corner + arg.vertexCount}});
           }
           template_args[template_builds] = arg;
           template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{set.template_first + cluster} * template_bytes_);
@@ -6842,6 +6826,13 @@ class RtScene12 {
       left_out_.far_off += found[0];
       left_out_.parts += found[1];
       left_out_.others += found[2];
+#if defined(RENODX_RECORDER)
+      if (const uint64_t now = GetTickCount64(); found[16] != 0 && now >= cuts_time_ + 10000) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: soldiers cut: {} clusters ask, {} of them gone; {} twins refused for room so far.",
+                                    (slow_report_.empty() ? "" : "\n"), found[16], found[17], twins_refused_);
+        cuts_time_ = now;
+      }
+#endif
       if (found[3] < slot.capture_keys.size()) {
         left_out_.key = slot.capture_keys[found[3]];
         if (const uint64_t now = GetTickCount64(); now >= garbage_example_time_ + 10000) {
@@ -10556,6 +10547,9 @@ class RtScene12 {
   // per set (its triangles, its first pose as a hint), a request's template builds at most (their arguments, 72 bytes each, and
   // destinations after the new sets' data), the templates' pool.
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
+  // The requests in a row that a mesh standing still for want of room needs room in before it sways again, and those before a cut man's
+  // form is read for its micromaps again (one who lies there would else cost a bake every few frames).
+  static constexpr uint32_t STILL_REQUESTS = 32;
   static constexpr uint64_t TEMPLATE_POOL_BYTES = 128ull << 20;  // ~43,000 templates of 3 KB (a battle: ~700 sets)
   // PKG-F F2: the pools' 64 KiB tiles, their heaps (64 MiB, G13's) and the opening's reserve (pkgf_design 5: a first heap
   // a pool); the pools' regions (MapPools: the static parts, then each slot's dynamic share of the normals and UVs).
@@ -10693,7 +10687,7 @@ class RtScene12 {
   static constexpr uint64_t BLAS_OWN_BYTES = BLAS_CHUNK_BYTES / 4;
   static constexpr uint32_t BUILD_POOL = 0;
   static constexpr uint32_t KEPT_POOL = 1;
-  static constexpr uint64_t COMPACT_SETS_OFFSET = uint64_t{dlaa_bridge::RT_COMPACT_DRAWS} * 64;
+  static constexpr uint64_t COMPACT_SETS_OFFSET = uint64_t{dlaa_bridge::RT_COMPACT_DRAWS} * RT_DRAW_ROWS * 16;
   static constexpr uint64_t COMPACT_TEMPLATE_ARGS_OFFSET = COMPACT_SETS_OFFSET + dlaa_bridge::RT_CLUSTER_DATA_BYTES;
   static constexpr uint64_t COMPACT_TEMPLATE_DESTINATIONS_OFFSET = COMPACT_TEMPLATE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 72;
   static constexpr uint64_t COMPACT_TEMPLATE_COUNT_OFFSET = COMPACT_TEMPLATE_DESTINATIONS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 8;
@@ -10826,7 +10820,11 @@ class RtScene12 {
   // a few wide (R-1968).
   static constexpr int MICROMAP_LEVEL = 8;
   // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
+#if defined(RENODX_RECORDER)
+  static constexpr UINT LEFT_OUT_BYTES = 80;  // behind them the clusters a soldier's cut meets and those it leaves nothing of (COUNT_CUTS)
+#else
   static constexpr UINT LEFT_OUT_BYTES = 64;
+#endif
   // A request slower than this on the GPU is reported (ms), at most this many times.
   static constexpr double SLOW_MS = 100.0;
   static constexpr uint32_t SLOW_REPORTS = 50;
@@ -12284,6 +12282,10 @@ class RtScene12 {
     bool set = false;  // a cluster set's (grass: its templates built with the micromaps), not a mesh's
     bool grass = false;  // grass_micromap_level_
     float cutoff = LEAF_ALPHA_CUTOFF;  // its draw's alpha cut-off (RT_OWN_CUTOFF's own)
+    bool severs = false;  // its draw's corners may be severed (RT_SEVERED)
+    // Its first man was: no micromaps from him, asked again. A bake is for a mesh's own UVs [NV: RTXPT 303b408 OmmBuildQueue.cpp:326-345,
+    // shared only then; RTX Remix rtx_opacity_micromap_manager.cpp:319-329, tied to its UVs and its corners' opacity].
+    bool cut = false;
     // Its request's buffers (one of each for all its reads) and its places in them: its vertices (16 bytes each) for the
     // rebuild (none: MicromapRead's, from the position pool); read back: a packed half UV a corner, its atlas slice.
     ComPtr<ID3D12Resource> positions;
@@ -12421,7 +12423,9 @@ class RtScene12 {
   };
   // A compact draws' cluster set (v16): its data's place in set_pool_ (16-byte units), its block's vertices, its clusters
   // (first vertex, vertices, first triangle, triangles each) and triangles; its templates' first place in templates_
-  // (UINT32_MAX: none), a template each cluster, alpha-tested or opaque.
+  // (UINT32_MAX: none), a template each cluster, alpha-tested or opaque; `twin_first`: a second template a cluster that asks, without
+  // micromaps, for a cut man (RT_SEVERED; UINT32_MAX: none, his cluster stays opaque). [OURS OP-311: the opaque flag is a template's and
+  // its instance's arguments have none (nvapi.h MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS); NVIDIA's template samples build opaque ones only.]
   struct ClusterSet {
     uint32_t offset = 0;
     uint32_t units = 0;
@@ -12433,13 +12437,14 @@ class RtScene12 {
     uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording)
     uint32_t template_first = UINT32_MAX;
     bool template_masked = false;
-    // Its templates' instances (NewTemplates): each cluster's place in one, at the driver's most until its size is back, and the
-    // request that built them (an answer about older ones is dropped).
+    uint32_t twin_first = UINT32_MAX;
+    // Its templates' instances (NewTemplates): each cluster's place in one, at the driver's most until the sizes of all its templates
+    // are back, and the requests that built them (an answer about older ones is dropped).
     ClusterPlaces places;
     uint64_t template_request = 0;
-#if defined(RENODX_RECORDER)
-    std::vector<uint32_t> asked_sizes;  // RENODX_TW_TEST_CLAS_PLACES: the driver's answers in bytes
-#endif
+    uint64_t twin_request = 0;
+    uint32_t answers_owed = 0;
+    std::vector<uint32_t> asked_sizes;  // the driver's answers so far in bytes a cluster, the larger of its own and its twin's
     uint64_t generation = 0;  // which set this is under its key (a bake for an older one is dropped)
     // Its opacity micromaps (alpha-tested sets, grass: baked once like the leaves'): the array and the upload holding a
     // triangle's index each at `micromap_indices`; its templates are built with them. `micromaps_tried`: read once.
@@ -12447,6 +12452,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> micromap_inputs;
     uint64_t micromap_indices = 0;
     bool micromaps_tried = false;
+    uint64_t micromaps_from = 0;  // not read before this request (AskMicromapsAgain)
   };
   // A corner a first pose may hold: a pose with another one is not told to the templates. DXR allows an x that is not a number there
   // (Raytracing2.md:263); on this driver one such corner took 29 of a cluster's 30 triangles away. The scene's own limit
@@ -12515,6 +12521,7 @@ class RtScene12 {
     bool set = false;
     bool grass = false;
     float cutoff = LEAF_ALPHA_CUTOFF;
+    bool severs = false;  // MicromapBake's
     bool gpu = false;  // baked on the GPU (BakeMicromapsOnGpu), else read back for the CPU
     ComPtr<ID3D12Resource> positions;
     uint64_t positions_offset = 0;
@@ -12942,6 +12949,18 @@ class RtScene12 {
     }();
     return on;
   }
+  // Whether a draw's corners say what the game cuts off its men (RT_SEVERED). RENODX_TW_TEST_SEVERED=1 (recorder builds: plays of
+  // Attila's recordings, whose soldiers' fourth number is 1 or a UV): every RT_UNIT draw does.
+  static bool Severed(uint32_t flags) {
+#if defined(RENODX_RECORDER)
+    static const bool every_unit = [] {
+      std::array<wchar_t, 16> value = {};
+      return GetEnvironmentVariableW(L"RENODX_TW_TEST_SEVERED", value.data(), static_cast<DWORD>(value.size())) != 0 && _wtoi(value.data()) != 0;
+    }();
+    if (every_unit && (flags & dlaa_bridge::RT_UNIT) != 0) return true;
+#endif
+    return (flags & dlaa_bridge::RT_SEVERED) != 0;
+  }
   // R-058: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
   // the same each request, so a refusal would repeat, and the compact draws are built from triangles instead. A new
   // RtScene12 (main.cpp's idle release, device loss) keeps it. [NV: nvapi.h :21182-21206 Execute's status; NV:
@@ -13168,12 +13187,49 @@ class RtScene12 {
 #endif
   }
 
-  // A set's templates as this request builds them: every cluster at the driver's most until its size is back (AskTemplateSizes takes
-  // the returned entry).
-  SizeRequest NewTemplates(uint64_t key, ClusterSet* set) {
+  // A set's templates (or their twins, beside them) as this request builds them: every cluster at the driver's most until the sizes of
+  // both are back (AskTemplateSizes takes the returned entry).
+  SizeRequest NewTemplates(uint64_t key, ClusterSet* set, bool twin) {
     set->places = WorstPlaces(set->clusters, cluster_most_blocks_);
-    set->template_request = own_value_ + 1;
-    return {.set = key, .template_first = set->template_first, .count = set->clusters, .template_request = set->template_request};
+    const uint64_t request = own_value_ + 1;
+    if (twin) {
+      set->twin_request = request;
+      ++set->answers_owed;
+    } else {
+      set->template_request = request;
+      set->answers_owed = 1;
+      set->asked_sizes.clear();
+    }
+    return {.set = key, .template_first = twin ? set->twin_first : set->template_first, .count = set->clusters, .template_request = request};
+  }
+  // The template of a set's cluster: `asked`: its rays ask (alpha-tested, or a cut man's twin), with the set's micromaps or not. Built
+  // whole, for the caller to store once: a bitfield store would read the write-combined upload memory, which Microsoft's Map remarks say to
+  // avoid (reads work but are prohibitively slow).
+  [[nodiscard]] NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS TemplateArguments(const ClusterSet& set, uint32_t cluster, bool asked,
+                                                                                                                      bool micromaps) const {
+    const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
+    NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
+        .triangleCount = desc_triangles,
+        .vertexCount = desc_vertices,
+        .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
+        .baseGeometryIndexAndFlags = static_cast<NvU32>(asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                                                              : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+        .indexBufferStride = 1,
+        .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
+        .geometryIndexAndFlagsBufferStride = 4,
+        .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+        // Its first pose as a hint for the template [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:659-660]; it is not
+        // stored (nvapi.h:21220).
+        .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
+        .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
+    };
+    if (micromaps) {
+      arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
+      arg.opacityMicromapIndexBufferStride = 4;
+      arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
+      arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
+    }
+    return arg;
   }
   [[nodiscard]] NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS SizeQuestionInputs() const {
     auto inputs = instantiate_inputs_;
@@ -13247,14 +13303,17 @@ class RtScene12 {
       const auto found = sets_.find(request.set);
       if (found == sets_.end()) return;
       ClusterSet& set = found->second;
-      if (!request.Matches(set.template_first, set.clusters, set.template_request)) return;
-      if (std::optional<ClusterPlaces> places = SumPlaces(sizes, cluster_most_blocks_)) {
-        set.places = std::move(*places);
-#if defined(RENODX_RECORDER)
-        if (TestClasPlaces() != ClasPlacesTest::OFF) {
-          set.asked_sizes.assign(sizes.begin(), sizes.end());
+      if (!request.Matches(set.template_first, set.clusters, set.template_request)
+          && !request.Matches(set.twin_first, set.clusters, set.twin_request)) {
+        return;
+      }
+      if (SumPlaces(sizes, cluster_most_blocks_)) {
+        // The card picks one of a cluster's two templates: its place holds either's instance.
+        set.asked_sizes.resize(sizes.size());
+        std::ranges::transform(sizes, set.asked_sizes, set.asked_sizes.begin(), [](uint32_t size, uint32_t before) { return std::max(size, before); });
+        if (--set.answers_owed == 0) {
+          set.places = *SumPlaces(set.asked_sizes, cluster_most_blocks_);
         }
-#endif
       } else if ((cluster_refusals_said_ & 64) == 0) {
         cluster_refusals_said_ |= 64;
         const auto [smallest, largest] = std::ranges::minmax_element(sizes);
@@ -15846,8 +15905,8 @@ class RtScene12 {
     // scene whose clusters point at them. The rays read the units' bytes too, up to the last request on a scene that drew it
     // (rt_scene.hlsli TriangleCorners): written again at a later scene's head alone.
     const auto free_set = [&](ClusterSet* set) {
-      pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units, .template_first = set->template_first,
-                                    .templates = set->clusters});
+      pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units});
+      FreeTemplates(set);
       for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
         if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
       }
@@ -16136,7 +16195,6 @@ class RtScene12 {
     // before a change: vk_lod_clusters resources.hpp:101, 16] The coarser form is the still copy, as the game picks the level of detail;
     // and the band: a mesh that stood still sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the
     // sixteenth alone let a mesh change form every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
-    constexpr uint32_t STILL_REQUESTS = 32;
     std::unordered_set<uint32_t> swaying_rows;
     const std::unordered_map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     uint32_t standing_still = 0;
@@ -16204,6 +16262,27 @@ class RtScene12 {
     slot->sized_draws.clear();
 #endif
     std::vector<ClusterSet*> new_templated_sets;  // the sets given templates in this request (sets_ is not changed until its end)
+    std::vector<ClusterSet*> twinned_sets;        // and those given twins
+    std::unordered_set<uint64_t> severed_sets;    // those with a man who may be cut, until their first draw below
+    for (uint32_t index = 0; index < compact_count; ++index) {
+      if (Severed(shared.rt_compact[index].flags)) severed_sets.insert(shared.rt_compact[index].set);
+    }
+    // Templates `first` on for this request's build: with the set's micromaps or not (TemplateArguments).
+    const auto add_templates = [&](uint64_t key, const ClusterSet& set, uint32_t first, bool asked, bool micromaps) {
+      for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
+        const NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = TemplateArguments(set, cluster, asked, micromaps);
+#if defined(RENODX_RECORDER)
+        if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
+          const auto first_corner = set_poses_.at(key).begin() + set.descs[cluster][0];
+          slot->told_poses.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
+                                      .expected = {first_corner, first_corner + arg.vertexCount}});
+        }
+#endif
+        template_args[template_builds] = arg;
+        template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first + cluster} * template_bytes_);
+        ++template_builds;
+      }
+    };
     bool templates_refused = false;
     // A Mega Geometry call NvAPI refused, or its room full: once a kind (its bit in cluster_refusals_said_) in the slow report.
     const auto say_refused = [&](uint32_t kind, const std::string& line) {
@@ -16244,6 +16323,7 @@ class RtScene12 {
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 && atlas_;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
+        const bool severed = Severed(draw.flags);
 #if defined(RENODX_NVAPI_CLUSTERS)
         uint32_t first_template = 0;
         if (templated_run && !templates_off && set.template_first == UINT32_MAX && template_builds + set.clusters <= TEMPLATE_BUILDS) {
@@ -16251,53 +16331,30 @@ class RtScene12 {
             set.template_first = first_template;
             set.template_masked = asked;
             new_templated_sets.push_back(&set);
-            size_requests.push_back(NewTemplates(draw.set, &set));
-            for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
-              const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-              // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
-              // remarks say to avoid (reads work but are prohibitively slow).
-              NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
-                  .triangleCount = desc_triangles,
-                  .vertexCount = desc_vertices,
-                  .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-                  .baseGeometryIndexAndFlags = static_cast<NvU32>(
-                      asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                            : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
-                  .indexBufferStride = 1,
-                  .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
-                  .geometryIndexAndFlagsBufferStride = 4,
-                  .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
-                  // Its first pose as a hint for the template [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:659-660]; it is not
-                  // stored (nvapi.h:21220).
-                  .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
-                  .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
-              };
-              if (masked && set.micromaps) {
-                arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
-                arg.opacityMicromapIndexBufferStride = 4;
-                arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
-                arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
-              }
-#if defined(RENODX_RECORDER)
-              if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
-                const auto first_corner = set_poses_.at(draw.set).begin() + desc_vertex;
-                slot->told_poses.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
-                                            .expected = {first_corner, first_corner + desc_vertices}});
-              }
-#endif
-              template_args[template_builds] = arg;
-              template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first_template + cluster} * template_bytes_);
-              ++template_builds;
-            }
+            size_requests.push_back(NewTemplates(draw.set, &set, false));
+            add_templates(draw.set, set, first_template, asked, masked && set.micromaps);
           } else if (!templates_dropped) {
             const std::unordered_set<uint64_t> used = used_sets();
             for (auto& [key, other] : sets_) {
-              if (other.template_first == UINT32_MAX || used.contains(key)) continue;
-              pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = other.template_first, .templates = other.clusters});
-              other.template_first = UINT32_MAX;
+              if (used.contains(key)) continue;
+              FreeTemplates(&other);
             }
             templates_dropped = true;
           }
+        }
+        // The twins, once a request and before the mesh's places are added up for any draw of it. An alpha-tested set without micromaps asks
+        // already, so its one template does [NV: vk_lod_clusters 5da505b stream_update_scene.comp.glsl:198-199, :221]. No room: a cut man's
+        // cluster stays opaque, the next request tries again.
+        if (templated_run && severed_sets.erase(draw.set) != 0 && !templates_off && set.template_first != UINT32_MAX && set.twin_first == UINT32_MAX
+            && (!set.template_masked || set.micromaps)) {
+          if (template_builds + set.clusters <= TEMPLATE_BUILDS && free_templates_.Take(set.clusters, &set.twin_first)) {
+            twinned_sets.push_back(&set);
+            size_requests.push_back(NewTemplates(draw.set, &set, true));
+            add_templates(draw.set, set, set.twin_first, true, false);
+          }
+#if defined(RENODX_RECORDER)
+          twins_refused_ += (set.twin_first == UINT32_MAX) ? 1u : 0u;
+#endif
         }
 #endif
         // Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
@@ -16382,26 +16439,28 @@ class RtScene12 {
           swaying_rows.insert(static_cast<uint32_t>(block_end));
         }
         cluster_vertices += uint64_t{set.vertices} * draw.instances;
-        const std::array<uint32_t, 16> entry = {
+        const std::array<uint32_t, size_t{RT_DRAW_ROWS} * 4> entry = {
             compact_clusters, draw.first_vertex, set.offset * 16, set.clusters,
             set.vertices, set.triangles, STATIC_TRIANGLES + (static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES) + dynamic_triangles_used,
             masked ? STATIC_UVS + (static_cast<uint32_t>(slot_index) * dynamic_uvs_) + dynamic_uvs_used : UINT32_MAX,
             draw.slice | (RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version) << 16), capture_count + compact_drawn,
-            draw.flags | own_cutoff_flags,
+            draw.flags | own_cutoff_flags | (severed ? dlaa_bridge::RT_SEVERED : 0u),
             templated_run ? set.template_first : 0u,
             (sway_flags != 0 && still_copy) ? static_cast<uint32_t>(block_end) : UINT32_MAX,
             0u, 0u, 0u,
+            0u, 0u, 0u, templated_run ? set.twin_first : UINT32_MAX,
         };
-        std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * 64), entry.data(), sizeof(entry));
+        std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * sizeof(entry)), entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
         // Not cloth's: an opaque micro-triangle commits without a candidate (DXR spec, Opacity micromaps), so a cut-out sheet
         // would block the sun instead of passing its share (rt_sun.hlsli SunRay).
-        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES) {
+        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && own_value_ + 1 >= set.micromaps_from
+            && set.triangles <= MICROMAP_TRIANGLES) {
           set.micromaps_tried = true;
           --set_micromap_room;
           set_micromap_reads.push_back({.key = draw.set, .build = set.generation, .triangles = set.triangles, .uv_offset = entry[7],
                                         .slice = draw.slice, .set = true, .grass = (draw.flags & dlaa_bridge::RT_GRASS) != 0,
-                                        .cutoff = cutoff_of(draw.flags), .gpu = gpu_bakes});
+                                        .cutoff = cutoff_of(draw.flags), .severs = severed, .gpu = gpu_bakes});
         }
         if (templated_run) {
           if (set.places.asked) {
@@ -16421,7 +16480,9 @@ class RtScene12 {
         compact_clusters += static_cast<uint32_t>(clusters);
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
         if (masked) dynamic_uvs_used += static_cast<uint32_t>(triangles * 3);
-        compact_masked = compact_masked || (asked && !grass_run);
+        // A cut man's clusters ask too, so the soldiers' instance is not forced opaque [NV: vk_lod_clusters 5da505b
+        // renderer_raytrace_clusters_lod.cpp:2139, instance flags 0]; every other solid cluster keeps its own opaque flag.
+        compact_masked = compact_masked || ((asked || severed) && !grass_run);
         dynamic_triangles += triangles;
         if (masked) grass_triangles += triangles;
         if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
@@ -16480,10 +16541,8 @@ class RtScene12 {
         say_refused(1, std::format("the templates' build was refused (NvAPI {}{}; {} templates of {} sets): units and grass not traced this frame, "
                                    "then built from triangles (no more templates this session).",
                                    static_cast<int>(templates_built), (refused_by_test ? " (test)" : ""), template_builds, new_templated_sets.size()));
-        for (ClusterSet* set : new_templated_sets) {
-          pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first, .templates = set->clusters});
-          set->template_first = UINT32_MAX;
-        }
+        for (ClusterSet* set : new_templated_sets) FreeTemplates(set);
+        for (ClusterSet* set : twinned_sets) GiveTemplates(&set->twin_first, set->clusters);
       }
     }
 #if defined(RENODX_RECORDER)
@@ -16886,9 +16945,7 @@ class RtScene12 {
             // Its templates again, with the micromaps (the old ones given back once the GPU is past this request); a set
             // whose triangles are all wholly opaque or clear keeps its templates (no array).
             if (array) {
-              pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first,
-                                            .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
-              set->template_first = UINT32_MAX;
+              FreeTemplates(set);
               for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
                 if (*kept) HoldByScene((kept == std::addressof(set->micromaps)) ? "micromaps" : nullptr, {.resource = std::move(*kept)});
               }
@@ -17727,19 +17784,13 @@ class RtScene12 {
             mask = Buffer(masks.size() * MASK_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
           }
         }
-        // A grass set's read that came to no bake: asked again at the set's next draw.
-        const auto ask_again = [&](const MicromapRead& read) {
-          if (const auto set = sets_.find(read.key); set != sets_.end() && set->second.generation == read.build) {
-            set->second.micromaps_tried = false;
-          }
-        };
         // A failed buffer (R-1968 3.1 (e)): every bake of this request is skipped and asked again, as Remix's items stay listed
         // [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2357-2360, :2468-2470]: the queue's entries stay in it, the new
         // meshes join it, the grass sets are read at their next draw.
         if ((positions_bytes != 0 && !positions) || (uvs_bytes != 0 && (!uvs || !mask)) || (gpu_uvs_bytes != 0 && !gpu_uvs)) {
           for (const MicromapRead& read : micromap_reads) {
             if (read.set) {
-              ask_again(read);
+              AskMicromapsAgain(read.key, read.build, 0);
             }
           }
           std::erase_if(micromap_reads, [](const MicromapRead& read) { return read.set || read.waited; });
@@ -17802,7 +17853,7 @@ class RtScene12 {
           }
           auto bake = std::make_unique<MicromapBake>();
           *bake = {.key = read.key, .build = read.build, .value = read.gpu ? UINT64_MAX : own_value_ + 1, .triangles = read.triangles,
-                   .set = read.set, .grass = read.grass, .cutoff = read.cutoff, .positions = (new_mesh ? positions : read.positions),
+                   .set = read.set, .grass = read.grass, .cutoff = read.cutoff, .severs = read.severs, .positions = (new_mesh ? positions : read.positions),
                    .positions_offset = (new_mesh ? copied_at : read.positions_offset), .uvs = read.gpu ? gpu_uvs : uvs,
                    .uvs_offset = read.gpu ? gpu_uvs_at : uvs_at, .mask = mask, .mask_offset = read.gpu ? 0u : masks.at(read.slice), .gpu = read.gpu};
 #if defined(RENODX_RECORDER)
@@ -17835,7 +17886,7 @@ class RtScene12 {
                 if (new_mesh) {
                   keep(read, copied_at);
                 } else if (read.set) {
-                  ask_again(read);
+                  AskMicromapsAgain(read.key, read.build, 0);
                 }
                 continue;
               }
@@ -20224,6 +20275,24 @@ class RtScene12 {
     *place = {};
   }
 
+  // A set's templates from `first` on (UINT32_MAX: none) given back once the GPU is past this request.
+  void GiveTemplates(uint32_t* first, uint32_t templates) {
+    if (*first == UINT32_MAX) return;
+    pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = std::exchange(*first, UINT32_MAX), .templates = templates});
+  }
+  void FreeTemplates(ClusterSet* set) {
+    GiveTemplates(&set->template_first, set->clusters);
+    GiveTemplates(&set->twin_first, set->clusters);
+  }
+
+  // A cluster set's micromap read that came to no bake: asked again at the set's first draw from request `from` on.
+  void AskMicromapsAgain(uint64_t key, uint64_t generation, uint64_t from) {
+    if (const auto set = sets_.find(key); set != sets_.end() && set->second.generation == generation) {
+      set->second.micromaps_tried = false;
+      set->second.micromaps_from = from;
+    }
+  }
+
   // The leaves' micromaps on their way: read once the GPU is past their request (their readbacks released), baked one at
   // a time on a thread, then waiting for a request to build them (Record).
   // The bakes on their way on the workers.
@@ -20247,7 +20316,11 @@ class RtScene12 {
             && SUCCEEDED(read->gpu_readback->Map(0, &range, reinterpret_cast<void**>(const_cast<uint8_t**>(&mapped))))) {
           uint32_t kept = 0;
           std::memcpy(&kept, mapped + range.Begin + read->histogram_bytes, sizeof(kept));
-          if (!EnoughTrianglesKept(kept, read->triangles)) {
+          read->cut = read->severs && (kept & KEPT_SEVERED) != 0;
+          if (read->cut) {
+            AskMicromapsAgain(read->key, read->build, own_value_ + 1 + STILL_REQUESTS);
+          }
+          if (read->cut || !EnoughTrianglesKept(kept & ~KEPT_SEVERED, read->triangles)) {
             const D3D12_RANGE none = {};
             read->gpu_readback->Unmap(0, &none);
             ++micromap_tally_[2];
@@ -20338,6 +20411,9 @@ class RtScene12 {
         bake_counts_.failed += (baked->indices.empty() && !baked->set) ? 1u : 0u;
 #endif
         micromap_tally_[1] += baked->data.size();
+        if (baked->cut) {
+          AskMicromapsAgain(baked->key, baked->build, own_value_ + 1 + STILL_REQUESTS);
+        }
         if (!baked->indices.empty()) micromaps_baked_.push_back(std::move(baked));
       }
 #if defined(RENODX_OMM_SDK)
@@ -21085,9 +21161,11 @@ class RtScene12 {
   // A leaf mesh's micromaps from its UVs and mask (the bake thread): 4-state as the ray queries test them (bilinear,
   // wrapping, LEAF_ALPHA_CUTOFF), a micro-triangle about two texels across (at most leaf_micromap_level_, grass's
   // grass_micromap_level_), the same ones shared, wholly opaque or clear triangles the special indices (all of them so: no
-  // micromaps, no array); none (no indices) when the SDK fails or too few triangles are within the texel budget.
+  // micromaps, no array); none (no indices) when the SDK fails, too few triangles are within the texel budget or its man was cut.
   void BakeMicromaps(MicromapBake* bake, ommBaker baker) const {
     const int finest_level = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
+    bake->cut = bake->severs && std::ranges::find(bake->uv_data, RT_SEVERED_UV) != bake->uv_data.end();
+    if (bake->cut) return;
     if (!EnoughTrianglesKept(CollapseTriangles(bake->uv_data, static_cast<uint32_t>(finest_level), dlaa_bridge::RT_ATLAS_SIZE), bake->triangles)) return;
     const float sdk_cutoff = BakeCutoff(bake->cutoff);  // the texture's and the bake's: omm.h:369 asks the same value
     ommCpuTextureMipDesc mip = ommCpuTextureMipDescDefault();
@@ -23666,7 +23744,11 @@ class RtScene12 {
   ComPtr<ID3D12Resource> probe_hits_;
   ComPtr<ID3D12PipelineState> probe_pipeline_;
   uint32_t units_record_ = 0;
-  bool units_masked_ = false;  // grass among them
+  bool units_masked_ = false;  // grass among them, or a soldier who may be cut
+#if defined(RENODX_RECORDER)
+  uint32_t twins_refused_ = 0;  // for room, so far
+  uint64_t cuts_time_ = 0;
+#endif
   ComPtr<ID3D12RootSignature> root_signature_;
   // The pipelines Initialize made on compiler threads and no MakePso has taken yet (none: failed, or taken). Its list stands
   // still after Initialize, so the unified mode's worker may look for its own while a request takes another.

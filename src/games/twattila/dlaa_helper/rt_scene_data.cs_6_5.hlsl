@@ -91,8 +91,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           left_out_at = first;
         }
       } else {
+        float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u);
+                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u, fourth);
+        // What the game cuts off a soldier: whole triangles here (DXR, Raytracing.md "Inactive primitives and instances").
+        left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && any(CutCorners(fourth, masked)));
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
