@@ -131,7 +131,7 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
    `Arise\Binaries\Win64`, next to ReShade. Remove an old `renodx-talesofarise_dlss.addon64`.
 2. In the game: Anti-Aliasing on **TAA** (the addon sets the render scale itself).
 3. ReShade overlay -> RenoDX -> Settings Mode **Graphics 1 of 2**: Anti-Aliasing **DLSS**, FSR or XeSS and an Upscaling Mode. The status
-   reads "DLAA active — native resolution, replacing the game's TAA" or e.g. "DLSS Balanced active — 2240x1260 to
+   reads "DLAA active — native resolution, replacing the game's TAA" or e.g. "DLSS Balanced active — 2227x1253 to
    3840x2160, replacing the game's TAA".
 4. **Graphics 2 of 2**: Game's own / High / Ultra / Extreme / Maximum / Beyond Maximum (also outline distance 750000,
    NPC distance 750000, monster distance 10000, NPC / monster detail distance 1000, terrain detail distances 50,
@@ -333,14 +333,14 @@ size; then:
   t0 and the output size as its source size (cb0[0]), so every pixel is sampled at its center: an exact copy (alpha 0
   as the game's). The game's draw is skipped. Any other upscale input (an unknown pass in between) keeps the game's
   upscale: correct, softer.
-- Render sizes: whole units of the screen's aspect ratio with both sides multiples of 4 (UE 4.21 pads its buffers to
-  4; padding seen switches to 8): 16:9 at 4K in steps of 64x36. Ultra Quality 2944x1656, Quality 2560x1440, Balanced
-  2240x1260, Performance 1920x1080, Ultra Performance 1280x720; Custom: the nearest step. The view fills its buffer
-  (the output-size draws read buffer UVs) and both axes have exactly the same scale (the custom-scale shimmer seen in
-  Shogun 2). r.ScreenPercentage gets the exact size minus a quarter pixel (UE renders ceil(size x percentage / 100)).
-  Displays without a unit of 5% or finer (1366x768, 4K at 175% Windows scaling: 2194x1234) take the closest size that one
-  percentage makes a multiple of 4 on both sides. Performance and Ultra Performance round up: below 1/2 (1/3) the
-  upscalers refuse. A few window sizes near 2:1 have no such size: the post-processing stays at the render size there.
+- Render sizes (2026-12-24; built only, not run in game): NVIDIA's own size for the mode and the screen, from NGX's
+  optimal-settings query (DLSS Programming Guide 3.2.1; Ray Reconstruction's own query when it is on), at 4K 2560x1440,
+  2227x1253, 1920x1080 and 1280x720. FSR, XeSS, Ultra Quality, Custom and the first frames before NGX has answered: the
+  mode's share of each side, rounded up. One r.ScreenPercentage serves both sides (UE renders ceil(size x percentage /
+  100)), so at a few sizes one side is a pixel longer (1920x1080 Balanced: 1114x627 for 1114x626).
+- UE pads its buffers to multiples of 4, and the output-size draws read buffer UVs. A view that does not fill its buffer:
+  the copies are made in the same share (1463x823 in 1464x824 to 2194x1234: copies of 2196x1236, drawn with a viewport of
+  2194.5x1234.5), so each pixel still reads its own pixel of the upscaler's picture (tests/output_size_post).
 - TAA dispatches count only at the mode's input size (the screen size for DLAA): scene captures and the frames before
   a new render scale applies stay the game's.
 - Jitter (v51 only: r.TemporalAASamples 8 x (output / input)^2, at most 127; replaced in v52, below).

@@ -132,7 +132,7 @@ int main() {
         Case{.label = "Fast Ultra Performance 34", .hash = 0x4B43383Du, .percentage = 34, .mode = AAMode::DLSS_ULTRA_PERFORMANCE},
         Case{.label = "Ultra Performance 34 Ultra contract", .hash = 0xCCB4A156u, .percentage = 34, .mode = AAMode::DLSS_ULTRA_PERFORMANCE},
         Case{.label = "Ultra Performance rejects below band", .hash = 0x4B43383Du, .percentage = 31, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .validated = false},
-        Case{.label = "Ultra Performance rejects above band", .hash = 0x4B43383Du, .percentage = 40, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .validated = false},
+        Case{.label = "Ultra Performance rejects above band", .hash = 0x4B43383Du, .percentage = 36, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .validated = false},
         Case{.label = "Ultra Performance rejects50", .hash = 0x4B43383Du, .percentage = 50, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .validated = false},
         Case{.label = "Ultra Performance rejects100", .hash = 0x201C3D3Du, .percentage = 100, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .validated = false},
         Case{.label = "Ultra Performance33 mismatched source input", .hash = 0x4B43383Du, .percentage = 33, .mode = AAMode::DLSS_ULTRA_PERFORMANCE, .fault = Fault::MISMATCHED_INPUT, .enters = false, .validated = false},

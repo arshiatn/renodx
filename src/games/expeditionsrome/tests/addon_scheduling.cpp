@@ -220,22 +220,6 @@ int main() {
     expect(state.runtime.get() == upscaled_runtime && state.claimed_frame == state.frame && state.completed == 0,
            "valid Quality candidate retains claim without SDK submission");
 
-    // Render sizes in steps of 8 only once a buffer is padded further than to 4.
-    expect(buffer_multiple.load() == 4, "2573 pixels in a buffer of 2576 keep the steps of 4");
-    for (const auto& [source_height, steps] : {std::pair{604u, 4u}, std::pair{608u, 8u}}) {
-      state.claimed_frame = UINT64_MAX;
-      auto padded = make_frame(true, true, {
-                                               .output = {1600, 900},
-                                               .source = {1072, source_height},
-                                               .render = {1072, 603},
-                                               .mode = AAMode::DLSS_QUALITY,
-                                           });
-      EvaluateFrame(command, padded.get());
-      expect(padded->values_validated && buffer_multiple.load() == steps, "603 lines in a buffer of " + std::to_string(source_height));
-      FinishFrame(command, padded.release());
-    }
-    buffer_multiple.store(4);
-
     state.claimed_frame = UINT64_MAX;
     auto half_scale = make_frame(true, true, {
                                                  .output = {3840, 2160},

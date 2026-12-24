@@ -7,8 +7,10 @@
 
 #include <d3d11.h>
 
+#include <array>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 #include "../twattila/dlaa_bridge.hpp"
 
@@ -76,6 +78,18 @@ inline bool PrepareBridge(ID3D11Device* device) {
   return twattila::dlaa_bridge::Prepare(device, use.width, use.height, Guides(), use.ray_tracing, use.frame_format, use.reflections,
                                         (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS, use.frame_backend,
                                         0u, use.ray_reconstruction != 0 && use.reflection_distance_hint);
+}
+
+// NVIDIA's own render size for `mode` (dlaa_bridge::RENDER_SIZES_*; RENDER_SIZES_MODES: none) at the output's size; none: FSR,
+// XeSS, or the helper has not asked NGX yet. [NV: DLSS Programming Guide 3.2.1; Ray Reconstruction's: DLSS-RR Integration Guide 3.2]
+inline std::optional<std::array<uint32_t, 2>> OptimalSize(uint32_t mode) {
+  const BridgeUse use = Use();
+  if (mode >= twattila::dlaa_bridge::RENDER_SIZES_MODES || use.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS + 1) return std::nullopt;
+  const auto sizes = twattila::dlaa_bridge::NgxRenderSizes((internal::AsksRayReconstruction(use) && !twattila::dlaa_bridge::bridge.rr_refused)
+                                                               ? twattila::dlaa_bridge::RENDER_SIZES_RR
+                                                               : twattila::dlaa_bridge::RENDER_SIZES_DLSS);
+  if (!sizes || (*sizes)[mode].width == 0) return std::nullopt;
+  return std::array<uint32_t, 2>{(*sizes)[mode].width, (*sizes)[mode].height};
 }
 
 }  // namespace talesofarise::upscaling

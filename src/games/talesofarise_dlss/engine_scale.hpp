@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -420,53 +419,31 @@ class Finder {
   }
 };
 
-// The percentage at which Unreal renders an upscaler's input at `scale` (0-1) of the output: it renders
-// ceil(size * percentage / 100) in buffers padded to `multiple` pixels.
-// [NV: DLSS Programming Guide 3.2.1 (p. 10): a mode's own size; 3.2.2 (p. 12): the range a mode reports is inclusive, an
-// input outside it fails (Performance's starts at 1/2), so `round_up` for Performance and Ultra Performance, whose scale is
-// the least they take (XeSS-SR Developer Guide, Dynamic Input Resolution: 1.0x to 3.0x); 3.2.2.1 (2) (p. 13): the output's
-// aspect ratio.]
-// [OURS OP-368: NVIDIA's own size leaves a view smaller than its padded buffer at most displays, and Tales of Arise's
-// output-size post-processing reads the buffer's UVs: the closest size to it whose view fills the buffer.] Whole units of
-// the output's aspect ratio with sides in `multiple` (16:9 at 4K: 64x36, 60 steps), the percentage a quarter pixel below
-// the exact size. Displays without a unit of 5% or finer (1366x768, 4K at 175%: 2194x1234): the closest height in steps of
-// which one percentage gives a width in steps too, the middle of the range that does. None near the scale (a few window sizes
-// near 2:1, such as 1650x826): the scale itself, the view smaller than its buffer, as NVIDIA's form has it.
-inline float RenderPercentage(uint32_t width, uint32_t height, float scale, uint32_t multiple, bool round_up) {
+// The percentage at which Unreal draws an upscaler's input of `size` (NVIDIA's own answer for the mode; none: `scale`, 0-1, of
+// the output): it draws ceil(side x percentage / 100), one percentage for both sides, in buffers padded to 4 pixels, of
+// which the upscaler takes the view.
+// [NV: DLSS Programming Guide 3.2.1 (p. 10): a mode's own size; 3.2.2 (p. 12): the view as a sub-rectangle of a larger
+// buffer, the range a mode takes inclusive (Performance's starts at 1/2; XeSS-SR Developer Guide, Dynamic Input Resolution:
+// at most 3.0x): a scale rounds up, as Unreal does.]
+inline float RenderPercentage(const std::array<uint32_t, 2>& output, float scale, const std::optional<std::array<uint32_t, 2>>& size) {
   if (!(scale < 1.f)) return 100.f;
-  const uint32_t divisor = std::gcd(width, height);
-  const uint32_t units = std::lcm(multiple / std::gcd(multiple, width / divisor), multiple / std::gcd(multiple, height / divisor));
-  const uint32_t unit_height = height / divisor * units;
-  const auto steps = [&](uint32_t step) {
-    const float count = scale * static_cast<float>(height) / static_cast<float>(step);
-    // 1/1000 of a step: a third of the output in floats is a hair above its whole count.
-    return std::max(static_cast<uint32_t>(round_up ? std::ceil(count - 0.001f) : std::round(count)), 1u);
-  };
-  if (unit_height * 20 <= height) {
-    const uint32_t render_height = steps(unit_height) * unit_height;
-    if (render_height >= height) return 100.f;
-    return (100.f * static_cast<float>(render_height) / static_cast<float>(height)) - (25.f / static_cast<float>(std::max(width, height)));
+  // The scales, exclusive and inclusive, whose ceil is the size on both sides.
+  double lowest = 0;
+  double highest = 1;
+  double share = 0;
+  for (size_t side = 0; side < output.size(); ++side) {
+    const double length = output[side];
+    // A hundredth of a pixel: 2/3 in floats of 3840 is a hair above 2560.
+    const double wanted = (size ? (*size)[side] : std::max(std::ceil((length * scale) - 0.01), 1.0));
+    lowest = std::max(lowest, (wanted - 1) / length);
+    highest = std::min(highest, wanted / length);
+    share = std::max(share, wanted / length);
   }
-  const auto closest = static_cast<int32_t>(steps(multiple));
-  for (int32_t offset = 0; offset < 24; ++offset) {
-    // Up only, or by turns above and below.
-    int32_t count = closest + offset;
-    if (!round_up) {
-      count = closest + ((offset % 2 != 0) ? (offset + 1) / 2 : -(offset / 2));
-    }
-    const double render_height = static_cast<double>(count) * multiple;
-    // At most 3.5% of the output away: inside every mode's scale range (AA_MODES).
-    if (count < 1 || render_height >= height || std::abs((render_height / height) - scale) > 0.035) continue;
-    const double render_width = (std::floor(width * (render_height - 1) / height / multiple) + 1) * multiple;
-    // The scales, exclusive and inclusive, whose ceil is this height and this width.
-    const double lowest = std::max((render_height - 1) / height, (render_width - 1) / width);
-    const double highest = std::min(render_height / height, render_width / width);
-    // A tenth of a pixel wide at least: the game multiplies in floats.
-    if ((highest - lowest) * width < 0.1) continue;
-    if (round_up && render_width < (static_cast<double>(width) * scale) - 0.01) continue;
-    return static_cast<float>(50 * (lowest + highest));
+  // No percentage gives both sides (1920x1080 Balanced: 1114x626): one side a pixel longer, none shorter.
+  if ((highest - lowest) * output[0] < 0.02) {
+    highest = share;
   }
-  return 100.f * scale;
+  return static_cast<float>(50 * (lowest + highest));
 }
 
 }  // namespace talesofarise::engine_scale

@@ -86,26 +86,22 @@ struct ModeSettings {
   const char* name;
   float minimum_scale;
   float maximum_scale;
-  float live_percentage = 0;  // live render scale; Custom uses its slider
+  float live_percentage = 0;  // the share of the output it draws without a size of NVIDIA's; Custom uses its slider
+  // NVIDIA's own size for it (dlaa_bridge::RENDER_SIZES_*); none for Ultra Quality and Custom, shares of ours.
+  uint32_t nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_MODES;
 };
 
 constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Off (game TAA)", .name = "Off", .minimum_scale = 0, .maximum_scale = 0},
     {.label = "Native AA (100%)", .name = "Native AA", .minimum_scale = 1, .maximum_scale = 1, .live_percentage = 100},
-    // Live: UE renders ceil(size * percentage / 100); 66.66 and 33.33 give exactly 2560x1440 and 1280x720 at 4K.
-    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .62f, .maximum_scale = .71f, .live_percentage = 66.66f},
-    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .54f, .maximum_scale = .62f, .live_percentage = 58},
-    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .56f, .live_percentage = 50},
+    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 200.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_QUALITY},
+    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_BALANCED},
+    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_PERFORMANCE},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
-    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .39f, .live_percentage = 33.33f},
+    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .35f, .live_percentage = 100.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE},
     // Not an NVIDIA SDK mode: the common 77%.
-    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .73f, .maximum_scale = .81f, .live_percentage = 77},
+    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
 }};
-
-// UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
-// are whole units of the output's aspect ratio in those multiples: the view fills its buffer and both axes get exactly
-// the same scale (no custom-scale shimmer; ATN, Shogun 2).
-static std::atomic<uint32_t> buffer_multiple = 4;
 
 // UE reuses 29C140B2/201C3D3D with reduced inputs at high screen percentages.
 // A shader hash identifies the compute contract, not the active render scale. From the seventh on (seen in the shader
@@ -730,13 +726,6 @@ inline bool Evaluate(Frame* frame, bool replace) {
     SetStatus("Stock TAA: unsupported scale/layout for " + ModeName(frame->mode) + "; keep Fast or Ultra TAA and Temporal Upscaling ON below 100%",
               frame->generation);
     return false;
-  }
-  // Padding to 4 (this game's: 2573x1448 in 2576x1448) keeps the steps of 4.
-  if (frame->temporal_upscaling
-      && (frame->source_width > (frame->render_width + 3) / 4 * 4 || frame->source_height > (frame->render_height + 3) / 4 * 4)
-      && buffer_multiple.exchange(8) != 8) {
-    renodx::utils::log::i("[Rome AA] The game pads ", frame->render_width, "x", frame->render_height, " to ",
-                          frame->source_width, "x", frame->source_height, ": render sizes in multiples of 8 from now on.");
   }
   for (uint32_t row = 118; row < 122; ++row) {
     for (const float value : view[row]) {
@@ -1414,8 +1403,8 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   float render_percentage = 0.f;
   if (mode != AAMode::OFF && width != 0 && height != 0) {
     const float percentage = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage);
-    render_percentage = talesofarise::engine_scale::RenderPercentage(width, height, percentage / 100.f, buffer_multiple.load(),
-                                                            mode == AAMode::DLSS_PERFORMANCE || mode == AAMode::DLSS_ULTRA_PERFORMANCE);
+    render_percentage = talesofarise::engine_scale::RenderPercentage(
+        {width, height}, percentage / 100.f, talesofarise::upscaling::OptimalSize(AA_MODES[static_cast<size_t>(mode)].nvidia_mode));
   }
 
   // Live render scale: find r.ScreenPercentage once, then keep it at the mode's value.

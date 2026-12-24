@@ -37,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -93,20 +94,22 @@ struct ModeSettings {
   const char* name;
   float minimum_scale;
   float maximum_scale;
-  float live_percentage = 0;  // render scale before it is snapped to the output's aspect ratio; Custom uses its slider
+  float live_percentage = 0;  // the share of the output it draws without a size of NVIDIA's; Custom uses its slider
+  // NVIDIA's own size for it (dlaa_bridge::RENDER_SIZES_*); none for Ultra Quality and Custom, shares of ours.
+  uint32_t nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_MODES;
 };
 
 constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Off (game TAA)", .name = "Off", .minimum_scale = 0, .maximum_scale = 0},
     {.label = "Native AA (100%)", .name = "Native AA", .minimum_scale = 1, .maximum_scale = 1, .live_percentage = 100},
-    {.label = "Quality (67%)", .name = "Quality", .minimum_scale = .62f, .maximum_scale = .71f, .live_percentage = 200.f / 3.f},
-    {.label = "Balanced (58%)", .name = "Balanced", .minimum_scale = .54f, .maximum_scale = .62f, .live_percentage = 58},
-    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .56f, .live_percentage = 50},
+    {.label = "Quality (67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 200.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_QUALITY},
+    {.label = "Balanced (58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_BALANCED},
+    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_PERFORMANCE},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
-    {.label = "Ultra Performance (33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .39f, .live_percentage = 100.f / 3.f},
+    {.label = "Ultra Performance (33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .35f, .live_percentage = 100.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE},
     // [OURS, as Custom: ATN keeps both. NVIDIA's form: the modes its optimal-settings query offers (programming guide
     // 3.2.1); DLSS also "processes arbitrary input buffer sizes" there.] The common 77%.
-    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .73f, .maximum_scale = .81f, .live_percentage = 77},
+    {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
 }};
 
 // UE 4.21 main-scene TAA compute passes at the render size: t0 depth, t1 scene color, t2 history, t3 velocity,
@@ -417,8 +420,19 @@ struct Post {
   uint32_t height = 0;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
+  uint32_t source_width = 0;
+  uint32_t source_height = 0;
+  // The output-size copies' texture and viewport. The game's passes read by the buffer's UVs, colour and motion alike, so the
+  // picture takes the share of its copy that the view takes of its buffer [NV: DLSS Programming Guide 3.2.2: the view as a
+  // sub-rectangle of a larger buffer; as Unity's RTHandle scale]: 1463 of 1464 to 2194 is 2196 wide under a viewport of
+  // 2194.5, and pixel x still reads texel x. A view that fills its buffer: the output's size, both.
+  std::array<uint32_t, 2> copy_size = {};
+  std::array<float, 2> viewport = {};
   ComPtr<ID3D11Resource> taa_output;        // the game's
-  ComPtr<ID3D11ShaderResourceView> output;  // DLSS's
+  ComPtr<ID3D11ShaderResourceView> output;  // DLSS's (or padded_output's)
+  ComPtr<ID3D11Texture2D> padded_output;    // DLSS's picture at the top left of a copy_size texture
+  ComPtr<ID3D11ShaderResourceView> padded_output_srv;
+  ComPtr<ID3D11Texture2D> hudless;          // frame generation's image without the padding
   std::array<PostTarget, 4> targets;
   size_t next_target = 0;
   ComPtr<ID3D11Buffer> upscale_constants;  // the upscale's source size and inverse: the output size
@@ -448,12 +462,6 @@ struct LiveScale {
   std::string note;
 } live;
 constexpr uint32_t MAX_LIVE_RETRIES = 5;
-// UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
-// (engine_scale.hpp RenderPercentage) are whole units of the output's aspect ratio in those multiples: the view fills its
-// buffer (the output-size post-processing samples the buffer's UVs) and both axes get exactly the same scale (no
-// custom-scale shimmer).
-std::atomic<uint32_t> buffer_multiple = 4;
-
 
 // Tales renders without camera jitter, so NVIDIA gets no sub-pixel samples: after UE 4.21's jitter
 // (Box-Muller, r.TemporalAASamples / r.TemporalAAFilterSize), the game multiplies it by a per-view
@@ -910,6 +918,9 @@ void Reset() {
     post.frame = UINT64_MAX;
     post.taa_output.Reset();
     post.output.Reset();
+    post.padded_output.Reset();
+    post.padded_output_srv.Reset();
+    post.hudless.Reset();
     post.targets = {};
     post.upscale_constants.Reset();
   }
@@ -941,6 +952,64 @@ void FinishFrame(Context&, const void* data) {
     }
   }
   delete static_cast<const Frame*>(data);
+}
+
+// The upscaler's picture of this frame for the output-size draws (DrawAtOutputSize, OnUpscale). By Evaluate; tests/output_size_post.cpp.
+void KeepOutput(const Frame& frame, ID3D11Texture2D* output, ID3D11ShaderResourceView* output_view) {
+  const std::unique_lock lock(post.mutex);
+  if (post.width != frame.width || post.height != frame.height || post.render_width != frame.render_width
+      || post.render_height != frame.render_height || post.source_width != frame.source_width || post.source_height != frame.source_height) {
+    // New sizes: the game's targets are new too.
+    post.targets = {};
+    post.upscale_constants.Reset();
+    post.padded_output.Reset();
+    post.padded_output_srv.Reset();
+    post.hudless.Reset();
+    post.width = frame.width;
+    post.height = frame.height;
+    post.render_width = frame.render_width;
+    post.render_height = frame.render_height;
+    post.source_width = frame.source_width;
+    post.source_height = frame.source_height;
+    // Rounded up: the viewport is never narrower than the output (D3D11.3 15.7: its scissor is its extent rounded down).
+    const auto extent = [](uint32_t output, uint32_t source, uint32_t view) {
+      const uint32_t size = ((output * source) + view - 1) / view;
+      return std::pair(size, static_cast<float>(static_cast<double>(size) * view / source));
+    };
+    std::tie(post.copy_size[0], post.viewport[0]) = extent(frame.width, frame.source_width, frame.render_width);
+    std::tie(post.copy_size[1], post.viewport[1]) = extent(frame.height, frame.source_height, frame.render_height);
+  }
+  post.frame = frame.frame;
+  post.taa_output = frame.target;
+  post.output = output_view;
+  if (post.copy_size == std::array<uint32_t, 2>{frame.width, frame.height}) return;
+  if (!post.padded_output) {
+    ComPtr<ID3D11Device> device;
+    frame.context->GetDevice(device.GetAddressOf());
+    D3D11_TEXTURE2D_DESC desc = {};
+    output->GetDesc(&desc);
+    desc.Width = post.copy_size[0];
+    desc.Height = post.copy_size[1];
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11RenderTargetView> target;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, post.padded_output.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(post.padded_output.Get(), nullptr, post.padded_output_srv.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(post.padded_output.Get(), nullptr, target.GetAddressOf()))) {
+      post.padded_output.Reset();
+      post.padded_output_srv.Reset();
+      post.output.Reset();
+      post.frame = UINT64_MAX;  // the game's passes at the render size
+      return;
+    }
+    // The padding: a filter at the picture's edge must not meet old memory (NaN).
+    frame.context->ClearRenderTargetView(target.Get(), std::array<float, 4>{}.data());
+  }
+  const D3D11_BOX picture = {.left = 0, .top = 0, .front = 0, .right = frame.width, .bottom = frame.height, .back = 1};
+  frame.context->CopySubresourceRegion(post.padded_output.Get(), 0, 0, 0, 0, output, 0, &picture);
+  post.output = post.padded_output_srv;
 }
 
 // Validation, the helper's evaluation and commit. `replace`: before the stock dispatch, which is skipped on success, the
@@ -992,13 +1061,6 @@ bool Evaluate(Frame* frame, bool replace) {
     SetStatus("Game TAA: unsupported scale/layout for " + ModeName(frame->mode) + "; keep the game's Anti-Aliasing on TAA and its render scale at 100%",
               frame->generation);
     return false;
-  }
-  // Padding to 4 (this game's) keeps the steps of 4.
-  if (frame->temporal_upscaling
-      && (frame->source_width > (frame->render_width + 3) / 4 * 4 || frame->source_height > (frame->render_height + 3) / 4 * 4)
-      && buffer_multiple.exchange(8) != 8) {
-    renodx::utils::log::i("[Tales DLSS] The game pads ", frame->render_width, "x", frame->render_height, " to ",
-                          frame->source_width, "x", frame->source_height, ": render sizes in multiples of 8 from now on.");
   }
   for (uint32_t row = VIEW_CLIP_TO_PREV_CLIP; row < VIEW_CLIP_TO_PREV_CLIP + 4; ++row) {
     for (const float value : view[row]) {
@@ -1392,29 +1454,12 @@ bool Evaluate(Frame* frame, bool replace) {
       state.temporal_shader_hash = frame->temporal_shader_hash;
     }
   }
-  // Post-processing at the output size reads the buffer's UVs: only while the view fills its buffer.
-  const bool output_size_post = frame->temporal_upscaling && frame->source_width == frame->render_width
-                                && frame->source_height == frame->render_height;
   if (frame->temporal_upscaling) {
-    const std::unique_lock lock(post.mutex);
-    if (post.width != frame->width || post.height != frame->height || post.render_width != frame->render_width
-        || post.render_height != frame->render_height) {
-      // New sizes: the game's targets are new too.
-      post.targets = {};
-      post.upscale_constants.Reset();
-      post.width = frame->width;
-      post.height = frame->height;
-      post.render_width = frame->render_width;
-      post.render_height = frame->render_height;
-    }
-    post.frame = (output_size_post ? frame->frame : UINT64_MAX);
-    post.taa_output = frame->target;
-    post.output = bridge.output.srv;
+    KeepOutput(*frame, bridge.output.texture.Get(), bridge.output.srv.Get());
   }
   SetStatus(ModeName(frame->mode) + " active — "
                 + (frame->temporal_upscaling
-                       ? std::format("{}x{} to {}x{}{}", frame->render_width, frame->render_height, frame->width, frame->height,
-                                     (output_size_post ? "" : ", post-processing at the render size"))
+                       ? std::format("{}x{} to {}x{}", frame->render_width, frame->render_height, frame->width, frame->height)
                        : "native resolution")
                 + (replace ? ", replacing the game's TAA" : "") + (reconstructed ? ", Ray Reconstruction" : ""),
             frame->generation);
@@ -1735,8 +1780,16 @@ void DrawAtOutputSize(Command& command, const void*) {
   if (!copy->resource) {
     D3D11_TEXTURE2D_DESC desc = {};
     game_texture->GetDesc(&desc);
-    desc.Width = post.width;
-    desc.Height = post.height;
+    // Another share than the scene buffer's: its reader's UVs would miss the picture.
+    if (desc.Width != post.source_width || desc.Height != post.source_height) {
+      if (static bool logged = false; !std::exchange(logged, true)) {
+        renodx::utils::log::w(std::format("[Tales DLSS] A post-processing target of {}x{} beside a scene buffer of {}x{}: it stays at the render size.",
+                                          desc.Width, desc.Height, post.source_width, post.source_height));
+      }
+      return;
+    }
+    desc.Width = post.copy_size[0];
+    desc.Height = post.copy_size[1];
     desc.MipLevels = 1;
     desc.ArraySize = 1;
     desc.SampleDesc = {.Count = 1};
@@ -1762,6 +1815,8 @@ void DrawAtOutputSize(Command& command, const void*) {
       *copy = {};
       return;
     }
+    // Its padding is never drawn: a filter at the picture's edge must not meet old memory (NaN).
+    context->ClearRenderTargetView(copy->rtv.Get(), std::array<float, 4>{}.data());
   }
 
   std::array<D3D11_RECT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> scissors = {};
@@ -1771,8 +1826,8 @@ void DrawAtOutputSize(Command& command, const void*) {
   ID3D11RenderTargetView* copy_view = copy->rtv.Get();
   context->OMSetRenderTargets(1, &copy_view, nullptr);
   D3D11_VIEWPORT output_viewport = viewports[0];
-  output_viewport.Width = static_cast<float>(post.width);
-  output_viewport.Height = static_cast<float>(post.height);
+  output_viewport.Width = post.viewport[0];
+  output_viewport.Height = post.viewport[1];
   context->RSSetViewports(1, &output_viewport);
   const D3D11_RECT output_scissor = {.left = 0, .top = 0, .right = static_cast<LONG>(post.width), .bottom = static_cast<LONG>(post.height)};
   context->RSSetScissorRects(1, &output_scissor);
@@ -1787,7 +1842,23 @@ void DrawAtOutputSize(Command& command, const void*) {
     ++post.passes;
   }
   if (twattila::frame_generation::Wanted() && std::ranges::find(TONEMAPPER_SHADERS, command.matched_shader_hash) != TONEMAPPER_SHADERS.end()) {
-    KeepFrame(context, copy->resource.Get());
+    ID3D11Texture2D* picture = copy->resource.Get();
+    if (post.copy_size != std::array<uint32_t, 2>{post.width, post.height}) {
+      // Its image is the output's size exactly (frame_generation.hpp DrawHudless).
+      if (!post.hudless) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        picture->GetDesc(&desc);
+        desc.Width = post.width;
+        desc.Height = post.height;
+        ComPtr<ID3D11Device> device;
+        context->GetDevice(device.GetAddressOf());
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, post.hudless.GetAddressOf()))) return;
+      }
+      const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = post.width, .bottom = post.height, .back = 1};
+      context->CopySubresourceRegion(post.hudless.Get(), 0, 0, 0, 0, picture, 0, &region);
+      picture = post.hudless.Get();
+    }
+    KeepFrame(context, picture);
   }
 }
 
@@ -2256,8 +2327,8 @@ constexpr auto OnUpscale = []<DrawCommand Command>(Command& command) -> renodx::
   if (viewport_count != 1 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f
       || viewport.Width != static_cast<float>(post.width) || viewport.Height != static_cast<float>(post.height)) return {};
   if (!post.upscale_constants) {
-    const std::array<float, 4> source_size = {static_cast<float>(post.width), static_cast<float>(post.height),
-                                              1.f / static_cast<float>(post.width), 1.f / static_cast<float>(post.height)};
+    const std::array<float, 4> source_size = {static_cast<float>(post.copy_size[0]), static_cast<float>(post.copy_size[1]),
+                                              1.f / static_cast<float>(post.copy_size[0]), 1.f / static_cast<float>(post.copy_size[1])};
     const D3D11_BUFFER_DESC desc = {
         .ByteWidth = sizeof(source_size),
         .Usage = D3D11_USAGE_IMMUTABLE,
@@ -2276,7 +2347,12 @@ constexpr auto OnUpscale = []<DrawCommand Command>(Command& command) -> renodx::
   ID3D11Buffer* output_size = post.upscale_constants.Get();
   context->PSSetShaderResources(0, 1, &copy_input);
   context->PSSetConstantBuffers(0, 1, &output_size);
+  D3D11_VIEWPORT copy_viewport = viewport;
+  copy_viewport.Width = post.viewport[0];
+  copy_viewport.Height = post.viewport[1];
+  context->RSSetViewports(1, &copy_viewport);
   DrawNative(context, command);
+  context->RSSetViewports(1, &viewport);
   ID3D11ShaderResourceView* game_input = input.Get();
   ID3D11Buffer* game_buffer = game_constants.Get();
   context->PSSetShaderResources(0, 1, &game_input);
@@ -2528,8 +2604,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   float desired = 0.f;
   if (mode != AAMode::OFF && width != 0 && height != 0) {
     const float percentage = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage);
-    desired = talesofarise::engine_scale::RenderPercentage(width, height, percentage / 100.f, buffer_multiple.load(),
-                                                            mode == AAMode::DLSS_PERFORMANCE || mode == AAMode::DLSS_ULTRA_PERFORMANCE);
+    desired = talesofarise::engine_scale::RenderPercentage(
+        {width, height}, percentage / 100.f, talesofarise::upscaling::OptimalSize(AA_MODES[static_cast<size_t>(mode)].nvidia_mode));
   }
   const auto rendered = [&](uint32_t size) { return static_cast<uint32_t>(std::ceil(static_cast<float>(size) * (desired / 100.f))); };
 
@@ -3437,7 +3513,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
             }
             const auto mode = requested_mode.load();
             if (mode != AAMode::OFF && mode != AAMode::DLAA && expected_extents[0] != 0 && expected_extents[2] != 0) {
-              ImGui::Text("Render size %ux%u (%.1f%%), same aspect ratio as the screen", expected_extents[0], expected_extents[1],
+              ImGui::Text("Render size %ux%u (%.1f%%)", expected_extents[0], expected_extents[1],
                           100. * expected_extents[1] / expected_extents[3]);
             }
             if (live.enabled && live.problem.empty() && live.finder.phase() == Phase::FOUND) {
