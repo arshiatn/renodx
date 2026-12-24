@@ -3291,6 +3291,8 @@ int main(int argc, char** argv) {
   // 17. The outline mask of a hovered object under an upscaler.
   begin_part(17);
   {
+    dlaa::sliders.method = 5.f;
+    state.display = {WIDTH, HEIGHT};
     struct Vertex {
       std::array<float, 3> position;
       std::array<float, 2> uv;
@@ -3442,7 +3444,7 @@ int main(int argc, char** argv) {
         context->Draw(OBJECT_VERTICES, 0);
       } else {
         const auto ours = dlaa::OnOutlineMask(&mock_list);
-        taken = taken && ours.jitter == std::array<float, 2>{camera_jitter[0], -camera_jitter[1]} && ours.visible_only == !x_ray;
+        taken = taken && ours.jitter == std::array<float, 2>{camera_jitter[0], -camera_jitter[1]} && ours.visible_only == (!x_ray && camera_jitter[1] != 0.f);
         ShaderInjectData injected = {};
         injected.outline_jitter_x = ours.jitter[0];
         injected.outline_jitter_y = ours.jitter[1];

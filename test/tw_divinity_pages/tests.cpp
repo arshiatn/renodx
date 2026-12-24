@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -131,9 +132,9 @@ int main() {
   bool range = false;
   bool detours = false;
   for (const auto* row : settings) {
-    if (row->key.ends_with("contrast") && row->tooltip.contains("1 = fitted to the game's look.")) ++fitted;
+    if (row->key.ends_with("contrast") && row->tooltip.find("1 = fitted to the game's look.") != std::string::npos) ++fitted;
     range = range || row->label == "Characters Ray Tracing Range (Experimental)";
-    detours = detours || (row->section == "About" && row->label.contains("Detours"));
+    detours = detours || (row->section == "About" && row->label.find("Detours") != std::string::npos);
   }
   Check(fitted == 3, "three contrast rows name this game's fit");
   Check(range, "Characters Ray Tracing Range");
