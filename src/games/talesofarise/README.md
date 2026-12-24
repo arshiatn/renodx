@@ -6,7 +6,7 @@
   it stayed taken until the game was restarted. (Not run in game.)
 - Fixed: lamps, flames and bright stone mirrored in water and on shiny floors keep their brightness and colour, and dark mirror
   images have no 8-bit steps; a bright far sky that bleeds over near plants keeps its brightness too. At 4K about 200 MB more
-  video memory, about 100 MB more where the sky bleeds. (Not run in game.)
+  video memory (the 16-bit copies; the game's own 96 MB stay), about 100 MB more where the sky bleeds. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).

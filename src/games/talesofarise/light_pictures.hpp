@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -27,7 +28,8 @@
 //    and FDeferredStageRadialBlurPassTO14PS 0xA5AFEAB4), cut at 2 of the scene's light.
 // These pictures move to RGBA16F view clones when their own pass writes them. By pass, not by size and format: the
 // swap chain module's list takes render targets of the screen's shape only, and Unreal has other RGBA8 pictures.
-// A picture stays raised until Unreal frees it; the clone goes with it.
+// A picture stays raised until Unreal frees it, also when its pool gives it to another pass (a G-buffer after a change of the
+// render size): that pass then writes 16 bits too, uncut. The clone goes with the picture.
 namespace talesofarise::light_pictures {
 
 namespace internal {
@@ -38,6 +40,9 @@ static renodx::utils::resource::ResourceUpgradeInfo picture_target = {
     .use_resource_view_cloning = true,
     .use_resource_view_hot_swap = true,
 };
+
+// A clone is new memory without first data: what stood there (a NaN too) is emptied before the first pass writes it.
+constexpr std::array<float, 4> EMPTY = {};
 
 // The stage radial blur's strength, copied back without a wait (it is a few frames old).
 static Microsoft::WRL::ComPtr<ID3D11Buffer> strength_copy;
@@ -78,6 +83,8 @@ inline bool OnReflectionPass(reshade::api::command_list* cmd_list) {
     if (target != nullptr) {
       auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+      // The second blur keeps 60 % of its last frame, also of what it reads beyond the view.
+      context->ClearUnorderedAccessViewFloat(target, internal::EMPTY.data());
       context->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
     }
   }
@@ -91,6 +98,12 @@ inline bool OnSkyLightPass(reshade::api::command_list* cmd_list) {
   if (internal::strength.load(std::memory_order_relaxed) <= 0.f) return true;
   const auto& targets = renodx::utils::swapchain::GetRenderTargets(cmd_list);
   if (SLOT < targets.size() && internal::Raise(cmd_list, targets[SLOT])) {
+    // The lighting's target 4 holds 0 by now: Unreal's clear, then the toon passes, which draw 0 into it and whose pixels the
+    // lighting leaves alone.
+    const auto clone = renodx::utils::resource::upgrade::GetResourceViewClone(targets[SLOT]);
+    if (clone.handle != 0u) {
+      cmd_list->clear_render_target_view(clone, internal::EMPTY.data());
+    }
     renodx::utils::resource::upgrade::RewriteRenderTargets(
         cmd_list, static_cast<uint32_t>(targets.size()), targets.data(), renodx::utils::swapchain::GetDepthStencil(cmd_list));
   }
