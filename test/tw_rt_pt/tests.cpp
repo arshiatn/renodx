@@ -8,11 +8,11 @@
 //   a material, the motion without the cameras' jitter.
 // G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
-// R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp).
+// R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp); the distance NRD is told (nrd.hpp).
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
 // paths (its cells `torch` and `open`).
@@ -36,6 +36,7 @@
 #include "../part_names.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
+#include "./nrd.hpp"
 #include "./picture.hpp"
 #include "./scenes.hpp"
 #include "./sky.hpp"
@@ -252,11 +253,11 @@ void CheckPresets() {
     uint32_t boost;
     std::array<bool, 3> passes;  // select, temporal, spatial
   };
-  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, {false, true, false}},
-                                              {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, {false, true, true}},
-                                              {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, {true, true, true}}}};
-  // With the first ray's sky (PT_SKY_FIRST): every preset ends paths at RTXDI's own 0.01, and the temporal pass asks the kept sample's
-  // shade, but in arm k.
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, {true, true, true}}}};
+  // Every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's comes with a ray in both).
+  // With it (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
   for (const Preset& preset : PRESETS) {
     PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true};
     SetPtQuality(preset.quality, 1, &frame);
@@ -987,7 +988,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | odd]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | odd]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -995,7 +996,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_ODD)
   const std::vector<std::string> known = {"settings", "odd"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1024,6 +1025,7 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("nrd")) CheckNrdDistance(&gpu, argv[1], argv[3]);
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

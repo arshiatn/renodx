@@ -156,7 +156,8 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   answer comes before the helper runs the request).
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
-//   request without RT_DI_UNIFIED clears it too).
+//   request without RT_DI_UNIFIED clears it too, but where the last Light Bounces asked RT_RESTIR_PT_BOUNCE: once two traces in a row
+//   had none before them).
 // - RT_DI_OK_UNIFIED_NO_ROOM: ReSTIR PT was asked and the card had too little free video memory for it; set and cleared where
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
 // - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
@@ -194,12 +195,15 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
-// With RT_RESTIR_UNIFIED, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
-// 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
-// limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). An end for the rays is NVIDIA's too [NV: KickstartRT 1.0.0 KickstartRT_inl.h:546
-// maxRayLength]. [OURS OP-284: the bits' numbers and the three stops]
+// With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset
+// (0 Medium, 1 Fast, 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its
+// rays reach (0 no limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). An end for the rays is NVIDIA's too [NV: KickstartRT 1.0.0
+// KickstartRT_inl.h:546 maxRayLength]. [OURS OP-284: the bits' numbers and the three stops]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
+// The Light Bounce alone by NVIDIA's ReSTIR PT, everything else the hybrid's (R-2801); RT_RESTIR_UNIFIED_QUALITY / _RANGE count for it too.
+// A helper that does not know it runs the request's other bits: today's form.
+constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

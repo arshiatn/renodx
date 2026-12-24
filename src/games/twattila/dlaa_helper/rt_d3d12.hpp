@@ -460,6 +460,8 @@
 #include "rt_pt_final_colour.h"
 #include "rt_pt_initial_restcv.h"
 #include "rt_pt_initial_restcv_omm.h"
+#include "rt_pt_initial_restcv_nrd.h"
+#include "rt_pt_initial_restcv_nrd_omm.h"
 #include "rt_pt_pair_shift.h"
 #include "rt_pt_pair_shift_omm.h"
 #include "rt_pt_pair_spatial.h"
@@ -478,6 +480,8 @@
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
 #include "rt_pt_initial.h"
+#include "rt_pt_initial_nrd.h"
+#include "rt_pt_initial_nrd_omm.h"
 #include "rt_pt_initial_omm.h"
 #include "rt_pt_select.h"
 #include "rt_pt_spatial.h"
@@ -2829,6 +2833,7 @@ class RtScene12 {
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
+    nrd_bounce_resampled_ = std::nullopt;
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -5667,6 +5672,7 @@ class RtScene12 {
     // at 4K until the list is done), made before the list is, copied over it after the saved resources.
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs, not recorded either: no history, as after the load
     pt_frame_ = UINT32_MAX;
+    pt_unasked_ = 0;  // the frame numbers go back: the next trace finds no request of its last frame
     ComPtr<ID3D12Resource> zero;
     if (reuse_surface_[2] && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
       *why = "the kept ray starts' zero texture could not be made";
@@ -6363,7 +6369,7 @@ class RtScene12 {
 #endif
 
   // The unified path tracing mode's kernels (unified_pt.md U1, A10.3): stem and DXIL, a pipeline each in this order
-  // (unified_pipelines_). A player's U1 helper has none (no mode kernel yet: no route can run, RT_DI_OK_UNIFIED is never
+  // (unified_set_). A player's U1 helper has none (no mode kernel yet: no route can run, RT_DI_OK_UNIFIED is never
   // set); each later step adds its stems (cs_6_5 and its cs_6_9 _omm twin where it traces, build.ps1). The CONTROL build
   // (UNIFIED_PT_CONTROL, tests only) has one test route, an existing cheap kernel built with -D UNIFIED_PT, so the worker, the
   // ran bits, the events and a device removal with a worker can be tested.
@@ -6373,13 +6379,23 @@ class RtScene12 {
     std::span<const uint8_t> code;
     std::span<const uint8_t> code_omm;
   };
+  // A mode's pipelines (TakePipelines), made on a worker from its first request on; once: a failure leaves the hybrid. Its worker is
+  // waited for in the destructor, before the device goes.
+  struct PipelineSet {
+    std::vector<UnifiedKernel> kernels;                            // what the worker makes, in `pipelines`' order
+    std::vector<ComPtr<ID3D12PipelineState>> pipelines;            // the request thread's (empty: none yet, or one failed)
+    std::future<std::vector<ComPtr<ID3D12PipelineState>>> making;
+    uint64_t started_tick = 0;                                     // GetTickCount64 at the worker's start
+    bool started = false;
+    HRESULT failure = S_OK;  // the worker's last CreateComputePipelineState result (read after `making`: ordered)
+  };
   // The primary's arms (U2's verdict, ATN 12-06 F, 12-08 Q25 A beside it): the DI initial fused into the primary (F) or
   // rt_di_initial's pass after it, in the DI request (UNIFIED_ARM_APART: A, bridge v35's form, d_s8h_1211 2.3): the
   // bridge's arm (v35 A, older F) unless the test switch RENODX_TW_UNIFIED_ARM=A or F names one (F at v35: pack-first
-  // harness runs only); the worker makes its arm's run of the primary's eight (unified_kernels_): the
+  // harness runs only); the worker makes its arm's run of the primary's eight (unified_set_): the
   // primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's.
   // The GI stream's (U3) follow: the last UNIFIED_GI_KERNELS, made after the arm's run by every arm (all or none with it),
-  // at unified_pipelines_[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
+  // at unified_set_.pipelines[UNIFIED_ARM_KERNELS + their index]. Their order is Paths' twin table's (gi_state).
   static constexpr uint32_t UNIFIED_ARM_APART = 1;
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
   static inline const auto UNIFIED_KERNELS = std::to_array<UnifiedKernel>({
@@ -6412,14 +6428,15 @@ class RtScene12 {
   static constexpr size_t UNIFIED_GI_KERNELS = 11;
   static_assert(UNIFIED_KERNELS.size() == (2 * UNIFIED_ARM_KERNELS) + UNIFIED_GI_KERNELS);
 #if defined(RENODX_UNIFIED_PT_MODULE)
-  // ReSTIR PT's (R-1865), made with the arm's: one all-or-none list, so no request waits for them.
+  // ReSTIR PT's (R-1865), a list of its own (pt_set_), for the unified mode and the hybrid's Light Bounce, so no request waits for them.
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_PAIR_TEMPORAL, PT_FINAL_COLOUR, PT_TRUTH_SUM,
-                           PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_FINAL_RESTCV, PT_KERNEL_COUNT };
+                           PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_FINAL_RESTCV, PT_INITIAL_RESTCV_NRD,
+                           PT_KERNEL_COUNT };
 #else
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
@@ -6430,6 +6447,7 @@ class RtScene12 {
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -6441,6 +6459,7 @@ class RtScene12 {
       {.stem = "rt_pt_pair_temporal_restcv", .code = RT_PT_PAIR_TEMPORAL_RESTCV, .code_omm = RT_PT_PAIR_TEMPORAL_RESTCV_OMM},
       {.stem = "rt_pt_pair_spatial_restcv", .code = RT_PT_PAIR_SPATIAL_RESTCV},
       {.stem = "rt_pt_final_restcv", .code = RT_PT_FINAL_RESTCV},
+      {.stem = "rt_pt_initial_restcv_nrd", .code = RT_PT_INITIAL_RESTCV_NRD, .code_omm = RT_PT_INITIAL_RESTCV_NRD_OMM},
 #endif
   }};
 #endif
@@ -6522,6 +6541,70 @@ class RtScene12 {
     return names;
   }
 
+  // A mode's pipelines (unified_pt.md A10.3) made on a worker from the first request that asks them, through MakePso as every other
+  // pipeline (the driver's shader cache; the helper has none of its own), adopted here once done. No request waits for them: until then
+  // the hybrid runs. [RTXPT SampleCommon\PTPipelineBaker.h :29-104, .cpp :571 EnqueueShaderPermutation, :725-740
+  // m_threadPool.AddTask: variants by macro set, made off the frame's thread, used once ready.] Ours: embedded DXIL and std::async with
+  // the request thread polling the future (the rooms' pattern), as the helper compiles no shader at run time.
+  void TakePipelines(PipelineSet* set, std::string_view name, bool asked) {
+    // Waited for in the lock step (a recording, a play, RENODX_TW_TEST_LOCKSTEP), and with RENODX_TW_UNIFIED_WAIT (a test switch, any
+    // build): the mode then enters on the same frame run after run, so two runs' dumps of its arms compare.
+    static const bool unified_wait = GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_WAIT", nullptr, 0) != 0;
+    if ((unified_wait || Lockstep()) && set->making.valid()) {
+      set->making.wait();
+    }
+    if (set->making.valid() && set->making.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      set->pipelines = set->making.get();
+      // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
+      const auto failed = std::ranges::find_if(set->pipelines, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
+      if (failed == set->pipelines.end()) {
+        slow_report_ += std::format("{}[TW ray tracing] {}'s {} pipelines are ready ({} ms after it was asked).", (slow_report_.empty() ? "" : "\n"), name,
+                                    set->pipelines.size(), GetTickCount64() - set->started_tick);
+      } else {
+        slow_report_ += std::format("{}[TW ray tracing] {}'s pipeline {} could not be made (0x{:08X}): the hybrid runs.", (slow_report_.empty() ? "" : "\n"), name,
+                                    set->kernels[failed - set->pipelines.begin()].stem, static_cast<uint32_t>(set->failure));
+        set->pipelines.clear();
+      }
+    }
+    if (!asked || set->started) return;
+    set->started = true;
+    set->started_tick = GetTickCount64();
+    set->making = std::async(std::launch::async, [this, set, kernels = set->kernels]() -> std::vector<ComPtr<ID3D12PipelineState>> {
+      std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
+      const bool traced_twins = dxr12_ && QUERY_TWINS;
+#if defined(RENODX_RECORDER)
+      // RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS=<ms> (tests only): a cold driver's making, held that long before its first.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        Sleep(std::wcstoul(value.data(), nullptr, 10));
+      }
+#endif
+      // On one compiler thread: at the lowest priority, for the game draws beside it.
+      OnCompilerThreads(1, [&](size_t) {
+#if defined(RENODX_RECORDER)
+        // Tests only: RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS=<ms>, every pipeline that much slower;
+        // RENODX_TW_TEST_UNIFIED_NO_STOP=1 (a planted fault), the scene's end waits for all of them.
+        std::array<wchar_t, 16> each = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS", each.data(), static_cast<DWORD>(each.size()));
+        const DWORD each_delay = std::wcstoul(each.data(), nullptr, 10);
+        const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
+#else
+        constexpr DWORD each_delay = 0;
+        constexpr bool no_stop = false;
+#endif
+        for (size_t index = 0; index < kernels.size() && (no_stop || !unified_stop_); ++index) {
+          if (each_delay != 0) Sleep(each_delay);
+          const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+          if (set == std::addressof(pt_set_) && PtPieceRefused(L"pipeline")) break;
+#endif
+          if (!MakePso(code.data(), code.size(), &made[index], &set->failure)) break;
+        }
+      });
+      return made;
+    });
+  }
+
   // One request: the frame's captures into BLASes, the TLAS of what it drew, the trace; the queue waits for the addon's
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
   // second mapping's start). False: nothing traced.
@@ -6530,9 +6613,15 @@ class RtScene12 {
     // request's (Di): kept here, cleared by Record when this trace decides no DI (a trace skipped or failed before it decides
     // keeps it). The Light Bounce and reflections requests (Paths) only OR their values in. Never a store: a steady DI
     // answer's publish reads the word between requests.
-    // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode.
+    // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode; the hybrid's Light Bounce
+    // (R-2801) asks it by itself: pt_asked_hybrid_, which goes below once two traces in a row had none before them.
+#if defined(CONTROL_PT_ANSWER_CLEARED)  // tests only: the hybrid's answer cleared by every trace
+    const bool pt_answer_stands = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
+#else
+    const bool pt_answer_stands = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 || pt_asked_hybrid_;
+#endif
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN
-                     | ((version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0)
+                     | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
 #if defined(RENODX_RTXDI_DI)
@@ -6610,12 +6699,6 @@ class RtScene12 {
     }
     profiling_ = profiling;
     details_ = profiling || (shared.rt_flags & dlaa_bridge::RT_DETAILS) != 0;
-    // The unified mode (unified_pt.md A10.3): its pipelines (UNIFIED_KERNELS) made on a worker from the first trace request
-    // that asks for the mode, through MakePso as every other pipeline (the driver's shader cache; the helper has none of its
-    // own), adopted here once done. No request waits for them: until then the hybrid runs and RT_DI_OK_UNIFIED stays clear.
-    // [RTXPT SampleCommon\PTPipelineBaker.h :29-104, .cpp :571 EnqueueShaderPermutation, :725-740 m_threadPool.AddTask:
-    // variants by macro set, made off the frame's thread, used once ready.] Ours: embedded DXIL and std::async with the
-    // request thread polling the future (the rooms' pattern below), as the helper compiles no shader at run time.
     const uint32_t di_flags = ((version >= 32) ? shared.rt_di_flags : 0u);
     // The frame's mode state, route and reset events: set once, at its first trace request (a repeated request of the frame
     // keeps them: the route never changes within a frame without its event).
@@ -6623,31 +6706,8 @@ class RtScene12 {
       const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
       // The worker (a player's U1 helper has no kernel: none starts).
       if constexpr (!UNIFIED_KERNELS.empty()) {
-        // Waited for in the lock step (a recording, a play, RENODX_TW_TEST_LOCKSTEP), and with RENODX_TW_UNIFIED_WAIT (a
-        // test switch, any build): the mode then enters on the same frame run after run, so two runs' dumps of its arms
-        // compare.
-        static const bool unified_wait = GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_WAIT", nullptr, 0) != 0;
-        if ((unified_wait || Lockstep()) && unified_making_.valid()) {
-          unified_making_.wait();
-        }
-        if (unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-          unified_pipelines_ = unified_making_.get();
-          // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
-          const auto failed = std::ranges::find_if(unified_pipelines_, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
-          if (failed == unified_pipelines_.end()) {
-            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready ({} ms after it was asked).",
-                                        (slow_report_.empty() ? "" : "\n"), unified_pipelines_.size(), GetTickCount64() - unified_started_tick_);
-          } else {
-            slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made (0x{:08X}): the hybrid runs.",
-                                        (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem,
-                                        static_cast<uint32_t>(unified_failure_));
-            unified_pipelines_.clear();
-          }
-        }
-        if (unified_asked && !unified_started_) {
-          unified_started_ = true;
-          unified_started_tick_ = GetTickCount64();
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
+        if (unified_asked && !unified_set_.started) {
           // The arm is the bridge's (d_s8h_1211 2.3): v35's A, its light surface packed after the trace request (a fused
           // initial would read last frame's); an older block's F (it decides no DI in this helper: the mode never runs). The
           // test switch RENODX_TW_UNIFIED_ARM=A or F picks one (F at v35: pack-first harness runs only).
@@ -6660,56 +6720,24 @@ class RtScene12 {
           }
           slow_report_ += std::format("{}[TW ray tracing] The unified mode's arm {} ({}).", (slow_report_.empty() ? "" : "\n"),
                                       ((unified_arm_ == UNIFIED_ARM_APART) ? 'A' : 'F'), arm_reason);
-          // The arm's run of the primary, then the GI stream's (U3) and ReSTIR PT's, one all-or-none list.
-          unified_kernels_.assign(UNIFIED_KERNELS.begin() + (unified_arm_ * UNIFIED_ARM_KERNELS),
-                                  UNIFIED_KERNELS.begin() + ((unified_arm_ + 1) * UNIFIED_ARM_KERNELS));
+          // The arm's run of the primary, then the GI stream's (U3), one all-or-none list.
+          unified_set_.kernels.assign(UNIFIED_KERNELS.begin() + (unified_arm_ * UNIFIED_ARM_KERNELS),
+                                      UNIFIED_KERNELS.begin() + ((unified_arm_ + 1) * UNIFIED_ARM_KERNELS));
           if (GiTwinTest()) {
-            unified_kernels_.insert(unified_kernels_.end(), UNIFIED_KERNELS.end() - UNIFIED_GI_KERNELS, UNIFIED_KERNELS.end());
+            unified_set_.kernels.insert(unified_set_.kernels.end(), UNIFIED_KERNELS.end() - UNIFIED_GI_KERNELS, UNIFIED_KERNELS.end());
           }
-#if defined(RENODX_UNIFIED_PT_MODULE)
-          unified_module_first_ = unified_kernels_.size();
-          unified_kernels_.insert(unified_kernels_.end(), PT_KERNELS.begin(), PT_KERNELS.end());
-#endif
-#endif
-          unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
-            std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
-            const bool traced_twins = dxr12_ && QUERY_TWINS;
-#if defined(RENODX_RECORDER)
-            // RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS=<ms> (tests only): a cold driver's making, held that long before its first.
-            if (std::array<wchar_t, 16> value = {};
-                GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
-              Sleep(std::wcstoul(value.data(), nullptr, 10));
-            }
-#endif
-            // On one compiler thread: at the lowest priority, for the game draws beside it.
-            OnCompilerThreads(1, [&](size_t) {
-#if defined(RENODX_RECORDER)
-              // Tests only: RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS=<ms>, every pipeline that much slower;
-              // RENODX_TW_TEST_UNIFIED_NO_STOP=1 (a planted fault), the scene's end waits for all of them.
-              std::array<wchar_t, 16> each = {};
-              GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS", each.data(), static_cast<DWORD>(each.size()));
-              const DWORD each_delay = std::wcstoul(each.data(), nullptr, 10);
-              const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
-#else
-              constexpr DWORD each_delay = 0;
-              constexpr bool no_stop = false;
-#endif
-              for (size_t index = 0; index < kernels.size() && (no_stop || !unified_stop_); ++index) {
-                if (each_delay != 0) Sleep(each_delay);
-                const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
-#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
-                if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
-#endif
-                if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
-              }
-            });
-            return made;
-          });
         }
+#endif
+        TakePipelines(&unified_set_, "The unified mode", unified_asked);
       }
+      bool unified_made = !unified_set_.pipelines.empty();
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      TakePipelines(&pt_set_, "ReSTIR PT", unified_asked && !GiTwinTest());
+      unified_made = unified_made && (GiTwinTest() || !pt_set_.pipelines.empty());
+#endif
       // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs
       // (not asked, or its pipelines not ready: U1 ships none, so always 0 in a player's helper).
-      unified_route_ = ((unified_asked && !unified_pipelines_.empty()) ? (di_flags & UNIFIED_ROUTE_BITS) : 0u);
+      unified_route_ = ((unified_asked && unified_made) ? (di_flags & UNIFIED_ROUTE_BITS) : 0u);
       // The frame's reset events (A10.1, UNIFIED_EVENT_*) from what the requests carry against the last frame's; its Light
       // Bounce and reflections requests add their own rows' changes (Paths). Each later step drops its history by its row; U1
       // adds no history. A new scene (the helper's start, or a device loss: main.cpp makes a new one) has nothing to compare with.
@@ -6751,9 +6779,14 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}:{}.", (slow_report_.empty() ? "" : "\n"), shared.rt_frame,
                                     UnifiedEventNames(unified_events_));
       }
-      pt_unasked_ = ((unified_asked && pt_bounce_asked_) ? 0u : pt_unasked_ + 1);
+      // The last trace's frame had a Light Bounce that asked it, and the mode it belongs to still stands.
+      const bool pt_asked_last = pt_asked_frame_ != UINT32_MAX && pt_asked_frame_ == unified_last_.frame && (unified_asked || pt_asked_hybrid_);
+      pt_unasked_ = (pt_asked_last ? 0u : pt_unasked_ + 1);
       if (pt_unasked_ >= 2) {
         pt_refused_bytes_ = UINT64_MAX;  // chosen again, it is tried again
+        if (std::exchange(pt_asked_hybrid_, false)) {
+          di_ok_.fetch_and(~(dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM));
+        }
       }
       unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
                        .route = unified_route_, .stream = stream, .scene = scene};
@@ -6978,6 +7011,9 @@ class RtScene12 {
       cpu_timings_ += std::format(" | CPU ms: wait {:.2f}, record {:.2f}", CpuMs(cpu_start, cpu_waited), CpuMs(cpu_waited, cpu_recorded));
     }
     traced_ = traced_ || recorded;
+    if (recorded) {
+      traced_frame_ = shared.rt_frame;
+    }
     if (recorded && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) sun_traced_frame_ = shared.rt_frame;
     LARGE_INTEGER submit_start;
     QueryPerformanceCounter(&submit_start);
@@ -7064,10 +7100,11 @@ class RtScene12 {
   uint32_t StartPt(const dlaa_bridge::Shared& shared) {
     constexpr uint32_t ROWS = (3u << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (3u << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT);
     const bool on = pt_ready_ && AsksPt(shared.rt_restir_flags);
+    const uint32_t mode = (AsksPtHybrid(shared.rt_restir_flags) ? 3u : 1u);
     if (on != std::exchange(pt_started_, on)) {
       pt_from_frame_ = shared.rt_frame + (on ? 0u : PT_WAITS);
     }
-    return on ? (1u | (shared.rt_restir_flags & ROWS) | (std::min(shared.rt_path_bounces, 8u) << 16)) : 0u;
+    return on ? (mode | (shared.rt_restir_flags & ROWS) | (std::min(shared.rt_path_bounces, 8u) << 16)) : 0u;
   }
   // Its pipelines are being made (on a cold driver many seconds): the scene's end would wait for the one being made. Under the caller's
   // hold of the scene, its worker idle.
@@ -7076,10 +7113,18 @@ class RtScene12 {
     // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
 #endif
-    return unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    return std::ranges::any_of(std::initializer_list<const PipelineSet*>{&unified_set_, &pt_set_}, [](const PipelineSet* set) {
+      return set->making.valid() && set->making.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    });
+  }
+  // ReSTIR PT for the hybrid's Light Bounce alone (R-2801).
+  static bool AsksPtHybrid(uint32_t restir_flags) {
+    return !GiTwinTest() && (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0
+           && (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) != dlaa_bridge::RT_RESTIR_UNIFIED;
   }
   static bool AsksPt(uint32_t restir_flags) {
-    return !GiTwinTest() && (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
+    return !GiTwinTest()
+           && ((restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED || (restir_flags & dlaa_bridge::RT_RESTIR_PT_BOUNCE) != 0);
   }
 #endif
 
@@ -7110,12 +7155,16 @@ class RtScene12 {
     uint32_t restir_flags = ((version >= 32) ? shared.rt_restir_flags : 0u);
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT asked (R-1865). Where it can not run, each pixel's own paths under Ray Reconstruction (pt_alone below), else NVIDIA's
-    // ReSTIR GI at NVIDIA's settings, whatever the player's rows of the hybrid's say.
+    // ReSTIR GI at NVIDIA's settings, whatever the player's rows of the hybrid's say; for the hybrid's Light Bounce alone (`pt_hybrid`,
+    // R-2801) as those rows say.
     const bool pt_asked = !reflections && AsksPt(restir_flags);
-    if (!reflections) {
-      pt_bounce_asked_ = pt_asked;
-    }
+    const bool pt_hybrid = pt_asked && AsksPtHybrid(restir_flags);
     if (pt_asked) {
+      pt_asked_frame_ = frame;
+      pt_asked_hybrid_ = pt_hybrid;
+      TakePipelines(&pt_set_, "ReSTIR PT", true);
+    }
+    if (pt_asked && !pt_hybrid) {
       requested |= dlaa_bridge::RT_PATH_REUSE | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
       requested &= ~dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED;
       restir_flags &= ~(dlaa_bridge::RT_RESTIR_COMPATIBLE | dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA);
@@ -7925,11 +7974,12 @@ class RtScene12 {
           for (const auto& [off, word] : std::initializer_list<std::pair<bool, const char*>>{
                    {!pt_asked, " not asked"},
                    {!path_traced, " no paths"},
-                   {unified_pipelines_.empty(), " pipelines"},
-                   {unified_ready_frame_ != frame, " no trace"},
+                   {pt_set_.pipelines.empty() || (!pt_hybrid && unified_set_.pipelines.empty()), " pipelines"},
+                   {(pt_hybrid ? traced_frame_ : unified_ready_frame_) != frame, " no trace"},
                    {shared.rt_bounce_scale > 1 || shared.rt_bounce_width != width || shared.rt_bounce_height != height, " scale"},
                    {!guides, " guides"},
-                   {(requested & dlaa_bridge::RT_PATH_NRD) != 0, " NRD"},
+                   {!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0, " NRD"},
+                   {pt_hybrid && rrg_runs, " AMD"},
                    {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
                    {test_rows, " rows"},
@@ -7949,9 +7999,9 @@ class RtScene12 {
           if (pt_module) {
             constexpr std::array<const char*, 4> QUALITIES = {"medium", "fast", "ultra", "medium"};
             constexpr std::array<const char*, 4> REACHES = {"none", "100", "50", "25"};
-            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
+            words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
                                 QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row],
-                                (pt_frame.sky_first ? " sky" : ""));
+                                (pt_frame.sky_first ? " sky" : ""), (pt_hybrid ? " hybrid" : ""));
 #if defined(RENODX_PT_REUSE_TESTS)
             if (!pt_frame.reuse.word.empty()) {
               words += std::format(" reuse={} swap={}", pt_frame.reuse.word, pt_frame.reuse.none ? 0.f : pt_frame.decorrelation_factor);
@@ -7968,9 +8018,10 @@ class RtScene12 {
         // Where the mode is asked and ReSTIR PT can not run: under Ray Reconstruction each pixel's own paths for the denoiser alone, as the
         // hybrid there (R-2614) and NVIDIA's "BRDF" mode (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:962-967),
         // but for the lamps above (harness only: the add-on asks neither row with ReSTIR PT; mode 1 only once the trace left them dark);
-        // else ReSTIR GI in RTXDI's form, without its memory the own paths too.
-        const bool pt_alone = pt_asked && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
-        const bool gi_memory = !pt_asked || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
+        // else ReSTIR GI in RTXDI's form, without its memory the own paths too. The hybrid's request says itself whether it reuses
+        // (RT_PATH_REUSE; under Ray Reconstruction for its reflections' samples), and its ReSTIR GI looks after its memory itself.
+        const bool pt_alone = pt_asked && !pt_hybrid && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
+        const bool gi_memory = !pt_asked || pt_hybrid || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         if (!gi_memory && !std::exchange(pt_no_gi_said_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
         }
@@ -8465,8 +8516,8 @@ class RtScene12 {
           const auto twin = std::ranges::find(plain, hybrid, &GiTwin::hybrid);
           const size_t index = UNIFIED_ARM_KERNELS + static_cast<size_t>(twin - plain.begin());
           constexpr std::string_view TWIN_SUFFIX = "_unified";
-          if (twin == plain.end() || unified_kernels_[index].stem.size() != twin->stem.size() + TWIN_SUFFIX.size()
-              || !unified_kernels_[index].stem.starts_with(twin->stem) || !unified_kernels_[index].stem.ends_with(TWIN_SUFFIX)) {
+          if (twin == plain.end() || unified_set_.kernels[index].stem.size() != twin->stem.size() + TWIN_SUFFIX.size()
+              || !unified_set_.kernels[index].stem.starts_with(twin->stem) || !unified_set_.kernels[index].stem.ends_with(TWIN_SUFFIX)) {
             // Said in the frame's [K6] kernels line (Log Details), not a CRT assert dialog (the helper keeps asserts on).
             if (details_) {
               gi_kernels += std::format(" (no twin: {})", (twin == plain.end()) ? std::string_view("?") : twin->stem);
@@ -8474,9 +8525,9 @@ class RtScene12 {
             return hybrid;
           }
           if (details_) {
-            gi_kernels += std::format(" {}", unified_kernels_[index].stem);
+            gi_kernels += std::format(" {}", unified_set_.kernels[index].stem);
           }
-          return unified_pipelines_[index].Get();
+          return unified_set_.pipelines[index].Get();
         };
 #else
         constexpr bool unified_gi = false;
@@ -9171,8 +9222,13 @@ class RtScene12 {
         const SerPaths* ser_paths = std::addressof(path_ser_);
 #if defined(RENODX_NRD)
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
-        // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP).
+        // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP). ReSTIR PT
+        // leaves its own first ray's, uncompressed (PT_NRD).
+#if defined(CONTROL_PT_NRD_COMPRESSED)  // tests only: its metres read as compressed numbers
         const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows;
+#else
+        const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows && !pt_module;
+#endif
         if (nrd_paths) {
           ser_paths = std::addressof(nrd_path_ser_);
         }
@@ -9246,9 +9302,11 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
+          const PtKernel initial = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_NRD : PT_INITIAL);
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           const bool restcv = pt_frame.reuse.restcv;
+          const PtKernel initial_restcv = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_RESTCV_NRD : PT_INITIAL_RESTCV);
           const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
           const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
 #if defined(CONTROL_RESTCV_FAST_SHOWS_KEPT)  // tests only
@@ -9256,7 +9314,7 @@ class RtScene12 {
 #else
           const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : PT_FINAL);  // the Fast preset's
 #endif
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? PT_INITIAL_RESTCV : PT_INITIAL), 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? initial_restcv : initial), 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : PT_TEMPORAL), 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
@@ -9268,7 +9326,7 @@ class RtScene12 {
                                                               // The held frames alone: one request, so one sub-pixel offset.
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
-          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
+          for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
                                                               {pt_passes.spatial, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
@@ -9278,7 +9336,7 @@ class RtScene12 {
 #endif
             if (!pass.runs) continue;
             Mark(list, pass.name);
-            list->SetPipelineState(unified_pipelines_[unified_module_first_ + pass.kernel].Get());
+            list->SetPipelineState(pt_set_.pipelines[pass.kernel].Get());
             list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
             list->ResourceBarrier(1, &uav_barrier);
           }
@@ -9896,13 +9954,36 @@ class RtScene12 {
       }
       if (nrd_signal != nullptr) {
         Mark(list, L"NRD REBLUR");
-        const bool restart = frame == denoisers_reset_frame_ || form_reset;
+        // ReSTIR PT's light (RTXDI FullSample's settings for it), and the history starts again where it comes in or goes: other light.
+        // [OURS: NVIDIA's samples have no such change while they run; the form is NRD's own for a history that no longer fits,
+        // NRDSettings.h AccumulationMode::RESTART.]
+        const bool resampled = !reflections && pt_frame_ == frame;
+#if defined(CONTROL_RESTART_EVERY_FRAME)  // tests only: the histories never last
+        const bool restart = form_reset || true;
+#else
+        const bool restart = frame == denoisers_reset_frame_ || form_reset || (!reflections && nrd_bounce_resampled_.value_or(resampled) != resampled);
+#endif
+        if (!reflections) {
+          nrd_bounce_resampled_ = resampled;
+        }
         // Its hit distance parameters equal the front's (rt_scene.hlsli ReblurHitDistanceParameters: nrd_reach, 3 m, 0.12 units
         // on the campaign). A Light Bounce grid of two render pixels or more is NVIDIA's quarter rate. DIAGNOSTIC_REBLUR_HISTORY
         // (lab, R-2322 Y8, untimed): the reflections' without anti-firefly and with the fast history as long as the whole
         // (NRDSettings.h: ">= maxAccumulatedFrameNum disable fast history").
-        nrd::ReblurSettings reblur = NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
-                                                         !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+        nrd::ReblurSettings reblur =
+#if !defined(CONTROL_PT_NRD_RADIANCE)  // tests only: ReSTIR PT's light by the other light's settings
+            resampled ? NrdResampledSettings(nrd_signal->denoiser->Fps(nrd_clock_), units_per_metre) :
+#endif
+                      NrdRadianceSettings(nrd_signal->denoiser->Fps(nrd_clock_), nrd_signal->denoiser->FramesSinceReset(frame, restart), units_per_metre,
+                                          !reflections && shared.rt_bounce_scale > 1, NRD_LIGHT_SECONDS, bounce_sh ? NRD_RESOLVED_LOBE_FACTOR : 1.f);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        if (!reflections && nrd_signal->denoiser->FramesSinceReset(frame, restart) == 0) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: the Light Bounce's NRD starts without a history at frame {}: history {}, fast {}, "
+                                      "distance mode {}, anti-firefly {}.",
+                                      (slow_report_.empty() ? "" : "\n"), frame, reblur.maxAccumulatedFrameNum, reblur.maxFastAccumulatedFrameNum,
+                                      static_cast<uint32_t>(reblur.hitDistanceReconstructionMode), reblur.enableAntiFirefly);
+        }
+#endif
         if (!reflections && !path_traced) {
           // The Light Bounce's Rays step brings light only where a ray's hit is on the screen, a texel in ten: NVIDIA's own
           // switch for light that sparse [NV: NRD 8f54396 NRDSettings.h:338-343 "Diffuse pre-pass can be just disabled"]. A
@@ -10456,12 +10537,17 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
 #endif
-    // The unified mode's pipeline worker uses the device: done before the scene's device goes (a removed device held by a
-    // running worker would block the next scene's, A10.2).
+    // The unified mode's and ReSTIR PT's pipeline workers use the device: done before the scene's device goes (a removed device held by
+    // a running worker would block the next scene's, A10.2). Side by side, so one pipeline's time.
     unified_stop_ = true;
-    if (unified_making_.valid()) {
-      unified_making_.wait();
+    if (unified_set_.making.valid()) {
+      unified_set_.making.wait();
     }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    if (pt_set_.making.valid()) {
+      pt_set_.making.wait();
+    }
+#endif
 #if defined(RENODX_OMM_SDK)
     for (const ommBaker baker : omm_.bakers) {
       if (baker != nullptr) omm_.destroy_baker(baker);
@@ -15289,7 +15375,8 @@ class RtScene12 {
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
+    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
     const uint64_t pixels = uint64_t{width} * height;
     const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
                             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
@@ -15327,10 +15414,22 @@ class RtScene12 {
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       return needed == 0 || room >= needed + KEPT_FREE;
     };
-    bool made = fits() && make();
-    if (!made && (reuse_samples_[0] || gi_surfaces_[0])) {
-      DropGi();
-      made = fits() && make();
+    const bool fitted = fits();
+    bool made = fitted && make();
+    if (!fitted) {
+      // ReSTIR GI's memory goes for it only where that makes the room: refused all the same, its light would start again for nothing.
+      uint64_t gi_bytes = 0;
+      for (ID3D12Resource* resource : {reuse_samples_[0].Get(), reuse_samples_[1].Get(), reuse_data_[0].Get(), reuse_data_[1].Get(), reuse_surface_[0].Get(),
+                                       reuse_surface_[1].Get(), reuse_surface_[2].Get(), gi_surfaces_[0].Get(), gi_surfaces_[1].Get(), gi_reservoirs_.Get(),
+                                       gi_offsets_.Get()}) {
+        if (resource == nullptr) continue;
+        const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+        gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+      }
+      if (room + gi_bytes >= needed + KEPT_FREE) {
+        DropGi();
+        made = fits() && make();
+      }
     }
 #if defined(RENODX_PT_REUSE_TESTS)
     ComPtr<ID3D12Resource> steps_upload;
@@ -15473,7 +15572,7 @@ class RtScene12 {
       DropPt();
       WritePtViews();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
-                                  MemoryLine(memory_adapter_.Get(), "ReSTIR PT's memory given back"));
+                                  MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory given back at frame {}", frame)));
     }
 #endif
     const auto unused = [&](History kind) { return history_used_[kind] + HISTORY_FRAMES < frame; };
@@ -19471,7 +19570,7 @@ class RtScene12 {
       }
 #endif
       Mark(list, L"unified primary");
-      list->SetPipelineState(unified_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
+      list->SetPipelineState(unified_set_.pipelines[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
       if (gradient_noise) {
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
       }
@@ -23284,6 +23383,17 @@ class RtScene12 {
         if (late == late_visibility_.Get() || late == late_tint_.Get()) CopyToReadback(list, name, late, COMMON, outputs.get(), 0, 0, rows, columns);
       }
     }
+#if defined(RENODX_NRD)
+    // RENODX_TW_PLAY_NRD_INPUTS=1 (tests): with each kept Light Bounce that NRD took, the distance its passes left, its view depth and
+    // what REBLUR was given.
+    static const bool nrd_inputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", nullptr, 0) != 0;
+    if (nrd_inputs && outputs_kept && request == 2 && nrd_bounce_.denoiser && nrd_bounce_.used_frame == frame && nrd_bounce_hit_distance_) {
+      CopyToReadback(list, "nrd_bounce_hit_distance", nrd_bounce_hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
+      for (const auto& [name, type] : {std::pair{"nrd_bounce_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_bounce_signal", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST}}) {
+        CopyToReadback(list, name, nrd_bounce_.denoiser->Added(type), nrd_bounce_.denoiser->StateOf(type), outputs.get());
+      }
+    }
+#endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
@@ -23834,6 +23944,7 @@ class RtScene12 {
   // The form (whole: true) of the last reflections request REBLUR denoised: a change restarts both reflections' histories
   // (Paths). Not recorded, as ao_denoising_.
   std::optional<bool> nrd_reflections_whole_;
+  std::optional<bool> nrd_bounce_resampled_;  // the Light Bounce REBLUR's last run took ReSTIR PT's light
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
   bool paths_refused_said_ = false;    // Paths' line: no memory for the paths' textures (once a helper)
@@ -23944,8 +24055,9 @@ class RtScene12 {
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
-  bool pt_bounce_asked_ = true;             // the last Light Bounce request asked it
-  uint32_t pt_unasked_ = 0;                 // the traces in a row that did not ask it, or whose last Light Bounce request did not
+  uint32_t pt_asked_frame_ = UINT32_MAX;    // the last frame a Light Bounce request asked it (UINT32_MAX: none)
+  bool pt_asked_hybrid_ = false;            // that request was the hybrid's (RT_RESTIR_PT_BOUNCE), and lately
+  uint32_t pt_unasked_ = 0;                 // the traces in a row whose last trace's frame had no such request, or that left its mode
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
   bool pt_sky_first_ = false;               // its last frame's PtFrame::sky_first
@@ -24472,6 +24584,7 @@ class RtScene12 {
   bool nrd_ao_raw_said_ = false;  // RENODX_TW_TEST_NRD_AO_RAW's first skip of AO REBLUR was said
 #endif
   uint32_t sun_traced_frame_ = UINT32_MAX;
+  uint32_t traced_frame_ = UINT32_MAX;  // the last frame whose trace was recorded, whatever it traced
   bool history_valid_ = false;
   bool cache_filled_ = false;
   bool specular_history_valid_ = false;
@@ -24528,25 +24641,20 @@ class RtScene12 {
 
   std::atomic<uint32_t> nrd_off_ = 0;  // published from the helper's worker, read beside it
   std::atomic<uint32_t> di_ok_ = 0;    // rt_di_ok (dlaa_bridge.h RT_DI_OK_*: the trace request's, the others' ORed in), as nrd_off_
-  // The unified mode's pipelines (UNIFIED_KERNELS' order): made by unified_making_ (a worker, from the first trace request that
-  // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
-  // Joined in the destructor, before the device goes.
-  std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
-  std::atomic<bool> unified_stop_ = false;  // the scene ends: the worker makes no further one
-  uint64_t unified_started_tick_ = 0;       // GetTickCount64 at the worker's start
-  HRESULT unified_failure_ = S_OK;  // the worker's last CreateComputePipelineState result (read after its future: ordered)
-  std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
-  bool unified_started_ = false;
-  uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
-  // The kernels the worker makes (UNIFIED_KERNELS' run of the picked arm, then the GI stream's) and that arm (UNIFIED_ARM_*).
-  std::vector<UnifiedKernel> unified_kernels_ = std::vector<UnifiedKernel>(UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.end());
+  // The unified mode's pipelines, asked by its trace request: UNIFIED_KERNELS' run of the picked arm (UNIFIED_ARM_*), then the GI
+  // stream's.
+  PipelineSet unified_set_ = {.kernels = std::vector<UnifiedKernel>(UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.end())};
   uint32_t unified_arm_ = 0;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+  PipelineSet pt_set_ = {.kernels = std::vector<UnifiedKernel>(PT_KERNELS.begin(), PT_KERNELS.end())};  // ReSTIR PT's (PtKernel's order)
+#endif
+  std::atomic<bool> unified_stop_ = false;  // the scene ends: their workers make no further one
+  uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
   // The last frame the mode's primary kernel ran (UINT32_MAX: none): its first frame drops the DI history (A10.1).
   uint32_t unified_primary_frame_ = UINT32_MAX;
   // The last frame whose trace ran for the mode, with or without a torch (without one the hybrid's trace writes what the primary
   // would): what ReSTIR PT asks of it.
   uint32_t unified_ready_frame_ = UINT32_MAX;
-  size_t unified_module_first_ = 0;  // where ReSTIR PT's pipelines start in unified_pipelines_ (PtKernel's order)
   uint32_t unified_events_ = 0;  // this frame's reset events (UNIFIED_EVENT_*)
   // What the frame's events compare with: the last trace request's (frame UINT32_MAX: none yet, a new scene).
   struct UnifiedLast {
@@ -24709,6 +24817,7 @@ class RtScene12 {
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
+    nrd_bounce_resampled_ = std::nullopt;
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);

@@ -165,7 +165,13 @@ struct RAB_RayPayload {
 struct RAB_PathTracerUserData {
   uint path_type;
   float3 sky_sum;
+#if defined(PT_NRD)
+  float first_distance;  // what NRD is told of the pixel's light (rt_pt_initial.hlsl), world units
+#endif
 };
+#if defined(PT_NRD)
+static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
+#endif
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {
   user_data.path_type = path_type;
@@ -709,6 +715,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
         payload.hit_distance = distance(surface_point.position, from.position);
+#if defined(PT_NRD)
+        // The denoiser's distance: the pixel's own first ray's, of the first path whose first ray met something (spec:rtxdi@fdbd9b3:Samples/
+        // FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:167-170, :220-223); the reuse rewrites it only behind a mirror (:88-91;
+        // TemporalResampling.hlsl:78), which these paths have none of.
+#if defined(MUTANT_LAST_DISTANCE)
+        if (initial) user_data.first_distance = payload.hit_distance;
+#else
+        if (initial && user_data.first_distance == PT_NRD_FAR) user_data.first_distance = payload.hit_distance;
+#endif
+#endif
         segment.Direction = (surface_point.position - from.position) / max(payload.hit_distance, 1e-6f);
         ray_sample.outDirection = segment.Direction;
         ray_sample.outPdf = RAB_SurfaceEvaluateBrdfPdf(from, segment.Direction);

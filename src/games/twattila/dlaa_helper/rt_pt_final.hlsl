@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The unified mode's ReSTIR PT module, its last pass: the light a pixel shows (R-1865 step P-0, b_u3d_1215 section 13): the
+// The ReSTIR PT module (the unified mode's, or the hybrid's Light Bounce alone, R-2801), its last pass: the light a pixel shows (R-1865 step P-0, b_u3d_1215 section 13): the
 // sample the reuse kept, or, where NVIDIA's decorrelation says so, the pixel's own preserved one. RTXDI-Library 3.2 (NVIDIA
 // RTX SDKs License; build\downloads) over our bridge, written from RTXDI FullSample's pass. This software contains source
 // code provided by NVIDIA Corporation.
