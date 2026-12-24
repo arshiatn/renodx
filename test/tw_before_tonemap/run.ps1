@@ -10,7 +10,10 @@
 # -Light <game folders, comma-separated>: bar G1 alone, for games that take the upscaler after their tone mapper, each with its own
 # built passes (build\<game>.include) and the lines of its Update() that say what the frame is. Each once more with a planted fault that
 # G1 must name: its linear_frame line gone; a game whose passes are compiled for light, with passes that are not (twwarhammer's).
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '')
+# -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
+# -Step run: those programs.
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(), [string]$Light = '',
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -50,6 +53,8 @@ Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
 function Build-Test([string]$Root, [string]$Exe, [string[]]$Defines = @()) {
+  if ($Step -eq 'run') { return [int](-not (Test-Path -LiteralPath $Exe)) }
+  if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe -Force }
   & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
     /DWIN32=1 @Defines -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
@@ -93,6 +98,7 @@ if ($Light) {
       "$name`: $($used -join ' ')$(if ($compiled) { ' (passes compiled for light)' })"
       $lightExe = Join-Path $folder 'frame_light.exe'
       if ((Build-Test $repairRoot $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
       $red = @($lightRun.Lines | Where-Object { $_ -match '^FAIL G1 line' }).Count
       if ($planted) {
@@ -104,19 +110,19 @@ if ($Light) {
     $failed | ForEach-Object { "FAIL $_" }
     throw 'FRAME LIGHT: failed'
   }
-  'FRAME LIGHT: ALL PASSED'
+  $(if ($Step -eq 'build') { 'FRAME LIGHT: ALL BUILT' } else { 'FRAME LIGHT: ALL PASSED' })
   return
 }
 
 $exe = Join-Path $OutDir 'before_tonemap.exe'
 if ((Build-Test $repairRoot $exe) -ne 0) { throw 'tests.cpp did not build' }
 
-# The mutants: the text of anti_aliasing.hpp replaced (exactly once), its replacement, the bars meant to kill it.
+# The mutants: the text of anti_aliasing.hpp (or of `File` beside it) replaced (exactly once), its replacement, the bars meant to kill it.
 $mutantList = @(
   @{ Name = 'M1'; Kills = 'B1'; Old = '          context->PSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());'; New = '          ;' },
   @{ Name = 'M2'; Kills = 'B1'; Old = '    view_share::internal::Bind(native, {1.f, 1.f, 1.f, 1.f},'; New = '    view_share::internal::Bind(native, {0.5f, 0.5f, 0.5f, 0.5f},' },
   @{ Name = 'M3'; Kills = 'B1d'; Old = '  if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;'; New = '  if (!runtime.scene_replaced) return false;' },
-  @{ Name = 'M4'; Kills = 'B1d'; Old = '    if (!MainViewTexture(target.Get(), &desc) || !IsRgba16(desc.Format)) return false;'; New = '    ;' },
+  @{ Name = 'M4'; Kills = 'B1d'; Old = '    if (!MainViewTexture(target.Get(), &desc) || !(IsRgba16(desc.Format) || desc.Format == scene_readers.tone_mapper_format)) return false;'; New = '    ;' },
   @{ Name = 'M5'; Kills = 'B4'; Old = '  if (runtime.scene_replaced || !runtime.scene_scaled) return;'; New = '  return;' },
   @{ Name = 'M6'; Kills = 'B4'; Old = '  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};'; New = '  const TaaConstants taa = {.jitter = {-runtime.jitter[0], runtime.jitter[1]}};' },
   @{ Name = 'M7'; Kills = 'B5 B1'; Old = '  if (runtime.scene_scaled) RestoreGameViewportsAndScissors(native);'; New = '  ;' },
@@ -136,7 +142,7 @@ $mutantList = @(
   # What the menus tell: DLSS and Ray Reconstruction swapped; object motion once the helper runs, before a set.
   @{ Name = 'M31'; Kills = 'B15e'; Old = '(settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS)'; New = '(settings.ray_reconstruction ? dlaa_bridge::WARM_DLSS : 0u)' },
   @{ Name = 'M32'; Kills = 'B15f'; Old = '(Upscales(settings.method) && dlaa_bridge::bridge.width != 0));'; New = '(Upscales(settings.method) && dlaa_bridge::bridge.started));' },
-  @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
+  @{ Name = 'M13'; Kills = 'B14'; Old = '      if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '      ;' },
   # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
   @{ Name = 'M15'; Kills = 'B2'; Old = '    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;'; New = '    ;' },
@@ -181,6 +187,19 @@ $mutantList = @(
   @{ Name = 'M50'; Arguments = 'F'; Kills = 'F2'; Old = '  if (cover.rtv && cover.frame != runtime.frame) {'; New = '  if (cover.rtv && cover.frame == UINT64_MAX) {' },
   @{ Name = 'M51'; Arguments = 'F'; Kills = 'F3'; Old = '  return internal::FrameCover(native);'; New = '  return nullptr;' },
   @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' },
+  # The other games' needs (S1-S8). Wiring: the tone mapper's format in RGBA16's place, or not asked at its draw; the texture not
+  # compared behind the tone mapper; its share 1; a compute reader's view not put back; b1 whatever the table says; the Debug View
+  # over the narrow target; the luma pass at the camera's share over the result. Formula: SceneReaderShare turned round.
+  @{ Name = 'M60'; Arguments = 'S'; Kills = 'S1'; Old = '  if (!rgba16 && !(before_tone_map && desc.Format == internal::scene_readers.tone_mapper_format)) {'; New = '  if (before_tone_map ? (desc.Format != internal::scene_readers.tone_mapper_format) : !rgba16) {' },
+  @{ Name = 'M61'; Arguments = 'S'; Kills = 'S1'; Old = '  if (!rgba16 && !(before_tone_map && desc.Format == internal::scene_readers.tone_mapper_format)) {'; New = '  if (!rgba16) {' },
+  @{ Name = 'M62'; Arguments = 'S'; Kills = 'S2'; Old = '  if (!runtime.scene_replaced || runtime.scene.Get() != scene.Get()) return false;'; New = '  if (!runtime.scene_replaced || (!reader.behind_tone_mapper && runtime.scene.Get() != scene.Get())) return false;' },
+  @{ Name = 'M63'; Arguments = 'S'; Kills = 'S3'; Old = '  if (runtime.scene_scaled && reader.behind_tone_mapper) {'; New = '  if (false) {' },
+  @{ Name = 'M64'; Arguments = 'S'; Kills = 'S4'; Old = '          context->CSSetShaderResources(replaced.scene_slot, 1, runtime.reader_view.GetAddressOf());'; New = '          ;' },
+  @{ Name = 'M65'; Arguments = 'S'; Kills = 'S5b'; Old = '    native->PSGetConstantBuffers(reader.constant_points_slot, 1, constants.GetAddressOf());'; New = '    native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());' },
+  @{ Name = 'M66'; Arguments = 'S'; Kills = 'S6'; Old = '    if (rgba16 && runtime.upscaled_frame == runtime.frame && runtime.debug_view_frame != runtime.frame) {'; New = '    if (runtime.upscaled_frame == runtime.frame && runtime.debug_view_frame != runtime.frame) {' },
+  @{ Name = 'M67'; Arguments = 'S'; Kills = 'S7'; File = 'render_scale.hlsli'; Old = '  return all(g_render_scale == 1.f) ? float2(1.f, 1.f) : camera_share;'; New = '  return camera_share;' },
+  @{ Name = 'M68'; Arguments = 'S'; Kills = 'S7b'; File = 'render_scale.hlsli'; Old = '  return all(g_render_scale == 1.f) ? float2(1.f, 1.f) : camera_share;'; New = '  return all(g_render_scale == 1.f) ? camera_share : float2(1.f, 1.f);' },
+  @{ Name = 'M69'; Arguments = 'S'; Kills = 'S2'; Old = '    if (reader.behind_tone_mapper) return false;'; New = '    ;' },
   # Wiring: the tone mapper's scale not handed over.
   @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
@@ -193,13 +212,16 @@ if ($NoLock) {
   Import-Module $lockModule -Force
 }
 $failed = @()
-$run = Invoke-Test $exe
-if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
+foreach ($arguments in @(), @('S', $repairRoot)) {
+  if ($Step -eq 'build') { continue }
+  $run = Invoke-Test $exe $arguments
+  if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run $arguments`: exit $($run.Code)" }
+}
 
 if ($Mutants) {
   # FSR's masks: the shader's own faults (tests.cpp: the reactive mask at factor 1; the pictures not cut at white).
   foreach ($fault in 'factor', 'white') {
-    if ($Only -and $Only -notcontains $fault) { continue }
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault)) { continue }
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
@@ -210,13 +232,14 @@ if ($Mutants) {
       & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
       if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
     }
-    $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
+    $file = Join-Path $mirror "src\games\twattila\$(if ($mutant.File) { $mutant.File } else { 'anti_aliasing.hpp' })"
     $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
     if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
     if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
-    $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
+    if ($Step -eq 'build') { continue }
+    $mutantRun = Invoke-Test $mutantExe @($(if ($mutant.Arguments -eq 'S') { 'S', $mirror } else { $mutant.Arguments }) | Where-Object { $_ })
     $kills = @($mutant.Kills -split ' ')
     $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
     Remove-Item -LiteralPath $mutantExe -Force
@@ -227,4 +250,4 @@ if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }
   throw 'BEFORE TONE MAPPING: failed'
 }
-'BEFORE TONE MAPPING: ALL PASSED'
+$(if ($Step -eq 'build') { 'BEFORE TONE MAPPING: ALL BUILT' } else { 'BEFORE TONE MAPPING: ALL PASSED' })

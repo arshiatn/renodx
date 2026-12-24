@@ -1498,6 +1498,8 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 //   D9123DE1, 83192B6F (MSAA: 7104ADE8, 94EE9A57, 787D82F2): constant tone mappers with their points in cb2 that write the
 //     gamma themselves and keep an alpha: only the UI's 3D models are drawn with them, into a target of their own. No
 //     upscaler, no HDR row.
+//   9C0FC283: the constant tone mappers' bright pass, on the lit scene too. In every trace it is drawn for portraits alone, behind
+//     the tone mapper.
 //   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
