@@ -1,0 +1,386 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// A pixel's rays from the triangle the draw gave it (R-2725), by the helper's own functions on the card (rays.hlsl), judged in doubles.
+//   P1   OffsetRay is NVIDIA's offsetRay (vk_lod_clusters render_shading.glsl), a million places from 0.1 m to 20 km, bit for bit but where the
+//        direction lies exactly in the triangle. PLANTED: the side turned.
+//   P2   the plant's bit in the normal's texel: read back as written, the normal within 1e-4 rad, no normal becomes a mark or "none", no mark a
+//        normal. PLANTED: a level leaf not kept from the marks; the bit of the pixel beside (the wiring).
+//   P3   the share of the rays that meet their OWN triangle; the place exact but for the raster's 1 / 256 pixel grid and float32, 60 m to 6 km, 2160 and
+//        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient, short bounce at most 0.1 %. PLANTED: the place
+//        itself, 1 mm on.
+//   P3b  the share of the torch rays that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not
+//        aimed again from where the ray leaves.
+// Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <numbers>
+#include <random>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+using Vector = std::array<double, 3>;
+
+int failures = 0;
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+std::mt19937_64 generator(20251224);
+
+void Require(bool good, const std::string& what) {
+  if (!good) throw std::runtime_error(what);
+}
+void Bar(bool holds, const std::string& text) {
+  std::printf("  %s %s\n", holds ? "ok  " : "FAIL", text.c_str());
+  failures += holds ? 0 : 1;
+}
+double Uniform(double low, double high) { return std::uniform_real_distribution<double>(low, high)(generator); }
+double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
+Vector Along(const Vector& a, double s, const Vector& b) { return {a[0] + (s * b[0]), a[1] + (s * b[1]), a[2] + (s * b[2])}; }
+Vector Scaled(const Vector& a, double s) { return {a[0] * s, a[1] * s, a[2] * s}; }
+Vector Unit(const Vector& a) { return Scaled(a, 1.0 / std::sqrt(Dot(a, a))); }
+Vector AnyWay() {
+  std::normal_distribution<double> normal;
+  return Unit({normal(generator), normal(generator), normal(generator)});
+}
+// A direction at `cosine` to `axis`, any way round it.
+Vector Round(const Vector& axis, double cosine) {
+  Vector side = AnyWay();
+  side = Unit(Along(side, -Dot(side, axis), axis));
+  return Along(Scaled(axis, cosine), std::sqrt(std::max(0.0, 1.0 - (cosine * cosine))), side);
+}
+// Donut's octahedral packing, two halves of 16 bits, as the draws write it.
+uint32_t Packed(const Vector& n) {
+  const double sum = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
+  double x = n[0] / sum;
+  double y = n[1] / sum;
+  if (n[2] < 0.0) {
+    const double folded = (1.0 - std::abs(y)) * (x >= 0.0 ? 1.0 : -1.0);
+    y = (1.0 - std::abs(x)) * (y >= 0.0 ? 1.0 : -1.0);
+    x = folded;
+  }
+  const auto half = [](double value) { return static_cast<uint32_t>(std::lround(std::clamp((value * 0.5) + 0.5, 0.0, 1.0) * 65534.0)); };
+  return half(x) | (half(y) << 16);
+}
+
+std::string ReadText(const std::filesystem::path& path) {
+  std::ifstream stream(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+  Require(!text.empty(), "no " + path.string());
+  std::erase(text, '\r');
+  return text;
+}
+// The text from `from` to the end of the next `to`.
+std::string Between(const std::string& text, std::string_view from, std::string_view to) {
+  const size_t start = text.find(from);
+  const size_t end = (start == std::string::npos ? start : text.find(to, start));
+  Require(end != std::string::npos, std::format("\"{}\" is not in its file", from));
+  return text.substr(start, end + to.size() - start) + "\n";
+}
+std::string Changed(std::string text, std::string_view from, std::string_view to) {
+  const size_t at = text.find(from);
+  Require(at != std::string::npos && text.find(from, at + 1) == std::string::npos, std::format("\"{}\" once in the functions", from));
+  return text.replace(at, from.size(), to);
+}
+
+struct Functions : ID3DInclude {
+  std::string text;
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR, LPCVOID, LPCVOID* data, UINT* bytes) override {
+    *data = text.data();
+    *bytes = static_cast<UINT>(text.size());
+    return S_OK;
+  }
+  HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+};
+
+enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE };
+struct Ask {
+  std::array<float, 3> place;
+  uint32_t texel;
+  std::array<float, 3> direction;
+  uint32_t kind;
+};
+struct Answer {
+  std::array<float, 3> origin;
+  float t_min;
+  std::array<float, 3> direction;
+  float t_max;
+  std::array<float, 3> hers;
+  uint32_t made;
+};
+std::array<float, 3> Single(const Vector& a) { return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])}; }
+Vector Double(const std::array<float, 3>& a) { return {a[0], a[1], a[2]}; }
+
+std::vector<Answer> Run(const std::string& source, const std::string& functions, const std::vector<Ask>& asks, bool conservative = false) {
+  Functions includes;
+  includes.text = functions;
+  const std::array<D3D_SHADER_MACRO, 2> macros = {{{conservative ? "DI_CONSERVATIVE" : "DI_EXACT", "1"}, {nullptr, nullptr}}};
+  ComPtr<ID3DBlob> code, messages;
+  const HRESULT compiled = D3DCompile(source.data(), source.size(), "rays.hlsl", macros.data(), &includes, "main", "cs_5_0",
+                                      D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS, 0, code.GetAddressOf(), messages.GetAddressOf());
+  Require(SUCCEEDED(compiled), messages ? static_cast<const char*>(messages->GetBufferPointer()) : "rays.hlsl did not compile");
+  const auto count = static_cast<UINT>(asks.size());
+  Require(count % 64 == 0, "asks in groups of 64");
+  const D3D11_BUFFER_DESC in = {.ByteWidth = static_cast<UINT>(count * sizeof(Ask)), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(Ask)};
+  const D3D11_BUFFER_DESC out = {.ByteWidth = static_cast<UINT>(count * sizeof(Answer)), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                 .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(Answer)};
+  const D3D11_BUFFER_DESC back = {.ByteWidth = out.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = asks.data()};
+  ComPtr<ID3D11Buffer> input, output, read;
+  ComPtr<ID3D11ShaderResourceView> view;
+  ComPtr<ID3D11UnorderedAccessView> written;
+  ComPtr<ID3D11ComputeShader> shader;
+  Require(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()))
+              && SUCCEEDED(device->CreateBuffer(&in, &initial, input.GetAddressOf())) && SUCCEEDED(device->CreateBuffer(&out, nullptr, output.GetAddressOf()))
+              && SUCCEEDED(device->CreateBuffer(&back, nullptr, read.GetAddressOf())) && SUCCEEDED(device->CreateShaderResourceView(input.Get(), nullptr, view.GetAddressOf()))
+              && SUCCEEDED(device->CreateUnorderedAccessView(output.Get(), nullptr, written.GetAddressOf())),
+          "the rays' buffers");
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, 1, view.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, written.GetAddressOf(), nullptr);
+  context->Dispatch(count / 64, 1, 1);
+  context->ClearState();
+  context->CopyResource(read.Get(), output.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the rays' answers");
+  const std::span answers(static_cast<const Answer*>(mapped.pData), count);
+  std::vector<Answer> result(answers.begin(), answers.end());
+  context->Unmap(read.Get(), 0);
+  return result;
+}
+
+constexpr size_t COUNT = size_t{1} << 20;
+
+// A surface seen at `distance`: its place as a pixel keeps it, its triangle's normal, and how far the place stands before the triangle.
+struct Seen {
+  Vector place;
+  Vector normal;
+  double before;
+};
+Seen SeenAt(double distance, double lines) {
+  const double pixel = 2.0 * std::tan(35.0 / 2.0 * std::numbers::pi / 180.0) / lines * distance;  // a pixel's width there
+  const Vector way = AnyWay();
+  const double cosine = Uniform(0.05, 1.0);
+  // The corners snapped to 1 / 256 pixel move the drawn plane sideways under the pixel (exact_surface_review_c\c2.py's sum).
+  std::array<double, 3> weights = {-std::log(Uniform(1e-12, 1.0)), -std::log(Uniform(1e-12, 1.0)), -std::log(Uniform(1e-12, 1.0))};
+  double sideways = 0.0;
+  for (const double weight : weights) sideways += weight / (weights[0] + weights[1] + weights[2]) * Uniform(-1.0, 1.0) / 512.0 * pixel;
+  return {.place = Scaled(way, distance), .normal = Round(Scaled(way, -1.0), cosine),
+          .before = (sideways * std::sqrt(1.0 - (cosine * cosine))) + std::normal_distribution<double>(0.0, 3e-5)(generator)};
+}
+// Where the ray meets the plane through `on` with `normal`, and whether that counts.
+bool Meets(const Answer& ray, const Vector& on, const Vector& normal) {
+  if (ray.made == 0) return false;
+  const Vector direction = Double(ray.direction);
+  const double t = Dot(Along(on, -1.0, Double(ray.origin)), normal) / Dot(direction, normal);
+  return t > ray.t_min && t < ray.t_max;
+}
+double Percent(size_t part, size_t whole) { return 100.0 * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
+
+void TestStart(const std::string& source, const std::string& functions) {
+  std::vector<Ask> asks(COUNT);
+  for (Ask& ask : asks) {
+    ask = {.place = Single(Scaled(AnyWay(), 0.1 * std::pow(200000.0, Uniform(0.0, 1.0)))), .texel = Packed(AnyWay()), .direction = Single(AnyWay()), .kind = START};
+  }
+  const auto apart = [&](const std::string& text) {
+    size_t wrong = 0;
+    for (const Answer& answer : Run(source, text, asks)) {
+      wrong += (answer.t_min != 0.f && std::bit_cast<std::array<uint32_t, 3>>(answer.origin) != std::bit_cast<std::array<uint32_t, 3>>(answer.hers)) ? 1u : 0u;
+    }
+    return wrong;
+  };
+  const size_t wrong = apart(functions);
+  Bar(wrong == 0, std::format("P1  the start is NVIDIA's offsetRay, bit for bit: {} of {} apart", wrong, COUNT));
+  const size_t turned = apart(Changed(functions, "(dot(direction, face) >= 0.f)", "(dot(direction, face) < 0.f)"));
+  Bar(turned > COUNT / 2, std::format("P1  PLANTED the side turned is found: {} apart", turned));
+}
+
+void TestMark(const std::string& source, const std::string& functions) {
+  std::vector<Ask> asks(COUNT);
+  for (Ask& ask : asks) ask = {.place = {Uniform(0.0, 1.0) < 0.5 ? 1.f : 0.f}, .texel = Packed(AnyWay()), .kind = MARK};
+  // Every pair of the halves' ends: (0, 0, -1)'s corners, level leaves, the marks and "none".
+  constexpr std::array<uint32_t, 11> ENDS = {0u, 1u, 2u, 3u, 0x7FFEu, 0x7FFFu, 0x8000u, 0xFFFCu, 0xFFFDu, 0xFFFEu, 0xFFFFu};
+  size_t at = 0;
+  for (const uint32_t lower : ENDS) {
+    for (const uint32_t upper : ENDS) {
+      for (const float plant : {0.f, 1.f}) asks[at++] = {.place = {plant}, .texel = lower | (upper << 16), .kind = MARK};
+    }
+  }
+  const auto normal_of = [](uint32_t texel) { return texel != 0u && texel < 0xFFFF0000u; };
+  const auto judged = [&](const std::string& text, size_t beside) {
+    size_t wrong = 0;
+    double worst = 0.0;
+    const std::vector<Answer> answers = Run(source, text, asks);
+    for (size_t index = 0; index < COUNT; ++index) {
+      const Answer& answer = answers[index];
+      const bool normal = normal_of(asks[index].texel);
+      if (!normal) {
+        wrong += (answer.made != asks[index].texel) ? 1u : 0u;
+        continue;
+      }
+      wrong += (!normal_of(answer.made) || (answer.t_min != 0.f) != (asks[(index + beside) % COUNT].place[0] != 0.f)) ? 1u : 0u;
+      const Vector before = Double(answer.hers);
+      const Vector after = Double(answer.origin);
+      const Vector apart = Along(before, -1.0, after);
+      worst = std::max(worst, std::sqrt(Dot(apart, apart)));
+    }
+    return std::pair{wrong, worst};
+  };
+  const auto [wrong, worst] = judged(functions, 0);
+  Bar(wrong == 0 && worst <= 1e-4, std::format("P2  the plant's bit comes back, {} wrong, the normal at most {:.2g} rad off", wrong, worst));
+  const auto [leaf, leaf_off] = judged(Changed(functions, "min(upper, 0xFFFDu)", "upper"), 0);
+  Bar(leaf != 0, std::format("P2  PLANTED a level leaf becomes a mark and is found: {} wrong", leaf));
+  const auto [solid, solid_off] = judged(Changed(functions, "(lower == 0u) ? 2u : 0u", "0u"), 0);
+  Bar(solid != 0, std::format("P2  PLANTED a solid's normal becomes none and is found: {} wrong", solid));
+  const auto [moved, moved_off] = judged(functions, 1);
+  Bar(moved > COUNT / 4, std::format("P2  PLANTED the bit of the pixel beside is found: {} wrong", moved));
+}
+
+void TestOwnTriangle(const std::string& source, const std::string& functions) {
+  struct Row {
+    const char* name;
+    Kind kind;
+    bool conservative;
+    bool cosine;  // the directions as such rays are drawn: about the normal by the cosine (else any height over the face alike, both sides)
+  };
+  constexpr std::array<Row, 7> ROWS = {{{"sun", SUN, false, false}, {"torch, shading", TORCH, false, false}, {"torch, reuse", TORCH, true, false},
+                                        {"torch, the lights' pass", LISTED_TORCH, false, false}, {"ambient", AMBIENT, false, true}, {"short bounce", BOUNCE, false, true},
+                                        {"PLANTED the place itself, 1 mm on", FROM_THE_PLACE, false, false}}};
+  for (const double lines : {2160.0, 720.0}) {
+    for (const Row& row : ROWS) {
+      const bool planted = row.kind == FROM_THE_PLACE;
+      std::string shares;
+      bool good = true;
+      for (const double distance : {60.0, 220.0, 500.0, 1000.0, 6000.0}) {
+        std::vector<Ask> asks(COUNT);
+        std::vector<Seen> seen(COUNT);
+        for (size_t index = 0; index < COUNT; ++index) {
+          seen[index] = SeenAt(distance, lines);
+          const double cosine = row.cosine ? std::sqrt(Uniform(0.0, 1.0)) : Uniform(row.kind == SUN ? -1.0 : 0.0, 1.0);
+          const Vector direction = Round(seen[index].normal, cosine);
+          const bool point = row.kind == TORCH || row.kind == LISTED_TORCH;
+          asks[index] = {.place = Single(seen[index].place), .texel = Packed(seen[index].normal),
+                         .direction = Single(point ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
+        }
+        size_t rays = 0;
+        size_t met = 0;
+        const std::vector<Answer> answers = Run(source, functions, asks, row.conservative);
+        for (size_t index = 0; index < COUNT; ++index) {
+          rays += answers[index].made;
+          met += Meets(answers[index], Along(Double(asks[index].place), -seen[index].before, seen[index].normal), seen[index].normal) ? 1u : 0u;
+        }
+        const double share = Percent(met, rays);
+        shares += std::format(" {:.0f} m {:.4f} %", distance, share);
+        good = good && rays > COUNT / 2 && (planted ? share > 0.1 : share <= 0.1);
+      }
+      Bar(good, std::format("P3  {} lines, {}: meet their own triangle{}", lines, row.name, shares));
+    }
+  }
+}
+
+void TestTarget(const std::string& source, const std::string& functions) {
+  const std::string not_aimed = [&] {
+    std::string text = functions;
+    constexpr std::string_view AIMED = "light_point - start;  // aimed again from where the ray leaves";
+    size_t found = 0;
+    for (size_t at = text.find(AIMED); at != std::string::npos; at = text.find(AIMED)) {
+      text.replace(at, AIMED.size(), "to_light;");
+      ++found;
+    }
+    Require(found == 2, "both torch rays are aimed again");
+    return text;
+  }();
+  struct Row {
+    const char* name;
+    Kind kind;
+    bool conservative;
+    double planted_from;  // from this distance on the ray that is not aimed again has to be found
+  };
+  constexpr std::array<Row, 3> ROWS = {{{"torch, reuse", TORCH, true, 100.0}, {"torch, shading", TORCH, false, 1000.0}, {"torch, the lights' pass", LISTED_TORCH, false, 1000.0}}};
+  for (const Row& row : ROWS) {
+    std::string shares;
+    std::string planted;
+    bool good = true;
+    bool found = true;
+    for (const double distance : {30.0, 100.0, 500.0, 1000.0}) {
+      std::vector<Ask> asks(COUNT);
+      std::vector<Vector> normals(COUNT);
+      for (size_t index = 0; index < COUNT; ++index) {
+        const Seen seen = SeenAt(distance, 2160.0);
+        normals[index] = seen.normal;
+        const double cosine = std::sqrt(Uniform(0.0025, 1.0));
+        asks[index] = {.place = Single(seen.place), .texel = Packed(seen.normal),
+                       .direction = Single(Along(seen.place, 5.0 / cosine, Round(seen.normal, cosine))), .kind = row.kind};
+      }
+      const auto share = [&](const std::string& text) {
+        size_t rays = 0;
+        size_t met = 0;
+        const std::vector<Answer> answers = Run(source, text, asks, row.conservative);
+        for (size_t index = 0; index < COUNT; ++index) {
+          rays += answers[index].made;
+          met += Meets(answers[index], Double(asks[index].direction), normals[index]) ? 1u : 0u;
+        }
+        good = good && rays > COUNT / 2;
+        return Percent(met, rays);
+      };
+      const double ours = share(functions);
+      const double theirs = share(not_aimed);
+      shares += std::format(" {:.0f} m {:.4f} %", distance, ours);
+      planted += std::format(" {:.0f} m {:.2f} %", distance, theirs);
+      good = good && ours <= 0.1;
+      found = found && (distance < row.planted_from || theirs > 30.0);
+    }
+    Bar(good, std::format("P3b {}: meet the ceiling their point is on{}", row.name, shares));
+    Bar(found, std::format("P3b PLANTED {} not aimed again is found{}", row.name, planted));
+  }
+}
+}  // namespace
+
+int main(int count, char** arguments) {
+  try {
+    Require(count == 4, "drawn_face.exe <this folder> <src\\games\\twattila> <vk_lod_clusters\\shaders\\render_shading.glsl>");
+    const std::filesystem::path twattila = arguments[2];
+    const std::string scene = ReadText(twattila / "dlaa_helper" / "rt_scene.hlsli");
+    const std::string functions =
+        Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
+        + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
+        + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
+        + Between(ReadText(twattila / "dlaa_helper" / "rt_lights.hlsli"), "bool LightRayReaches(", "\n}\n") + "uint Marked(uint face, bool plant) {\n"
+        + Between(ReadText(twattila / "rt_positions.cs_5_0.hlsl"), "  if (face != 0u && face < 0xFFFF0000u) {", "\n  }\n") + "  return face;\n}\n"
+        + Between(ReadText(arguments[3]), "vec3 offsetRay(", "\n}\n");
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())),
+            "no device");
+    const std::string source = ReadText(std::filesystem::path(arguments[1]) / "rays.hlsl");
+    TestStart(source, functions);
+    TestMark(source, functions);
+    TestOwnTriangle(source, functions);
+    TestTarget(source, functions);
+  } catch (const std::exception& error) {
+    std::printf("  FAIL %s\n", error.what());
+    ++failures;
+  }
+  std::printf("DRAWN FACE: %s\n", failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}
