@@ -1,7 +1,9 @@
 # Smoke Light's four arrays: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
-# -Step build (inside build_lock): the test and four mutants of the rule (rt_core.hpp StoresSmokeLight) in a copy of the headers.
-# -Step run: the test on the graphics card (under 1 minute), then the mutants' rules on the processor, each of which must fail.
+# -Step build (inside build_lock): the test, four mutants of the rule (rt_core.hpp StoresSmokeLight) and one of the new arrays' clear
+# (dlaa_bridge.hpp Prepare) in a copy of the headers.
+# -Step run: the test on the graphics card (under 1 minute), the mutants' rules on the processor, each of which must fail, then the
+# mutant without the clear on the card: its arrays must be missing from Windows' count, and nothing else may fail.
 param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -41,6 +43,13 @@ if ($Step -ne 'run') {
     [IO.File]::WriteAllText($core, $text.Replace($rule, $changed))
     Build-Test $mutantRoot "mutant_$($mutant.Key).exe"
   }
+  [IO.File]::WriteAllText($core, $text)
+  $bridge = Join-Path $mutantRoot 'src\games\twattila\dlaa_bridge.hpp'
+  $text = [IO.File]::ReadAllText($bridge)
+  $clear = 'context->ClearUnorderedAccessViewFloat(bridge.rt_volume_'
+  if (([regex]::Matches($text, [regex]::Escape($clear))).Count -ne 2) { throw 'The clear is not in dlaa_bridge.hpp exactly twice' }
+  [IO.File]::WriteAllText($bridge, $text.Replace($clear, "// $clear"))
+  Build-Test $mutantRoot 'mutant_not_cleared.exe'
   Remove-Item -LiteralPath $mutantRoot -Recurse -Force
 }
 if ($Step -eq 'build') { return }
@@ -52,3 +61,7 @@ foreach ($mutant in $mutants.Keys) {
   if ($LASTEXITCODE -ne 1) { throw "The mutant $mutant did not fail (exit $LASTEXITCODE)" }
   "PASS fault, $($mutant): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
+$lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
+$failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
+if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }
+"PASS fault, not_cleared: $($failed[0])"

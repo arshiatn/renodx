@@ -9,9 +9,10 @@
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is;
 // 2. on the graphics card, frame by frame at 4K Ultra, the player switching: made, kept, given back at Real (Windows' count of this
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
-//    and another device make them anew, or none if it is Real then.
+//    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
+//    arrays that nothing cleared are not in the count (run.ps1's mutant not_cleared).
 // The helper is this program under the helper's name: it holds the bridge's handles and ends with the session.
-// tests.exe [rules]: part 1 alone. run.ps1's mutants of the rule must fail there.
+// smoke_light_set.exe [rules]: part 1 alone. run.ps1's mutants of the rule must fail there.
 #include <windows.h>
 
 #include <d3d11_4.h>

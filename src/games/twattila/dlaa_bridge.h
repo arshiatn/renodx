@@ -33,6 +33,7 @@ namespace twattila::dlaa_bridge {
 // or lose those out of reach: refused.
 // v71 (a placeholder until the merge): the smoke's maps for the fog, at the block's end (rt_smoke_map).
 // v73 (a placeholder until the merge; R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light).
+// The merge gives it a number that no build with 64 slices had: such a helper does not count them and would write past the 48.
 constexpr uint32_t VERSION = 73;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).

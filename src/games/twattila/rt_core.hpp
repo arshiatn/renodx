@@ -1701,7 +1701,8 @@ inline bool TorchReal() {
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
-// the brightest torches. By the choice, not TorchReal(), which waits for the set.
+// the brightest torches [OURS OP-349: that a store without a reader takes no memory is RTX Remix's RtxPass, rtx_resources.cpp:1810-1830].
+// By the choice, not TorchReal(), which waits for the set.
 inline bool StoresSmokeLight(const Settings& settings) {
   return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
 }
@@ -6476,7 +6477,7 @@ inline void Update(const Settings& settings) {
   runtime.keep_seen = keep_placed && keep_seen;
   // Torch and Fire Lights "All", or Smoke Light: with the rays tracing the torches; else the list is forgotten here, not at a light
   // draw.
-  const bool all_lights = (settings.all_lights || settings.smoke_light != 0) && settings.local_lights;
+  const bool all_lights = (settings.all_lights && settings.local_lights) || internal::StoresSmokeLight(settings);
   internal::all_lights_wanted.store(all_lights, std::memory_order_relaxed);
   if (!all_lights) {
     runtime.light_history.Clear();

@@ -1651,6 +1651,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // Torch light for smoke: all four or none, no set lost over them (the smoke then keeps the brightest torches).
   if (made && options.volume_cells[0] != 0) {
     const auto [across, down] = options.volume_cells;
+    const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
@@ -1662,8 +1663,20 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       bridge.rt_volume_age = {};
       shared.rt_volume_light = {};
       shared.rt_volume_age = {};
+      // The helper is not told of these: its handles alone would hold their memory for the session.
+      internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
+      transferred_count = transferred_before;
       renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
                                         RT_VOLUME_SLICES));
+    } else {
+      // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(context.GetAddressOf());
+      constexpr std::array<float, 4> DARK = {};
+      for (size_t set = 0; set < 2; ++set) {
+        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
+        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
+      }
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own

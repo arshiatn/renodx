@@ -3113,7 +3113,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Ultra needs up to 510 MB of graphics memory.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f && !internal::TorchReal();
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
+                   && !internal::torch_real_wanted.load(std::memory_order_relaxed);  // as StoresSmokeLight, by the choice
           },
           .is_visible = [] { return internal::smoke_light_installed; },
       },
