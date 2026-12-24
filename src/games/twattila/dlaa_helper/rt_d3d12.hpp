@@ -915,7 +915,7 @@ class RtScene12 {
                           && load(&omm_.create_texture, "ommCpuCreateTexture") && load(&omm_.destroy_texture, "ommCpuDestroyTexture")
                           && load(&omm_.bake, "ommCpuBake") && load(&omm_.result_desc, "ommCpuGetBakeResultDesc")
                           && load(&omm_.destroy_result, "ommCpuDestroyBakeResult");
-      if (loaded && std::ranges::all_of(omm_.bakers, [&](ommBaker& baker) { return create_baker(&creation, &baker) == ommResult_SUCCESS; })) {
+      if (loaded && create_baker(&creation, &omm_.baker) == ommResult_SUCCESS) {
         omm_.library = library;
         // The GPU baker (GPU Micromap Baking; its pipelines made with the device: MakeGpuBaker).
         ommBakerCreationDesc gpu_creation = ommBakerCreationDescDefault();
@@ -931,14 +931,11 @@ class RtScene12 {
           omm_.gpu_pipeline = nullptr;
         }
       } else {
-        for (const ommBaker baker : omm_.bakers) {
-          if (baker != nullptr) omm_.destroy_baker(baker);
-        }
         FreeLibrary(library);
         omm_ = {};
       }
     }
-    bake_micromaps_ = omm_.bakers[0] != nullptr;
+    bake_micromaps_ = omm_.baker != nullptr;
     bakers_took += Clock::now() - bakers_started;
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
@@ -4394,11 +4391,11 @@ class RtScene12 {
         for (const Rebaked& entry : rebakes) {
           entry.bake->mask_data = (mask_data != nullptr) ? mask_data + entry.bake->mask_place.offset : nullptr;
         }
-        // MICROMAP_WORKERS bakes at once, each with its baker (as AdvanceMicromaps runs them).
-        std::array<std::future<void>, MICROMAP_WORKERS> workers;
+        // As AdvanceMicromaps runs them.
+        std::vector<std::future<void>> workers(MicromapWorkers());
         for (size_t worker = 0; worker < workers.size(); ++worker) {
           workers[worker] = std::async(std::launch::async, [&, worker] {
-            for (size_t index = worker; index < rebakes.size(); index += MICROMAP_WORKERS) BakeMicromaps(rebakes[index].bake, omm_.bakers[worker]);
+            for (size_t index = worker; index < rebakes.size(); index += workers.size()) BakeMicromaps(rebakes[index].bake);
           });
         }
         for (const auto& worker : workers) worker.wait();
@@ -10884,9 +10881,7 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_OMM_SDK)
-    for (const ommBaker baker : omm_.bakers) {
-      if (baker != nullptr) omm_.destroy_baker(baker);
-    }
+    if (omm_.baker != nullptr) omm_.destroy_baker(omm_.baker);
     if (omm_.gpu_pipeline != nullptr) omm_.gpu_destroy_pipeline(omm_.gpu_baker, omm_.gpu_pipeline);
     if (omm_.gpu_baker != nullptr) omm_.destroy_baker(omm_.gpu_baker);
     // omm-lib.dll stays loaded: the CPU bakes' OpenMP threads idle in the runtime it brought, unloading it under them crashed
@@ -11266,7 +11261,11 @@ class RtScene12 {
   static constexpr size_t MICROMAP_BAKES = 128;
   // The BLASes a request can build for compaction: a new one each capture, one with its micromaps each bake finished.
   static constexpr size_t COMPACTIONS = dlaa_bridge::RT_CAPTURES + MICROMAP_BAKES;
-  static constexpr size_t MICROMAP_WORKERS = 4;  // bakes at once (each with the SDK's own threads)
+  // The CPU baker's bakes at once, each on one thread below normal priority: half of the PC's processors, the others are the game's.
+  // "A strategy to speed up the baking is to run multiple baking operations in parallel (baking tasks are thread safe, no need to
+  // create multiple Baker handles)"; its internal threads are for where that is not possible [NV: OMM docs/integration_guide.md:434].
+  // Four bakes with those, each on a team of every processor, stood in the game's way at a battle's start.
+  static size_t MicromapWorkers() { return std::max(std::thread::hardware_concurrency() / 2, 1u); }
   static constexpr size_t SET_MICROMAP_READS = 32;  // grass sets' micromap reads a request at most
   // GPU Micromap Baking: bakes a request at most and their work (GpuBakeWork; the game waits for them: the rest in the next
   // requests, a battle's few hundred within a second or two), the SDK's descriptors (a ring: about 71 a bake), its scratch. A
@@ -12923,7 +12922,7 @@ class RtScene12 {
   // The OMM SDK's CPU baker and the calls the bakes use (omm-lib.dll's).
   struct OmmSdk {
     HMODULE library = nullptr;
-    std::array<ommBaker, MICROMAP_WORKERS> bakers = {};  // a worker's each
+    ommBaker baker = nullptr;
     decltype(&ommDestroyBaker) destroy_baker = nullptr;
     decltype(&ommCpuCreateTexture) create_texture = nullptr;
     decltype(&ommCpuDestroyTexture) destroy_texture = nullptr;
@@ -21352,10 +21351,9 @@ class RtScene12 {
       read.reset();
     }
     std::erase(micromap_reads_, nullptr);
-    // MICROMAP_WORKERS bakes at once, each with its baker (one at a time, a battle's new grass sets waited seconds for
-    // theirs: without, dense grass met MAX_CANDIDATES and stayed dark, ATN 2026-10-29); grass sets first.
-    for (size_t worker = 0; worker < MICROMAP_WORKERS; ++worker) {
-      auto& baking = micromap_baking_[worker];
+    // MicromapWorkers bakes at once (one at a time, a battle's new grass sets waited seconds for theirs: without, dense grass met
+    // MAX_CANDIDATES and stayed dark, ATN 2026-10-29); grass sets first.
+    for (auto& baking : micromap_baking_) {
       if (Lockstep() && baking.valid()) {
         baking.wait();
       }
@@ -21378,8 +21376,10 @@ class RtScene12 {
       if (!baking.valid() && !micromap_queue_.empty()) {
         const auto next = std::ranges::find_if(micromap_queue_, [](const auto& queued) { return queued->set; });
         const auto taken = (next != micromap_queue_.end()) ? next : micromap_queue_.begin();
-        baking = std::async(std::launch::async, [this, baker = omm_.bakers[worker], bake = std::move(*taken)]() mutable {
-          BakeMicromaps(bake.get(), baker);
+        baking = std::async(std::launch::async, [this, bake = std::move(*taken)]() mutable {
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+          BakeMicromaps(bake.get());
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);  // a thread of the runtime's pool
           return std::move(bake);
         });
         micromap_queue_.erase(taken);
@@ -22145,7 +22145,7 @@ class RtScene12 {
   // micro-triangle about two texels across (at most leaf_micromap_level_, grass's
   // grass_micromap_level_), the same ones shared, wholly opaque or clear triangles the special indices (all of them so: no
   // micromaps, no array); none (no indices) when the SDK fails or too few triangles are within the texel budget.
-  void BakeMicromaps(MicromapBake* bake, ommBaker baker) const {
+  void BakeMicromaps(MicromapBake* bake) const {
     if (bake->mask_data == nullptr) return;
     const int finest_level = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
     if (!EnoughTrianglesKept(CollapseTriangles(bake->uv_data, static_cast<uint32_t>(finest_level), {bake->mask_place.width, bake->mask_place.height}), bake->triangles)) return;
@@ -22162,10 +22162,10 @@ class RtScene12 {
     texture_desc.mipCount = 1;
     texture_desc.alphaCutoff = input.alphaCutoff;  // omm.h:369 asks the same value
     ommCpuTexture texture = nullptr;
-    if (omm_.create_texture(baker, &texture_desc, &texture) != ommResult_SUCCESS) return;
+    if (omm_.create_texture(omm_.baker, &texture_desc, &texture) != ommResult_SUCCESS) return;
     std::vector<uint32_t> corners(uint64_t{bake->triangles} * 3);
     std::iota(corners.begin(), corners.end(), 0u);
-    input.bakeFlags = ommCpuBakeFlags_EnableInternalThreads | ommCpuBakeFlags_Force32BitIndices;
+    input.bakeFlags = ommCpuBakeFlags_Force32BitIndices;
     input.texture = texture;
     input.texCoordFormat = ommTexCoordFormat_UV16_FLOAT;
     input.texCoords = bake->uv_data.data();
@@ -22182,7 +22182,7 @@ class RtScene12 {
     input.maxArrayDataSize = MICROMAP_MESH_BYTES;
     ommCpuBakeResult result = nullptr;
     const ommCpuBakeResultDesc* desc = nullptr;
-    const ommResult baked = omm_.bake(baker, &input, &result);
+    const ommResult baked = omm_.bake(omm_.baker, &input, &result);
     bake->too_much_work = baked == ommResult_WORKLOAD_TOO_BIG;
     if (baked == ommResult_SUCCESS && omm_.result_desc(result, &desc) == ommResult_SUCCESS
         && desc->indexFormat == ommIndexFormat_UINT_32 && desc->indexCount == bake->triangles) {
@@ -22206,7 +22206,7 @@ class RtScene12 {
       }
     }
     if (result != nullptr) omm_.destroy_result(result);
-    omm_.destroy_texture(baker, texture);
+    omm_.destroy_texture(omm_.baker, texture);
   }
 #endif
 
@@ -24747,7 +24747,7 @@ class RtScene12 {
   std::vector<MicromapRead> micromap_waiting_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
-  std::array<std::future<std::unique_ptr<MicromapBake>>, MICROMAP_WORKERS> micromap_baking_;
+  std::vector<std::future<std::unique_ptr<MicromapBake>>> micromap_baking_ = std::vector<std::future<std::unique_ptr<MicromapBake>>>(MicromapWorkers());
   std::vector<std::unique_ptr<MicromapBake>> micromaps_baked_;
   std::vector<MicromapArray> micromap_links_;
   // Since the last log line: meshes baked, their data's bytes, failed (or refused: EnoughTrianglesKept), of them
