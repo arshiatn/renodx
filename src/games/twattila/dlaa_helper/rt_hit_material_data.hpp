@@ -219,7 +219,7 @@ class HitMaterialData {
   }
 
   // The ring's number for a placed draw's RtPlacement::surface, 0: none. A blend of textures takes its place among the blends' constants,
-  // one for each mesh (its record) and material [OURS: Remix's surface holds every constant itself; a blend's 416 bytes beside each placed
+  // one for each mesh (its record) and material [OURS OP-290: Remix's surface holds every constant itself; a blend's 416 bytes beside each placed
   // copy would be four times the rest]. `*no_blend`: none was left, the draw has no material.
   uint32_t SurfaceNumber(uint32_t word, uint32_t record, bool* no_blend) {
     const uint32_t number = word & dlaa_bridge::RT_SURFACE_NUMBER;
