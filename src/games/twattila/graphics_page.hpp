@@ -634,7 +634,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Ultra Performance (33.3%)", "Custom"},
           .is_visible = mode_shown,
       });
-      // Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
+      // Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
       page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
       page.Add(new Setting{
           .value_type = SettingValueType::CUSTOM,
