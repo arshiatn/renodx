@@ -6,11 +6,12 @@
 # -Step card: -Helper through tw_fg_idle_release (DLSS, frame generation; built before into -Program), under that test's own ticket.
 # -Control: the same kind of helper from before the change. It must fail: files on the switch, start and card on dbghelp.dll and dbgcore.dll.
 #   Two answers, each alone: the helper's list with a -Program from before the bridge's policy (PreferSystem32Images), and the policy
-#   with a -Program of today and, as -Helper, the helper from before the list.
+#   with a -Program of today and, as -Helper, the helper from before the list. -Policy ON or OFF: what the helper's process must have;
+#   ON also lays this Windows' Visual C++ runtime beside the helper (as new as Windows' own: Windows' is taken).
 # Bars (12-24, before any run; bcrypt.dll and the ten names after it since the first card run, which found bcrypt.dll; cryptsp.dll since the second): files 0 faults; start every name from System32; card no name from the helper's folder, and
 # dbghelp.dll, dbgcore.dll, version.dll and winmm.dll seen from System32. Exit 0 passed, 1 failed, 2 not run.
 param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
-  [Parameter(Mandatory)][string]$Out, [string]$Program = '', [switch]$NoLock)
+  [Parameter(Mandatory)][string]$Out, [string]$Program = '', [ValidateSet('', 'ON', 'OFF')][string]$Policy = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $main = "$root\src\games\twattila\dlaa_helper\main.cpp"
@@ -21,6 +22,7 @@ $loaded = 'version.dll', 'winmm.dll', 'cfgmgr32.dll', 'powrprof.dll', 'dwmapi.dl
 # Beside them names the helper at work was seen with, always from Windows' folder so far, and some that nothing in it asks for.
 $names = $loaded + 'apphelp.dll', 'cryptnet.dll', 'directxdatabasehelper.dll', 'dxcore.dll', 'gpapi.dll', 'kernel.appcore.dll', 'msasn1.dll', 'ntmarta.dll', 'rsaenh.dll',
   'umpdc.dll', 'uxtheme.dll', 'windows.storage.dll', 'winnsi.dll', 'wininet.dll', 'dinput8.dll', 'dsound.dll', 'd3d9.dll', 'xinput1_4.dll'
+if ($Policy -eq 'ON') { $names += 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll' }
 # A new folder with $Source's helper files and the copies (never into the source: vendor DLLs may be hard links).
 function New-Planted([string]$Name, [string]$Source) {
   $folder = "$Out\$Name"
@@ -61,12 +63,13 @@ switch ($Step) {
       if ($run[1] -eq '') { continue }
       $folder = New-Planted "card_$($run[0])" $run[1]
       # The helper's DLLs, read four times a second beside the test (a thread of this process).
-      $state = [hashtable]::Synchronized(@{ stop = $false; seen = @{} })
+      $state = [hashtable]::Synchronized(@{ stop = $false; seen = @{}; policy = '' })
       $reader = [PowerShell]::Create().AddScript({
           param($State, $Exe)
           while (-not $State.stop) {
             foreach ($process in Get-Process -Name 'renodx-tw-dlaa64' -ErrorAction SilentlyContinue) {
-              try { if ($process.Path -eq $Exe) { foreach ($module in $process.Modules) { $State.seen[$module.FileName] = $true } } } catch { continue }  # it ended while it was read
+              try { if ($process.Path -eq $Exe) { foreach ($module in $process.Modules) { $State.seen[$module.FileName] = 1 + [int]$State.seen[$module.FileName] }
+                  if ($State.policy -eq '') { $State.policy = [string](Get-ProcessMitigation -Id $process.Id).ImageLoad.PreferSystem32 } } } catch { continue }  # it ended while it was read
             }
             Start-Sleep -Milliseconds 250
           }
@@ -81,12 +84,18 @@ switch ($Step) {
       }
       $seen = @($state.seen.Keys)
       $seen | Sort-Object | Set-Content -LiteralPath "$Out\seen_$($run[0]).txt" -Encoding utf8
+      # The DLLs that stay (to compare two runs by): Streamline opens each of its plugins beside the helper for 10 to 40 ms, compares it
+      # with NVIDIA's downloaded one and lets the loser go (sl.log: "Ignoring plugin"); only one of two reads can meet such a file.
+      $kept = @($seen | Where-Object { $state.seen[$_] -gt 1 })
+      $kept | Sort-Object | Set-Content -LiteralPath "$Out\kept_$($run[0]).txt" -Encoding utf8
+      "$($run[0]): in one read only: $(($seen | Where-Object { $kept -notcontains $_ } | Sort-Object) -join ' ')"
       $planted = @($names | Where-Object { $seen -contains "$folder\$_" })
       $windows = @($names | Where-Object { $seen -contains "$env:SystemRoot\System32\$_" })
       "$($run[0]): $($seen.Count) DLLs seen; from the helper's folder: $($planted -join ' '); from Windows' folder: $($windows -join ' ')"
+      "$($run[0]): PreferSystem32Images $($state.policy)"
       if ($run[0] -eq 'control') {
         $codes.control = [int]($planted -contains 'dbghelp.dll' -and $planted -contains 'dbgcore.dll')
-      } elseif ($planted.Count -ne 0) {
+      } elseif ($planted.Count -ne 0 -or ($Policy -ne '' -and $state.policy -ne $Policy)) {
         $codes.new = 1
       } elseif (@('dbghelp.dll', 'dbgcore.dll', 'version.dll', 'winmm.dll' | Where-Object { $windows -notcontains $_ }).Count -ne 0) {
         'NOT RUN: the helper was not seen at work'
