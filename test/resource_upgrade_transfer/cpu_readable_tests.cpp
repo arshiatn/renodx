@@ -239,8 +239,9 @@ void Direct3D12CustomHeaps() {
                 reinterpret_cast<uintptr_t>(texture.Get()));
 }
 
-// An upgraded texture copied into a CPU-readable one where nothing converts: one warning a reason, however often it is
-// copied. CONTROL: no warning for a copy that upgraded nothing, nor for one the CPU reads nothing of.
+// An upgraded texture copied into a CPU-readable one, or one without an upgrade into it, where nothing converts: one
+// warning a reason, however often it is copied. CONTROL: no warning for a copy that upgraded nothing, nor for one the CPU
+// reads nothing of.
 void UnconvertedCopies() {
   mock::CommandList commands;
   commands.owner = &device;
@@ -284,8 +285,11 @@ void UnconvertedCopies() {
   device.api = device_api::d3d11;
   track(0x500u, format::r8g8_unorm, memory_heap::gpu_only, format::r16g16b16a16_float);
   track(0x600u, format::r8g8_unorm, memory_heap::gpu_to_cpu, format::unknown);
-  const auto format_lines = copy_twice(0x600u, 0x500u);
-  Check(warnings.size() == 1u && format_lines.find("r8g8_unorm") != std::string::npos, "D3D11, a format without a conversion: one warning" + format_lines);
+  track(0x800u, format::r8g8_unorm, memory_heap::gpu_only, format::unknown);
+  const auto format_lines = copy_twice(0x800u, 0x500u);
+  Check(warnings.size() == 1u && format_lines.find("r8g8_unorm") != std::string::npos, "D3D11, a GPU texture of a format without a conversion: one warning" + format_lines);
+  const auto format_again = copy_twice(0x600u, 0x500u);
+  Check(format_again.empty(), "D3D11, out of a CPU-readable one: not logged again" + format_again);
 }
 
 }  // namespace
