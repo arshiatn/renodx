@@ -100,10 +100,10 @@
 // the pictures not cut at white, both of which F1 must refuse.
 // B22 (R-2992, bars set before any run) the limit of Ray Reconstruction's picture, 4096 middle greys (anti_aliasing.hpp
 //     RECONSTRUCTION_BRIGHTEST_GREYS), at 100 % and 50 %: a pixel whose brightest channel is at or under it bit for bit as it was;
-//     over it, its light times limit / brightest channel within 1 half-float step; infinite: as 65504; not a number and below 0: 0.
-//     No pixel is cut while the grey is not known, with DLSS, with Ray Reconstruction refused, with FSR, XeSS, and after the tone mapper.
+//     over it, its light times limit / brightest channel within 1 half-float step; infinite: as 65504,
+//     with every upscaler and without a grey too; not a number and below 0: 0. No pixel is cut to the limit while the grey is not known, with DLSS, with Ray Reconstruction refused, with FSR, XeSS, and after the tone mapper.
 //     `before_tonemap.exe L` runs it alone; `L luminance <shader folder>`, `L infinite <shader folder>`: cut by the luminance, and
-//     without the clamp to 65504, which leaves an infinite channel not a number: both of which B22 must refuse.
+//     without the clamp to 65504, which leaves an infinite channel infinite, not a number under a limit: both of which B22 must refuse.
 // W14 the picture before what is see-through is cut as the colour is: the same bits beside the see-through layers under a limit that
 //     cuts the battle's own light.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
@@ -460,7 +460,7 @@ int main(int count, char** arguments) {
         {"white", "aa_fsr_masks", "abs(saturate(t_scene.Load(texel).rgb * exposure) - saturate(t_before.Load(texel).rgb * exposure))",
          "abs(t_scene.Load(texel).rgb * exposure - t_before.Load(texel).rgb * exposure)"},
         {"luminance", "aa_dlaa_prepare", "= max(light.r, max(light.g, light.b));", "= dot(light, float3(0.2126f, 0.7152f, 0.0722f));"},
-        {"infinite", "aa_dlaa_prepare", "light = min(light, 65504.f);", ";"},
+        {"infinite", "aa_dlaa_prepare", "min(max(current.rgb, 0.f), 65504.f)", "max(current.rgb, 0.f)"},
     }};
     const auto fault = std::ranges::find(FAULTS, std::string_view(arguments[2]), &Fault::name);
     bool made = false;
@@ -748,7 +748,7 @@ int main(int count, char** arguments) {
               right = right && std::abs(value - kept) <= HalfStep(kept);  // false for a value that is not a number
             } else {
               const float light = texel.light[channel];
-              right = right && value == (light > 0.f ? XMConvertHalfToFloat(XMConvertFloatToHalf(light)) : 0.f);
+              right = right && value == (light > 0.f ? std::min(XMConvertHalfToFloat(XMConvertFloatToHalf(light)), 65504.f) : 0.f);
             }
           }
           wrong_texels += (right ? 0 : 1);
@@ -767,7 +767,7 @@ int main(int count, char** arguments) {
       CHECK("B22", limited == 0 && runtime.render_width == (settings.render_scale < 1.f ? W / 2 : W)
                        && std::abs(twattila::middle_grey::latest.load() - 0.36f) < 1e-6f);
     }
-    // Uncut, the grey known (the torches' filter asks for it).
+    // Uncut, the grey known. This test's state alone: in the game torch_di never comes without Ray Reconstruction.
     aa::Settings dlss = native;
     dlss.torch_di = true;
     aa::Settings fsr = dlss;
