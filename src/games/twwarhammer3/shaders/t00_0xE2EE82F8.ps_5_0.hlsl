@@ -5,7 +5,7 @@
 // (exposure = brightness^2 from auto exposure or manual, white^2 = 1/burn - 0.999)
 // -> saturate(g_brightness * x) -> pow(1/gamma) -> colour_matrix -> 3 weighted LUTs
 // -> secondary LUT set blended in by camera distance on flagged G-buffer pixels.
-// HDR 0: stock but for the bloom's smoother filter (every mode's), then Paper White.
+// HDR 0: stock, then Paper White.
 // HDR 1 (Extended): unclipped Reinhard -> HDR-safe native grade -> user grading -> shoulder.
 // HDR 3 (PsychoV31): as HDR 2 with PsychoV31.
 // HDR 2 (Psycho): Reinhard dropped, scene-linear with SDR's mid grey pinned to 0.18
@@ -303,7 +303,7 @@ float3 ApplyHDR1PeakShoulder(float3 color)
 }
 
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// The bloom: Rendering Mode SDR the game's one bilinear tap; the HDR modes bloom_filter.hlsli's cubic B-spline (4 x 4 texels).
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 
@@ -357,7 +357,7 @@ void main(
 
   // Scene + bloom (bloom slider).
   float3 scene = g_hdr_rgb_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, uv, 0).xyz;
-  float3 bloom = SampleBloomSmooth(g_hdr_rgb_bloom_texture, uv).xyz;
+  float3 bloom = SampleBloom(g_hdr_rgb_bloom_texture, g_hdr_rgb_bloom_texture_sampler_s, uv).xyz;
   float3 color = bloom * bloom_scale + scene;
 
   // Exposure: auto exposure or manual, squared (stock).

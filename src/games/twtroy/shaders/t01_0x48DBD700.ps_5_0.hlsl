@@ -156,7 +156,7 @@ Texture2D<float4> rain_texture : register(t7);
 #include "../hdr_to_screen.hlsli"
 #include "../display_mask.hlsli"
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// The bloom: Rendering Mode SDR the game's one bilinear tap; the HDR modes bloom_filter.hlsli's cubic B-spline (4 x 4 texels).
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 #include "../../twattila/render_scale.hlsli"
@@ -250,7 +250,7 @@ void main(
   r2.xyz = r2.xyz / r0.www;
 
   // Glow. r0.z is still the mask above, squared exactly like stock.
-  r0.xyw = SampleBloomSmooth(glow_texture1, r0.xy).xyz;
+  r0.xyw = SampleBloom(glow_texture1, glow_sampler_s, r0.xy).xyz;
   r0.z = r0.z * r0.z;
   r0.xyz = r0.xyw * r0.zzz * glow_multiplier;
   r0.w = cmp(0 != glow_depth_masking);

@@ -139,7 +139,7 @@ RWTexture2D<float4> frame_texture_rw : register(u0);
 static const float kMaxFiniteDepth = 65000.f;
 
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// The bloom: Rendering Mode SDR the game's one bilinear tap; the HDR modes bloom_filter.hlsli's cubic B-spline (4 x 4 texels).
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 #include "../../twattila/render_scale.hlsli"
@@ -190,7 +190,7 @@ void main(
   r1.w = -0.999989986 + r3.z;
   r1.w = saturate(100000 * r1.w);
   r1.w = -r1.w * glow_depth_masking + 1;
-  r4.xyz = SampleBloomSmooth(glow_texture1, r1.xy).xyz;
+  r4.xyz = SampleBloom(glow_texture1, glow_sampler_s, r1.xy).xyz;
 
   // NDC for the depth reconstruction, taken before r1.xy is overwritten.
   r3.xy = r1.xy * float2(2,-2) + float2(-1,1);

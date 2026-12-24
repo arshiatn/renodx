@@ -51,7 +51,7 @@ Texture2D<float4> g_scurve_texture : register(t3);
 #include "../tone_mapper.hlsli"
 
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// The bloom: Rendering Mode SDR the game's one bilinear tap; the HDR modes bloom_filter.hlsli's cubic B-spline (4 x 4 texels).
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 
@@ -92,7 +92,7 @@ void main(
   r0.xy = -g_viewport_origin.xy + v0.xy;
   r0.xy = g_vpos_texel_offset + r0.xy;
   r0.xy = g_viewport_dimensions.zw * r0.xy;
-  r0.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture, r0.xy).xyzw;
+  r0.xyzw = g_hdr_rgb_bloom_texture.SampleLevel(g_hdr_rgb_bloom_texture_sampler_s, r0.xy, 0).xyzw;
   r1.xy = g_vpos_texel_offset + v0.xy;
   r1.xy = g_screen_size.zw * r1.xy;
   r1.xyzw = g_hdr_rgb_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, r1.xy, 0).xyzw;

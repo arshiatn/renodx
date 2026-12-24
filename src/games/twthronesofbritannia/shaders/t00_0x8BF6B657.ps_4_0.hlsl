@@ -37,7 +37,7 @@ Texture2D<float4> g_scurve_texture_sampler : register(t3);
 // 3Dmigoto declarations
 #define cmp -
 #include "../tone_mapper.hlsli"
-// The bloom: a smooth cubic sample of its small texture (bloom_filter.hlsli; stock: one bilinear tap).
+// The bloom: Rendering Mode SDR the game's one bilinear tap; the HDR modes bloom_filter.hlsli's cubic B-spline (4 x 4 texels).
 #include "../bloom.hlsli"
 #include "../../twattila/render_scale.hlsli"
 
@@ -58,7 +58,7 @@ void main(
   {
     r0.xy = g_vpos_texel_offset + v0.xy;
     r0.xy = g_screen_size.zw * r0.xy;
-    r1.xyzw = SampleBloomSmooth(g_hdr_rgb_bloom_texture_sampler, r0.xy / CameraRenderShare(g_screen_size, g_viewport_dimensions)).xyzw;
+    r1.xyzw = g_hdr_rgb_bloom_texture_sampler.SampleLevel(g_hdr_rgb_bloom_texture_sampler_s, r0.xy / CameraRenderShare(g_screen_size, g_viewport_dimensions), 0).xyzw;
     r0.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.xy, 0).xyzw;
     r1.w = dot(r0.xyz, float3(0.212599993,0.715200007,0.0722000003));
     r2.xyzw = g_black_and_white_points_sampler.SampleLevel(g_black_and_white_points_sampler_s, float2(0.5,0.5), 0).xyzw;

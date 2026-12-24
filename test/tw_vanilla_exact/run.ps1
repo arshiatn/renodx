@@ -122,16 +122,16 @@ $table = [ordered]@{
                      Shaders = '^(t|bloom|lensflare|artillaryfire|artillarysmoke|autoexposure|battlefog|cloudunits|dof0[0345]|explosionsmoke|firearrow|highlightindicator|normalarrow|pagetouch|rain|sandstorm|sky|video|vignette|waterreflection)\d+v?\d*_'
                      Settings = 'vfxfirebrightness=1,vfxbloodsplash=1,vfxrain=1,vfxsnow=1,vfxfogbrightness=1,sky_smooth_strength=1,ssr_quality=1'
                      ShaderSettings = @{ '^video\d+_' = 'gamma_correction=1' }; NoGamma = '^video\d+_'
-                     WarpGate = '^(t13|waterreflection00)_' }
-  'Thrones'     = $attilaShaders + @{ Folder = 'twthronesofbritannia'; Dump = 'dump_shader_twthronesofbritannia_pack\cso'
+                     WarpGate = '^(t13|waterreflection00)_'; StockBloom = '^(t0[09]|bloom0[13])_' }
+  'Thrones'     = $attilaShaders + @{ Folder = 'twthronesofbritannia'; Dump = 'dump_shader_twthronesofbritannia_pack\cso'; StockBloom = '^(t00|t17|bloom0[01])_'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscenes|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Warhammer I / II: also the sky and the vignette (WH2: the legacy battle fog 04 - 06); their other shaders in
   # test/tw_warhammer_shaders and test/tw_dof_blurs; the point lights, cinematic00 and WH2's sharpening with their own
   # inputs: WH1PS / WH2PS. Not here: WH2's cinematic01 (0.034 off by design: the video decoded as sRGB and encoded at 2.2).
   'WH1'         = @{ Folder = 'twwarhammer'; Dump = 'dump_shader_twwarhammer_pack\cso'; Shaders = '^(t|bloom|lensflare|sky|vignette)\d+_'
-                     FrameGamma = '2' }
+                     FrameGamma = '2'; StockBloom = '^(t0[09]|bloom0[01])_' }
   'WH2'         = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^(t|bloom|lensflare|sky|vignette)\d+_|^battlefog0[4-6]_'
-                     FrameGamma = '2'; Modes = '0,1,2,3,4' }
+                     FrameGamma = '2'; Modes = '0,1,2,3,4'; StockBloom = '^(t00|bloom0[01])_' }
   # Their per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the point
   # lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w); WH2's pointlight00 (R-477)
   # with that colour x 100: its output is linear in it and tiny at 0.9 / 0.5 / 0.2 (its diffuse x 7.6e-5, the
@@ -157,7 +157,7 @@ $table = [ordered]@{
   # and the sun mask (drawn only with the rays: test/tw_warhammer3_shaders 4 and 5), the compute passes (reflection, AO,
   # DOF, auto exposure: tests 2, 3, 6, 7 or none).
   'WH3'         = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(t|bloom|lensflare|lensblood|battlefog|indicator|sharpening|vignette)\d+_'
-                     NoGamma = '^sharpening\d+_'; FrameGamma = '2'; Modes = '0,1,2,3,4' }
+                     NoGamma = '^sharpening\d+_'; FrameGamma = '2'; Modes = '0,1,2,3,4'; StockBloom = '^t00_' }
   # Warhammer III's sky and depth of field with their own inputs (fix round 12-22): sky00 with the sun colour's scale at 1 / 7.61524207e-05
   # (g_cubemap_sun_colour_scale: at noise the whole output is under 1e-4, its control not caught); the depth of field's compute passes at
   # Depth of Field 1 (their images are floats): dofcoc00 with inv_projection the identity (the view depth = the raw depth), a tilt shift of a
@@ -184,7 +184,7 @@ $table = [ordered]@{
   # PharaohLight: its unit indicators, drawn into the light buffer before the tone mapper.
   'Troy'        = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
                      Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01)_'
-                     NoGamma = '^menuvideo01_' }
+                     NoGamma = '^menuvideo01_'; StockBloom = '^(t0[1236]|bloom0[01])_' }
   'Pharaoh'     = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
                      Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome|fxaa)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
                      StockBloom = '^(t0[1-4]|bloom0[01]|dof0[01])_' }
