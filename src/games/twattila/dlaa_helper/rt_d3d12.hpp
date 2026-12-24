@@ -5187,7 +5187,9 @@ class RtScene12 {
     if (playback_.places_count > 1) {
       auto& turn = playback_.places_turn;
       const bool water_kept = (block->rt_reflection_flags & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0;
-      if (request.header.request == 1 && request.has_places) {
+      if (!request.has_places) {
+        // As the last request had them.
+      } else if (request.header.request == 1) {
         turn.TakeGround(playback_.places_count, block->rt_frame);
       } else if (request.header.request == 3 && (request.water_places || water_kept)) {
         turn.TakeWater(playback_.places_count, block->rt_frame, water_kept);
@@ -10702,6 +10704,7 @@ class RtScene12 {
       queue_->Wait(fence_.Get(), shared.value);
     }
     if (recorded_slot != nullptr) {
+      FillTable();
       ID3D12CommandList* lists[] = {recorded_slot->list.Get()};
       queue_->ExecuteCommandLists(1, lists);
     }
@@ -11169,7 +11172,7 @@ class RtScene12 {
     float units_range = 0.f;  // metres, 0: none (cut on the GPU, not counted here)
     float grass_range = 0.f;
     float sway_range = 0.f;
-    std::array<PoolWant, 9> pools;
+    std::array<PoolWant, 7> pools;
   };
   struct NeedPart {
     std::string_view name;
