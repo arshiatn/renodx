@@ -1,80 +1,8 @@
 {
- "commit": "24cb5c1dcb126bf1d288e4fa06217dcbc888a9ed",
- "epoch": 1798153100,
- "asked": 1798153199,
+ "commit": "ac312018764671c36f4883bd9e2549dcced9963e",
+ "epoch": 1798153265,
+ "asked": 1798153280,
  "jobs": [
-  {
-   "target": "divinity2originalsindefinitive",
-   "arch": "x64"
-  },
-  {
-   "target": "divinityoriginalsinenhanced",
-   "arch": "x64"
-  },
-  {
-   "target": "expeditionsrome",
-   "arch": "x64"
-  },
-  {
-   "target": "ruse",
-   "arch": "x64"
-  },
-  {
-   "target": "rysesonofrome",
-   "arch": "x64"
-  },
-  {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
-  {
-   "target": "twpharaohdynasties",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x64"
-  },
-  {
-   "target": "twromeremastered",
-   "arch": "x64"
-  },
-  {
-   "target": "twshogun2completeedition",
-   "arch": "x64"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x64"
-  },
-  {
-   "target": "twtroy",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer2",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer3",
-   "arch": "x64"
-  },
-  {
-   "target": "twattila",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x86"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x86"
-  },
   {
    "target": "tests",
    "arch": "x64"
@@ -82,16 +10,8 @@
  ],
  "rows": [
   "dlss_rows",
-  "mt_defaults",
-  "bridge_bits",
-  "bridge_layout",
-  "bridge_old_block",
-  "fg_camera",
-  "fg_vsync",
-  "playback_blocks",
-  "scene_lifetimes",
-  "rt_light_list",
-  "history_cut"
+  "addon_rows",
+  "divinity_pages"
  ],
  "plants": []
 }
