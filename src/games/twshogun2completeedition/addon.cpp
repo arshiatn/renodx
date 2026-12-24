@@ -1616,8 +1616,8 @@ void BuildRuntimeData() {
       choice("RenderScale", &aa_sliders.dlss_mode, 0.f, "Render scale (experimental)", aa_section,
              "Renders the 3D image smaller and lets DLSS or FSR upscale it; the UI stays sharp.\n"
              "Needs the game's Anti-aliasing on DLSS or FSR.",
-             {"100% (DLAA, the game's)", "77% (Ultra Quality)", "66.7% (Quality)", "58% (Balanced)", "50% (Performance)",
-              "33.3% (Ultra Performance)", "Custom"}),
+             {"100%% (DLAA, the game's)", "77%% (Ultra Quality)", "66.7%% (Quality)", "58%% (Balanced)", "50%% (Performance)",
+              "33.3%% (Ultra Performance)", "Custom"}),
       // Its value changes only when the slider is let go: every new scale creates the game's DLSS again.
       new Setting{
           .key = "RenderScaleCustom",
