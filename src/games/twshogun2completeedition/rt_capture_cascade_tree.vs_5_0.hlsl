@@ -24,6 +24,9 @@ cbuffer wind_VS : register(b1)
 
 RtCascadeLeaf main(
   float4 v0 : POSITION0,
+  float4 v1 : POSITION1,
+  float4 v2 : POSITION2,
+  float4 v3 : POSITION3,
   float2 v4 : POSITION4,
   float4 v5 : POSITION5,
   float4 v6 : POSITION6,
