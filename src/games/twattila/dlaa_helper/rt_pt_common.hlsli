@@ -145,12 +145,17 @@ static const uint PT_PLANAR = 1u << 24;
 
 // The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
 // the G-buffer's unchanged (RtxdiApplicationBridge\RAB_Material.hlsli:79).
-// [OURS] 35: at least 0.04 a channel (RTXPT's floor where it demodulates:
-// spec:rtxpt@303b408:Rtxpt/ProcessingPasses/PostProcess.hlsl:20-25), since the Light Bounce apply
-// multiplies the colour back over neighbours, and none (no lobe, no light) where the G-buffer's is 0 in every channel.
+// [OURS OP-007: the number and both ends of it are RTXPT's, not that a path's throughput carries it]: at least 0.04 a channel, and none (no lobe, no light) where the G-buffer's is 0 in every channel. It cancels for
+// every denoiser: the last pass divides by the same value and the Light Bounce apply multiplies with the real colour, also over
+// neighbours. What it does: NVIDIA's minimum throughput (rt_rtxdi_pt_bridge.hlsli) would end every path at a dark surface. The
+// number is RTXPT's for NRD alone (spec:rtxpt@303b408:Rtxpt/ProcessingPasses/PostProcess.hlsl:20-25); its Ray Reconstruction
+// guides have rr_specular.hlsli RrDiffuseAlbedo's.
+// MUTANT_NO_ALBEDO_FLOOR: without it (test\tw_rt_pt, part dark).
 float3 PtBaseColour(float3 diffuse_albedo) {
 #if defined(MUTANT_ZERO_ALBEDO_FLOOR)
   if (all(diffuse_albedo == 0.f)) return 1.0e-4f;
+#elif defined(MUTANT_NO_ALBEDO_FLOOR)
+  return diffuse_albedo;
 #endif
   return any(diffuse_albedo > 0.f) ? max(diffuse_albedo, 0.04f) : 0.f;
 }
