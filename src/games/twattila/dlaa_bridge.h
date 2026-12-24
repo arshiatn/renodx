@@ -108,7 +108,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
 // - RT_DI_RESET: the camera cut (or a replay jumped) since the last trace, whatever else is asked (A10.1's first row, and
-//   SHaRC's cache starts again [NV: dxvk-remix rtx_context.cpp:423, :444]; the upscale request's `reset` is the last
+//   SHaRC's cache, every denoiser's history, the AO's and the lights' kept bits start again [NV: dxvk-remix
+//   rtx_context.cpp:423, :444, :1965]; the upscale request's `reset` is the last
 //   upscale's when a trace request is read, so the trace request carries its own; a load is the helper's own gap event).
 //   [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
