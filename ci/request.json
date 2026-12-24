@@ -1,20 +1,69 @@
 {
  "commit": "fdec4da92938e66dde0b860ba2732ca3215e1314",
  "epoch": 1798155045,
- "asked": 1798155146,
+ "asked": 1798155151,
  "jobs": [
   {
-   "target": "tests",
+   "target": "divinity2originalsindefinitive",
+   "arch": "x64"
+  },
+  {
+   "target": "divinityoriginalsinenhanced",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
+   "arch": "x64"
+  },
+  {
+   "target": "ruse",
+   "arch": "x64"
+  },
+  {
+   "target": "rysesonofrome",
+   "arch": "x64"
+  },
+  {
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "twpharaohdynasties",
+   "arch": "x64"
+  },
+  {
+   "target": "twrome2",
+   "arch": "x64"
+  },
+  {
+   "target": "twromeremastered",
+   "arch": "x64"
+  },
+  {
+   "target": "twshogun2completeedition",
+   "arch": "x64"
+  },
+  {
+   "target": "twtroy",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer2",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer3",
+   "arch": "x64"
+  },
+  {
+   "target": "twattila",
    "arch": "x64"
   }
  ],
- "rows": [
-  "addon_rows",
-  "camera_cut",
-  "history_cut",
-  "bridge_bits",
-  "dlss_rows",
-  "divinity_pages"
- ],
+ "rows": [],
  "plants": []
 }
