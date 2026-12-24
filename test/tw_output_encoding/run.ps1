@@ -21,3 +21,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Output encoding test failed' }
 & (Join-Path $testBuild 'output_encoding.exe') control
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see a missing "off" mark' }
 'Control failed as it must.'
+exit 0  # else a caller that hands on $LASTEXITCODE reports the control's own 1
