@@ -3,6 +3,10 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
+  fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
+  bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
+  Its Sensitivity row is gone. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
@@ -35,7 +39,14 @@
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
+- New (64-bit, Experimental): Light Bounce's **Denoiser** can be **NRD**, NVIDIA's own, for the light traced on the screen (not the
+  ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
+  DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does
+  (`NRD_LICENSE.txt`, `MATHLIB_LICENSE.txt`, `SHADERMAKE_LICENSE.txt`). (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
+- Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
+  in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,
+  thick fog no longer turns solid; at 0.5 fog that hides everything lets 3 % through. At 1 the fog is the game's, as before. (Not run in game.)
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
 - Fixed: with ray-traced or path-traced torch and fire shadows, a torch on a wall lights far less of what is behind that wall:
@@ -69,6 +80,7 @@
   micro-triangle, three quarters of the mesh). The picture stays the same.
 - Changed (64-bit): the rays meet each blade of grass once. The game's meshes hold every blade twice, front and back; that costs
   the ray tracing time for nothing. (Not run in game.)
+- Fixed: the helper loads Windows' own libraries by their full place. (Not run in game.)
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
@@ -226,19 +238,25 @@
 - **Peak**'s Reset value follows the display too. Your Peak stays as it is.
 - ReShade compiles your effects again at each such change (it does so for every change of the colour space).
 
-## Dev, CPU page (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, CPU page (2026-12-24; 64-bit; run in our test battles, not released)
 
-- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
-  results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
-- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
-  1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
-- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
-  picture. Not measured in the game yet. Needs a restart.
-- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
-  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- In our biggest test battle (4K, DLAA, every soldier as a 3D model) the processor settings give 27 to 45 % more fps, and
+  the battle itself runs about 70 % faster (on our PC, against all of them off).
+- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: built to save a little CPU time in
+  battles, same results. No sure gain of their own in our test battles. Each needs Faster Game CPU Code and a restart.
+- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. The drawing thread has less
+  to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores**, on: soldier animations are prepared on several cores, same picture. The main
+  thread has less to do in big battles. Needs a restart.
+- Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
+  game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
+- New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
+  Each needs a restart.
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
-- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
-  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
+- New, on, same picture and battle results: **Load Soldiers Ahead** (less waiting for memory in big battles) and
+  **Battle Step First** (a battle step ends sooner; a few frames a second can take slightly longer). Each needs a restart.
+- New, on, same picture: **Early Soldier Sort** (the main thread waits less in big battles) and **Faster Soldier Part
+  Copy** (a small gain; needs AVX2 Game Code). Each needs a restart.
 
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
 

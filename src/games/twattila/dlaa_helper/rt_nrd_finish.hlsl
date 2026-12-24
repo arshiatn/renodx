@@ -10,7 +10,8 @@
 // the rays' lit share as the translucency (rt_nrd_front.hlsl:128, as NRD-Sample TraceOpaque.cs.hlsl:677-692), so the
 // earlier lerp(y, 1, x) counted the lit share twice (2v - v^2: R-1850, sigk 12-12 +37 / 255 in the penumbra) into the
 // visibility. NRD_FINISH_AMBIENT (REBLUR's occlusion) into the ambient. NRD_FINISH_BOUNCE (REBLUR) into the bounce's rgb,
-// its w (the texel's distance from the camera, 0 the sky) kept. NRD_FINISH_REFLECT (REBLUR, on the light x the share that
+// its w (the texel's distance from the camera, 0 the sky) kept; the positions' where the paths ran on a checkerboard (light_packed).
+// NRD_FINISH_REFLECT (REBLUR, on the light x the share that
 // met) back to the light of what met into the reflection's rgb (0 where nothing met), its a (the share, the helper's
 // filter's) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
 // left the pixel out (the rays' own light stands there). NRD_FINISH_PAIR (REBLUR_DIFFUSE_SPECULAR, R-2412): the matte light
@@ -85,13 +86,24 @@ RWTexture2D<float> written : register(u0);  // R16_FLOAT (rt_path.hlsli specular
 #else
 RWTexture2D<float4> written : register(u0);
 #endif
+#if defined(NRD_FINISH_BOUNCE)
+cbuffer Finish : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
+  // 1: the paths ran on a checkerboard (at one texel a render pixel alone: rt_d3d12.hpp bounce_field), so their light and distances lie at
+  // (x >> 1, y), not at their pixels. 2: and REBLUR refused the frame: `denoised` is its input, which lies so too, stretched over the
+  // picture [NV: RTXDI FullSample fdbd9b3 CompositingPass.hlsl:67-73].
+  uint light_packed;
+};
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FINISH_BOUNCE)
-  const float4 before = written[id.xy];
-  if (before.w <= 0.f) return;
-  written[id.xy] = float4(REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb, before.w);
+  const float camera_distance = (light_packed != 0u) ? positions[id.xy].w : written[id.xy].w;
+  if (camera_distance <= 0.f) {
+    if (light_packed != 0u) written[id.xy] = 0.f;  // a traced pixel's light lay here
+    return;
+  }
+  written[id.xy] = float4(REBLUR_BackEnd_UnpackRadiance(denoised[uint2((light_packed == 2u) ? (id.x >> 1u) : id.x, id.y)]).rgb, camera_distance);
 #else
 #if defined(NRD_FINISH_VIEW_Z)
   if (view_z[id.xy] >= SKY_VIEW_Z) {

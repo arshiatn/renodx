@@ -61,6 +61,14 @@
 //     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
 //     step), with a sky ten times as bright in 3 of 10 pixels.
 // 17. (12-23, R-2877) The prepared light's levels at 3840 x 2160: 7 at Full (texels up to 64 pixels, as NVIDIA's), 6 at Half and Quarter.
+// 18. (12-24, R-2829) NVIDIA's NRD as the trace's denoiser, through OnSunDraw, per draw and by the composite: at every pixel the added light is
+//     its resolved light x the pixel's diffuse colour x the strength, within 1e-4, and most pixels have some; the cameras are asked once a
+//     frame, for the traced draw's own; NRD runs once a frame and is told of the traced view (three quarters of the screen: the render
+//     scale) at the trace's scale, the frame's number, a restart at the first frame, after a gap and at the cut alone, and the view's metres
+//     (a unit 2 m); the motion of the game's own draws reaches it; the draws find their stages as the game left them; a later sun draw of
+//     another view leaves NRD's object, its history and the frame's trace; after a camera cut Multi-Bounce has the cut frame's light in the
+//     next frame's prepared light; refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's
+//     release build has it: every other bar runs so then too.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -94,7 +102,33 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#if defined(RENODX_NRD_D3D11)
+#include <NRD.h>
+
+// What the module tells NRD (bar 18).
+struct ToldNrd {
+  nrd::CommonSettings common;
+  nrd::ReblurSettings denoiser;
+  size_t count = 0;
+};
+static ToldNrd told_nrd;
+namespace nrd {
+inline Result KeepCommonSettings(Instance& instance, const CommonSettings& common) {
+  told_nrd.common = common;
+  ++told_nrd.count;
+  return SetCommonSettings(instance, common);
+}
+inline Result KeepDenoiserSettings(Instance& instance, Identifier identifier, const void* settings) {
+  told_nrd.denoiser = *static_cast<const ReblurSettings*>(settings);
+  return SetDenoiserSettings(instance, identifier, settings);
+}
+}  // namespace nrd
+#define SetCommonSettings KeepCommonSettings
+#define SetDenoiserSettings KeepDenoiserSettings
+#endif
 #include "src/games/twattila/light_bounce.hpp"
+#undef SetCommonSettings
+#undef SetDenoiserSettings
 #include "src/games/twattila/material_id.hpp"
 #include "src/games/twattila/rays_preset.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -413,7 +447,7 @@ Scene MakeScene(const SceneOptions& options) {
   runtime.settings = {.strength = 0.85f, .scale = static_cast<float>(options.scale)};
   ++runtime.frame;
   const D3D11_TEXTURE2D_DESC light = {scene.width, scene.height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0};
-  Need(module::Prepare(context.Get(), device.Get(), light, DXGI_FORMAT_R16G16B16A16_FLOAT, options.scale, options.directional), "the module's objects");
+  Need(module::Prepare(context.Get(), device.Get(), light, DXGI_FORMAT_R16G16B16A16_FLOAT, options.scale, options.directional, {}), "the module's objects");
   auto& objects = runtime.objects;
   objects.traced_frame = runtime.frame;
   objects.traced_rays = true;
@@ -1827,7 +1861,7 @@ void SurfacesAlone() {
     runtime.settings.slices = 1.f;
     const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
     Need(module::Prepare(context.Get(), device.Get(), {scene.width, scene.height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0},
-                         DXGI_FORMAT_R32G32B32A32_FLOAT, scale, false),
+                         DXGI_FORMAT_R32G32B32A32_FLOAT, scale, false, {}),
          "the module's objects for an fp32 light");
     context->CopyResource(light.texture.Get(), scene.pattern.texture.Get());
     SetForm(&light, module::FORM_PER_DRAW);
@@ -1892,7 +1926,7 @@ void Levels() {
   for (const auto& [scale, wanted] : {std::pair{1u, 7u}, std::pair{2u, 6u}, std::pair{4u, 6u}}) {
     module::runtime.objects = {};
     Need(module::Prepare(context.Get(), device.Get(), {3840, 2160, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0},
-                         DXGI_FORMAT_R16G16B16A16_FLOAT, scale, false),
+                         DXGI_FORMAT_R16G16B16A16_FLOAT, scale, false, {}),
          "the module's objects at 4K");
     const auto& objects = module::runtime.objects;
     D3D11_TEXTURE2D_DESC desc;
@@ -1902,6 +1936,225 @@ void Levels() {
   }
   module::runtime.objects = {};
 }
+
+#if defined(RENODX_NRD_D3D11)
+// ---- 18. NVIDIA's NRD as the trace's denoiser ----
+// What the module is told of the main view's cameras (anti_aliasing.hpp HistoryCamerasNow's part), for the draw's own buffer alone.
+struct ToldCameras {
+  ID3D11Buffer* bound = nullptr;
+  twattila::frame_history::HistoryNow now;
+  size_t asked = 0;
+} told_cameras;
+
+// The draws' own stages, beside State's: the pointers alone.
+struct DrawStages {
+  ID3D11VertexShader* vertex = nullptr;
+  ID3D11PixelShader* pixel = nullptr;
+  ID3D11InputLayout* layout = nullptr;
+  std::array<ID3D11Buffer*, 14> constants = {};
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  std::array<float, 6> viewport = {};
+  UINT reference = 0;
+
+  DrawStages() {
+    const auto drop = [](IUnknown* object) {
+      if (object != nullptr) object->Release();
+    };
+    context->VSGetShader(&vertex, nullptr, nullptr);
+    drop(vertex);
+    context->PSGetShader(&pixel, nullptr, nullptr);
+    drop(pixel);
+    context->IAGetInputLayout(&layout);
+    drop(layout);
+    context->PSGetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+    for (ID3D11Buffer* buffer : constants) drop(buffer);
+    context->IAGetPrimitiveTopology(&topology);
+    D3D11_VIEWPORT view = {};
+    UINT count = 1;
+    context->RSGetViewports(&count, &view);
+    viewport = std::bit_cast<std::array<float, 6>>(view);
+    ID3D11DepthStencilState* depth_state = nullptr;
+    context->OMGetDepthStencilState(&depth_state, &reference);
+    drop(depth_state);
+  }
+  bool operator==(const DrawStages&) const = default;
+};
+
+void Nrd() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768, .render_share = 0.75f, .scale = 2});
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  // Every surface moved in the game's own draw (object_motion.hpp Targets), over the depth it was drawn at.
+  constexpr std::array<float, 2> MOVED = {6.f, -4.f};
+  const size_t pixels = size_t{scene.width} * scene.height;
+  const std::vector<std::array<float, 2>> moves(pixels, MOVED);
+  std::vector<float> depths;
+  for (const uint32_t texel : Read<uint32_t>(scene.depth.texture.Get())) depths.push_back(static_cast<float>(texel & 0xFFFFFFu) / 16777215.f);
+  auto& moving = twattila::object_motion::internal::state.objects;
+  moving.drawn_motion_srv = Make(scene.width, scene.height, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_SHADER_RESOURCE, moves.data(), 8).srv;
+  moving.drawn_depth_srv = Make(scene.width, scene.height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depths.data(), 4).srv;
+  // MakeScene's camera: places (ndc.xy, 1) / w at w = 0.2 depth + 0.1, so clip = (x, y, 5 - 0.5 z, z); it looks along the world's z.
+  std::vector<float> camera = scene.camera_values;
+  camera[6 * 4 + 1] = 1.f;  // the reach on screen
+  constexpr std::array<float, 16> CLIP = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, -0.5f, 5.f, 0.f, 0.f, 1.f, 0.f};
+  std::ranges::copy(CLIP, camera.begin() + 9 * 4);
+  for (size_t index = 0; index < 4; ++index) camera[(13 + index) * 4 + index] = 1.f;
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  // NRD's own: a near and a far plane before the camera (the depth's row is read by nothing else while nothing moves on its own).
+  constexpr std::array<float, 16> SEEN = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1000.f / 999.9f, -100.f / 999.9f, 0.f, 0.f, 1.f, 0.f};
+  told_cameras = {.bound = current.Get(),
+                  .now = {.cameras = twattila::frame_history::HistoryCameras{.view_projection = SEEN, .previous_view_projection = SEEN}, .frame = 100}};
+  module::history_cameras.store([](ID3D11Buffer* bound) {
+    told_cameras.asked += bound == told_cameras.bound ? 1 : 0;
+    return bound == told_cameras.bound ? told_cameras.now : twattila::frame_history::HistoryNow{};
+  });
+  runtime.nrd = true;
+  runtime.rays = false;
+  runtime.settings.radius = 1.f;
+  runtime.settings.units_per_metre = 0.5f;
+  runtime.settings.thickness = 0.2f;
+  runtime.settings.steps = 16.f;
+  runtime.settings.slices = 1.f;
+  runtime.settings.backface = 0.f;
+  // The game's standard sun draw with its light, the trace after it, then a black one over every pixel: that one's added light alone stays.
+  Sun lit = ALL;
+  lit.standard = true;
+  lit.black = false;
+  lit.camera = current.Get();
+  Sun black = ALL;
+  black.camera = current.Get();
+  size_t frames = 0;
+  float bounces = 1.f;
+  const auto next_frame = [&] {
+    ++frames;
+    ++runtime.frame;
+    ++told_cameras.now.frame;
+    moving.motion_frame = told_cameras.now.frame;
+    runtime.settings.bounces = bounces;  // a cut's draws take it away, a present brings it back (Update)
+  };
+  const std::array<UINT, 2> grid = {(scene.view_width + 1) / 2, (scene.view_height + 1) / 2};
+  bool told_right = true;
+  const auto frame = [&](int form, bool cut, const std::function<void(size_t)>& between = {}) {
+    next_frame();
+    const size_t told_before = told_nrd.count;
+    twattila::camera_cut::frame_cut = cut;
+    const Texture light = RunFrame(scene, {lit, black}, form, DXGI_FORMAT_R32G32B32A32_FLOAT, between);
+    twattila::camera_cut::frame_cut = false;
+    const nrd::CommonSettings& told = told_nrd.common;
+    const bool restart = told.accumulationMode == nrd::AccumulationMode::CLEAR_AND_RESTART;
+    const float metres = told_nrd.denoiser.hitDistanceParameters.A / 3.f;
+    const bool right = told_nrd.count == told_before + 1 && told.frameIndex == static_cast<uint32_t>(told_cameras.now.frame) && restart == (cut || frames == 1)
+                       && told.rectSize[0] == grid[0] && told.rectSize[1] == grid[1] && told.resourceSize[0] == grid[0] && told.resourceSize[1] == grid[1]
+                       && !told.isMotionVectorInWorldSpace && std::abs((metres / runtime.settings.units_per_metre) - 1.f) < 1e-5f;
+    if (!right && told_right) {
+      std::printf("  frame %zu: told %zu times, index %u, restart %d, rect %u x %u, world motion %d, a metre %g units\n", frames, told_nrd.count - told_before,
+                  told.frameIndex, restart ? 1 : 0, told.rectSize[0], told.rectSize[1], told.isMotionVectorInWorldSpace ? 1 : 0, metres);
+    }
+    told_right = told_right && right;
+    return Read<Float4>(light.texture.Get());
+  };
+  const auto in_view = [&](size_t index) { return index % scene.width < scene.view_width && index / scene.width < scene.view_height; };
+  const size_t view_pixels = size_t{scene.view_width} * scene.view_height;
+  const auto texture_of = [](ID3D11ShaderResourceView* view) {
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    view->GetResource(&resource);
+    Need(SUCCEEDED(resource.As(&texture)), "a view's texture");
+    return texture;
+  };
+  const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
+  for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
+    std::vector<Float4> added;
+    for (int index = 0; index < 4; ++index) added = frame(form, false);
+    size_t off = view_pixels;
+    size_t with_light = 0;
+    if (objects.resolved_bounce) {
+      const auto resolved = Read<Half4>(texture_of(objects.resolved_bounce.Get()).Get());
+      off = (resolved.size() == view_pixels) ? 0 : view_pixels;
+      for (size_t index = 0; off != view_pixels && index < added.size(); ++index) {
+        if (!in_view(index)) continue;
+        const Half4& light = resolved[index / scene.width * scene.view_width + index % scene.width];
+        bool same = true;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double colour = colours[index][channel] / 255.0;
+          const double wanted = colour * colour * (1.0 - colours[index][3] / 255.0) * Un(light[channel]) * runtime.settings.strength;
+          same = same && std::abs(added[index][channel] - wanted) <= 1e-4 * wanted + 1e-9;
+        }
+        off += same ? 0 : 1;
+        with_light += Un(light[1]) > 0.f ? 1 : 0;
+      }
+    }
+    Bar(18, off == 0 && with_light * 2 > view_pixels && !objects.nrd_failed,
+        Text("%s: %zu of the view's %zu pixels off NRD's resolved light x their colour x the strength, %zu have some",
+             form == module::FORM_COMPOSITE ? "composite" : "per draw", off, view_pixels, with_light));
+  }
+  Bar(18, objects.nrd != nullptr, "NRD is still there after the frame's other sun draws");
+  if (objects.nrd) {
+    const auto guide = Read<Half4>(texture_of(objects.nrd->Guides()[2]).Get());
+    const auto off = std::ranges::count_if(guide, [&](const Half4& texel) { return Un(texel[0]) != MOVED[0] / 2.f || Un(texel[1]) != MOVED[1] / 2.f; });
+    Bar(18, off == 0, Text("%td of %zu texels off the motion of the game's own draws", static_cast<ptrdiff_t>(off), guide.size()));
+  }
+  Bar(18, told_cameras.asked == frames, Text("the cameras asked %zu times in %zu frames for the traced draw's own", told_cameras.asked, frames));
+
+  // The stages after the traced draw: with the module off, with it on.
+  {
+    const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+    const Texture write = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    const auto left = [&](float strength) {
+      next_frame();
+      const float kept = std::exchange(runtime.settings.strength, strength);
+      SetForm(&light, module::FORM_PER_DRAW);
+      SetFrame(scene, light);
+      context->CSSetShader(shaders.read3.Get(), nullptr, 0);
+      for (const UINT slot : {0u, 1u, 3u, 42u, 47u}) context->CSSetShaderResources(slot, 1, scene.share.srv.GetAddressOf());
+      for (const UINT slot : {0u, 11u, 12u, 13u}) context->CSSetConstantBuffers(slot, 1, scene.camera.GetAddressOf());
+      context->CSSetUnorderedAccessViews(1, 1, write.uav.GetAddressOf(), nullptr);
+      DrawSun(scene, light, lit);
+      runtime.settings.strength = kept;
+      return std::pair{Now(1), DrawStages()};
+    };
+    const auto game = left(0.f);
+    const auto ours = left(runtime.settings.strength);
+    Bar(18, objects.traced_frame == runtime.frame && game.first == ours.first && game.second == ours.second,
+        Text("after the traced draw: views, targets and the compute stage %s, the draw's own stages %s", game.first == ours.first ? "as before" : "CHANGED",
+             game.second == ours.second ? "as before" : "CHANGED"));
+  }
+
+  // At 100 % every view before the tone mapper is taken for the main one (frame_history.hpp MainViewport).
+  twattila::frame_history::render_width = 0;
+  frame(module::FORM_PER_DRAW, false, [&](size_t index) {
+    if (index != 0) return;
+    const D3D11_VIEWPORT other = {0.f, 0.f, static_cast<float>(scene.view_width / 2), static_cast<float>(scene.view_height / 2), 0.f, 1.f};
+    context->RSSetViewports(1, &other);
+  });
+  twattila::frame_history::render_width = scene.view_width;
+  Bar(18, objects.nrd_view == std::array<uint32_t, 2>{scene.view_width, scene.view_height} && objects.traced_frame == runtime.frame,
+      "a later sun draw of another view leaves NRD, its history and the frame's trace");
+  // The prepared light without Multi-Bounce, then a cut and the frame after it: the same but for the cut frame's light.
+  bounces = 0.f;
+  frame(module::FORM_PER_DRAW, false);
+  const auto without = Read<uint32_t>(objects.prepared_light.texture.Get());
+  bounces = 1.f;
+  frame(module::FORM_PER_DRAW, true);
+  frame(module::FORM_PER_DRAW, false);
+  const auto after_cut = Read<uint32_t>(objects.prepared_light.texture.Get());
+  size_t brighter = 0;
+  for (size_t index = 0; index < without.size(); ++index) brighter += without[index] != after_cut[index] ? 1 : 0;
+  Bar(18, brighter * 100 > size_t{grid[0]} * grid[1], Text("after a camera cut Multi-Bounce changes %zu of the view's %u prepared texels (over 1 %%)", brighter, grid[0] * grid[1]));
+  Bar(18, told_right, "NRD ran in every frame and was told its view's grid, number, restarts, motion and metres");
+  objects.nrd_refused = objects.nrd_view;
+  const auto built_in = frame(module::FORM_PER_DRAW, false);
+  size_t with_light = 0;
+  for (size_t index = 0; index < built_in.size(); ++index) with_light += in_view(index) && built_in[index][1] > 0.f ? 1 : 0;
+  Bar(18, !objects.nrd && !objects.resolved_bounce && with_light * 2 > view_pixels, Text("refused: the built-in passes light %zu of the view's %zu pixels", with_light, view_pixels));
+  runtime.nrd = false;
+  runtime.settings.bounces = 0.f;
+  moving.motion_frame = UINT64_MAX;
+  moving.drawn_motion_srv.Reset();
+  moving.drawn_depth_srv.Reset();
+  module::history_cameras.store(nullptr);
+}
+#endif
 
 // ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
 constexpr const char* MODEL_SHADERS = R"(
@@ -2231,6 +2484,10 @@ int main(int argc, char** argv) {
   Finished();
   SurfacesAlone();
   Levels();
+
+#if defined(RENODX_NRD_D3D11)
+  Nrd();
+#endif
   Models(root, argv[2]);
   Guides();
   // ---- 9. The bounce rays' reach ----

@@ -21,28 +21,29 @@ static const float GI_BOIL_REFLECTIONS = 0.35f;  // [REF RTXPT Rtxpt\RTXDI\Rtxdi
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // Every thread reaches the boiling filter's barriers: past the edge and in the sky with an empty reservoir.
-  const bool inside = id.x < bounce_width && id.y < bounce_height;
+  const uint2 texel = GiPixel(id.xy);
+  const bool inside = texel.x < bounce_width && texel.y < bounce_height;
   RAB_Surface surface = RAB_EmptySurface();
   if (inside) {
-    const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+    const uint2 pixel = min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
     const bool guides = (path_flags & PATH_GUIDES) != 0u;
-    const uint2 packed = PackGiSurface(surface_normal[id.xy].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
+    const uint2 packed = PackGiSurface(surface_normal[texel].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
                                        guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
-    gi_surfaces[REUSE_SET][id.xy] = packed;
-    surface = GiSurface(surface_origins[REUSE_SET][id.xy], packed, false);
+    gi_surfaces[REUSE_SET][texel] = packed;
+    surface = GiSurface(surface_origins[REUSE_SET][texel], packed, false);
   }
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
-    reservoir = GiInitialReservoir(id.xy);
+    reservoir = GiInitialReservoir(texel);
     if ((path_flags & PATH_REUSE_HISTORY) != 0u) {
 #if defined(GI_BIAS_RAYTRACED)
-      surface.moved = SurfaceMoved(id.xy, surface);
+      surface.moved = SurfaceMoved(texel, surface);
       gi_today = surface;
 #endif
-      RTXDI_RandomSamplerState rng = GiSampler(id.xy, DIM_GI_TEMPORAL);
+      RTXDI_RandomSamplerState rng = GiSampler(texel, DIM_GI_TEMPORAL);
       RTXDI_GITemporalResamplingParameters parameters = gi_temporal;
       parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);
-      reservoir = RTXDI_GITemporalResampling(id.xy, surface, GiMotion(id.xy, surface), GI_ARRAY(GI_TEMPORAL_INPUT), reservoir, rng, GiRuntimeParameters(),
+      reservoir = RTXDI_GITemporalResampling(texel, surface, GiMotion(texel, surface), GI_ARRAY(GI_TEMPORAL_INPUT), reservoir, rng, GiRuntimeParameters(),
                                              GiReservoirParameters(), parameters);
     }
   }
@@ -68,5 +69,5 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     shown.weight = filtered.weightSum;
     shown.count = (float)filtered.M;
   }
-  StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], id.xy, shown, surface.normal);
+  StoreReservoir(reuse_samples[REUSE_SET], reuse_data[REUSE_SET], texel, shown, surface.normal);
 }

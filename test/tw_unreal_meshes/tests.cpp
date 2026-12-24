@@ -457,11 +457,6 @@ class Game {
 
   void Present() {
     core::Update({.sun_shadows = true, .keep_seen_casters = true});
-    auto& bridge = twattila::dlaa_bridge::bridge;
-    auto& runtime = core::internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    runtime.atlas_generation = bridge.rt_atlas_generation;
-    runtime.atlas_slices.try_emplace(core::internal::AtlasKey(noise_.Get(), core::SceneShader{}.mask_channel), std::pair{ComPtr<ID3D11Resource>(noise_), 0u});
   }
 
   // What the add-on sent with this frame's trace, and the scene the helper's rt_place makes of it.
@@ -607,11 +602,6 @@ class Game {
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     REQUIRE(SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &vertices_staging_)));
-    const D3D11_TEXTURE2D_DESC atlas_desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM, .SampleDesc = {.Count = 1},
-                                             .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
-    ComPtr<ID3D11Texture2D> atlas;
-    REQUIRE(SUCCEEDED(device_->CreateTexture2D(&atlas_desc, nullptr, &atlas)));
-    REQUIRE(SUCCEEDED(device_->CreateUnorderedAccessView(atlas.Get(), nullptr, bridge.rt_atlas.uav.ReleaseAndGetAddressOf())));
     helper_ = std::thread([&bridge] {
       while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
         shared.evaluated = 1;

@@ -2185,7 +2185,8 @@ constexpr auto OnLightingDraw = []<DrawCommand Command>(Command& command) -> ren
     context->PSSetShaderResources(AMBIENT_SLOT, static_cast<UINT>(views.size()), views.data());
     result.post_callback = UnbindAmbient<Command>;
   }
-  if (!talesofarise::upscaling::Guides() || requested_mode.load() == AAMode::OFF) return result;
+  // The copy is Ray Reconstruction's alone: the helper's rays write their guides from the draw's own views.
+  if (!talesofarise::upscaling::internal::AsksRayReconstruction(talesofarise::upscaling::Use()) || requested_mode.load() == AAMode::OFF) return result;
   const uint64_t frame = CurrentFrame();
   {
     const std::shared_lock lock(gbuffer.mutex);
@@ -2396,13 +2397,19 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     requested_upscaler.store(twattila::anti_aliasing::UpscalerOf(aa.method));
     preset.store(aa.dlaa_preset);
     fsr_sharpness.store(aa.fsr_sharpness);
-    // What the bridge serves this frame (upscaling.hpp): the upscaler, Ray Reconstruction's guides, frame generation's frames.
+    const auto all_rays = upscaling ? twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, gi_rows.light_bounce_strength) : twattila::rt_scene::Settings{};
+    // What the bridge serves this frame (upscaling.hpp): the helper's rays with their guides (reflections, specular occlusion:
+    // ray_tracing.hpp Reflections writes them), the upscaler, Ray Reconstruction's guides, frame generation's frames.
+    const bool helper_reflections = helper_rays_installed && (all_rays.reflections || all_rays.specular_occlusion);
     std::array<uint32_t, 2> size;
     {
       const std::shared_lock lock(state.mutex);
       size = {state.width, state.height};
     }
     talesofarise::upscaling::SetUse({
+        .ray_tracing = helper_rays_installed,
+        .guides = helper_reflections,
+        .reflections = helper_reflections,
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
         .ray_reconstruction = aa.ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
         .reflection_distance_hint = aa.reflection_distance_hint,
@@ -2434,7 +2441,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     // zero there, so the paths' share of it enters where its AO does), the paths' bounce at t42 as before.
     // Ray Tracing in the Helper: all its effects (ray_tracing.hpp; Path-Traced Ambient its AO under the paths), nothing in
     // process.
-    const auto all_rays = upscaling ? twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, gi_rows.light_bounce_strength) : twattila::rt_scene::Settings{};
     if (helper_rays_installed) {
       auto helper_rays = all_rays;
       helper_rays.ambient_occlusion = all_rays.ambient_occlusion || (all_rays.path_tracing && rt_sliders.path_ambient != 0.f);
@@ -3238,11 +3244,11 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                        "RayTracedReuseBalanced", "RayTracedBounceHistory", "RayTracedReflectionSamples",
                                        "RayTracedReflectionReuse", "RayTracingDenoiser", "RayTracedFasterAo", "RayTracedLeafMicromaps",
                                        "RayTracedGpuMicromaps", "RayTracedFastLeafShadows", "RayTracedDebugView", "RayTracedSceneTest",
-                                       "RayTracedDebugLog", "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
+                                       "RayTracedGrassShadowFix", "RayTracedPathShortRange"}) {
       if (setting->key == key) setting->is_visible = [] { return false; };
     }
-    // NVIDIA Reach is NRD's, so the helper's alone: the in-process rays take the Range.
-    if (setting->key == "RayTracedAONvidiaReach") {
+    // NVIDIA Reach is NRD's, so the helper's alone: the in-process rays take the Range. Log Details is the helper's rays' too.
+    if (setting->key == "RayTracedAONvidiaReach" || setting->key == "RayTracedDebugLog") {
       setting->is_visible = [visible = setting->is_visible] { return helper_rays_installed && visible(); };
     }
     if (setting->key == "RayTracedAORange") {
@@ -3317,8 +3323,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                            .value_type = SettingValueType::BOOLEAN,
                                            .default_value = 0.f,
                                            .label = "Ray Tracing in the Helper (Experimental)",
-                                           .tooltip = "The ray-traced effects traced in the helper, as in the Total War games.\n"
-                                                      "Its sun shadows replace the game's shadow maps.\n"
+                                           .tooltip = "Not finished: with it on, ray-traced effects can be missing (the game's own shadows stay).\n"
+                                                      "Meant to trace them in the helper, as in the Total War games.\n"
                                                       "Restart the game after changing it.",
                                            .is_enabled = [] { return twattila::feature_settings::Upscaling(aa_sliders); },
                                        });

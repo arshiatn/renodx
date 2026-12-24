@@ -1404,15 +1404,16 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
   }};
 };
 
-// The depth of field's first pass (fx_depthoffield 2A0D335C, trace bm_siege: t3 the colour, 6307144B writes the result into it,
-// all before the game's TAA): the colour before the blur.
+// The depth of field's first pass (fx_depthoffield 2A0D335C; C7EBC4DD then blurs the background into its u3, 6307144B that into the
+// colour, all before the game's TAA): the colour before the blur is u3 right behind the pass, which has moved the picture by the heat
+// haze as the result has it; its input t3 has not [NV: DLSS-RR Integration Guide 310.9.16 3.4.13: both pictures aligned, 0 without blur].
 constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (rr_dof_guide_row == 0.f) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
-  ComPtr<ID3D11ShaderResourceView> view;
-  native->CSGetShaderResources(3, 1, view.GetAddressOf());
+  ComPtr<ID3D11UnorderedAccessView> view;
+  native->CSGetUnorderedAccessViews(3, 1, view.GetAddressOf());
   const auto color = TextureOf(view.Get());
   if (!color) return {};
   D3D11_TEXTURE2D_DESC desc = {};
@@ -1426,9 +1427,18 @@ constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx
     state.rr_dof_logged = true;
     renodx::utils::log::i("[Warhammer III] First run: the depth of field, for Ray Reconstruction's guide.");
   }
-  native->CopyResource(state.objects.rr_before_dof.texture.Get(), color.Get());
-  state.rr_before_dof_frame = state.frame;
-  return {};
+  return {.post_callback = [](Context& command, const void*) {
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    if (native == nullptr) return;
+    ComPtr<ID3D11UnorderedAccessView> view;
+    native->CSGetUnorderedAccessViews(3, 1, view.GetAddressOf());
+    const auto color = TextureOf(view.Get());
+    const std::unique_lock lock(state.mutex);
+    if (!color || !state.objects.rr_before_dof.texture) return;
+    native->CopyResource(state.objects.rr_before_dof.texture.Get(), color.Get());
+    state.rr_before_dof_frame = state.frame;
+  }};
 };
 
 constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {

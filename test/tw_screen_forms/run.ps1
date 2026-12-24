@@ -3,8 +3,8 @@
 param([string]$OutDir = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_screen_forms' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_screen_forms') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

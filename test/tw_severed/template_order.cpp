@@ -45,7 +45,6 @@ struct Helper {
   Ranges free_templates_;
   std::vector<PendingSetFree> pending_set_frees_;
   uint64_t own_value_ = 0;
-  bool atlas_ = true;
   bool templates_off = false;
   uint64_t twins_refused_ = 0;
   // The last request's.

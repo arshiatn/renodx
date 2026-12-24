@@ -49,6 +49,7 @@ float3 FireMet(LightSampler light_sampler, uint4 entry, uint triangle_index, flo
     const uint triangle_light = entry.x + triangle_index;
     const float by_ray = light_sampler.ComputeBSDFMISForEmissiveTriangle(triangle_light, ray.scatter_chance, ray.from, ray.hit, NEEAT_CANDIDATES, NEEAT_RAYS);
     light_sampler.InsertFeedbackFromBSDF(triangle_light, NeeatNvidiaLuminance(ray.throughput * light), by_ray, NeeatRandom(rng));
+    NEEAT_VOTE_KEPT;
     light *= by_ray;
   }
   return (neeat_firefly != 0.f) ? FireflyFilter(light, neeat_firefly, ray.firefly_k) : light;

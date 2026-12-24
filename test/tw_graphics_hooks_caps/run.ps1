@@ -1,7 +1,7 @@
 # twattila/graphics_hooks.hpp's limits said in the log (a model's LODs, the values kept for the next image) and Grass Trace's thread
 # counts (tests.cpp). No game, no device. Needs build\twattila.include (a renodx-twattila build: rt_core.hpp's embedded shaders;
 # x86: build32), or -Include: its folder. -Step build: the exe alone (the build queue); -Step run: the exe made before. -OutDir:
-# where it goes (default testbin\tw_graphics_hooks_caps_<arch>, the maintainer's excluded folder). -Root: another tree's src (an
+# where it goes (default testbin\tw_graphics_hooks_caps_<arch>\<worktree>, the maintainer's excluded folder). -Root: another tree's src (an
 # older graphics_hooks.hpp, before R-2339: it must fail; the thread counts are left out).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$OutDir = '', [string]$Root = '', [string]$Include = '')
@@ -10,7 +10,7 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $older = @()
 if ($Root -eq '') { $Root = $repoRoot } else { $older = @('/DTEST_OLDER_TREE=1') }
 if ($Include -eq '') { $Include = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\twattila.include' } else { 'build\twattila.include' }) }
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_graphics_hooks_caps_$Architecture" }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_graphics_hooks_caps_$Architecture") (Split-Path -Leaf $repoRoot) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 if ($Step -ne 'run') {

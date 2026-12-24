@@ -1,11 +1,11 @@
 # The soldiers' passes on the card (tests.cpp: the bars), 2,500 soldiers at 1920 x 1080: under a minute, below 1 GB of video memory; then each of
 # $Controls, one line of soldier_pixels.cs changed, which must fail a row that the unchanged shaders pass.
-# The run holds a shared ticket of tools/tw's GPU lock; -NoLock: the caller holds one. -Step build: the exe alone (through the build queue), run: what is built.
-param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$OutDir = '', [switch]$NoLock, [switch]$NoControls)
+# Each run of the exe holds a shared ticket of tools/tw's GPU lock, at most -AtOnce at a time; -NoLock: the caller holds one. -Step build: the exe alone (through the build queue), run: what is built.
+param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$OutDir = '', [switch]$NoLock, [switch]$NoControls, [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_soldier_passes' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_soldier_passes') (Split-Path -Leaf $repoRoot) }
 $Controls = @('pose_now', 'next_record', 'place_of_depth', 'no_jitter', 'no_base', 'every_dispatch', 'front_only', 'not_turned', 'two_corners', 'no_further', 'depth_before', 'no_raster_rule', 'no_sums', 'no_check', 'no_box', 'one_channel')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'soldier_passes.exe'
@@ -17,36 +17,34 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'soldier passes test compile failed' }
 }
 if ($Step -eq 'build') { return }
-$record = $null
-if (-not $NoLock) {
-  Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_soldier_passes (GPU)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
-}
+. (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
 $failed = @()
-try {
-  $folder = Join-Path $repoRoot 'src\games\twattila'
-  # Some scenes with the vertex number, which only SoldierNumber=vertex draws with: their rows are told, the controls compare with them (1: a row failed).
-  $plain = @(& $exe $folder | ForEach-Object { Write-Host $_; $_ })
-  if ($LASTEXITCODE -notin 0, 1) { $failed += 'the test' }
-  # A run's rows in their order: whether each held.
-  $rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
-  $plainRows = & $rowsOf $plain
-  # What the add-on draws with (SoldierNumber=first, the default): every row holds.
-  & $exe $folder first | ForEach-Object { Write-Host $_ }
-  if ($LASTEXITCODE -ne 0) { $failed += 'the arm first' }
-  if (-not $NoControls) {
-    foreach ($control in $Controls) {
-      $lines = @(& $exe $folder $control)
-      $rows = & $rowsOf $lines
-      $broken = @(if ($rows.Count -eq $plainRows.Count) { 0..($rows.Count - 1) | Where-Object { $plainRows[$_] -and -not $rows[$_] } })
-      $bars = @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' })
-      $broken | ForEach-Object { "$control`: $($bars[$_].Trim())" }
-      "control $control`: $($broken.Count) rows failed that the unchanged shaders pass"
-      if ($LASTEXITCODE -ne 1 -or $broken.Count -eq 0) { $failed += "control $control" }
-    }
+$folder = Join-Path $repoRoot 'src\games\twattila'
+# '': some scenes with the vertex number, which only SoldierNumber=vertex draws with: their rows are told, the controls compare with them (1: a row failed).
+# 'first': what the add-on draws with (SoldierNumber=first, the default): every row holds.
+$names = @('', 'first') + @(if (-not $NoControls) { $Controls })
+$runs = @($names | ForEach-Object { @{ Exe = $exe; Arguments = @($folder) + @(if ($_) { $_ }); Note = "tw_soldier_passes $_ (GPU)" } })
+# A run's rows in their order: whether each held.
+$rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
+$index = 0
+Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 1 -RamGb 1 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
+  $lines = $_.Lines
+  $control = $names[$index++]
+  if ($control -eq '') {
+    $lines | Write-Host
+    if ($_.Code -notin 0, 1) { $failed += 'the test' }
+    $plainRows = & $rowsOf $lines
+  } elseif ($control -eq 'first') {
+    $lines | Write-Host
+    if ($_.Code -ne 0) { $failed += 'the arm first' }
+  } else {
+    $rows = & $rowsOf $lines
+    $broken = @(if ($rows.Count -eq $plainRows.Count) { 0..($rows.Count - 1) | Where-Object { $plainRows[$_] -and -not $rows[$_] } })
+    $bars = @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' })
+    $broken | ForEach-Object { "$control`: $($bars[$_].Trim())" }
+    "control $control`: $($broken.Count) rows failed that the unchanged shaders pass"
+    if ($_.Code -ne 1 -or $broken.Count -eq 0) { $failed += "control $control" }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record }
 }
 if ($failed.Count -ne 0) { throw "soldier passes: $($failed -join ', ')" }
 'SOLDIER PASSES: PASS'

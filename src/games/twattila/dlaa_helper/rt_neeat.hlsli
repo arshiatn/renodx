@@ -8,12 +8,13 @@
 // LightSampler.hlsli, compiled unmodified from a local copy (NVIDIA RTX SDKs License; not part of this file); its lists come
 // from NVIDIA's LightsBaker.hlsl (rt_neeat_host.hpp). This software contains source code provided by NVIDIA Corporation.
 // The picks follow PathTracerNEE.hlsli:80-296 (cited below: PTN), written anew for our surfaces and the game's light.
-// Before it: rt_camera.hlsli with PATH_NEEAT defined (the firefly filter's thresholds, b3).
+// Before it: rt_camera.hlsli (the firefly filter's thresholds and the picks of a request, b3).
 // Build: -I <RTXPT>\Rtxpt\Shaders and RTXDI's -I (the random numbers), -D TARGET_D3D12; a pass that must not vote (SHaRC's
-// training paths) also -D RTXPT_SKIP_NEEAT_FEEDBACK=1 [NV: Config.h:53-60]. The picks are compiled in, one build for each
-// pair in rt_neeat_host.hpp NEEAT_PICKS, by RTXPT's own names: -D RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=<torches looked at
-// for a ray> -D RTXPT_NEE_FULL_SAMPLE_COUNT=<shadow rays a surface> [NV: Sample.cpp:1320-1326 "It helps performance a lot
-// when these are baked in"].
+// training paths) also -D RTXPT_SKIP_NEEAT_FEEDBACK=1 [NV: Config.h:53-60]. At the first surfaces the picks are compiled in, one
+// build for each pair in rt_neeat_host.hpp NEEAT_PICKS, by RTXPT's own names: -D RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=<torches
+// looked at for a ray> -D RTXPT_NEE_FULL_SAMPLE_COUNT=<shadow rays a surface> [NV: Sample.cpp:1320-1326 "It helps performance a
+// lot when these are baked in"]. Without them (the paths, whose builds are many) they are the request's, RTXPT's other form [NV:
+// PathTracerNEE.hlsli:289-293, :322-328 PtConsts.NEECandidateSamples, NEEFullSamples].
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 
@@ -38,21 +39,37 @@ Buffer<uint> neeat_proxies : register(t4, space2);
 Buffer<uint> neeat_tiles : register(t5, space2);
 Buffer<float> neeat_boost : register(t6, space2);
 Texture2D<uint> neeat_sky_lights : register(t7, space2);
-RWTexture2D<float> neeat_vote_weight : register(u0, space2);
-RWTexture2D<uint> neeat_vote_light : register(u1, space2);
+// Every surface of a path adds its vote to what the pixel's earlier ones left (NVIDIA's FeedbackReservoir::Add reads the sum and writes it
+// back). Where the paths are sorted (PATH_REORDER) the thread may move in between, and then it sees its own write only when the picture is
+// reordercoherent and NEEAT_VOTE_KEPT stands between the write and the next sort [OFFICIAL: hlsl-specs 0027 "Memory coherence and visibility"]. RTXPT
+// leaves both out: a vote gets lost there, never light.
+#if defined(PATH_REORDER)
+#define NEEAT_VOTES reordercoherent
+#define NEEAT_VOTE_KEPT Barrier(UAV_MEMORY, REORDER_SCOPE)
+#else
+#define NEEAT_VOTES
+#define NEEAT_VOTE_KEPT
+#endif
+NEEAT_VOTES RWTexture2D<float> neeat_vote_weight : register(u0, space2);
+NEEAT_VOTES RWTexture2D<uint> neeat_vote_light : register(u1, space2);
 // The firefly filter's threshold of this pass, 0: no filter. SHaRC's training paths have their own in every DLSS mode: strength
 // 0.50, and 1 ray compiled in [NV: SharcIntegration.h:56-58, SharcIntegration.cpp:355, :390-394].
-#if defined(SHARC_UPDATE)
+#if defined(SHARC_UPDATE) && SHARC_UPDATE
 static const float neeat_firefly = neeat_firefly_training;
 #else
 static const float neeat_firefly = neeat_firefly_threshold;
 #endif
 
-#if !defined(RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT) || !defined(RTXPT_NEE_FULL_SAMPLE_COUNT)
-#error rt_neeat.hlsli: the picks are compiled in (its header, Build)
-#endif
+#if defined(RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT)
 static const uint NEEAT_CANDIDATES = RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT;
+#else
+static const uint NEEAT_CANDIDATES = (lights_in_bounce >> LIGHTS_NEEAT_CANDIDATES_SHIFT) & 7u;
+#endif
+#if defined(RTXPT_NEE_FULL_SAMPLE_COUNT)
 static const uint NEEAT_RAYS = RTXPT_NEE_FULL_SAMPLE_COUNT;
+#else
+static const uint NEEAT_RAYS = (lights_in_bounce >> LIGHTS_NEEAT_RAYS_SHIFT) & 3u;
+#endif
 // The tile list's part of the candidates, by RTXPT's default share [NV: SampleUI.h:213]. It compiles that in too, whether or
 // not last frame has votes [NV: Sample.cpp:1322-1325], so not from the control buffer, whose share is 0 without votes.
 static const uint NEEAT_TILE_CANDIDATES = NEEAT::ComputeCandidateSampleLocalCount(0.65f, NEEAT_CANDIDATES);
@@ -161,6 +178,7 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   const float3 light = pick.arriving * path.reflected * weight;
   if (light_sampler.IsTemporalFeedbackRequired()) {
     light_sampler.InsertFeedbackFromNEE(pick.light, pick.from_tile ? other_chance : own_chance, NeeatNvidiaLuminance(light) * path.throughput, NeeatRandom(rng));
+    NEEAT_VOTE_KEPT;
   }
   if (neeat_firefly == 0.f) return weight;
   const float firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)path.firefly_k, pick.chance * pick.point_chance, 1.f);

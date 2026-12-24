@@ -11,6 +11,13 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   blur and the tonemapper run at the output size, so nothing after DLSS is upscaled again.
 - **Graphics settings** beyond the game's menu, applied live: preset buttons and one choice per setting.
 
+### Known fault: Ray Tracing in the Helper (found 2026-12-23)
+
+- **Ray Tracing in the Helper has never traced anything in this game**, in any version since 2026-11-16: the add-on did not
+  ask the helper for the rays' textures. With the row on, the in-process rays are off too: no ray-traced effect is drawn, the
+  sun's shadows are the game's own. Every line below that says "with Ray Tracing in the Helper" describes code nobody has
+  seen run. The row's tooltip says so until one start of the game has shown the rays.
+
 ### Fixes 2026-12-22 (built only, not run in game)
 
 - Fixed: doubled edges and halos on moving things with DLSS (motion and depth read at the pixel, as NVIDIA's Unreal plugin),
@@ -32,6 +39,14 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
 - New: **Landscape Texture LOD Bias (Experimental)**, off: the texture LOD bias on the ground textures too, which the game
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".
+
+### Fixes 2026-12-24 (built only, not run in game)
+
+- Fixed: with Ray Tracing in the Helper the add-on asks the helper for the rays' textures (the known fault above; whether the
+  rays then show is not seen yet), and waits for the helper before it writes into them.
+- Fixed: the lamps' light in those rays was 3.14 times too bright. A spot lamp gives the rays its shadow alone for now: they
+  don't know its cone. Every lamp's light still falls off by the helper's curve, not by its own.
+- New: **Log Details** shows while Ray Tracing in the Helper runs; it lists each lamp once in ReShade.log (64 at most).
 
 ### Fixes 2026-11-25 (built only, not run in game)
 

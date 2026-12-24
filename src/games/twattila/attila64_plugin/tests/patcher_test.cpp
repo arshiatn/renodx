@@ -455,7 +455,7 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
 }();
 // The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site, the
 // sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked) and the
-// step pieces row's one (checked: no key turns it on here).
+// step pieces row's one (checked: the fake game does not hold the code the row stands on).
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
@@ -2275,7 +2275,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | effect_bits) && Logged(mode_line)
                && Logged("EffectsMode=7 is not 0, 1 or 2 (no change)") == (mode_key == 7),
            "dll: the EffectsMode key sets the two effect bits at init and says the mode");
-    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)") == (mode_key == 1)
+    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit, only with EffectKindLimit 0)") == (mode_key == 1)
                && Logged("effects times: on (test key EffectsTimes)") == (mode_key == 1),
            "dll: the test keys EffectsLimit and EffectsTimes are read at init, and silent without them");
     plugin.game_started(&api);
@@ -2831,19 +2831,22 @@ int wmain(int argc, wchar_t** argv) {
   // The soldier identity row, off by default: in by its key 1 alone, its two sites hooked and the memory there for its
   // test arm; with another party's byte at either site both stay the game's and the site is named once; without the pass
   // draw row, whose hook hands its table over, out with a line of its own; without its memory out with another line.
-  // Its two rigid part sites are a group of their own: another party's byte at either keeps both the game's, and the
-  // row stays in with a line.
+  // Its two rigid part sites are a group of their own, off without the test arm SoldierIdRigid=1: with it another party's
+  // byte at either keeps both the game's, and the row stays in with a line.
   {
     const Site& submit_site = SITES[LABEL_SOLDIER_SUBMIT_ENTRY];
     const Site& add_site = SITES[LABEL_SKINNED_ADD_ENTRY];
     const Site& rigid_site_1 = SITES[LABEL_RIGID_PART_ADD_1];
     const Site& rigid_site_2 = SITES[LABEL_RIGID_PART_ADD_2];
     const auto soldier_case = [&](const wchar_t* folder, const wchar_t* log_text, const wchar_t* other_key_off,
-                                  const Site* changed) {
+                                  const Site* changed, bool rigid_parts = false) {
       set_ini_key_off(other_key_off);
       WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_SOLDIER_ID], L"1", ini_path.c_str());
       if (log_text != nullptr) {
         WritePrivateProfileStringW(INI_SECTION, INI_SOLDIER_ID_LOG, log_text, ini_path.c_str());
+      }
+      if (rigid_parts) {
+        WritePrivateProfileStringW(INI_SECTION, INI_SOLDIER_ID_RIGID, L"1", ini_path.c_str());
       }
       write_game();
       if (changed != nullptr) {
@@ -2869,15 +2872,29 @@ int wmain(int argc, wchar_t** argv) {
       case_commit = commit() - commit_before;
       Expect(result == 0 && plugin.block->version == VERSION && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
                  && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
-                 && *at(add_site.address) == 0xe9 && *at(rigid_site_1.address) == 0xe9 && *at(rigid_site_2.address) == 0xe9
+                 && *at(add_site.address) == 0xe9 && site_untouched(rigid_site_1) && site_untouched(rigid_site_2)
                  && Logged("renodx_attila64: site SOLDIER_SUBMIT_ENTRY 0xa56ad0: applied")
                  && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: applied")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: skipped (OFF)")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: skipped (OFF)") && Logged(", soldier id on")
+                 && !Logged("renodx_attila64: soldier id: "),
+             "soldier id: its key 1 puts the row in with its two hooks; the rigid parts' sites keep the game's bytes, no line more");
+      *at(rigid_site_1.address) = 0xe9;
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && !Logged("RIGID_PART_ADD_1 changed after we patched it"),
+             "soldier id: the game's start finds both hooks unchanged; another party's byte at a rigid part site, written "
+             "after the init, is not the row's concern");
+    }
+    {
+      const auto [plugin, result] = soldier_case(L"soldier_id_rigid", nullptr, nullptr, nullptr, true);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER) && *at(submit_site.address) == 0xe9
+                 && *at(add_site.address) == 0xe9 && *at(rigid_site_1.address) == 0xe9 && *at(rigid_site_2.address) == 0xe9
                  && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: applied")
                  && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: applied") && Logged(", soldier id on")
                  && !Logged("renodx_attila64: soldier id: "),
-             "soldier id: its key 1 puts the row in, its two hooks and two rigid part stubs written, no line more");
+             "soldier id: the test arm SoldierIdRigid=1 writes the two rigid part stubs as well");
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0, "soldier id: the game's start finds both hooks unchanged");
+      Expect(plugin.block->rows_changed.load() == 0, "soldier id: with the rigid parts the game's start finds all four unchanged");
     }
     for (const Site* changed : {&submit_site, &add_site}) {
       const auto [plugin, result] = soldier_case(
@@ -2889,10 +2906,20 @@ int wmain(int argc, wchar_t** argv) {
                  && lines_with("skipped (DIFFERS)") == 1 && Logged(", soldier id off"),
              "soldier id: another party's byte at one site: named once, neither site written, the row out");
     }
+    {
+      const auto [plugin, result] = soldier_case(L"soldier_id_rigid_off_taken", nullptr, nullptr, &rigid_site_2);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
+                 && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && site_untouched(rigid_site_1)
+                 && std::memcmp(at(rigid_site_2.address) + 1, rigid_site_2.window.data() + SITE_MARGIN + 1,
+                                rigid_site_2.length - 1) == 0
+                 && lines_with("skipped (DIFFERS)") == 0 && !Logged("renodx_attila64: soldier id: ")
+                 && Logged(", soldier id on"),
+             "soldier id: without the test arm another party's byte at a rigid part site refuses nothing");
+    }
     for (const Site* changed : {&rigid_site_1, &rigid_site_2}) {
       const auto [plugin, result] = soldier_case(
           ((changed == &rigid_site_1) ? L"soldier_id_rigid_1_taken" : L"soldier_id_rigid_2_taken"), nullptr, nullptr,
-          changed);
+          changed, true);
       const Site& other = ((changed == &rigid_site_1) ? rigid_site_2 : rigid_site_1);
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
                  && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && *at(submit_site.address) == 0xe9
@@ -2945,8 +2972,8 @@ int wmain(int argc, wchar_t** argv) {
                  && lines_with("renodx_attila64: soldier id: no TLS slot among the thread's own 64") == 1
                  && Logged("renodx_attila64: site SOLDIER_SUBMIT_ENTRY 0xa56ad0: skipped (ROW)")
                  && Logged("renodx_attila64: site SKINNED_ADD_ENTRY 0x34185f0: skipped (ROW)")
-                 && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: skipped (ROW)")
-                 && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: skipped (ROW)")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_1 0x33f3445: skipped (OFF)")
+                 && Logged("renodx_attila64: site RIGID_PART_ADD_2 0x33f3bc2: skipped (OFF)")
                  && Logged(", soldier id off"),
              "soldier id: no TLS slot among the thread's own 64: the row out with its line, its four sites skipped");
     }
@@ -3029,7 +3056,7 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(nullptr);
   }
 
-  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (off without it) and the check
+  // The particle sum row: its value key CachedParticleCount of [Attila64Plugin.Values] (on without it) and the check
   // mode's variable, each said in the row's one line, with the row and its three hooks in either way; then its three
   // sites, which go in whole or not at all.
   {
@@ -3057,8 +3084,8 @@ int wmain(int argc, wchar_t** argv) {
                   return logged.starts_with("renodx_attila64: cached particle count:");
                 }) == 1;
     };
-    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, off_line),
-           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says off");
+    Expect(key_case(L"particle_sum_absent", nullptr, nullptr, on_line),
+           "dll: without CachedParticleCount the particle sum row is in, its hooks in, and its line says on");
     Expect(key_case(L"particle_sum_0", L"0", L"1", off_line),
            "dll: CachedParticleCount=0 is off, also with the check mode's variable set");
     Expect(key_case(L"particle_sum_1", L"1", nullptr, on_line), "dll: CachedParticleCount=1 is on");
@@ -3615,7 +3642,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
     // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked. The step pieces
-    // row's site too, without its key.
+    // row's site too: the code it stands on is not there.
     constexpr uint32_t NO_CODE_ROWS =
         RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS

@@ -8,7 +8,7 @@
 // draw_walk_test.exe <the game's Linux executable> [rounds [walk.bin | - [copy.bin | -]]]   the stubs as game_code.hpp
 //   has them, or raw code from a file whose last four bytes are its jump back's distance (planted faults)
 // draw_walk_test.exe <the game's Linux executable> dll <dll> <case>    the plugin DLL's own placement; cases: on, off,
-//   plain, no-avx, loop-changed, copy-changed, site-taken
+//   no-key, plain, no-avx, loop-changed, copy-changed, site-taken
 
 #include <windows.h>
 
@@ -518,9 +518,10 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
     WritePrivateProfileStringW(INI_VALUES_SECTION, key_name, value, ini_path.c_str());
   };
   const bool off = name == L"off";
-  if (!off) {
-    key(INI_SOLDIERS_AHEAD, L"1");
-    key(INI_PART_COPY, L"1");
+  // Without the keys both are in.
+  if (name != L"no-key") {
+    key(INI_SOLDIERS_AHEAD, (off ? L"0" : L"1"));
+    key(INI_PART_COPY, (off ? L"0" : L"1"));
   }
   if (name == L"plain") key(INI_FASTER_GAME_CODE, L"0");
   if (name == L"no-avx") key(INI_GAME_CODE_AVX2, L"0");

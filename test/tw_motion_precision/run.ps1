@@ -8,7 +8,7 @@
 param(
   [Parameter(Mandatory)][string]$Helper,
   [string]$Include = '',
-  [string]$Build = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_precision'),
+  [string]$Build = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_precision') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))),
   [string[]]$Arms = @(),
   [switch]$NoLock,
   [switch]$Exclusive,

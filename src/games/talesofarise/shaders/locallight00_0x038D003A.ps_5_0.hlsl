@@ -146,7 +146,8 @@ void main(
     r1.y = dot(r5.xyz, r4.xyz);
     r1.w = saturate(r1.y);
     float traced_visibility;
-    if (RtLocalLightTraced(int2(v1.xy), cb1[0].xyz * 0.01f, traced_visibility)) {
+    // By its place and reach: of two lamps in one lantern the nearer-reaching one's bit is lit out of its reach (rt_lights.cs_6_5.hlsl).
+    if (RtLocalLightTraced(int2(v1.xy), float4(cb1[0].xyz, 1.f / cb1[0].w) * 0.01f, traced_visibility)) {
       r0.z = traced_visibility;
     } else if (cb1[8].x != 0) {
       r0.z = t5.SampleLevel(s5_s, r0.zw, 0).z;

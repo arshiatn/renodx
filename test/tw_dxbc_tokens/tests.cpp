@@ -309,14 +309,17 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
 
   // With the surface: the word of a draw without motion, the view depth, the normal's target; none without the position; target 5 the shader's own: refused.
   const std::string surface_numbers = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::REGISTER, true));
-  row(7, "AddDrawNumbersToPixel, the surface too: o7.y = the position's w, o5.x = 0, before the clip",
+  const auto writes_normal = [&](const std::string& text) {
+    return has(text, "CB11[3], immediateIndexed") && has(text, "deriv_rtx r") && has(text, "deriv_rty r") && has(text, "l(65534.000000") && has(text, "or o5.x, r") && !has(text, "mov o5.x");
+  };
+  row(7, "AddDrawNumbersToPixel, the surface too: o7.y = the position's w, the normal, before the clip",
       has(surface_numbers, "dcl_output o7.xy") && has(surface_numbers, "dcl_output o5.x") && has(surface_numbers, "add o7.x, v0.z, l(2.000000)") && has(surface_numbers, "mov o7.y, v0.w")
-          && has(surface_numbers, "mov o5.x, l(0") && surface_numbers.find("mov o5.x") < surface_numbers.find("discard"));
+          && writes_normal(surface_numbers) && surface_numbers.find("or o5.x") < surface_numbers.find("discard"));
   constexpr uint32_t MOTION_REGISTER = 14;
   const std::string surface_motion = Disassemble(dxbc::AddMotionTargets(pixel, MOTION_REGISTER, true));
-  row(7, "AddMotionTargets, the surface too: the word, the position's w, o5.x = 0, before the clip",
+  row(7, "AddMotionTargets, the surface too: the word, the position's w, the normal, before the clip",
       has(surface_motion, "dcl_output o7.xy") && has(surface_motion, "or r") && has(surface_motion, "movc o7.x") && has(surface_motion, "mov o7.y, v0.wwww")
-          && has(surface_motion, "mov o5.x, l(0") && surface_motion.find("movc o7.x") < surface_motion.find("discard"));
+          && writes_normal(surface_motion) && surface_motion.find("movc o7.x") < surface_motion.find("discard"));
   const std::vector<uint8_t> no_position = Compile("float4 main(float4 a : A) : SV_Target { return a; }", "ps_4_0");
   const std::string no_position_text = Disassemble(dxbc::AddMotionTargets(no_position, MOTION_REGISTER, true));
   row(7, "AddMotionTargets, the surface without a position: the motion's depth as before, the rest 0",
@@ -337,9 +340,25 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
       unmarked(plant_numbers, "mov o7.y, -v0.w", "mov o7.y, v0.w") == surface_numbers && unmarked(plant_motion, "mov o7.y, -v0.wwww", "mov o7.y, v0.wwww") == surface_motion);
   // What stands: its word, its view depth, no motion.
   const std::string standing = Disassemble(dxbc::AddSurfaceTargets(pixel, false));
-  row(7, "AddSurfaceTargets: the word of the position's z, the view depth its w, o5.x = 0, no o6, before the clip",
-      has(standing, "dcl_output o5.x") && has(standing, "dcl_output o7.xy") && has(standing, "and o7.x") && has(standing, "mov o5.x, l(0") && has(standing, "mov o7.y, r") && !has(standing, "o6")
+  row(7, "AddSurfaceTargets: the word of the position's z, the view depth its w, the normal, no o6, before the clip",
+      has(standing, "dcl_output o5.x") && has(standing, "dcl_output o7.xy") && has(standing, "and o7.x") && writes_normal(standing) && has(standing, "mov o7.y, r") && !has(standing, "o6")
           && has(standing, "l(1.000000)") && standing.find("mov o7.y") < standing.find("discard"));
+  row(7, "the normal in shader model 5: the coarse pair, as fxc makes ddx and ddy",
+      [&] {
+        const std::string text = Disassemble(dxbc::AddSurfaceTargets(Compile("float4 main(float4 p : SV_Position, float a : A) : SV_Target { clip(a - 0.1f); return p.x * a; }", "ps_5_0"), false));
+        return has(text, "deriv_rtx_coarse r") && has(text, "deriv_rty_coarse r") && has(text, "or o5.x, r");
+      }());
+  row(7, "a card's mark in place of the normal, no rows read",
+      [&] {
+        const std::string text = Disassemble(dxbc::AddSurfaceTargets(pixel, false, dxbc::FACE_FAR_TREE));
+        const std::string moving = Disassemble(dxbc::AddMotionTargets(pixel, MOTION_REGISTER, true, false, dxbc::FACE_FLAT_SOLDIER));
+        return has(text, "mov o5.x, l(-1)") && !has(text, "CB11") && !has(text, "deriv_rt") && has(moving, "mov o5.x, l(-2)");
+      }());
+  row(7, "a program with a buffer of its own at the rows' slot: no normal, the rest as ever",
+      [&] {
+        const std::string text = Disassemble(dxbc::AddSurfaceTargets(Compile("cbuffer own : register(b11) { float4 value; } float4 main(float4 p : SV_Position) : SV_Target { return p * value; }", "ps_4_0"), false));
+        return has(text, "mov o5.x, l(0)") && has(text, "mov o7.y, r") && has(text, "CB11[1]");
+      }());
   row(7, "AddSurfaceTargets: a plant's below 0", has(Disassemble(dxbc::AddSurfaceTargets(pixel, true)), "mov o7.y, -r"));
   const auto with_depth = [](std::string_view depth) {
     return Compile("float4 main(float4 p : SV_Position, float2 zw : ZW, out float d : SV_Depth) : SV_Target { " + std::string(depth) + " clip(zw.x - 0.1f); return zw.xyxy * p.x; }", "ps_4_0");

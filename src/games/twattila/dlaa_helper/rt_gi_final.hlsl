@@ -82,7 +82,8 @@ float GroupMean(uint group_index, float value, bool counted) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   // Every thread reaches the group's barriers: off the bounce and in the sky with an empty reservoir.
-  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const uint2 texel = GiPixel(id.xy);
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_FINAL_INPUT));
 #if defined(CONTROL_GI_FRESH)
@@ -94,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     if (RTXDI_IsValidGIReservoir(reservoir)) weight = RAB_GetGISampleTargetPdfForSurface(reservoir.position, reservoir.radiance, surface) * reservoir.weightSum;
     if (weight > GroupMean(group_index, weight, weight > 0.f) * (10.f / 0.7f - 9.f)) {
       const float replaced_weight_sum = reservoir.weightSum;
-      reservoir = GiInitialReservoir(id.xy);
+      reservoir = GiInitialReservoir(texel);
       reservoir.weightSum = min(reservoir.weightSum, 15.f * replaced_weight_sum);
     }
   }
@@ -119,7 +120,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     // camera: saturate.]
     const float limit = lerp(((gi_roles & GI_FILTER_RECONSTRUCTED) != 0u) ? GI_FILTER_LOW_RECONSTRUCTED : GI_FILTER_LOW, GI_FILTER_HIGH,
                              saturate(dot(surface.normal, normalize(Camera() - surface.position))));
-    if (reservoir.M >= gi_temporal.maxHistoryLength && all((id.xy | 7u) < uint2(bounce_width, bounce_height)) && shown > mean * limit) {
+    if (reservoir.M >= gi_temporal.maxHistoryLength && all(GiPixel(id.xy | 7u) < uint2(bounce_width, bounce_height)) && shown > mean * limit) {
       arriving *= mean / shown;
     }
   }
@@ -129,7 +130,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     coming = direction;
 #endif
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
-      const RTXDI_GIReservoir initial = GiInitialReservoir(id.xy);
+      const RTXDI_GIReservoir initial = GiInitialReservoir(texel);
       const float3 to_initial = EyePlace(initial.position) - surface.position;
       const float initial_distance = length(to_initial);
       const float3 initial_direction = to_initial / initial_distance;
@@ -149,5 +150,5 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #if defined(NRD_SH)
   nrd_direction[id.xy] = float4(coming, 0.f);
 #endif
-  bounce[id.xy] = float4(arriving, distance(positions[min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz, Camera()));
+  bounce[id.xy] = float4(arriving, distance(positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz, Camera()));
 }

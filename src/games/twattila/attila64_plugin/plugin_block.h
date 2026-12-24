@@ -120,8 +120,9 @@ enum Row : uint32_t {
   // LightPlainEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_LIGHT_ID,
   // Soldier identity (d_motion.md 3.2): entry hooks at the submit of one soldier's drawing and at the add of a skinned
-  // mesh's instance; while wanted, each frame's table from a drawn instance's world rows (or a sprite's place) to its
-  // soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves (soldier_id.hpp).
+  // mesh's instance; while wanted, each frame's table from a skinned instance's world rows (or the place of a soldier
+  // drawn as a card) to its soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves
+  // (soldier_id.hpp).
   // Needs ROW_PASS_DRAW's site, whose hook hands them over. Its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_SOLDIER_ID,
   // Soldier Runs: the soldier parts that can start a new draw marked in the game's parallel write task, so that the
@@ -476,7 +477,8 @@ inline constexpr wchar_t INI_EFFECTS_MODE[] = L"EffectsMode";
 // node and 5 s (effect_times.hpp), only where the log says the row is offered; any other value, or no key, does nothing.
 inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
 // A test key: the particles of a node from which Automatic runs its update on all cores (hooks.hpp AUTO_ON), 256 to
-// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number.
+// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number. It says
+// nothing while Automatic decides per effect type (INI_EFFECT_TYPE_LIMIT).
 inline constexpr wchar_t INI_EFFECTS_LIMIT[] = L"EffectsLimit";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
@@ -610,14 +612,14 @@ inline constexpr int HAS_ITEMS_DEFAULT = 1;
 inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
 inline constexpr int FLAG_AHEAD_DEFAULT = 1;
 // Load Soldiers Ahead for the next start, a whole number (ProfileInt): the soldier walk's prefetch stub (game_code.hpp
-// SOLDIERS_AHEAD) at its one site. Any number but 0 writes it when the game code row is in and Faster Game CPU Code is
-// on; 0, or no key, leaves the game's bytes, checked. Off until its timing bars have passed.
+// SOLDIERS_AHEAD) at its one site. Any number but 0, or no key, writes it when the game code row is in and Faster Game
+// CPU Code is on; 0 leaves the game's bytes, checked. On since it was measured in the game (12-24, R-1542).
 inline constexpr wchar_t INI_SOLDIERS_AHEAD[] = L"SoldiersAhead";
-inline constexpr int SOLDIERS_AHEAD_DEFAULT = 0;
+inline constexpr int SOLDIERS_AHEAD_DEFAULT = 1;
 // Faster Soldier Part Copy for the next start, as SoldiersAhead: the part copy's AVX stub (game_code.hpp PART_COPY_AVX)
-// at its one site, only with AVX2 Game Code usable. Off until its timing bars have passed.
+// at its one site, only with AVX2 Game Code usable. On since the ride of 12-24 (R-1542).
 inline constexpr wchar_t INI_PART_COPY[] = L"PartCopyWide";
-inline constexpr int PART_COPY_DEFAULT = 0;
+inline constexpr int PART_COPY_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
@@ -690,19 +692,19 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
-// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own loop
-// behind the bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a
-// test's, never a player's); any other number runs ours (pack_rows.hpp). Off until its check run has passed. The add-on
+// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0 keeps the game's own loop behind the
+// bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a test's, never a
+// player's); any other number, or no key, runs ours (pack_rows.hpp). On since the ride of 12-24 (R-1542). The add-on
 // writes 0 or 1.
 inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
-inline constexpr int PACK_ROWS_DEFAULT = 0;
+inline constexpr int PACK_ROWS_DEFAULT = 1;
 inline constexpr int PACK_ROWS_CHECK = 2;
-// Early Soldier Sort for the next start, a whole number (ProfileInt): 0, or no key, leaves its two hooks out, so the
+// Early Soldier Sort for the next start, a whole number (ProfileInt): 0 leaves its two hooks out, so the
 // game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
-// the lists are counted at both places; a test's, never a player's); any other number starts it before the scene's
-// update (early_sort.hpp). Off until its in-game run has passed. The add-on writes 0 or 1.
+// the lists are counted at both places; a test's, never a player's); any other number, or no key, starts it before
+// the scene's update (early_sort.hpp). On since the ride of 12-24 (R-1542). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_EARLY_SOLDIER_SORT[] = L"EarlySoldierSort";
-inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 0;
+inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 1;
 inline constexpr int EARLY_SOLDIER_SORT_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
@@ -725,12 +727,24 @@ inline constexpr wchar_t INI_SOLDIER_RUNS_CHECK[] = L"SoldierRunsCheck";
 inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
 inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
-// Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
-// three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
+// Cached Particle Count for the next start, a whole number (ProfileInt): 0 leaves the particle sum row's three hooks
+// passing every call on (the row is still checked, and in when its checks pass); any other number, or no key, answers
 // a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry), and the first from a thread that has
-// counted it ahead (particle_ahead.hpp). Off until its check run has passed. The add-on writes 0 or 1.
+// counted it ahead (particle_ahead.hpp). On since it was measured in the game (12-24, R-1542). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
-inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
+inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 1;
+// Effects on All Cores' two calls for the next start (effect_calls.hpp), whole numbers (ProfileInt), each 0 = the game's
+// own call as without this build. The add: any other number, or no key, adds new particles without the loader's lock. The
+// type: 1, or no key, lets Automatic decide per effect type, on all cores from EFFECT_TYPE_LIMIT_DEFAULT effects on; 2 to
+// EFFECT_TYPE_LIMIT_MAX is another such number (a test: the add-on writes 0 or 1), any other counts as 1. With 0 the rule
+// per node runs (hooks.hpp AUTO_ON). 128 is an estimate from what one hand-out costs the main thread, no number measured
+// in the game.
+inline constexpr wchar_t INI_PARTICLE_ADD[] = L"ParticleAddWithoutLock";
+inline constexpr int PARTICLE_ADD_DEFAULT = 1;
+inline constexpr wchar_t INI_EFFECT_TYPE_LIMIT[] = L"EffectKindLimit";
+inline constexpr int EFFECT_TYPES_DEFAULT = 1;
+inline constexpr int EFFECT_TYPE_LIMIT_DEFAULT = 128;
+inline constexpr int EFFECT_TYPE_LIMIT_MAX = 1000000;
 // Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
 // row's hooks (the row is still checked, and in when its checks pass), any other number copies in the plugin. Off
 // until its in-game bar has passed. The add-on writes 0 or 1.
@@ -748,11 +762,11 @@ inline constexpr int FORMATION_SORT_CHECK = 2;
 // key, checks none.
 inline constexpr wchar_t INI_UNIT_COPY_CHECK[] = L"UnitCopyCheck";
 inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
-// Step Pieces First for the next start, a whole number (ProfileInt): 0, or no key, leaves the game's call as it is (the
-// row is still checked, and in when its check passes), any other number sends it to ours. Off until its bars in the
-// game have passed. The add-on writes 0 or 1.
+// Step Pieces First for the next start, a whole number (ProfileInt): 0 leaves the game's call as it is (the row is
+// still checked, and in when its check passes), any other number, or no key, sends it to ours. On since it was measured
+// in the game (12-24, R-1542). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_STEP_PIECES_FIRST[] = L"StepPiecesFirst";
-inline constexpr int STEP_PIECES_FIRST_DEFAULT = 0;
+inline constexpr int STEP_PIECES_FIRST_DEFAULT = 1;
 // A test key of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 1 reads the whole queue before and
 // after each move of the step's pieces; one that does not hold gets a line, and every later call is the game's.
 inline constexpr wchar_t INI_STEP_PIECES_CHECK[] = L"StepPiecesCheck";
@@ -776,6 +790,10 @@ inline constexpr int POSE_MULTIPLY_DEFAULT = 1;
 // order they were taken). Not for a timed start.
 inline constexpr wchar_t INI_SOLDIER_ID_LOG[] = L"SoldierIdLog";
 inline constexpr wchar_t SOLDIER_ID_LOG_FILE[] = L"renodx_attila64_soldier_rows.bin";
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ROW_SOLDIER_ID in, has the rigid
+// parts' two sites (weapons, shields, a crew's engine) written too, and their keys in the table. Without it they keep the
+// game's bytes: nobody looks a rigid object up by its soldier, its last place is found by its place (motion_past.hlsli).
+inline constexpr wchar_t INI_SOLDIER_ID_RIGID[] = L"SoldierIdRigid";
 inline constexpr std::array<char, 4> SOLDIER_LOG_MAGIC = {'R', 'S', 'I', 'R'};
 inline constexpr uint32_t SOLDIER_LOG_VERSION = 2;
 inline constexpr uint32_t SOLDIER_LOG_FRAMES = 600;

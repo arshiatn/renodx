@@ -43,7 +43,7 @@ struct HitTextureEntry {
 #ifdef __cplusplus
 namespace twattila::hit_textures {
 
-constexpr uint32_t BLOCK_VERSION = 2;
+constexpr uint32_t BLOCK_VERSION = 3;
 
 // A page's kind: a texture both processes open, one mip, one slice. Route (a): the game's own bytes, a 4 x 4 block as one
 // whole number of its bits [MS "Block Compression", "Format Conversion using Direct3D 10.1"; nf-d3d11-id3d11devicecontext-
@@ -183,7 +183,9 @@ struct Want {
 };
 
 // The first mips of new textures a list brings, the others with the next ones [RX rtx_texture_manager.cpp:426-429
-// MAX_TEXTURE_UPLOADS_PER_FRAME, "to avoid stutter"]; until then a hit takes its role's fallback.
+// MAX_TEXTURE_UPLOADS_PER_FRAME, "to avoid stutter": its background thread's, :561]; until then a hit takes its role's fallback.
+// The opacity sources (DEFINE_KEEP_TOP) all come with their first list: without them a surface has no holes [RX :1577-1579
+// preloadTextureAsset, :493-513 queueAdd: every new texture's smallest mip at once, no limit].
 constexpr uint32_t MAX_FIRST_TEXTURES = 32;
 constexpr uint32_t MAX_DEFINES = 2048;
 constexpr uint32_t MAX_RUNS = 8192;
@@ -193,9 +195,11 @@ constexpr uint32_t MAX_WANTS = 2048;
 constexpr uint32_t MAX_FORGOTTEN = 2048;
 
 // A mapping of its own beside the bridge's, made by the add-on as the cluster sets' is: hosts and helpers without it stay as
-// they are. `to_helper` is written inside a request's fill and `to_addon` inside the helper's request, so neither is read
-// while the other side writes it.
+// they are. The helper answers a request before its worker records it, so a list may still be unread when the game's next frame comes:
+// it names the request that carries it (`value`), no other one looks at it, and the add-on writes the next one only once this one was
+// looked at (`looked`). So neither part is read while the other side writes it, and no list is read before the pages it speaks of.
 struct ToHelper {
+  uint64_t value = 0;    // the bridge's value (dlaa_bridge Shared::value) of the request that carries this list; written last
   uint32_t session = 0;  // the helper's `session` this list is for (another: ignored)
   uint32_t serial = 0;   // one more with every list
   uint32_t epoch = 0;    // one more with every page writer that starts from nothing (its device made again): so does the helper
@@ -216,6 +220,7 @@ struct ToHelper {
 struct ToAddon {
   uint32_t session = 0;  // the texture manager's (0: none yet); another one: it has nothing
   uint32_t serial = 0;   // the last list it took
+  uint32_t looked = 0;   // the last list it looked at, taken or not; written last
   uint32_t unaligned_blocks = 0;
   uint32_t probe_done = 0;    // bits 1 << PageKind: compared
   uint32_t probe_passed = 0;  // bits 1 << PageKind: every byte equal

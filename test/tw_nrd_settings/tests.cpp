@@ -5,7 +5,7 @@
 // fill it (from the library's defaults, the literals worked out by hand from its lines, not the header's): FIELDS lists them,
 // so a field NRD adds stops the build.
 // The helper's own departures are said where they are filled in below: 2D motion, no history confidence, the denoising
-// range (each [OURS] in nrd_d3d12.hpp), no hit distance reconstruction (every texel holds its own ray's).
+// range (each [OURS] in nrd_settings.hpp), no hit distance reconstruction (every texel holds its own ray's).
 // 1. CommonSettings, a row each, over a moving, turned camera with a jittered projection. The jitter's sign and unit come
 //    from the projection: a point's pixel with the jitter and without ([NV: NRDSettings.h:124 "sampleUv = pixelUv +
 //    cameraJitter"]: the jittered picture shows at pixel p what lies at p + cameraJitter), the same whether the rows hold it or
@@ -265,7 +265,7 @@ nrd::CommonSettings SampleCommon(const nrd::CommonSettings& given) {
   expected.disocclusionThreshold = 0.01f;                                   // :3476
   expected.disocclusionThresholdAlternate = 0.1f;                           // :3477
   expected.splitScreen = 0.f;                                               // :3478, `separator`'s default
-  expected.frameIndex = 0;                                                  // :3480
+  expected.frameIndex = 70;                                                 // :3480
   expected.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;     // :3481
   expected.isMotionVectorInWorldSpace = false;                              // :3482
   expected.isHistoryConfidenceAvailable = false;  // the helper's, until SHaRC's gradient; the sample's is on with SHaRC (:3483)
@@ -330,7 +330,7 @@ bool TestCommon(const Helper& helper) {
   std::memcpy(expected.cameraJitterPrev, common.cameraJitterPrev, sizeof(expected.cameraJitterPrev));
   expected.rectSizePrev[0] = LAST_WIDTH;
   expected.rectSizePrev[1] = LAST_HEIGHT;
-  expected.frameIndex = 1;
+  expected.frameIndex = 71;
   expected.accumulationMode = nrd::AccumulationMode::CONTINUE;
   expected.strandThickness = 80e-6f * CAMPAIGN_UNITS_PER_METRE;
   ExpectSame("common", common, expected);

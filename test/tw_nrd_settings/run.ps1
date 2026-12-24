@@ -2,7 +2,7 @@
 # pass; then each of $mutants, one changed copy of the header a row, must fail in that row. No NRD.lib (stubs), no pass
 # runs, but the device is the graphics card's: a shared ticket of tools/tw's GPU lock around the runs (-NoLock: the caller
 # holds it). amd64.
-# -Out: the test programs' folder (default: testbin\tw_nrd_settings).
+# -Out: the test programs' folder (default: testbin\tw_nrd_settings\<worktree>).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
 # -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit and $sandboxCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
@@ -78,23 +78,23 @@ $mutants = @(
   @('matrices', '0.f, y_scale, 0.f, 0.f,', '0.f, x_scale, 0.f, 0.f,'),
   @('matricesPrev', 'before.view_to_clip.data()', 'view.view_to_clip.data()'),
   @('matricesPrev', '= before.world_to_view;', '= view.world_to_view;'),
-  @('common.motionVectorScale', '1.f / static_cast<float>(std::max(width, 1u))', '1.f'),
-  @('common.motionVectorScale', 'common.motionVectorScale[2] = 0.f;', 'common.motionVectorScale[2] = 1.f;'),
-  @('common.isMotionVectorInWorldSpace', 'common.isMotionVectorInWorldSpace = !screen_space;', 'common.isMotionVectorInWorldSpace = true;'),
-  @('common.resourceSize', 'common.resourceSize[0] = static_cast<uint16_t>(width_);', 'common.resourceSize[0] = static_cast<uint16_t>(width);'),
-  @('common.resourceSizePrev', 'common.resourceSizePrev[1] = static_cast<uint16_t>(height_);', 'common.resourceSizePrev[1] = static_cast<uint16_t>(height);'),
-  @('common.rectSize', 'common.rectSize[0] = static_cast<uint16_t>(width);', 'common.rectSize[0] = static_cast<uint16_t>(width_);'),
-  @('common.rectSizePrev', 'first ? width : last_width_)', 'width)'),
-  @('common.viewZScale', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.viewZScale = 0.1f;'),
-  @('common.denoisingRange', "common.denoisingRange = denoising_range;`n    common.disocclusionThresholdAlternate", "common.disocclusionThresholdAlternate"),
-  @('common.disocclusionThreshold', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.disocclusionThreshold = 0.02f;'),
-  @('common.strandMaterialID', 'common.strandMaterialID = NRD_STRAND_MATERIAL;', ''),
-  @('common.strandThickness', 'NRD_STRAND_METRES * units_per_metre', 'NRD_STRAND_METRES'),  # the campaign's units
-  @('common.isDisocclusionThresholdMixAvailable', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.isDisocclusionThresholdMixAvailable = true;'),
-  @('common.splitScreen', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.splitScreen = 0.5f;'),
-  @('common.frameIndex', '++frame_index_;', 'frame_index_ += 2;'),
-  @('common.isHistoryConfidenceAvailable', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.isHistoryConfidenceAvailable = true;'),
-  @('common.enableValidation', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.enableValidation = true;'),
+  @('common.motionVectorScale', '1.f / static_cast<float>(std::max(frame.rect[0], 1u))', '1.f'),
+  @('common.motionVectorScale', 'common->motionVectorScale[2] = 0.f;', 'common->motionVectorScale[2] = 1.f;'),
+  @('common.isMotionVectorInWorldSpace', 'common->isMotionVectorInWorldSpace = !frame.screen_motion;', 'common->isMotionVectorInWorldSpace = true;'),
+  @('common.resourceSize', 'common->resourceSize[axis] = static_cast<uint16_t>(frame.textures[axis]);', 'common->resourceSize[axis] = static_cast<uint16_t>(frame.rect[axis]);'),
+  @('common.resourceSizePrev', 'common->resourceSizePrev[axis] = static_cast<uint16_t>(frame.textures[axis]);', 'common->resourceSizePrev[axis] = static_cast<uint16_t>(frame.rect[axis]);'),
+  @('common.rectSize', 'common->rectSize[axis] = static_cast<uint16_t>(frame.rect[axis]);', 'common->rectSize[axis] = static_cast<uint16_t>(frame.textures[axis]);'),
+  @('common.rectSizePrev', 'first ? width : last_width_,', 'width,'),
+  @('common.viewZScale', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->viewZScale = 0.1f;'),
+  @('common.denoisingRange', 'common->denoisingRange = frame.denoising_range;', ''),
+  @('common.disocclusionThreshold', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->disocclusionThreshold = 0.02f;'),
+  @('common.strandMaterialID', 'common->strandMaterialID = NRD_STRAND_MATERIAL;', ''),
+  @('common.strandThickness', 'NRD_STRAND_METRES * frame.units_per_metre', 'NRD_STRAND_METRES'),  # the campaign's units
+  @('common.isDisocclusionThresholdMixAvailable', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->isDisocclusionThresholdMixAvailable = true;'),
+  @('common.splitScreen', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->splitScreen = 0.5f;'),
+  @('common.frameIndex', '.index = frame,', '.index = runs_,'),  # a counter of its own
+  @('common.isHistoryConfidenceAvailable', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->isHistoryConfidenceAvailable = true;'),
+  @('common.enableValidation', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->enableValidation = true;'),
   @('settings_reach_NRD', 'nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings)', 'nrd::SetDenoiserSettings(*instance_, IDENTIFIER, std::array<nrd::ReblurSettings, 1>{}.data())'),
   @('common.accumulationMode', '.last_frame = last_frame_}, frame, restart)', '.last_frame = last_frame_}, frame, restart || last_width_ != 2560)'),
   @('size_change_continues', '.last_frame = last_frame_}, frame, restart)', '.last_frame = last_frame_}, frame, restart || last_width_ == 2560)'),
@@ -108,7 +108,7 @@ $mutants = @(
   @('reset_restart', '!restart && follows', 'follows'),
   @('reset_gap', '&& follows)', ')'),
   @('reset_same_frame', "#else`n  const bool follows = (frame == run.last_frame + 1);", "#else`n  const bool follows = (frame == run.last_frame + 1 || frame == run.last_frame);"),
-  @('reset_first_mode', '(frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART', '(frames_since_reset == 0) ? nrd::AccumulationMode::RESTART'),
+  @('reset_first_mode', '(frame.since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART', '(frame.since_reset == 0) ? nrd::AccumulationMode::RESTART'),
   @('continues', 'frames_since_reset_ = frames_since_reset;', ''),
   @('radiance.maxAccumulatedFrameNum', 'NRD_LIGHT_SECONDS = 0.33f', 'NRD_LIGHT_SECONDS = 0.5f'),
   @('occlusion.maxAccumulatedFrameNum', 'NRD_OCCLUSION_SECONDS = 0.5f', 'NRD_OCCLUSION_SECONDS = 0.33f'),
@@ -128,7 +128,7 @@ $mutants = @(
   @('occlusion.hitDistanceParameters.C', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceParameters.C = 1.f;'),
   @('radiance.enableAntiFirefly', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .enableAntiFirefly = false,'),
   @('occlusion.enableAntiFirefly', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.enableAntiFirefly = false;'),
-  @('radiance.checkerboardMode', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .checkerboardMode = nrd::CheckerboardMode::WHITE,'),
+  @('radiance.checkerboardMode', '.checkerboardMode = checkerboard,', '.checkerboardMode = nrd::CheckerboardMode::WHITE,'),
   @('occlusion.checkerboardMode', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.checkerboardMode = nrd::CheckerboardMode::WHITE;'),
   @('radiance.hitDistanceReconstructionMode', '.fastHistoryClampingSigmaScale = 1.5f,', '.fastHistoryClampingSigmaScale = 1.5f, .hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3,'),
   @('occlusion.hitDistanceReconstructionMode', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;'),
@@ -160,23 +160,22 @@ $mutants = @(
   @('radiance.antilagSettings.luminanceSigmaScale', 'quarter ? NRD_QUARTER_SIGMA_SCALE : nrd::ReblurAntilagSettings{}.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE'),
   @('radiance.antilagSettings.luminanceSigmaScale', 'NRD_QUARTER_SIGMA_SCALE = 4.f', 'NRD_QUARTER_SIGMA_SCALE = 2.f'),
   @('radiance.minMaterialForDiffuse', "wide one.`n      .minMaterialForDiffuse = 0.f,", "wide one.`n"),  # the library's 4: a soldier passes as grass
-  @('radiance.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n  };", ".minMaterialForSpecular = 1.f,`n  };"),
+  @('radiance.minMaterialForSpecular', ".minMaterialForSpecular = NRD_STRAND_MATERIAL,`n      .checkerboardMode", ".minMaterialForSpecular = 1.f,`n      .checkerboardMode"),
   @('radiance.fireflySuppressorMinRelativeScale', "wide one.`n", "wide one.`n      .fireflySuppressorMinRelativeScale = 3.f,`n"),
   @('radiance.hitDistanceParameters.A', "NRD_HIT_DISTANCE_METRES * units_per_metre},`n      .antilagSettings", "NRD_HIT_DISTANCE_METRES},`n      .antilagSettings"),
-  @('common.motionVectorBias', 'common.frameIndex = frame_index_;', 'common.frameIndex = frame_index_; common.motionVectorBias[0] = 0.01f;'),
-  @('common.timeDeltaBetweenFrames', "common.timeDeltaBetweenFrames = fixed_frame_ms;`n    if", "common.timeDeltaBetweenFrames = 16.f;`n    if"),
-  @('common.disocclusionThresholdAlternate', 'common.disocclusionThresholdAlternate = 0.1f;', ''),
+  @('common.motionVectorBias', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->motionVectorBias[0] = 0.01f;'),
+  @('common.timeDeltaBetweenFrames', 'common->timeDeltaBetweenFrames = frame.fixed_ms;', 'common->timeDeltaBetweenFrames = 16.f;'),
+  @('common.disocclusionThresholdAlternate', 'common->disocclusionThresholdAlternate = 0.1f;', ''),
   @('first.worldToViewMatrixPrev', '= before.world_to_view;', '= ((last == nullptr) ? NrdView{} : before).world_to_view;'),
   @('first.viewToClipMatrixPrev', 'before.view_to_clip.data()', '((last == nullptr) ? NrdView{} : before).view_to_clip.data()'),
   @('first.cameraJitterPrev', '= before.jitter[0]', '= ((last == nullptr) ? NrdView{} : before).jitter[0]'),
-  @('first.rectSizePrev', 'first ? width : last_width_)', 'last_width_)'),
-  @('still.isMotionVectorInWorldSpace', 'common.isMotionVectorInWorldSpace = !screen_space;', 'common.isMotionVectorInWorldSpace = false;'),
-  @('still.motionVectorScale', 'screen_space ? 1.f / static_cast<float>(std::max(width, 1u)) : 0.f', '1.f / static_cast<float>(std::max(width, 1u))'),
-  @('still.denoisingRange', 'denoising_range = 1.0000831e6f', 'denoising_range = 100.f'),
-  @('still.denoisingRange', 'denoising_range = 1.0000831e6f', 'denoising_range = 2.0e7f'),
+  @('first.rectSizePrev', 'first ? width : last_width_,', 'last_width_,'),
+  @('still.isMotionVectorInWorldSpace', 'common->isMotionVectorInWorldSpace = !frame.screen_motion;', 'common->isMotionVectorInWorldSpace = false;'),
+  @('still.motionVectorScale', 'frame.screen_motion ? 1.f / static_cast<float>(std::max(frame.rect[0], 1u)) : 0.f', '1.f / static_cast<float>(std::max(frame.rect[0], 1u))'),
+  @('still.denoisingRange', 'NRD_DENOISING_RANGE = 1.0000831e6f', 'NRD_DENOISING_RANGE = 100.f'),
+  @('still.denoisingRange', 'NRD_DENOISING_RANGE = 1.0000831e6f', 'NRD_DENOISING_RANGE = 2.0e7f'),
   @('restored_since', 'frames_since_reset_ = std::max(kept.frame_index, 1u) - 1;', 'frames_since_reset_ = 0;'),
   @('restored.worldToViewMatrixPrev', '.world_to_view = kept.last_world_to_view, ', ''),
-  @('restored.frameIndex', 'frame_index_ = kept.frame_index;', 'frame_index_ = kept.frame_index + 1;'),
   @('restored.worldToViewMatrixPrev', ', .eye = kept.last_eye', ''),
   # The eye's.
   @('eyed.matricesPrev', 'eye != before.eye', 'false'),
@@ -199,8 +198,8 @@ $mutants = @(
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_settings') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 # The recorder's Saved / Restore too (build.ps1 writes this file for the builds that hold them).

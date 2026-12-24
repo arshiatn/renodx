@@ -29,11 +29,9 @@ RWBuffer<uint> normal_pool_written : register(u5);
 // records' places (rt_corner_places.h).
 RWByteAddressBuffer position_pool_written : register(u0, space1);
 
-static const float LEAF_ALPHA_CUTOFF = 0.5f;  // the leaves' prepass shader: diffuse alpha from 0.5
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
 static const uint CAPTURE_DYNAMIC = 2u;  // RT_DYNAMIC
 static const uint CAPTURE_FOLIAGE = 4u;  // RT_FOLIAGE
-static const uint CAPTURE_OWN_CUTOFF = 1024u;  // RT_OWN_CUTOFF: alpha-tested at the Dispatch's own_cutoff
 static const uint CAPTURE_SEVERED = 1048576u;  // RT_SEVERED: the corners' fourth numbers say what the game cuts off (CutCorners)
 // What counts as garbage [OURS OP-280: the numbers; that a NaN corner leaves a triangle out is DXR's].
 static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
@@ -58,7 +56,7 @@ groupshared uint staged_slots[SCENE_GROUP];
 static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: out of the structure (NaN)
 
 // Whether the fourth numbers of a draw's corners hold a cut (`flags`: dlaa_bridge.h's; the add-on says so a draw [NV: RTX Remix a437ee8
-// rtx_instance_manager.cpp:1032]). An alpha-tested part counted as solid (no atlas) has its UV there, not the cut.
+// rtx_instance_manager.cpp:1032]). An alpha-tested part counted as solid (no room for its UVs) has its UV there, not the cut.
 bool Severs(uint flags, bool masked) {
   return (flags & CAPTURE_SEVERED) != 0u && ((flags & CAPTURE_FOLIAGE) != 0u) == masked;
 }

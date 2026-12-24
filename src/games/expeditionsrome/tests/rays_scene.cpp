@@ -12,7 +12,6 @@
  *    the register as this add-on's rt_vertices writes it, Host::leaf_cutoff): the same side in 98 % of the columns.
  *    Planted faults: Host::mask_uv_scales off (all five left out); the UV as it comes in (below 90 %); the helper's own cut-off 0.5
  *    and 0.3333 (below 94 %).
- *    The opacity atlas: with three quarters of its slices taken a new tiled mask stays out, one with a slice and a new plain one come in.
  * 3. Reflections: at each of the four qualities the game's pass is left out and its target holds the traced reflections.
  *    Planted fault: the list before (E36ED33E alone) misses three.
  * 4. Capsule shadows: the sun's compute pass and its tiles' draw left out while the rays shadow the sun, a torch's tiles never;
@@ -271,7 +270,7 @@ Output main(float4 position : ATTRIBUTE0, uint number : ATTRIBUTE13) {
       ++runtime.frame;
       runtime.captured_keys.clear();
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.captured_vertices = 0;
       runtime.dynamic_vertices = runtime.dynamic_triangles = runtime.dynamic_clusters = 0;
       runtime.unit_vertices = runtime.unit_triangles = runtime.unit_clusters = 0;
@@ -655,52 +654,6 @@ bool Fog() {
   return part.passed;
 }
 
-// The opacity atlas: with three quarters of its slices taken, a new tiled mask stays out, one with a slice and a plain one come in.
-bool AtlasShare() {
-  Part part;
-  auto& runtime = core::runtime;
-  core::host = rays::HOST;
-  const auto depth = Texture(DXGI_FORMAT_D32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_DEPTH_STENCIL);
-  ComPtr<ID3D11DepthStencilView> depth_view;
-  Check(Native()->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf()));
-  rays::internal::state.scene_depth = depth.Get();
-  const std::array<uint32_t, 16> white = {};
-  const auto mask = [&] { return Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, D3D11_BIND_SHADER_RESOURCE, white.data(), 16); };
-  const auto drawn = [&](const char* name, ID3D11Texture2D* texture) {
-    const auto code = Game(name);
-    const auto shader = PixelShader(code);
-    core::pixel_coverage[reinterpret_cast<uint64_t>(shader.Get())] = core::ClassifyCoverage(code);
-    const auto view = Source(texture);
-    Context()->PSSetShader(shader.Get(), nullptr, 0);
-    Context()->PSSetShaderResources(0, 1, view.GetAddressOf());
-    Context()->OMSetRenderTargets(0, nullptr, depth_view.Get());
-    twattila::rt_scene::SceneShader found = {.hash = 0x8CE5F452};
-    const bool in = rays::internal::SceneDraw(Context(), &found);
-    Context()->ClearState();
-    return in;
-  };
-  const auto known = mask();
-  const auto fresh = mask();
-  runtime.atlas_slices.clear();
-  const auto add = [&](const ComPtr<ID3D11Texture2D>& texture) {
-    runtime.atlas_slices.emplace(core::AtlasKey(texture.Get(), 3), std::pair{ComPtr<ID3D11Resource>(texture), static_cast<uint32_t>(runtime.atlas_slices.size())});
-  };
-  add(known);
-  constexpr size_t SHARE = twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3;
-  while (runtime.atlas_slices.size() < SHARE - 1) add(mask());
-  const bool below = drawn("0x2E7005B4.ps_5_0.cso", fresh.Get());
-  add(mask());
-  const bool tiled_fresh = drawn("0x2E7005B4.ps_5_0.cso", fresh.Get());
-  const bool tiled_known = drawn("0x2E7005B4.ps_5_0.cso", known.Get());
-  const bool plain_fresh = drawn("0x004F484C.ps_5_0.cso", fresh.Get());
-  runtime.atlas_slices.clear();
-  part.Expect(below && !tiled_fresh && tiled_known && plain_fresh, "the tiled masks leave a quarter of the atlas");
-  std::cout << std::format("2 atlas of {} slices: a new tiled mask at {} taken: {}, at {}: {}; one with a slice: {}; a new plain one: {}\n",
-                           twattila::dlaa_bridge::RT_ATLAS_SLICES, SHARE - 1, below ? "in" : "out", SHARE, tiled_fresh ? "in" : "out", tiled_known ? "in" : "out",
-                           plain_fresh ? "in" : "out");
-  return part.passed;
-}
-
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -718,7 +671,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto vertex = VertexShader(VERTEX_SHADER);
     bool passed = true;
     if (part == 0 || part == 1) passed = MovingEquipment() && passed;
-    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && AtlasShare() && passed;
+    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && passed;
     if (part == 0 || part == 3) passed = Reflections() && passed;
     if (part == 0 || part == 4) passed = CapsuleShadows() && passed;
     if (part == 0 || part == 5) passed = PathsSky() && passed;

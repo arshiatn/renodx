@@ -3,10 +3,15 @@
 
 #include "./dlaa_helper/rt_corner_places.h"
 
-// A float as a half's bits (truncated; tiny values 0, huge ones infinite).
+// A float as a half's bits (truncated; tiny values 0, huge ones infinite). RT_CAPTURE_UV_NEAREST, defined before this file: the
+// nearest one, for a mesh whose UVs are 32-bit floats (grass). A half stays itself both ways.
 uint RtHalfBits(float value)
 {
+#if defined(RT_CAPTURE_UV_NEAREST)
+  const uint bits = asuint(value) + 0x1000;
+#else
   const uint bits = asuint(value);
+#endif
   const uint sign = (bits >> 16) & 0x8000;
   const int exponent = int((bits >> 23) & 0xFF) - 112;
   if (exponent <= 0) return sign;

@@ -1,6 +1,6 @@
 # twattila/context_hooks.hpp's d3d11.dll body detours on the GPU (tests.cpp; S1's gate: the 17 bodies, the table states, the
 # seeds, the records, re-entry, other contexts and threads, removal). No game build needed. Run as x86 (Attila, Rome II,
-# Thrones) and amd64. -OutDir: where the test exe goes (default testbin\tw_context_hooks_<arch>, the maintainer's
+# Thrones) and amd64. -OutDir: where the test exe goes (default testbin\tw_context_hooks_<arch>\<worktree>, the maintainer's
 # excluded folder).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the GPU lock
@@ -11,7 +11,7 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_context_hooks'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_context_hooks_$Architecture" }
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_context_hooks_$Architecture") (Split-Path -Leaf $repoRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

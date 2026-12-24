@@ -9,7 +9,7 @@ param([ValidateSet('both', 'build', 'run')][string]$Step = 'both', [string]$OutD
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_hdr_shared'
-$testBuild = $(if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_hdr_shared_amd64' })
+$testBuild = $(if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_hdr_shared_amd64') (Split-Path -Leaf $repairRoot) })
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $v31 = Join-Path $testBuild 'v31.cso'
 $control = Join-Path $testBuild 'v31_control.cso'

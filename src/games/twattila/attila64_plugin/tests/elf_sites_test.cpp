@@ -131,6 +131,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
+                               effect_calls::ADD_CALL.ranges, effect_calls::TYPE_CALL.ranges,
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
@@ -817,7 +818,8 @@ int wmain(int argc, wchar_t** argv) {
                        0x00, 0x24, 0xfe, 0x08, 0xc8, 0x41, 0x88, 0x85, 0x1c, 0x01, 0x00, 0x00},
             "sprite: every draw copies that byte into bit 0 of the flags byte (+0x11c)"},
            // The soldier identity row (soldier_id.hpp): the display's records and counter, the record's two fields and
-           // their two writers, the skinned add's copy of the rows, and the rigid model add's two mesh add calls.
+           // their two writers, the byte that says how a soldier is drawn, the skinned add's copy of the rows, and the
+           // rigid model add's two mesh add calls.
            {0xa5aa8b, {0x48, 0x8d, 0x14, 0xc0, 0x48, 0xc1, 0xe2, 0x05, 0x48, 0x03, 0x97, 0x48, 0x04, 0x00, 0x00},
             "soldier id: a record is the index x 288 from the array at the display's +0x448"},
            {0xa56ba8, {0x44, 0x8b, 0x4d, 0x78}, "soldier id: the submit passes the display's counter (+0x78) on in r9d"},
@@ -826,6 +828,13 @@ int wmain(int argc, wchar_t** argv) {
            {0xa4fe4e, {0x45, 0x89, 0x4d, 0x08}, "soldier id: a pose writes the counter to the record's +0x8"},
            {0xa4febd, {0x41, 0x89, 0x85, 0xb8, 0x00, 0x00, 0x00}, "soldier id: and the place's z to +0xb8"},
            {0xa4fecc, {0x49, 0x89, 0x85, 0xb0, 0x00, 0x00, 0x00}, "soldier id: and its x and y to +0xb0"},
+           {0xa50553, {0x0c, 0x40}, "soldier id: past its sprite distance a soldier's flags byte gets the card bit"},
+           {0xa508ec, {0x41, 0x88, 0x85, 0x1c, 0x01, 0x00, 0x00}, "soldier id: and the pose stores the byte in the record"},
+           {0xa56af9, {0x49, 0x89, 0xd5}, "soldier id: the submit keeps the record (rdx) in r13"},
+           {0xa56c08, {0x41, 0x8a, 0x8d, 0x1c, 0x01, 0x00, 0x00, 0xf6, 0xc1, 0x02, 0x0f, 0x84, 0x15, 0x01, 0x00, 0x00},
+            "soldier id: after its pose the submit reads that byte; with the drawn bit clear it adds nothing"},
+           {0xa56c45, {0xf6, 0xc1, 0x40, 0x0f, 0x84, 0x9b, 0x01, 0x00, 0x00},
+            "soldier id: with the card bit clear it goes on to the models, past the main views' card"},
            {0xa5a55c, {0xff, 0x45, 0x78}, "soldier id: the display raises its counter at the end of its draw"},
            {0xa75856, {0x43, 0xc7, 0x44, 0x25, 0x08, 0xff, 0xff, 0xff, 0xff},
             "soldier id: a new soldier's record starts never posed (+0x8 = 0xffffffff)"},
@@ -886,6 +895,11 @@ int wmain(int argc, wchar_t** argv) {
        }) {
     Expect(std::equal(fact.bytes.begin(), fact.bytes.end(), at(fact.address)), fact.what);
   }
+  // The row's own numbers (soldier_id.hpp) are the ones in that code: a wrong one would leave every card without its key.
+  Expect(word_at(0xa56c08 + 3) == soldier_id::RECORD_FLAGS && word_at(0xa508ec + 3) == soldier_id::RECORD_FLAGS
+             && (*at(0xa56c0f + 2) | *at(0xa56c45 + 2)) == soldier_id::RECORD_DRAWN_AS_CARD
+             && word_at(0xa56d06 + 3) == soldier_id::RECORD_PLACE,
+         "soldier id: the byte and the two bits the row asks are the submit's own, the card stands at the record's place");
   // addss xmm0, [rip + disp32] at 0xa50494: the random value comes to the site less 0.5.
   Expect(word_at(0xa5049c + static_cast<int32_t>(word_at(0xa50498))) == 0xbf000000, "sprite: the constant before the site is -0.5");
   Expect(std::memcmp(at(GET_SCENE_CAMERA), GET_SCENE_CAMERA_CODE.data(), GET_SCENE_CAMERA_CODE.size()) == 0
@@ -1332,8 +1346,8 @@ int wmain(int argc, wchar_t** argv) {
          "a real start leaves of it");
   // The same figure from the tables (a later hook needs no edit here): the loader's block for each hook, then the
   // soldier pool's hook, the scenery pool's, the vegetation pool's and the two detail pools' (each a step of its own
-  // behind the game code row, outside SITES), then the fatigue memo's two (on by default, the page's last taker). It
-  // holds only with every row in but the rows off by default.
+  // behind the game code row, outside SITES) and the early soldier sort's two, then the fatigue memo's two (on by
+  // default, the page's last taker). It holds only with every row in but the rows off by default.
   constexpr size_t HOOK_BLOCKS_BYTES = hook_blocks_bytes(false);
   // The plugin's own blocks in front of the game code row's stubs: each mid-function site's stub of a row on by default
   // (the soldier identity row's rigid part stubs are not written here), which cover the row's gap (with rows off the
@@ -1385,10 +1399,10 @@ int wmain(int argc, wchar_t** argv) {
   }();
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
-                    == HOOK_BLOCKS_BYTES + ((5 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
+                    == HOOK_BLOCKS_BYTES + ((5 + 2 + fatigue_memo::ENTRY_COUNT) * LOADER_HOOK_BYTES),
          "dll: with every row in but the rows off by default, one game run takes of the loader's page each hook's "
          "block, the soldier pool's hook, the scenery pool's hook, the vegetation pool's hook, the two detail pools' "
-         "hooks and the fatigue memo's two hooks, and nothing else");
+         "hooks, the early soldier sort's two hooks and the fatigue memo's two hooks, and nothing else");
   // The game code row's stubs, from where its first written site jumps to: in the plugin's region, right behind the
   // mid-function stubs (the region's first blocks) and its alignment, so a gap past the region's first byte.
   const Site& stub_site =

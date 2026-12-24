@@ -1,7 +1,7 @@
 # The Forward Census button's log (tests.cpp): a planted frame, ReShade's command list and queue mocked, on the card
 # (a shared ticket of the GPU queue). Needs build\twattila.include (a renodx-twattila.addon64 build: rt_scene.hpp's embedded shaders). -Out: the build
 # folder (test programs only in the maintainer's excluded folders).
-param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_census'))
+param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_census') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_census'

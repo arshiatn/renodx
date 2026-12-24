@@ -13,22 +13,26 @@
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
 // instance's: the set's micromap bake reads those UVs). A soldier's cut (RT_SEVERED): a cluster with a cut corner asks at a ray's hit
-// (rt_scene.hlsli AlphaPasses), one with nothing left goes empty at its first corner and is left out as those are. SCENE_DROP (recorder builds' drop tool, rt_drop.cs_6_5.hlsl's far): the
-// swaying copies past `drop_far` metres of the camera left out the same way.
+// (rt_scene.hlsli AlphaPasses), one with nothing left goes empty at its first corner and is left out as those are. SCENE_DROP (recorder
+// builds' drop tool, rt_drop.cs_6_5.hlsl's far): the swaying copies past `drop_far` metres of the camera left out the same way. BODIES: a
+// soldier's clusters are linked to his own of last frame's scene (rt_body_map.h).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_compact.h -Vn RT_COMPACT.
 #define SCENE_GROUP 128
 #include "./rt_compact_draws.h"
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
+#if defined(BODIES)
+#include "./rt_body_map.hlsli"
+#endif
 
 // The cluster sets: each its clusters (first vertex in the block, vertices, first triangle, triangles), then its
 // triangles (three bytes each: vertices of their cluster).
 ByteAddressBuffer sets : register(t0);
 // RT_DRAW_ROWS per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
-// its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's atlas
-// slice | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
-// draw's instances' rows (four texels each; NO_ROWS: none), three words of 0; three words of 0, its set's first asking template beside
-// its own (NO_TWIN: none).
+// its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's mask's
+// id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
+// draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
+// add-on's (BODY_NONE: none) and its set's number; three words of 0, its set's first asking template beside its own (NO_TWIN: none).
 StructuredBuffer<uint4> draws : register(t8);
 // NVAPI's INSTANTIATE_TEMPLATE_ARGS (32 bytes each), then from `built_arguments` its TRIANGLE_CLUSTER_ARGS (64 bytes each).
 RWByteAddressBuffer cluster_args : register(u8);
@@ -37,7 +41,7 @@ cbuffer Dispatch : register(b1) {
   uint draw_count;
   uint cluster_count;
   uint first_record;  // the units' instance's InstanceID (a cluster's record: its geometry index past it)
-  float own_cutoff;    // CAPTURE_OWN_CUTOFF's alpha cut-off (dlaa_bridge.h rt_leaf_cutoff)
+  uint body_list;  // BODIES: which of body_map's lists by record is this frame's
   uint2 vertices_address;  // GPU addresses (low, high): the vertex buffer's, the pool's
   uint2 sets_address;
 };
@@ -86,8 +90,8 @@ uint2 Address(uint2 base, uint bytes) {
 // it is, so its rays ask: the flag in a built one's arguments [NV: vk_lod_clusters 5da505b stream_update_scene.comp.glsl:221,
 // render_rayquery.glsl:50-66], an instantiated one's template [NV: vk_tessellated_clusters 6cebbf7
 // cluster_classify_combined_lowtess.comp.glsl:316, :431]. `drops`: marked for rt_sway to leave out.
-void WriteCluster(uint cluster, uint template_place, uint4 desc, uint4 block, uint4 kind, uint first_vertex, uint first_triangle, uint corners, bool cut,
-                  bool drops) {
+void WriteCluster(uint cluster, uint template_place, uint4 desc, uint4 block, uint4 kind, uint cutoff, uint first_vertex, uint first_triangle, uint corners,
+                  bool cut, bool drops) {
   const bool masked = ((kind.x >> 16) & RECORD_MASKED) != 0u;
   const bool asked = cut || ((kind.x >> 16) & (RECORD_MASKED | RECORD_THIN)) != 0u;  // rt_d3d12.hpp RECORDS_ASKED
   // The last word is the high half of a 64-bit stride (nvapi.h: the vertices', a built one's micromap indices' address): only with
@@ -107,14 +111,34 @@ void WriteCluster(uint cluster, uint template_place, uint4 desc, uint4 block, ui
     cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, last_word));
   }
   records_written[first_record + cluster] = uint4(masked ? block.w + first_triangle * 3u : NO_UVS, block.z + first_triangle, kind.x,
-                                                  (masked ? asuint(((kind.z & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF) : 0u)
-                                                      | (cut ? RECORD_SEVERED : 0u));
+                                                  (masked ? cutoff : 0u) | (cut ? RECORD_SEVERED : 0u));
 #if defined(MUTANT_PLACE_OF_SET)
   position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners - desc.z * 3u));  // tests only
 #else
   position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners));
 #endif
 }
+
+#if defined(BODIES)
+// A soldier's cluster with this number last frame, where he was in the rays with the same set (`body`: his draw's first record of the
+// add-on's and its set's number). One left out is in no list; it and one with nothing left (`past` false) have no past: a light kept on
+// him then would be lit where nothing stands.
+void LinkBody(uint2 body, uint cluster, uint instance, uint in_set, bool left_out, bool past) {
+  if (body.x == BODY_NONE) return;
+  const uint number = BODY_CLUSTER | cluster;
+  const uint record = body.x + instance;
+  body_map_out.Store(BodyPairAt(number) + 4u, BODY_NONE);
+  if (left_out || record >= BODY_SOLDIER_ROOM) return;
+  if (in_set == 0u) {
+    body_map_out.Store2(BodySoldierAt(body_list, record), uint2(number, body.y));
+  }
+  const uint before = BodyAnswer(0u, record);
+  if (past && before != 0u && before <= BODY_SOLDIER_ROOM) {
+    const uint2 there = body_map_out.Load2(BodySoldierAt(1u - body_list, before - 1u));
+    if (there.x != BODY_NONE && there.y == body.y) BodyLink(there.x + in_set, number);
+  }
+}
+#endif
 
 [numthreads(SCENE_GROUP, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
@@ -134,7 +158,8 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint4 draw = draws[low * RT_DRAW_ROWS];
   const uint4 block = draws[low * RT_DRAW_ROWS + 1u];
   const uint4 kind = draws[low * RT_DRAW_ROWS + 2u];
-  const uint rows = draws[low * RT_DRAW_ROWS + 3u].x;
+  const uint4 rest = draws[low * RT_DRAW_ROWS + 3u];
+  const uint rows = rest.x;
   const uint twin = draws[low * RT_DRAW_ROWS + 4u].w;
   const uint local = cluster - draw.x;
   const uint instance = local / draw.w;
@@ -169,7 +194,10 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const bool severs = Severs(kind.z, masked);
   // Before the barrier but for a soldier who may be cut: a copy left out returns below, and its last frame's addresses must not stand.
   if (thread.x == 0u && !severs) {
-    WriteCluster(cluster, kind.w + set_cluster, desc, block, kind, first_vertex, first_triangle, corners, false, left_out);
+    WriteCluster(cluster, kind.w + set_cluster, desc, block, kind, rest.y, first_vertex, first_triangle, corners, false, left_out);
+#if defined(BODIES)
+    LinkBody(rest.zw, cluster, instance, set_cluster, left_out, true);
+#endif
   }
   const bool written = !left_out || instance == 0u;
   // The whole group's at once, before its barrier: by its rows, which this pass never writes. A unit's is by its block's first
@@ -215,8 +243,11 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
       ::left_out.InterlockedAdd(64u, cut ? 1u : 0u);  // recorder builds (rt_d3d12.hpp LEFT_OUT_BYTES)
       ::left_out.InterlockedAdd(68u, gone ? 1u : 0u);
 #endif
-      WriteCluster(cluster, ((cut && twin != NO_TWIN) ? twin : kind.w) + set_cluster, desc, block, kind, first_vertex, first_triangle, corners, cut,
+      WriteCluster(cluster, ((cut && twin != NO_TWIN) ? twin : kind.w) + set_cluster, desc, block, kind, rest.y, first_vertex, first_triangle, corners, cut,
                    left_out || (gone && (sway_flags & SWAY_CUT) != 0u));
+#if defined(BODIES)
+      LinkBody(rest.zw, cluster, instance, set_cluster, left_out, !gone);
+#endif
     }
   }
   if (gone && thread.x < desc.w) {

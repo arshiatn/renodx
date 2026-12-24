@@ -25,6 +25,8 @@
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
 //    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
 //    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else twice the R8 `ambient`.
+//    SUN.tinted.normal and BOUNCE.compressed.normal: with the drawn triangles' own normals (geo_normals), which stand before the depth's;
+//    the depth's where there is none or a card's mark. The other rows run without them, as from a host that has none.
 // 7. The torches and the paths in one denoiser (R-2412, NRD_FRONT_PAIR and rt_nrd_finish.hlsl NRD_FINISH_PAIR), every texel, rows
 //    PAIR.* and PAIR_FINISH.*. The front: torches, paths, both or none of them, Strength 0.5 to 4, a distance 0 on one side or
 //    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
@@ -34,9 +36,15 @@
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
 //    stays as it was; the bounce's w as rt_nrd_finish.hlsl says.
+// 8. NRD_FINISH_BOUNCE, rows BOUNCE_FINISH.*: at every pixel the denoised light with the paths' own distance kept; from a checkerboard's
+//    half wide paths (light_packed 1) the same picture bit for bit: every surface pixel lit, w equal to the full paths', the sky 0; where
+//    REBLUR refused such a frame (light_packed 2, the front's own packed light) every surface pixel its row pair's traced light.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
+// ... [values | pair] <folder>: a shader of the helper's that lies in it is read in place of the tree's (a planted fault).
+// ... translate [values | pair [<folder>]]: only those runs' shaders, several at once, into the tests' shader cache (tw_shader_cache.hpp);
+// needs no graphics card.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -51,6 +59,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <string>
@@ -58,7 +67,10 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
+#include "../tw_big_blocks.hpp"
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -115,9 +127,51 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
-  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
-  ComPtr<IDxcIncludeHandler> includes;
-  CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
+  CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
+
+  const bool translate_alone = argc > 4 && std::strcmp(argv[4], "translate") == 0;
+  const int folder_at = translate_alone ? 6 : 5;
+  const std::filesystem::path planted = (argc > folder_at) ? argv[folder_at] : "";
+  // A pass of the helper's `file` with `defines`, as build.ps1 compiles it; null: no such file. From any thread.
+  const auto translate = [&](const std::wstring& file, const std::vector<std::wstring>& defines) {
+    ComPtr<IDxcResult> result;
+    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
+    ComPtr<IDxcUtils> own_utils;
+    ComPtr<IDxcIncludeHandler> includes;
+    ComPtr<IDxcBlobEncoding> source;
+    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(own_utils->CreateDefaultIncludeHandler(&includes)) 
+        || FAILED(own_utils->LoadFile((!planted.empty() && std::filesystem::exists(planted / file)) ? (planted / file).c_str() : path.c_str(), nullptr, &source))) {
+      return result;
+    }
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
+    for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
+    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    return result;
+  };
+  const std::vector<std::wstring> pair_apart = {L"NRD_FRONT_PAIR", L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"};
+  if (translate_alone) {
+    // What the parts below ask for; one that is missing here is translated by the run that asks for it.
+    struct Asked {
+      const wchar_t* file;
+      std::vector<std::wstring> defines;
+    };
+    constexpr const wchar_t* FRONT = L"rt_nrd_front.hlsl";
+    constexpr const wchar_t* FINISH = L"rt_nrd_finish.hlsl";
+    std::vector<Asked> asked = {{FRONT, {L"NRD_FRONT_PAIR"}}, {FRONT, pair_apart}, {FINISH, {L"NRD_FINISH_PAIR"}}};
+    const std::string runs = (argc > 5) ? argv[5] : "";
+    if (runs != "pair") {
+      asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_SUN"}}, {FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_BOUNCE"}},
+                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}}});
+    }
+    if (runs.empty()) {
+      asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_REFLECT_OCCLUSION"}},
+                                 {FINISH, {L"NRD_FINISH_REFLECT_OCCLUSION"}}, {FINISH, {L"NRD_FINISH_REFLECT_OCCLUSION", L"NRD_AO_SATURATE"}}});
+    }
+    tw_test::InParallel(asked.size(), [&](size_t index) { translate(asked[index].file, asked[index].defines); });
+    std::printf("%zu shaders: %u translated, %u kept from before\n", asked.size(), tw_test::shader_cache::counts.translated.load(), tw_test::shader_cache::counts.kept.load());
+    return 0;
+  }
 
   // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
@@ -144,21 +198,8 @@ int main(int argc, char** argv) {
     list->Reset(allocator.Get(), nullptr);
     return device->GetDeviceRemovedReason() == S_OK;
   };
-  const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state) {
-    const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-                                      .Width = std::max<uint64_t>(size, 256),
-                                      .Height = 1,
-                                      .DepthOrArraySize = 1,
-                                      .MipLevels = 1,
-                                      .SampleDesc = {.Count = 1},
-                                      .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
-    ComPtr<ID3D12Resource> resource;
-    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
-    return resource;
-  };
+  tw_test::ResourcePool pool;
   const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format) {
-    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                       .Width = width,
                                       .Height = height,
@@ -167,18 +208,17 @@ int main(int argc, char** argv) {
                                       .Format = format,
                                       .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
-    ComPtr<ID3D12Resource> resource;
-    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
-    return resource;
+    return pool.Texture(device.Get(), list.Get(), desc);
   };
-  std::vector<ComPtr<ID3D12Resource>> staging;
+  std::vector<ComPtr<ID3D12Resource>> staging;  // of copies that have not run yet
+  uint64_t staged = 0;
   // A texture's texels (texel_size bytes each, rows packed) in, or out after the work recorded so far.
   const auto copy = [&](ID3D12Resource* target, void* texels, uint32_t texel_size, bool in) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
     device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-    staging.push_back(buffer(total, in ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK, in ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST));
+    staging.push_back(pool.Buffer(device.Get(), total, in ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK));
     const D3D12_TEXTURE_COPY_LOCATION texture_place = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     const D3D12_TEXTURE_COPY_LOCATION buffer_place = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     uint8_t* mapped = nullptr;
@@ -188,13 +228,20 @@ int main(int argc, char** argv) {
       for (uint32_t y = 0; y < desc.Height; ++y) std::memcpy(mapped + y * footprint.Footprint.RowPitch, static_cast<uint8_t*>(texels) + y * row, row);
       staging.back()->Unmap(0, nullptr);
       list->CopyTextureRegion(&texture_place, 0, 0, 0, &buffer_place, nullptr);
-      return true;
+      staged += total;
+      if (staged < (1u << 29)) return true;
+      const bool ran = execute();
+      staging.clear();
+      staged = 0;
+      return ran;
     }
     list->CopyTextureRegion(&buffer_place, 0, 0, 0, &texture_place, nullptr);
     if (!execute()) return false;
     staging.back()->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
     for (uint32_t y = 0; y < desc.Height; ++y) std::memcpy(static_cast<uint8_t*>(texels) + y * row, mapped + y * footprint.Footprint.RowPitch, row);
     staging.back()->Unmap(0, nullptr);
+    staging.clear();
+    staged = 0;
     return true;
   };
 
@@ -270,20 +317,15 @@ int main(int argc, char** argv) {
   std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
+  uint32_t light_packed = 0;  // part 8's
   uint32_t trace_flags = 0;  // `flags`
   std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
   float pair_strength = 1.f;
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
                        uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl", float reblur_a = 0.f) {
     Result out;
-    const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return out;
-    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", nrd_shaders.c_str()};
-    for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
-    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-    ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<IDxcResult> result = translate(file, defines);
+    if (result == nullptr) return out;
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -312,16 +354,15 @@ int main(int argc, char** argv) {
       const D3D12_DESCRIPTOR_RANGE_TYPE type = (bind.Type == D3D_SIT_CBUFFER) ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV
                                                : (bind.Type == D3D_SIT_UAV_RWTYPED) ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                                                                                     : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-      // The SH finishing pass runs on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
+      // The finishing passes with constants run on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
       // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
-      if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
-          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
-        std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
-        return out;
-      }
-      if (std::ranges::find(defines, L"NRD_FINISH_PAIR") != defines.end()
-          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
-        std::printf("FAIL PAIR_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
+      const auto defined = [&](const wchar_t* define) { return std::ranges::find(defines, define) != defines.end(); };
+      const char* const finish = (std::wstring_view(file) == L"rt_nrd_finish_sh.hlsl") ? "SH_FINISH"
+                                 : defined(L"NRD_FINISH_PAIR")                         ? "PAIR_FINISH"
+                                 : defined(L"NRD_FINISH_BOUNCE")                       ? "BOUNCE_FINISH"
+                                                                                       : nullptr;
+      if (finish != nullptr && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
+        std::printf("FAIL %s.layout: %s is not where NRD's root signature has it\n", finish, bind.Name);
         return out;
       }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,
@@ -339,10 +380,8 @@ int main(int argc, char** argv) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = root.Get(),
                                                              .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
     if (FAILED(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)))) return out;
-    ComPtr<ID3D12DescriptorHeap> heap;
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(shader_desc.BoundResources, 1u),
-                                                  .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    if (FAILED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)))) return out;
+    ID3D12DescriptorHeap* const heap = pool.Descriptors(device.Get(), std::max(shader_desc.BoundResources, 1u));
+    if (heap == nullptr) return out;
     // Outputs: view_z (R32F) and signal (Signal's format) and the normals (R10G10B10A2), written by the pass; the ambient's
     // input (R8, zeros).
     ComPtr<ID3D12Resource> view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -367,7 +406,7 @@ int main(int argc, char** argv) {
         D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
         cbuffer->GetDesc(&cbuffer_desc);
         const UINT size = (cbuffer_desc.Size + 255u) & ~255u;
-        constants.push_back(buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ));
+        constants.push_back(pool.Buffer(device.Get(), size, D3D12_HEAP_TYPE_UPLOAD));
         uint8_t* mapped = nullptr;
         constants.back()->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
         std::memset(mapped, 0, size);
@@ -399,9 +438,17 @@ int main(int argc, char** argv) {
         const float one_over_strength = 1.f / pair_strength;
         set("one_over_strength", &one_over_strength, 4);
         set("pair_flags", &pair_flags, 4);
+        set("light_packed", &light_packed, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
+        continue;
+      }
+      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0. A caller may give them.
+      if (std::string_view(bind.Name) == "geo_normals" && !all.contains("geo_normals")) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+        device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
       }
       const auto found = all.find(bind.Name);
@@ -418,8 +465,7 @@ int main(int argc, char** argv) {
         device->CreateShaderResourceView(found->second, &view, handle);
       }
     }
-    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
-    list->SetDescriptorHeaps(1, heaps);
+    list->SetDescriptorHeaps(1, &heap);
     list->SetComputeRootSignature(root.Get());
     list->SetPipelineState(pipeline.Get());
     list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
@@ -473,6 +519,11 @@ int main(int argc, char** argv) {
   std::vector<float> lane_hit(WIDTH * HEIGHT);
   std::vector<uint8_t> lane_ambient(WIDTH * HEIGHT);
   std::vector<uint16_t> lane_trace_signal(WIDTH * HEIGHT);  // the trace's own R16_FLOAT one, 0 to 2: another value than `ambient`'s
+  // The drawn triangle's normal: one of its own a 16 x 16 block, packed as the add-on's draws pack it [NV: Donut (MIT)
+  // include/donut/shaders/utils.hlsli:55-78, ndirToOctUnorm32]; by blocks of 64 x 16 none, a far tree's mark, a flat soldier's, the
+  // campaign sea's (rt_positions.cs_5_0.hlsl FACE_UP) and the last texel below the marks. lane_face: 0 where the depth's has to stand.
+  std::vector<uint32_t> lane_face_texel(WIDTH * HEIGHT);
+  std::vector<Vec3> lane_face(WIDTH * HEIGHT);
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
       const size_t index = (size_t{y} * WIDTH) + x;
@@ -490,6 +541,22 @@ int main(int argc, char** argv) {
       lane_light[index] = {static_cast<float>(index % 7u) * 0.5f, static_cast<float>(index % 5u) * 0.75f, static_cast<float>(index % 11u) * 0.25f, lane_hit[index]};
       lane_ambient[index] = static_cast<uint8_t>((index * 7919u) % 256u);
       lane_trace_signal[index] = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((index * 104729u) % 65536u) / 32767.5f);
+      constexpr std::array<uint32_t, 5> FIXED_TEXELS = {0u, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFE7FFFu, 0xFFFEFFFEu};
+      constexpr std::array<Vec3, 5> FIXED_FACES = {{{}, {}, {}, {0.f, 1.f, 0.f}, {0.f, 0.f, -1.f}}};
+      if (const uint32_t kind = ((x / 64) + (y / 16)) % 8; kind < FIXED_TEXELS.size()) {
+        lane_face_texel[index] = FIXED_TEXELS[kind];
+        lane_face[index] = FIXED_FACES[kind];
+      } else {
+        const auto turn = static_cast<float>(((x / 16) * 7u) + ((y / 16) * 13u));
+        const Vec3 face = Normalize({std::sin(turn * 2.1f) * 0.8f, std::cos(turn * 1.3f) * 0.9f, std::sin((turn * 0.7f) + 1.f) + 0.05f});
+        const float sum = std::abs(face.x) + std::abs(face.y) + std::abs(face.z);
+        const std::array<float, 2> upper = {face.x / sum, face.y / sum};
+        const std::array<float, 2> lower = {(1.f - std::abs(upper[1])) * (upper[0] >= 0.f ? 1.f : -1.f), (1.f - std::abs(upper[0])) * (upper[1] >= 0.f ? 1.f : -1.f)};
+        const auto& octahedron = (face.z < 0.f ? lower : upper);
+        const auto half = [&](size_t axis) { return static_cast<uint32_t>(std::clamp((octahedron[axis] * 0.5f) + 0.5f, 0.f, 1.f) * 65534.f); };
+        lane_face_texel[index] = half(0) | (half(1) << 16);
+        lane_face[index] = face;
+      }
     }
   }
   const auto filled = [&](DXGI_FORMAT format, void* texels, uint32_t texel_size) {
@@ -504,6 +571,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
   const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
+  const ComPtr<ID3D12Resource> lane_face_texture = filled(DXGI_FORMAT_R32_UINT, lane_face_texel.data(), 4);
   const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -526,23 +594,30 @@ int main(int argc, char** argv) {
   };
   // A row's texels that are wrong, `wrong(index)`; every texel is asked.
   const auto expect = [&](const std::string& row, const auto& wrong) {
-    uint32_t count = 0;
-    for (size_t index = 0; index < positions.size(); ++index) count += wrong(index) ? 1u : 0u;
+    std::atomic_uint32_t all_wrong = 0;
+    tw_test::InParallel(HEIGHT, [&](size_t y) {
+      uint32_t row_wrong = 0;
+      for (size_t index = y * WIDTH; index < (y + 1) * WIDTH; ++index) row_wrong += wrong(index) ? 1u : 0u;
+      all_wrong += row_wrong;
+    }, 8);
+    const uint32_t count = all_wrong;
     std::printf("%s %s: wrong at %u of %u texels\n", (count == 0) ? "ok  " : "FAIL", row.c_str(), count, WIDTH * HEIGHT);
     failures += (count == 0) ? 0 : 1;
     return count;
   };
   // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
-  // where the depth's normal is noise.
-  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned) {
+  // where the depth's normal is noise. `faces`: the pass had the drawn triangles' own normals.
+  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned, bool faces = false) {
     expect(row, [&](size_t index) {
       if (positions[index][3] <= 0.f || view_z[index] > far_z) return false;
       const std::array<float, 4> found = decoded(packed[index]);
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
-      Vec3 expected = plane_normal;
+      const Vec3 own = (faces && Dot(lane_face[index], lane_face[index]) > 0.f) ? lane_face[index] : plane_normal;
+      Vec3 expected = own;
       const float to_camera = Dot(guide, Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})));
       if (guides && turned && std::abs(to_camera) < 1e-4f) return false;  // edge-on to the camera: either way
-      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
+      if (guides && turned && std::abs(Dot(guide, own) + 0.5f) < 1e-3f) return false;  // at GUIDE_BEHIND itself (rt_nrd_normal.hlsli)
+      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, own) < -0.5f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
     // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3]; the sky's 0.
@@ -645,7 +720,11 @@ int main(int argc, char** argv) {
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
     expect_normal(with + "SUN.normal", sun_alone.normal_roughness, guides, true);
     CHECK(expect_sun(with + "SUN", false));
-    CHECK(run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT).ran);
+    inputs["geo_normals"] = lane_face_texture.Get();
+    const Result sun_tinted = run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT);
+    inputs.erase("geo_normals");
+    CHECK(sun_tinted.ran);
+    expect_normal(with + "SUN.tinted.normal", sun_tinted.normal_roughness, guides, true, true);
     CHECK(expect_sun(with + "SUN.tinted", true));
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
@@ -667,10 +746,12 @@ int main(int argc, char** argv) {
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
     // The rays' own compressed distance as it is; its bit alone holds no guides.
     bounce_bits = 2u;
+    bounce_lane["geo_normals"] = lane_face_texture.Get();
     const Result bounce_compressed = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    bounce_lane.erase("geo_normals");
     bounce_bits = 0u;
     CHECK(bounce_compressed.ran);
-    expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false);
+    expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false, true);
     expect_radiance(with + "BOUNCE.compressed", bounce_compressed, -1.f, [](size_t) { return 1.f; });
     // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
     // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
@@ -788,11 +869,13 @@ int main(int argc, char** argv) {
         CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
         // NVIDIA's upsampling [NRD-Sample e63496f Composition.cs.hlsl:34-66]: linear between the four texels round the pixel, the
         // nearest in depth alone where one of them lies 1 % of the depth off; then both steps of its resolve.
-        uint32_t wrong = 0;
-        uint32_t some = 0;
-        uint32_t alone = 0;
-        uint32_t moved = 0;
-        for (uint32_t y = 0; y < HEIGHT; ++y) {
+        std::atomic_uint32_t all_wrong = 0, all_some = 0, all_alone = 0, all_moved = 0;
+        tw_test::InParallel(HEIGHT, [&](size_t row) {
+          const uint32_t y = static_cast<uint32_t>(row);
+          uint32_t wrong = 0;
+          uint32_t some = 0;
+          uint32_t alone = 0;
+          uint32_t moved = 0;
           for (uint32_t x = 0; x < WIDTH; ++x) {
             const size_t index = (size_t{y} * WIDTH) + x;
             const std::array<float, 4>& here = positions[index];
@@ -840,11 +923,16 @@ int main(int argc, char** argv) {
             for (size_t part = 0; part < 3; ++part) ok = ok && std::abs(light[index][part] - expected[part]) <= 5e-3f * bright;
             wrong += ok ? 0u : 1u;
           }
-        }
+          all_wrong += wrong;
+          all_some += some;
+          all_alone += alone;
+          all_moved += moved;
+        }, 8);
+        const uint32_t wrong = all_wrong;
         // The 1 % of depth falls either way with the card's rounding: 1 texel in 10000 may.
         const uint32_t allowed = (WIDTH * HEIGHT) / 10000u;
         std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit, %u of them by the nearest texel alone, %u moved by the re-jittering)\n",
-                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some, alone, moved);
+                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, all_some.load(), all_alone.load(), all_moved.load());
         failures += (wrong <= allowed) ? 0 : 1;
       }
     }
@@ -927,9 +1015,7 @@ int main(int argc, char** argv) {
       if (!execute()) return false;
       out->diffuse_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : torch_texture;
       out->specular_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : shine_texture;
-      std::vector<std::wstring> defines = {L"NRD_FRONT_PAIR"};
-      if (apart) defines.insert(defines.end(), {L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"});
-      out->result = run(defines, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+      out->result = run(apart ? pair_apart : std::vector<std::wstring>{L"NRD_FRONT_PAIR"}, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
                                   {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()},
                                   {"hit_distance", ((flags & COMPRESSED) != 0) ? compressed_texture.Get() : metres_texture.Get()}, {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
                                   {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
@@ -1145,6 +1231,72 @@ int main(int argc, char** argv) {
         const float found = half_of(bounced[index][3]);
         if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || !finished(index) || was != 0.f) return found != was;
         return !(std::abs(found - std::min(positions[index][3], FAR_AWAY)) <= half_step(std::min(positions[index][3], FAR_AWAY)));
+      });
+    }
+  }
+  // 8: a light of its own at every texel, never 0.
+  if (!pair_alone) {
+    std::vector<std::array<float, 4>> whole(WIDTH * HEIGHT);  // the paths' own output at every pixel: light, distance; the sky 0
+    for (size_t index = 0; index < whole.size(); ++index) {
+      if (positions[index][3] > 0.f) whole[index] = {lane_light[index][0] + 0.25f, lane_light[index][1] + 0.5f, lane_light[index][2] + 0.75f, positions[index][3]};
+    }
+    const auto pack = [&](std::vector<std::array<float, 4>>* light, uint32_t field) {
+      const ComPtr<ID3D12Resource> light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, light->data(), 16);
+      std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+      inputs["bounce"] = light_texture.Get();
+      if (!execute()) return Result{};
+      staging.clear();
+      bounce_bits = field << 2;
+      Result packed = run({L"NRD_FRONT_BOUNCE"}, inputs, Signal::COLOUR, true);
+      bounce_bits = 0u;
+      return packed;
+    };
+    const auto finish = [&](std::vector<std::array<float, 4>> signal, std::vector<std::array<float, 4>>* written, uint32_t packed) {
+      const ComPtr<ID3D12Resource> signal_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, signal.data(), 16);
+      const ComPtr<ID3D12Resource> written_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, written->data(), 16);
+      if (!execute()) return false;
+      staging.clear();
+      light_packed = packed;
+      const bool ran = run({L"NRD_FINISH_BOUNCE"}, {{"denoised", signal_texture.Get()}, {"positions", positions_texture.Get()}, {"written", written_texture.Get()}},
+                           Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl")
+                           .ran;
+      light_packed = 0u;
+      return ran && copy(written_texture.Get(), written->data(), 16, false);
+    };
+    const auto light_is = [&](const std::array<float, 4>& found, const std::array<float, 4>& expected) {
+      bool same = found[3] == expected[3];
+      for (size_t channel = 0; channel < 3; ++channel) same = same && std::abs(found[channel] - expected[channel]) <= 1e-4f;
+      return same;
+    };
+    const Result denoised = pack(&whole, 0u);  // no denoiser between
+    CHECK(denoised.ran);
+    std::vector<std::array<float, 4>> full(WIDTH * HEIGHT);
+    for (size_t index = 0; index < full.size(); ++index) {
+      if (whole[index][3] > 0.f) full[index] = {9.f, 9.f, 9.f, whole[index][3]};
+    }
+    CHECK(finish(denoised.signal, &full, 0u));
+    expect("BOUNCE_FINISH.full", [&](size_t index) { return !light_is(full[index], whole[index]); });
+    for (const uint32_t field : {1u, 2u}) {
+      const std::string row = "BOUNCE_FINISH.field" + std::to_string(field);
+      const auto traced = [&](size_t index) {  // the traced pixel of its row pair
+        const size_t x = index % WIDTH;
+        const size_t y = index / WIDTH;
+        return (y * WIDTH) + (x & ~size_t{1}) + ((y + field) & 1u);
+      };
+      std::vector<std::array<float, 4>> half(WIDTH * HEIGHT);  // the half wide paths', nothing right of them
+      for (size_t index = 0; index < half.size(); ++index) half[((index / WIDTH) * WIDTH) + ((index % WIDTH) >> 1)] = whole[traced(index)];
+      const Result packed = pack(&half, field);
+      CHECK(packed.ran);
+      std::vector<std::array<float, 4>> shown = half;
+      CHECK(finish(denoised.signal, &shown, 1u));
+      expect(row + ".picture", [&](size_t index) { return shown[index] != full[index]; });
+      expect(row + ".lit", [&](size_t index) { return (positions[index][3] > 0.f) != (shown[index][0] > 0.f && shown[index][3] > 0.f); });
+      shown = half;
+      CHECK(finish(packed.signal, &shown, 2u));
+      expect(row + ".refused", [&](size_t index) {
+        std::array<float, 4> expected = whole[traced(index)];
+        expected[3] = whole[index][3];
+        return !light_is(shown[index], (whole[index][3] > 0.f) ? expected : std::array<float, 4>{});
       });
     }
   }

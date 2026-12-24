@@ -33,6 +33,12 @@ This folder contains project-local workflow skills. Keep skills focused, discove
 - For shader math, require a proven target pass/resource before applying tonemap, LUT, hard-clip, or HDR bridge guidance.
 - For analysis images and plots, keep source data and scripts reproducible and prefer dark-theme output.
 
+## When to update
+
+- With every changed rule: the skill that states it changes in the same round.
+- At every merge: what the merged work makes wrong or adds to a skill goes in with it.
+- Once a week: a pass over the week's findings for what the first two missed.
+
 ## Maintenance checks
 
 - After editing skills, validate Markdown diagnostics for the changed files.

@@ -210,7 +210,7 @@ class Card {
     boxes_ = Buffer(uint64_t{RECORDS} * 32);
     vertices_ = Upload(uint64_t{VERTICES} * 16, &vertex_data_);
     jobs_ = Upload((uint64_t{RECORDS} * 8) + (uint64_t{JOBS} * 32), &job_data_);
-    captures_ = Upload(uint64_t{CAPTURES} * 32, &capture_data_);
+    captures_ = Upload(uint64_t{CAPTURES} * 48, &capture_data_);
     rows_upload_ = Upload(uint64_t{RECORDS} * 48, &row_data_);
     readback_ = Resource(D3D12_HEAP_TYPE_READBACK, uint64_t{CAPACITY} * 64 + 65536, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -249,8 +249,8 @@ class Card {
       for (size_t index = 0; index < count; ++index) {
         const Mesh& mesh = meshes[first + index];
         const auto& own = corners[first + index];
-        const std::array<uint32_t, 8> capture = {next, static_cast<uint32_t>(own.size()), 0, 0, mesh.record, 0, 0, flags};
-        std::memcpy(capture_data_ + (index * 32), capture.data(), 32);
+        const std::array<uint32_t, 12> capture = {next, static_cast<uint32_t>(own.size()), 0, 0, mesh.record, 0, 0, flags};
+        std::memcpy(capture_data_ + (index * 48), capture.data(), 48);
         std::memcpy(vertex_data_ + (size_t{next} * 16), own.data(), own.size() * 16);
         std::memcpy(row_data_ + (index * 48), mesh.build.data(), 48);
         next += static_cast<uint32_t>(own.size());
