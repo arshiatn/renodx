@@ -13,8 +13,16 @@
 //        of the frames before).
 // bare   a new house whose pixel shader no one knows, alone in its frame: the request has no surface, so the helper takes no corners, and its
 //        next draw, with a shader that is known, has none either. CONTROL: another house in that frame has one. Fault: no_request.
-// again  a house whose buffer the game replaced, captured again and drawn a second time in that frame: its new record holds both materials.
-//        CONTROL: not captured once more in the next frame. Fault: not_held.
+// again  a house whose buffer the game replaced, captured again and drawn a second time in that frame: its new record holds both materials
+//        and none of its record of before. CONTROL: not captured once more in the next frame. Faults: not_held, untouched.
+// stays  the same house for 1,000 frames more, with one of its two materials alone: the other's texture keeps its id, by the walk every
+//        64th frame (rt_core.hpp KeepMasks). CONTROL: the id of the material that no record holds since `again` is nobody's. Fault: walk.
+// grey   a house whose shader has no colour map: its material's word is 0xFFFF (a hit takes the colour it has without textures), not 0, which
+//        a hit reads as black. CONTROL: 0 where the shader has one and the game binds nothing. Fault: black_floor.
+// layouts  the game's input layouts as 32 recorded frames of its battles have them (RECORDED): their packed vectors are kept exactly, with any
+//        of them in another format, or gone, they are not; a draw with such a layout takes its writer's form, or the floor's.
+//        Faults: packed_name, packed_format, not_asked.
+// full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
@@ -31,6 +39,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <mutex>
 #include <span>
 #include <string>
@@ -77,6 +86,8 @@ constexpr UINT HEIGHT = 32;
 constexpr UINT MOST_CORNERS = 36;
 constexpr uint32_t KNOWN_WRITER = 0x05EB66BA;    // a rigid one of the game's
 constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
+constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
+constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -112,6 +123,32 @@ struct Object {
   ComPtr<ID3D11Buffer> vertices;
   float number = 0.f;  // in each vertex's w
   UINT corners = 0;    // another count for each: how a capture is told from the others
+};
+
+// The game's input layouts, a semantic's name, number and DXGI format each, out of 32 recorded frames of Attila's battles (the frame dumps' manifests of
+// 2026-12-23: 347F3DD9 and E03E161C 36,402 draws, 77B993FD 1,377, 46C616F0 3,546). The blends' and the campaign trees' were never drawn there: the names
+// their vertex shaders B06CB969 and 4657DA8A declare, with the rigid objects' formats [not recorded].
+struct RecordedInput {
+  const char* semantic = nullptr;
+  uint32_t index = 0;
+  uint32_t format = 0;
+};
+struct Recorded {
+  const char* name = nullptr;
+  material::Layout layout = {};
+  std::vector<RecordedInput> inputs;
+};
+const std::vector<Recorded> RECORDED = {
+    {"a rigid object's", material::Layout::RIGID, {{"POSITION", 0, 10}, {"TEXCOORD", 0, 10}, {"NORMAL", 0, 87}, {"NORMAL", 1, 87}, {"NORMAL", 2, 87}, {"COLOR", 0, 87}, {"POSITION", 1, 2},
+                                                   {"POSITION", 2, 2}, {"POSITION", 3, 2}, {"POSITION", 4, 2}, {"POSITION", 5, 2}, {"POSITION", 6, 2}, {"POSITION", 7, 2}}},
+    {"a branch's", material::Layout::BRANCH, {{"POSITION", 0, 10}, {"POSITION", 1, 10}, {"POSITION", 2, 10}, {"POSITION", 3, 10}, {"POSITION", 4, 10}, {"POSITION", 5, 34}, {"POSITION", 6, 10},
+                                              {"POSITION", 7, 10}, {"TEXCOORD", 0, 2}, {"TEXCOORD", 1, 2}, {"TEXCOORD", 2, 2}, {"TEXCOORD", 3, 2}, {"TEXCOORD", 4, 2}, {"TEXCOORD", 5, 2}, {"TEXCOORD", 6, 6}}},
+    {"a leaf's", material::Layout::LEAF, {{"POSITION", 0, 10}, {"POSITION", 1, 10}, {"POSITION", 2, 10}, {"POSITION", 3, 10}, {"POSITION", 4, 10}, {"POSITION", 5, 34}, {"POSITION", 6, 10},
+                                          {"POSITION", 7, 10}, {"TEXCOORD", 0, 2}, {"TEXCOORD", 1, 2}, {"TEXCOORD", 2, 2}, {"TEXCOORD", 3, 2}, {"TEXCOORD", 4, 2}, {"TEXCOORD", 5, 2}, {"TEXCOORD", 6, 6}}},
+    {"a blend's (not recorded)", material::Layout::BLEND, {{"POSITION", 0, 10}, {"TEXCOORD", 0, 10}, {"NORMAL", 0, 87}, {"NORMAL", 1, 87}, {"NORMAL", 2, 87}, {"COLOR", 0, 87}, {"POSITION", 1, 2},
+                                                           {"POSITION", 2, 2}, {"POSITION", 3, 2}, {"TEXCOORD", 1, 2}}},
+    {"a campaign tree's (not recorded)", material::Layout::CAMPAIGN_TREE, {{"POSITION", 0, 10}, {"TEXCOORD", 0, 10}, {"NORMAL", 0, 87}, {"NORMAL", 1, 87}, {"NORMAL", 2, 87}, {"COLOR", 0, 87},
+                                                                           {"TEXCOORD", 1, 2}, {"POSITION", 1, 2}, {"POSITION", 2, 2}, {"POSITION", 3, 2}, {"POSITION", 4, 2}, {"POSITION", 5, 2}, {"POSITION", 6, 2}}},
 };
 
 }  // namespace
@@ -161,15 +198,21 @@ int main(int argc, char** arguments) {
   std::array<uint16_t, MOST_CORNERS> index_values = {};
   for (size_t index = 0; index < index_values.size(); ++index) index_values[index] = static_cast<uint16_t>(index);
   const auto indices = buffer_of(D3D11_BIND_INDEX_BUFFER, bytes_of(index_values));
+  const auto camera_buffer = buffer_of(D3D11_BIND_CONSTANT_BUFFER, bytes_of(std::array<float, 64>{}));  // the capture asks for one at Host::camera_slot
   const Object card = object_of(1.f, 6);
   const Object first_house = object_of(2.f, 36);
   const Object second_house = object_of(3.f, 24);
   const Object bare_house = object_of(4.f, 18);
   const Object unit = object_of(5.f, 12);
   const Object warm_up = object_of(6.f, 30);
+  const Object grey_house = object_of(7.f, 9);
+  const Object hollow_house = object_of(8.f, 15);
+  const Object exact_house = object_of(9.f, 21);
+  const Object inexact_house = object_of(10.f, 27);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
   const Look mirrored = look_of(D3D11_TEXTURE_ADDRESS_MIRROR, 0xFF405060u);
   const Look bordered = look_of(D3D11_TEXTURE_ADDRESS_BORDER, 0xFF708090u);
+  const Look hollow = {.view = nullptr, .sampler = wrapped.sampler, .address = wrapped.address};
 
   ComPtr<ID3D11Texture2D> depth_texture;
   ComPtr<ID3D11DepthStencilView> depth;
@@ -196,6 +239,8 @@ int main(int argc, char** arguments) {
   const D3D11_INPUT_ELEMENT_DESC element = {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
   REQUIRE(SUCCEEDED(device->CreateVertexShader(game_code->GetBufferPointer(), game_code->GetBufferSize(), nullptr, &vertex_shader)));
   REQUIRE(SUCCEEDED(device->CreateInputLayout(&element, 1, game_code->GetBufferPointer(), game_code->GetBufferSize(), &layout)));
+  ComPtr<ID3D11InputLayout> other_layout;
+  REQUIRE(SUCCEEDED(device->CreateInputLayout(&element, 1, game_code->GetBufferPointer(), game_code->GetBufferSize(), &other_layout)) && other_layout != layout);
 
   // The stand-in helper: every request taken; what it was given is read from the shared block once Trace is back.
   auto& bridge = bridge_api::bridge;
@@ -233,6 +278,11 @@ int main(int argc, char** arguments) {
     map.samplers[static_cast<size_t>(material::Role::DIFFUSE)] = 0;
     const std::unique_lock lock(material::internal::maps_mutex);
     material::internal::maps.insert_or_assign(KNOWN_WRITER, map);
+    map.form = MATERIAL_KIND_RIGID;
+    material::internal::maps.insert_or_assign(FORM_WRITER, map);
+    map.form = MATERIAL_KIND_BLEND;
+    map.textures[static_cast<size_t>(material::Role::DIFFUSE)] = material::NO_SLOT;
+    material::internal::maps.insert_or_assign(NO_MAP_WRITER, map);
   }
 
   constexpr uint32_t HOUSE_SHADER = 0x57EA4ED0;
@@ -252,18 +302,21 @@ int main(int argc, char** arguments) {
 
   // The bound pixel shader as ReShade's own list state has it.
   static state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
-  static std::array<pipeline::PipelineInfo, 2> writers;
+  static std::array<pipeline::PipelineInfo, 4> writers;
   writers[0].shader_details.push_back({.shader_hash = UNKNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[1].shader_details.push_back({.shader_hash = KNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
+  writers[2].shader_details.push_back({.shader_hash = FORM_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
+  writers[3].shader_details.push_back({.shader_hash = NO_MAP_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
-  // One draw of `object` by shaders[`shader`], with the known writer's `look` or (null) the unknown writer: the captures it added.
-  const auto draw = [&](const Object& object, size_t shader, const Look* look) {
+  // One draw of `object` by shaders[`shader`], with `look` and writers[`writer`] or (null) the unknown writer: the captures it added.
+  const auto draw = [&](const Object& object, size_t shader, const Look* look, size_t writer = 1, ID3D11InputLayout* bound_layout = nullptr) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
     context->OMSetRenderTargets(0, nullptr, depth.Get());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-    context->IASetInputLayout(layout.Get());
+    context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
+    context->IASetInputLayout(bound_layout != nullptr ? bound_layout : layout.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetVertexBuffers(0, 1, object.vertices.GetAddressOf(), &STRIDE, &OFFSET);
     context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
@@ -271,7 +324,7 @@ int main(int argc, char** arguments) {
       context->PSSetShaderResources(0, 1, look->view.GetAddressOf());
       context->PSSetSamplers(0, 1, look->sampler.GetAddressOf());
     }
-    bound.snapshot.bound_pipeline_infos[PIXEL_STAGE] = &writers[look != nullptr ? 1 : 0];
+    bound.snapshot.bound_pipeline_infos[PIXEL_STAGE] = &writers[look != nullptr ? writer : 0];
     const auto captures = [&] {
       const std::unique_lock lock(runtime.mutex);
       return runtime.captures.size();
@@ -296,10 +349,12 @@ int main(int argc, char** arguments) {
     const auto end = shared.rt_captures + shared.rt_capture_count;
     return static_cast<uint32_t>(std::ranges::find(shared.rt_captures, end, object.corners, &bridge_api::RtCapture::vertex_count) - shared.rt_captures);
   };
-  const auto colour_map_of = [&](uint32_t word) {
+  const auto material_of = [&](uint32_t word) {
     const uint32_t number = word & bridge_api::RT_SURFACE_NUMBER;
-    if (number == 0 || number > shared.rt_surface_count) return 0u;
-    const uint32_t record = material_data.surfaces[number - 1].material;
+    return number != 0 && number <= shared.rt_surface_count ? material_data.surfaces[number - 1].material : UINT32_MAX;
+  };
+  const auto colour_map_of = [&](uint32_t word) {
+    const uint32_t record = material_of(word);
     return record < shared.rt_material_count ? material_data.materials[record].textures[MATERIAL_MAP_DIFFUSE] : 0u;
   };
   // The corner values at the place the request names for `object`'s capture are its own, all of them, in their order.
@@ -338,7 +393,7 @@ int main(int argc, char** arguments) {
 
   // The device's objects are made at the first draw; the frames after it carry materials.
   present();
-  draw(warm_up, 0, &wrapped);
+  REQUIRE(draw(warm_up, 0, &wrapped) == 1);
   trace();
   present();
   REQUIRE(material::surfaces.On());
@@ -362,7 +417,15 @@ int main(int argc, char** arguments) {
         shared.rt_capture_surfaces[capture_of(*other)] == 0u && shared.rt_capture_values[capture_of(*other)] == bridge_api::RT_NO_CORNERS);
   }
   Bar("the second house's second draw has its own material", shared.rt_placements[0].key == second_key && colour_map_of(shared.rt_placements[0].surface) == bordered.Word());
-  Bar("the second house holds both", held_of(second_key).corners && held_of(second_key).materials.size() == 2);
+  const uint32_t mirrored_material = material_of(shared.rt_capture_surfaces[capture_of(second_house)]);
+  const uint32_t bordered_material = material_of(shared.rt_placements[0].surface);
+  const auto holds = [&](uint32_t record) {
+    const auto held = held_of(second_key).materials;
+    return std::ranges::find(held, record) != held.end();
+  };
+  Bar("the second house holds both", held_of(second_key).corners && held_of(second_key).materials.size() == 2 && holds(mirrored_material) && holds(bordered_material));
+  const uint32_t mirrored_texture = mirrored.Word() & MATERIAL_TEXTURE_NUMBER;
+  const uint32_t bordered_texture = bordered.Word() & MATERIAL_TEXTURE_NUMBER;
 
   cell = "bare";
   present();
@@ -390,10 +453,109 @@ int main(int argc, char** arguments) {
   REQUIRE(shared.rt_capture_count == 1 && shared.rt_placement_count == 1);
   Bar("captured again: its corners are its own", corners_own(second_house));
   Bar("its second draw has its own material", colour_map_of(shared.rt_placements[0].surface) == bordered.Word());
-  Bar("its new record holds both and none of before", held_of(second_key).corners && held_of(second_key).materials.size() == 2);
+  Bar("its new record holds both and none of before", held_of(second_key).corners && held_of(second_key).materials.size() == 2 && holds(bordered_material)
+                                                          && holds(material_of(shared.rt_capture_surfaces[0])) && !holds(mirrored_material));
   present();
   Bar("CONTROL: not captured once more", draw(second_house, 0, &wrapped) == 0);
   trace();
+
+  cell = "stays";
+  auto& pages = twattila::hit_textures::pages;
+  for (uint32_t frame = 0; frame < 1000; ++frame) {
+    present();
+    REQUIRE(draw(second_house, 0, &wrapped) == 0);
+    trace();
+  }
+  Bar("the texture of its material that is not drawn any more is still there", pages.Keep(bordered_texture));
+  Bar("CONTROL: the one that no record holds is not", !pages.Keep(mirrored_texture));
+
+  cell = "grey";
+  present();
+  REQUIRE(draw(grey_house, 0, &wrapped, 3) == 1);
+  REQUIRE(draw(hollow_house, 0, &hollow) == 1);
+  trace();
+  const auto record_of = [&](const Object& object) {
+    const uint32_t record = material_of(shared.rt_capture_surfaces[capture_of(object)]);
+    REQUIRE(record < shared.rt_material_count);
+    return material_data.materials[record];
+  };
+  Bar("no colour map in the shader: the floor in a hit's colour without textures", record_of(grey_house).form == MATERIAL_KIND_FLOOR && record_of(grey_house).textures[MATERIAL_MAP_DIFFUSE] == 0xFFFFu);
+  Bar("CONTROL: a colour map's slot that is empty: 0", record_of(hollow_house).textures[MATERIAL_MAP_DIFFUSE] == 0u);
+
+  cell = "layouts";
+  // As the game makes an input layout at `made`.
+  const auto make = [&](const std::vector<RecordedInput>& inputs, const void* made) {
+    std::vector<reshade::api::input_element> elements;
+    for (const auto& [semantic, index, format] : inputs) elements.push_back({.semantic = semantic, .semantic_index = index, .format = static_cast<reshade::api::format>(format)});
+    const reshade::api::pipeline_subobject part = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = static_cast<uint32_t>(elements.size()), .data = elements.data()};
+    pipeline::PipelineInfo info = {.pipeline = {reinterpret_cast<uintptr_t>(made)}, .device = &device_proxy};
+    material::internal::OnInitPipeline(&info, 1, &part);
+  };
+  const auto exact = [&](const std::vector<RecordedInput>& inputs, material::Layout kind) {
+    static const char place = 0;
+    make(inputs, &place);
+    return material::ExactInputs(&place, kind);
+  };
+  for (const auto& [name, kind, inputs] : RECORDED) {
+    Bar(std::format("{} vectors are kept exactly", name).c_str(), exact(inputs, kind));
+    uint32_t packed_inputs = 0;
+    uint32_t caught = 0;
+    for (const auto& packed : material::PACKED_INPUTS) {
+      if (packed.layout != kind) continue;
+      ++packed_inputs;
+      auto changed = inputs;
+      const auto input = std::ranges::find_if(changed, [&](const RecordedInput& candidate) { return packed.semantic == candidate.semantic && packed.index == candidate.index; });
+      if (input == changed.end()) continue;
+      input->format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      const bool other_format = exact(changed, kind);
+      changed.erase(input);
+      caught += !other_format && !exact(changed, kind) ? 1u : 0u;
+    }
+    Bar(std::format("CONTROL: {} are not, with any of the {} in another format or gone", name, packed_inputs).c_str(), packed_inputs != 0 && caught == packed_inputs);
+  }
+  auto inexact = RECORDED[0].inputs;
+  inexact[3].format = DXGI_FORMAT_R8G8B8A8_SNORM;  // NORMAL1
+  make(RECORDED[0].inputs, layout.Get());
+  make(inexact, other_layout.Get());
+  present();
+  REQUIRE(draw(exact_house, 0, &wrapped, 2) == 1);
+  REQUIRE(draw(inexact_house, 0, &wrapped, 2, other_layout.Get()) == 1);
+  trace();
+  Bar("a draw with the game's layout has its writer's form", record_of(exact_house).form == MATERIAL_KIND_RIGID);
+  Bar("CONTROL: with a normal in another format the floor's, and its colour map", record_of(inexact_house).form == MATERIAL_KIND_FLOOR && record_of(inexact_house).textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+
+  cell = "full";
+  if (asked_cell.empty() || asked_cell == cell) {
+    present();
+    const std::unique_lock lock(runtime.mutex);
+    auto& surfaces = material::surfaces;
+    constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 4> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER};
+    std::array<ComPtr<ID3D11SamplerState>, 16> samplers;
+    for (size_t index = 0; index < samplers.size(); ++index) {
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % 4], .AddressV = MODES[index / 4], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+      REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, &samplers[index])));
+    }
+    uint32_t most = 0;
+    uint32_t last = 0;
+    for (uint32_t index = 0; index <= bridge_api::RT_MATERIALS; ++index) {
+      static Look look;
+      if (index % samplers.size() == 0) {
+        look = look_of(D3D11_TEXTURE_ADDRESS_WRAP, index);
+        surfaces.EndFrame();
+      }
+      context->PSSetShaderResources(0, 1, look.view.GetAddressOf());
+      context->PSSetSamplers(0, 1, samplers[index % samplers.size()].GetAddressOf());
+      const auto taken = surfaces.Take(context.Get(), KNOWN_WRITER, material::Layout::RIGID);
+      REQUIRE(taken.number != 0);
+      most = std::max(most, taken.material);
+      last = taken.material;
+    }
+    const auto records = surfaces.Request().materials;
+    std::printf("  %zu records, the last draw's %u\n", records.size(), last);
+    Bar("the table is full", records.size() == bridge_api::RT_MATERIALS && most == bridge_api::RT_MATERIALS - 1);
+    Bar("a draw after that has record 0: the floor in a hit's colour without textures", last == 0 && records[0].form == MATERIAL_KIND_FLOOR && records[0].textures[MATERIAL_MAP_DIFFUSE] == 0xFFFFu);
+    context->ClearState();
+  }
 
   std::printf("CAPTURED MATERIALS %s%s%s\n", std::string(asked_cell).c_str(), asked_cell.empty() ? "" : ": ", failures == 0 ? "PASS" : "FAIL");
   std::fflush(stdout);

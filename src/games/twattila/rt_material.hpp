@@ -288,7 +288,7 @@ struct Map {
   std::array<uint8_t, ROLE_COUNT> samplers = {};  // NO_SLOT: D3D11's default sampler
   std::array<Place, CONSTANT_COUNT> constants = {};
   uint32_t form = MATERIAL_KIND_FLOOR;
-  // The draw's own constants (before Constant::TIME): their registers, and where each constant's first float is among them
+  // The draw's own constants (before Constant::TERRAIN_VERTEX_HEIGHT_BUFFER): their registers, and where each constant's first float is among them
   // (NO_PLACE: it reads none). None for MATERIAL_KIND_FLOOR.
   std::array<ConstantRange, MAX_CONSTANT_RANGES> ranges = {};
   uint32_t range_count = 0;

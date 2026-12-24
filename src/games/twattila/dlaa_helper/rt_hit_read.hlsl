@@ -26,6 +26,7 @@ struct Answer {
   HitFrame frame;
   float4 texel;   // of its colour map's coarsest level
   uint4 texture;  // that map's HitTextureEntry
+  float4 fine;    // of its finest level on the card
 };
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -73,7 +74,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (answer.surface.blend != 0u) answer.blend = hit_blends[answer.surface.blend - 1u];
         const HitTextureEntry map = hit_texture_table[answer.material.textures[MATERIAL_MAP_DIFFUSE] & MATERIAL_TEXTURE_NUMBER];
         answer.texture = uint4(map.descriptor, map.first_mip, map.mips, map.size);
-        if (map.mips != 0u) answer.texel = hit_texture_views[NonUniformResourceIndex(map.descriptor)].Load(int3(0, 0, map.mips - 1u - map.first_mip));
+        if (map.mips != 0u) {
+          answer.texel = hit_texture_views[NonUniformResourceIndex(map.descriptor)].Load(int3(0, 0, map.mips - 1u - map.first_mip));
+          answer.fine = hit_texture_views[NonUniformResourceIndex(map.descriptor)].Load(int3(0, 0, 0));
+        }
       }
     }
   }

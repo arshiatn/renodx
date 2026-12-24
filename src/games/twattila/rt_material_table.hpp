@@ -137,6 +137,7 @@ class Surfaces {
     numbers_.clear();
     ++material_generation_;
     full_logged_ = false;
+    surfaces_full_logged_ = false;
     EndFrame();
   }
 
@@ -184,7 +185,13 @@ class Surfaces {
   // no material the rays know, or the frame's list is full.
   Draw Take(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
     Writer* const writer = WriterOf(pixel_shader);
-    if (writer == nullptr || surfaces_.size() >= dlaa_bridge::RT_SURFACES) return {};
+    if (writer == nullptr) return {};
+    if (surfaces_.size() >= dlaa_bridge::RT_SURFACES) {
+      if (!std::exchange(surfaces_full_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} placed draws in one frame: the others have no material this frame.", dlaa_bridge::RT_SURFACES));
+      }
+      return {};
+    }
     uint32_t form = writer->map.form;
     if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
       ComPtr<ID3D11InputLayout> bound;
@@ -468,7 +475,7 @@ class Surfaces {
   uint32_t MaterialOf(ID3D11DeviceContext* native, const Writer& writer, uint32_t form) {
     if (records_.empty()) {
       records_.reserve(dlaa_bridge::RT_MATERIALS);
-      records_.emplace_back();  // 0: the floor without a colour map, a full table's
+      records_.push_back({.textures = {MATERIAL_TEXTURE_NUMBER}});  // 0: a full table's, the floor without a colour map
     }
     std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
     std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers = {};
@@ -479,9 +486,17 @@ class Surfaces {
     for (size_t index = 0; index < (floor ? 1u : MATERIAL_MAPS); ++index) {
       const auto role = static_cast<size_t>(RoleOf(index));
       const uint8_t slot = writer.map.textures[role];
-      if (slot == NO_SLOT || views[slot] == nullptr) continue;
+      if (slot == NO_SLOT || views[slot] == nullptr) {
+        // 0 is an empty slot, which a hit reads as the game does: black. A floor whose shader has no colour map keeps the colour of a hit
+        // without textures (rt_material.hlsli MaterialMissing).
+        if (floor && slot == NO_SLOT) {
+          record.textures[index] = MATERIAL_TEXTURE_NUMBER;
+        }
+        continue;
+      }
       const bool cuts = (form & MATERIAL_CUTS) != 0
-                        && (index == MATERIAL_MAP_DIFFUSE || index == MATERIAL_MAP_ALPHA_MASK || index == MATERIAL_MAP_DISSOLVE || index == MATERIAL_MAP_BURNT);
+                        && (index == MATERIAL_MAP_DIFFUSE || index == MATERIAL_MAP_ALPHA_MASK || index == MATERIAL_MAP_ALPHA || index == MATERIAL_MAP_DISSOLVE
+                            || index == MATERIAL_MAP_BURNT);
       const uint32_t id = hit_textures::pages.Use(views[slot], cuts ? hit_textures::DEFINE_KEEP_TOP : 0u);
       D3D11_SAMPLER_DESC sampler = {};
       if (const uint8_t sampler_slot = writer.map.samplers[role]; sampler_slot != NO_SLOT && samplers[sampler_slot] != nullptr) {
@@ -505,7 +520,7 @@ class Surfaces {
     if (const auto known = numbers_.find(record); known != numbers_.end()) return known->second;
     if (records_.size() >= dlaa_bridge::RT_MATERIALS) {
       if (!std::exchange(full_logged_, true)) {
-        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} materials in one scene: the rays see the others without one.", dlaa_bridge::RT_MATERIALS));
+        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} materials in one scene: the others have the colour of a hit without textures.", dlaa_bridge::RT_MATERIALS));
       }
       return 0;
     }
@@ -541,6 +556,7 @@ class Surfaces {
   std::unordered_map<dlaa_bridge::RtMaterial, uint32_t, RecordHash, RecordEqual> numbers_;
   uint32_t material_generation_ = 1;
   bool full_logged_ = false;
+  bool surfaces_full_logged_ = false;
   std::vector<dlaa_bridge::RtSurface> surfaces_;
   uint32_t corners_ = 0;
   uint32_t instances_ = 0;

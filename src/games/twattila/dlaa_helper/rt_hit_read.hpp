@@ -51,8 +51,9 @@ struct HitReadAnswer {
   std::array<uint32_t, 5> frame_padding = {};
   std::array<float, 4> texel = {};
   std::array<uint32_t, 4> texture = {};
+  std::array<float, 4> fine = {};
 };
-static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1040);
+static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056);
 
 constexpr uint32_t HIT_READ_RAYS = 256;
 struct HitReadBlock {

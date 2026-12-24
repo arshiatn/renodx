@@ -1,13 +1,58 @@
 # A placed draw's material at a ray's hit, end to end (tests.cpp has the cells, the bars and the planted faults), over the real bridge with
 # the real helper. amd64, on the card. -Step build: the add-on's shaders and the exe (the build queue's part). -Helper: the folder of a
 # built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test. -Step run -Cells: names,
-# comma-separated ("draws record": with the planted fault, which must fail), under the ticket the caller holds.
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '',
+# comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
+# Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build);
+# $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
+# dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
+param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'draws,draws record,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
+$twattila = Join-Path $root 'src\games\twattila'
+$Faults = @(
+  # A mip's page gets the texels of the next finer one, on both of the pages' routes.
+  @{ Name = 'mip'; Cells = 'draws'; Exit = 1; File = 'hit_texture_pages.hpp'; Edits = @(
+      @('D3D11CalcSubresource(from.base_mip + mip, from.first_layer + texture.layer, desc.MipLevels), (whole ? nullptr : &box));',
+        'D3D11CalcSubresource(from.base_mip + mip - (mip > 0 && texture.define.id >= FIRST_ID ? 1u : 0u), from.first_layer + texture.layer, desc.MipLevels), &box);'),
+      @('{part[0], part[1], mip, texture.layer,', '{part[0], part[1], mip - (mip > 0 && texture.define.id >= FIRST_ID ? 1u : 0u), texture.layer,')) },
+  # A texture without a page is said to be an empty slot, and the other way round.
+  @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'PackMaterialTexture(id,')) },
+  @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
+)
+$HelperFaults = @(
+  # Wiring: a placed draw has the surface of the first one of its mesh's record in the request.
+  @{ Name = 'record'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('    return ring_first_ + number - 1;',
+      "    static std::map<std::pair<uint32_t, uint32_t>, uint32_t> first;`n    return ring_first_ + first.try_emplace({requests_, record}, number).first->second - 1;")) },
+  # An sRGB texture is read as a linear one.
+  @{ Name = 'linear'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_hit_textures.hpp'; Edits = @(
+      @('        texture.view = view;', '        texture.view = (view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : view);'),
+      @('(hit_textures::IsSrgb(view) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM)', 'DXGI_FORMAT_R8G8B8A8_UNORM')) },
+  # A trace whose materials were refused still finds the entries of before.
+  @{ Name = 'entries_left'; Cells = 'refused,refused_first'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("      hit_materials_.NoEntries(slot_index);`n", '')) },
+  # The new scene asks for the materials again, which cost the last one its memory: the traces fail one after the other (the test's setup ends it).
+  @{ Name = 'asks_again'; Cells = 'refused_rays'; Exit = 3; File = 'dlaa_helper\main.cpp'; Edits = @(, @("      made->LeaveOutHitMaterials();`n", '')) },
+  # After a reset the surfaces' count of before it goes on.
+  @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
+)
+function Get-Planted($fault) {
+  $text = [IO.File]::ReadAllText((Join-Path $twattila $fault.File)).Replace("`r`n", "`n")
+  foreach ($edit in $fault.Edits) {
+    if (([regex]::Matches($text, [regex]::Escape($edit[0]))).Count -ne 1) { throw "$($fault.File) has no single '$($edit[0])'" }
+    $text = $text.Replace($edit[0], $edit[1])
+  }
+  $text
+}
+if ($Step -eq 'plant') {
+  $planted = $HelperFaults | Where-Object { $_.Name -eq $Fault }
+  if (-not $planted) { throw "no fault '$Fault' in the helper: $($HelperFaults.Name -join ', ')" }
+  New-Item -ItemType Directory -Force -Path $out | Out-Null
+  Copy-Item -Recurse -Force (Join-Path $root 'src') $out
+  [IO.File]::WriteAllText((Join-Path $out "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
+  exit 0
+}
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
@@ -21,9 +66,21 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  $include = @($root, $out, "$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$PSScriptRoot\tests.cpp" /Fe:placed_materials.exe /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
-  if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+  foreach ($planted in @(@{ Name = '' }) + $Faults) {
+    $folders = @($root, $out)
+    $exe = 'placed_materials.exe'
+    if ($planted.Name) {
+      $changed = Join-Path $out "$($planted.Name)\src\games\twattila"
+      New-Item -ItemType Directory -Force -Path $changed | Out-Null
+      Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
+      [IO.File]::WriteAllText((Join-Path $changed $planted.File), (Get-Planted $planted))
+      $folders = @((Join-Path $out $planted.Name)) + $folders + $twattila
+      $exe = "placed_materials_$($planted.Name).exe"
+    }
+    $include = $folders + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
+  }
   exit 0
 }
 if ($Helper) { Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" $out; if (Test-Path "$Helper\D3D12") { Copy-Item -Recurse -Force "$Helper\D3D12" $out } }
@@ -31,5 +88,9 @@ foreach ($cell in $Cells -split ',') {
   & "$out\placed_materials.exe" $GameShaders ($cell -split ' ')
   $planted = $cell -match ' '
   if (($LASTEXITCODE -ne 0) -ne $planted -or $LASTEXITCODE -gt 1) { "FAILED: $cell"; exit 1 }
+}
+foreach ($planted in $Faults) {
+  & "$out\placed_materials_$($planted.Name).exe" $GameShaders $planted.Cells
+  if ($LASTEXITCODE -ne $planted.Exit) { "FAILED: the fault $($planted.Name) ends in $LASTEXITCODE"; exit 1 }
 }
 'ALL PASSED'

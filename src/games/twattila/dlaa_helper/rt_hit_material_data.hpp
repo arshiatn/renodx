@@ -15,11 +15,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -249,12 +250,10 @@ class HitMaterialData {
 
   // The mesh of `record` is gone and no list on the card reads it any more.
   void Forget(uint32_t record) {
-    std::erase_if(blend_places_, [&](const auto& entry) {
-      const auto& [pair, blend] = entry;
-      if (static_cast<uint32_t>(pair >> 32) != record) return false;
-      free_blends_.push_back(blend.place);
-      return true;
-    });
+    const auto first = blend_places_.lower_bound(uint64_t{record} << 32);
+    const auto end = blend_places_.upper_bound((uint64_t{record} << 32) | UINT32_MAX);
+    for (const auto& [pair, blend] : std::ranges::subrange(first, end)) free_blends_.push_back(blend.place);
+    blend_places_.erase(first, end);
   }
 
   // How far the caller must have mapped the blends' pool.
@@ -372,7 +371,7 @@ class HitMaterialData {
     uint32_t place = 0;    // among the blends' constants
     uint32_t request = 0;  // the one that made it
   };
-  std::unordered_map<uint64_t, BlendPlace> blend_places_;  // by a mesh's record and a material's number
+  std::map<uint64_t, BlendPlace> blend_places_;  // by a mesh's record and a material's number: a record's stand together (Forget)
   std::vector<uint32_t> free_blends_;
   uint32_t blends_end_ = 0;
   uint32_t requests_ = 0;  // with materials, so far

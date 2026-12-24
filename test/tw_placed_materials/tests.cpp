@@ -11,8 +11,9 @@
 //   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
 //          one draw left out, the other, both, a frame number skipped (a frame without a trace): each placement has its own draw's
 //          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too;
-//          seen from below the same.
-//          Faults: record (a hit takes the material of the first one of its record), half (the entries' half by the frame's number).
+//          seen from below the same. Every texture has another colour in each mip, every second one an sRGB view; some slots are empty (the
+//          word 0), some hold a texture no page can take (0xFFFF).
+//          Fault: half (the entries' half by the frame's number).
 //   kept   two houses, one a blend, drawn once, then 2,000 frames of 3,000 draws with other materials: every word of the houses as at
 //          first, their colour map's texel too. The processor's instances go 5, 40, 5: a tile's and a soldier's hit never has a surface.
 //          Faults: ring (the surface by its number of the first frame), half.
@@ -28,7 +29,8 @@
 //   refused_reset   all of draws' in each frame, ray tracing's device removed at the REMOVED_AT-th trace (RENODX_TW_TEST_REMOVAL): one new scene
 //                   on a new device, without materials for good, and it goes on.
 //   refused_growth  grow's under the debug layer, no memory for the materials' pools in the request before the grown room goes in.
-// placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1.
+// placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
+// (the add-on's headers, the helper) are run.ps1's.
 
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
@@ -84,6 +86,10 @@ constexpr uint32_t VALUES_SHADER = 1;  // the name of ours in the table's list
 constexpr uint32_t SHARED_TEXTURES = 48;
 constexpr uint32_t OWN_TEXTURES = 12;  // the houses' alone, while their draws' seeds are under OWN_SEEDS: only the walk holds them
 constexpr uint32_t TEXTURES = SHARED_TEXTURES + OWN_TEXTURES;
+constexpr uint32_t TEXTURE_SIDE = 64;
+constexpr uint32_t TEXTURE_MIPS = 7;
+constexpr uint32_t EMPTY_SLOT = UINT32_MAX;       // in place of a texture's index: the game binds nothing
+constexpr uint32_t NO_PAGE = EMPTY_SLOT - 1;  // a texture of a format the pages do not take
 constexpr uint32_t OWN_SEEDS = 4;
 constexpr uint32_t CONSTANT_SETS = 64;
 constexpr uint32_t CONSTANT_WORDS = 1024;
@@ -148,7 +154,7 @@ struct Expected {
   std::array<uint32_t, 24> constants = {};
   std::array<uint32_t, 104> blend = {};
   std::array<uint32_t, 104> blend_known = {};  // the words the game's shader has
-  std::array<float, 4> texel = {};
+  uint32_t colour_map = EMPTY_SLOT;  // the texture's index
   uint32_t ring = 0;  // its surface's number in its frame + 1
 };
 
@@ -449,9 +455,17 @@ class Scene {
     for (size_t word = 0; word < want.blend.size(); ++word) blend = blend && (want.blend_known[word] == 0 || got.blend_constants[word] == want.blend[word]);
     differ(blend, "blend's constants");
     if (texel) {
-      bool same = true;
-      for (size_t channel = 0; channel < 4; ++channel) same = same && std::abs(got.texel[channel] - want.texel[channel]) < 0.5f / 255.f;
-      differ(same, "texel");
+      const auto same = [](const std::array<float, 4>& a, const std::array<float, 4>& b) {
+        return std::ranges::equal(a, b, [](float x, float y) { return std::abs(x - y) < 0.5f / 255.f; });
+      };
+      if (want.colour_map == EMPTY_SLOT || want.colour_map == NO_PAGE) {
+        differ(got.texture[2] == 0 && same(got.texel, {}) && same(got.fine, {}), "a texel where there is no texture");
+      } else {
+        const auto& mips = colours_[want.colour_map];
+        differ(got.texture[2] == TEXTURE_MIPS && got.texture[3] == (TEXTURE_SIDE | (TEXTURE_SIDE << 16u)), "texture's mips and size");
+        differ(same(got.texel, mips[TEXTURE_MIPS - 1]), "texel of the coarsest mip");
+        differ(got.texture[1] < TEXTURE_MIPS && same(got.fine, mips[got.texture[1] % TEXTURE_MIPS]), "texel of the finest mip there");
+      }
     }
     if (frame_values) {
       bool same = true;
@@ -502,20 +516,43 @@ class Scene {
     return buffer;
   }
 
-  // One colour each, in every mip.
+  // A colour for each mip, 30 codes apart; every second texture is an sRGB one: a hit reads linear light there.
   void MakeTextures() {
     for (uint32_t index = 0; index < TEXTURES; ++index) {
-      const std::array<uint8_t, 4> colour = {static_cast<uint8_t>(20 + (index * 4)), static_cast<uint8_t>(250 - (index * 3)), static_cast<uint8_t>(Noise(index) & 0xFFu), 255};
-      const std::vector<uint32_t> texels(64 * 64, std::bit_cast<uint32_t>(colour));
-      std::array<D3D11_SUBRESOURCE_DATA, 7> data = {};
-      for (uint32_t mip = 0; mip < data.size(); ++mip) data[mip] = {.pSysMem = texels.data(), .SysMemPitch = (64u >> mip) * 4};
-      const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = static_cast<UINT>(data.size()), .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1},
-                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-      ComPtr<ID3D11Texture2D> texture;
-      Check(device->CreateTexture2D(&desc, data.data(), &texture), "a texture");
-      Check(device->CreateShaderResourceView(texture.Get(), nullptr, textures_.emplace_back().ReleaseAndGetAddressOf()), "its view");
-      colours_.push_back({static_cast<float>(colour[0]) / 255.f, static_cast<float>(colour[1]) / 255.f, static_cast<float>(colour[2]) / 255.f, 1.f});
+      const bool srgb = index % 2 == 1;
+      auto& colours = colours_.emplace_back();
+      std::array<std::vector<uint32_t>, TEXTURE_MIPS> texels;
+      std::array<D3D11_SUBRESOURCE_DATA, TEXTURE_MIPS> data = {};
+      for (uint32_t mip = 0; mip < TEXTURE_MIPS; ++mip) {
+        const std::array<uint8_t, 4> colour = {static_cast<uint8_t>(20 + (index * 3)), static_cast<uint8_t>(255 - (mip * 30) - (index % 25)), static_cast<uint8_t>(Noise(index) & 0xFFu), 255};
+        const uint32_t side = TEXTURE_SIDE >> mip;
+        texels[mip].assign(size_t{side} * side, std::bit_cast<uint32_t>(colour));
+        data[mip] = {.pSysMem = texels[mip].data(), .SysMemPitch = side * 4};
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const float code = static_cast<float>(colour[channel]) / 255.f;
+          colours[mip][channel] = (!srgb || channel == 3) ? code : (code <= 0.04045f ? (code / 12.92f) : std::pow((code + 0.055f) / 1.055f, 2.4f));
+        }
+      }
+      MakeTexture(srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM, data, textures_.emplace_back().ReleaseAndGetAddressOf());
     }
+    constexpr std::array<uint64_t, 1> TEXEL = {0x3C003C003C003C00u};
+    MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::array{D3D11_SUBRESOURCE_DATA{.pSysMem = TEXEL.data(), .SysMemPitch = 8}}, no_page_.GetAddressOf());
+  }
+  // Its smallest mip is one texel.
+  void MakeTexture(DXGI_FORMAT format, std::span<const D3D11_SUBRESOURCE_DATA> mips, ID3D11ShaderResourceView** view) const {
+    const UINT side = 1u << (mips.size() - 1);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = static_cast<UINT>(mips.size()), .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    Check(device->CreateTexture2D(&desc, mips.data(), &texture), "a texture");
+    Check(device->CreateShaderResourceView(texture.Get(), nullptr, view), "its view");
+  }
+  // Which texture `map` of a draw has. The houses' own colour maps are textures always: what `kept` holds.
+  static uint32_t TextureOf(uint32_t seed, uint32_t map) {
+    const uint32_t noise = Noise((seed * 64u) + map + 5u);
+    const bool own = seed < OWN_SEEDS;
+    if (const uint32_t kind = (noise >> 16u) % 16u; kind < 2 && !(own && map == MATERIAL_MAP_DIFFUSE)) return kind == 0 ? EMPTY_SLOT : NO_PAGE;
+    return own ? SHARED_TEXTURES + (noise % OWN_TEXTURES) : noise % SHARED_TEXTURES;
   }
 
   // The draw's textures, samplers and constants bound as the game would for `program`, and what a hit on its copies must read.
@@ -527,21 +564,22 @@ class Scene {
     for (uint32_t map = 0; map < MATERIAL_MAP_MIDDLE_COLOUR; ++map) {
       const uint8_t slot = program.map.textures[map];
       if (slot == material::NO_SLOT) continue;
-      const uint32_t noise = Noise((draw.textures * 64u) + map + 5u);
-      const uint32_t index = draw.textures < OWN_SEEDS ? SHARED_TEXTURES + (noise % OWN_TEXTURES) : noise % SHARED_TEXTURES;
-      views[slot] = textures_[index].Get();
+      const uint32_t texture = TextureOf(draw.textures, map);
+      views[slot] = texture == EMPTY_SLOT ? nullptr : (texture == NO_PAGE ? no_page_ : textures_[texture]).Get();
       if (map == MATERIAL_MAP_DIFFUSE) {
-        expected.texel = colours_[index];
+        expected.colour_map = texture;
       }
     }
     for (uint32_t map = 0; map < MATERIAL_MAP_MIDDLE_COLOUR; ++map) {
       const uint8_t slot = program.map.textures[map];
-      if (slot == material::NO_SLOT) continue;
+      if (slot == material::NO_SLOT || views[slot] == nullptr) continue;  // 0: a hit reads what the game does there
       D3D11_SAMPLER_DESC sampler = {};
       if (const uint8_t sampler_slot = program.map.samplers[map]; sampler_slot != material::NO_SLOT) samplers[sampler_slot]->GetDesc(&sampler);
-      const bool cuts = (program.map.form & MATERIAL_CUTS) != 0 && (map == MATERIAL_MAP_DIFFUSE || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DISSOLVE || map == MATERIAL_MAP_BURNT);
+      const bool cuts = (program.map.form & MATERIAL_CUTS) != 0 && (map == MATERIAL_MAP_DIFFUSE || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_ALPHA || map == MATERIAL_MAP_DISSOLVE || map == MATERIAL_MAP_BURNT);
+      const uint32_t number = hit::pages.Use(views[slot], cuts ? hit::DEFINE_KEEP_TOP : 0u);
+      if ((number == HIT_TEXTURE_NONE) != (views[slot] == no_page_.Get())) End("a texture has no number, or the one without a page has one");
       expected.record.textures[map] =
-          material::PackMaterialTexture(hit::pages.Use(views[slot], cuts ? hit::DEFINE_KEEP_TOP : 0u), static_cast<uint32_t>(sampler.AddressU), static_cast<uint32_t>(sampler.AddressV), 0);
+          material::PackMaterialTexture(number == HIT_TEXTURE_NONE ? 0xFFFFu : number, static_cast<uint32_t>(sampler.AddressU), static_cast<uint32_t>(sampler.AddressV), 0);
     }
     context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
@@ -633,7 +671,8 @@ class Scene {
   ComPtr<ID3DBlob> rows_code_;
   ComPtr<ID3D11InputLayout> layout_;
   std::vector<ComPtr<ID3D11ShaderResourceView>> textures_;
-  std::vector<std::array<float, 4>> colours_;
+  ComPtr<ID3D11ShaderResourceView> no_page_;
+  std::vector<std::array<std::array<float, 4>, TEXTURE_MIPS>> colours_;  // as a hit reads them
   std::vector<std::vector<uint32_t>> constant_words_;
   std::vector<ComPtr<ID3D11Buffer>> constants_;
   std::array<ComPtr<ID3D11SamplerState>, 16> samplers_;
@@ -688,6 +727,7 @@ struct Bars {
   uint32_t said = 0;
   uint32_t strange = 0;  // hits on a tile or a soldier with a surface
   uint32_t most_wrong = 0;  // in one frame
+  std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
 };
 }  // namespace
 
@@ -695,8 +735,8 @@ int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
   constexpr std::array<std::string_view, 9> CELLS = {"draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
-  constexpr std::array<std::string_view, 6> FAULTS = {"", "record", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [record | half | ring | gone | late]");
+  constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -873,15 +913,9 @@ int main(int argc, char** arguments) {
     for (size_t ray = 0; ray < placed_rays; ++ray) {
       const auto here = now.find(asked[ray]);
       Expected want = (here != now.end()) ? here->second : standing.Copies().at(asked[ray]);
-      helper::HitReadAnswer got = answers[ray];
+      const helper::HitReadAnswer& got = answers[ray];
       if (index == 0) {
         want.triangle = static_cast<uint32_t>(ray * 3 % 8);
-      }
-      if (fault == "record") {
-        const auto first = std::ranges::find(answers.first(placed_rays), got.hit[2], [](const helper::HitReadAnswer& answer) { return answer.hit[2]; });
-        got.record = first->record;
-        got.flags = first->flags;
-        got.constants = first->constants;
       }
       std::string differs;
       if (without) {
@@ -890,7 +924,12 @@ int main(int argc, char** arguments) {
         differs = scene.Differs(want, got, index >= TEXELS_BY, !draws.empty());
       }
       ++bars.hits;
-      if (differs.empty()) continue;
+      if (differs.empty()) {
+        if (!without && index >= TEXELS_BY && !want.mesh->blend) {
+          ++bars.colour_maps[want.colour_map == EMPTY_SLOT ? 2 : want.colour_map == NO_PAGE ? 3 : want.colour_map % 2];
+        }
+        continue;
+      }
       ++wrong;
       if (bars.said++ < 12) std::printf("  frame %u: %s: %s\n", index, want.name.c_str(), differs.c_str());
     }
@@ -941,6 +980,8 @@ int main(int argc, char** arguments) {
   scene.Report();
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);
   bar("every placed hit reads its own draw's material, words, rows and corners", bars.wrong == 0 && bars.hits >= frames / 4);
+  std::printf("  colour maps read: %u linear, %u sRGB, %u empty slots, %u without a page\n", bars.colour_maps[0], bars.colour_maps[1], bars.colour_maps[2], bars.colour_maps[3]);
+  if (cell == "draws") bar("each kind of colour map was read", std::ranges::all_of(bars.colour_maps, [](uint32_t read) { return read >= 8; }));
   bar("a tile and a soldier have no surface", bars.strange == 0);
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
