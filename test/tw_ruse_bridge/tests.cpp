@@ -114,7 +114,7 @@
 //    paths light it themselves), and before it while the last picture is nearly black.
 //    Faults (run.ps1 -Fault): replaced (the add-on never tells its pass so; the last light alone fails), sky (no ambient cube: no sky),
 //    twice (the helper not told that the picture holds the sky: the wall's foot alone fails), basic (rt_core's own Balanced ReSTIR
-//    Light in place of Ray Traced: the asked flags fail).
+//    Light in place of Ray Traced: the asked flags and the helper's own line fail).
 // 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
 //    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
 //    Fault (run.ps1 -Fault bare): the atlas without its second layer; the guides alone fail.
@@ -2708,6 +2708,11 @@ int main(int argc, char** argv) {
           const bool ray_traced_reuse = (flags & (REUSE | asked::RT_PATH_SKY_APART)) == REUSE;
           std::printf("Path-Traced's reuse asked for: 0x%08X\n", flags);
           CHECK(ray_traced_reuse);
+          // And what it runs, in its own log beside this exe: an older helper leaves the request's flag out.
+          const std::vector<uint8_t> helper_log = ReadFile("renodx-tw-dlaa64.log");
+          CHECK(std::string_view(reinterpret_cast<const char*>(helper_log.data()), helper_log.size())
+                    .find("ReSTIR GI in RTXDI's passes: on, ray-traced bias correction.")
+                != std::string_view::npos);
         }
         CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
         CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
