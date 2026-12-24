@@ -51,6 +51,9 @@
 // that of those four, each with today's levels and NVIDIA's, float rgb a
 // trace texel). With `--time N` instead: the trace draw's GPU time of
 // today, the growing published reach and S with the growing count and its texel's width with 1 and 2 directions (the prepare's passes are not timed).
+// `--ao` with `--shipped`, `--frame` and `--pictures <folder>`: no gate; today's ambient occlusion as players' own pass finds it at 100 %
+// (ao_bitmask before its filters, Depth Levels bound as ao_pass.hpp binds them), the mean over the six turns of its noise and its tile's
+// 16 pixels, float32 at each trace texel's pixel (ao.bin); CONTROL one pixel of the tile alone (ao_one_pixel.bin).
 // `--exact`: no gate, no graphics card; the reference itself: its rays against Lambert's closed formula for a polygon's light on a
 // floor (no rays in it; hidden light counted, no radius), and what the pictures show against a plain sum over the screen's pixels.
 // `--ssrt3 <SSRTCS.compute> <its Unity stand-in>` [`--frame`] [`--arms <file>`] [`--pictures <folder>`]: no gate; the paper's authors'
@@ -106,11 +109,16 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
 #include "../../src/games/twattila/light_bounce.h"
+
+namespace attila {
+#include "../../src/games/twattila/shared.h"
+}
 
 using Microsoft::WRL::ComPtr;
 
@@ -406,7 +414,7 @@ std::vector<std::array<uint32_t, 4>> ReadBack(const Texture& from) {
 }
 
 ComPtr<ID3D11VertexShader> full_screen;
-std::array<ComPtr<ID3D11Buffer>, 13> constant_buffers;  // b10 / b11 the cameras, b12 LB
+std::array<ComPtr<ID3D11Buffer>, 14> constant_buffers;  // b10 / b11 the cameras, b12 LB, b13 the addon's settings (--ao)
 
 void SetConstants(UINT slot, const void* data, UINT bytes) {
   auto& buffer = constant_buffers[slot];
@@ -430,7 +438,7 @@ void Draw(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>&
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
   context->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
   for (const auto& [slot, view] : views) context->PSSetShaderResources(slot, 1, &view);
-  std::array<ID3D11Buffer*, 13> buffers = {};
+  std::array<ID3D11Buffer*, std::tuple_size_v<decltype(constant_buffers)>> buffers = {};
   for (size_t i = 0; i < buffers.size(); ++i) buffers[i] = constant_buffers[i].Get();
   context->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
   const D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
@@ -2899,6 +2907,7 @@ int main(int argc, char** argv) {
   double speed = 0.05;    // --speed: metres a frame
   bool radiosity = false;
   bool light_forms = false;
+  bool ambient_occlusion = false;  // --ao
   int timed_rounds = 0;
   bool first_only = false;
   int only_scene = -1;  // the block's scene to run (-1: every one)
@@ -2934,6 +2943,7 @@ int main(int argc, char** argv) {
     if (arg == "--take" && i + 1 < argc) only_take = argv[++i];
     if (arg == "--speed" && i + 1 < argc) speed = std::atof(argv[++i]);
     if (arg == "--light") light_forms = true;
+    if (arg == "--ao") ambient_occlusion = true;
     if (arg == "--time" && i + 1 < argc) timed_rounds = std::atoi(argv[++i]);
     if (arg == "--first") first_only = true;
   }
@@ -3141,6 +3151,18 @@ int main(int argc, char** argv) {
         || std::ranges::count(texts_found, false) != 0) {
       return 3;
     }
+    ComPtr<ID3D11PixelShader> occlusion;
+    ComPtr<ID3D11ComputeShader> occlusion_levels;
+    if (ambient_occlusion) {
+      bool found = true;
+      occlusion = PixelShader(Compile("ao_bitmask.ps_5_0.hlsl", "ps_5_0",
+                                      {{"ao_bitmask.ps_5_0.hlsl", "#define AO_BITMASK\n", "#define AO_BITMASK\n#define AO_TEST_NOISE_OFFSET 1\n"}}, &found));
+      const auto levels_code = Compile("depth_levels.cs_5_0.hlsl", "cs_5_0");
+      if (!occlusion || !found || levels_code.empty()
+          || FAILED(device->CreateComputeShader(levels_code.data(), levels_code.size(), nullptr, &occlusion_levels))) {
+        return 3;
+      }
+    }
     if (compile_only && !radiosity) {
       std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
       return (invalid == 0) ? 0 : 1;
@@ -3226,6 +3248,130 @@ int main(int argc, char** argv) {
         std::ofstream(picture_folder + "\\" + name + ".bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(traced.mean.data()), static_cast<std::streamsize>(traced.mean.size() * sizeof(traced.mean[0])));
       };
+      if (ambient_occlusion) {
+        // Its depth's levels, as depth_levels.hpp Build makes them.
+        constexpr UINT DEPTH_LEVELS = 5;
+        const D3D11_TEXTURE2D_DESC levels_desc = {WIDTH / 2, HEIGHT / 2, DEPTH_LEVELS, 1, DXGI_FORMAT_R32G32_UINT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                                  D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        ComPtr<ID3D11Texture2D> levels_texture;
+        ComPtr<ID3D11ShaderResourceView> every_level;
+        if (FAILED(device->CreateTexture2D(&levels_desc, nullptr, &levels_texture))
+            || FAILED(device->CreateShaderResourceView(levels_texture.Get(), nullptr, &every_level))) {
+          return 3;
+        }
+        context->CSSetShader(occlusion_levels.Get(), nullptr, 0);
+        ComPtr<ID3D11ShaderResourceView> above;
+        for (UINT level = 0; level < DEPTH_LEVELS; ++level) {
+          D3D11_UNORDERED_ACCESS_VIEW_DESC write_desc = {.Format = levels_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
+          write_desc.Texture2D.MipSlice = level;
+          D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = levels_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
+          view_desc.Texture2D = {level, 1};
+          ComPtr<ID3D11UnorderedAccessView> target;
+          ComPtr<ID3D11ShaderResourceView> view;
+          if (FAILED(device->CreateUnorderedAccessView(levels_texture.Get(), &write_desc, &target))
+              || FAILED(device->CreateShaderResourceView(levels_texture.Get(), &view_desc, &view))) {
+            return 3;
+          }
+          context->CSSetUnorderedAccessViews(0, 1, target.GetAddressOf(), nullptr);
+          const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth.srv.Get(), above.Get()};
+          context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+          context->Dispatch((std::max(levels_desc.Width >> level, 1u) + 7) / 8, (std::max(levels_desc.Height >> level, 1u) + 7) / 8, 1);
+          above = view;
+        }
+        ID3D11UnorderedAccessView* const no_target = nullptr;
+        context->CSSetUnorderedAccessViews(0, 1, &no_target, nullptr);
+        // The game's vertex shader hands the pass two texture coordinates more than the bounce's.
+        constexpr char VERTEX[] =
+            "void main(uint id : SV_VertexID, out float4 position : SV_Position0, out float2 first : TEXCOORD0, out float2 second : TEXCOORD1) {\n"
+            "  first = second = float2((id << 1) & 2, id & 2);\n"
+            "  position = float4(first * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.f, 1.f);\n"
+            "}\n";
+        ComPtr<ID3DBlob> vertex_code;
+        if (FAILED(D3DCompile(VERTEX, sizeof(VERTEX) - 1, "occlusion_vertex", nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vertex_code, nullptr))
+            || FAILED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &full_screen))) {
+          return 3;
+        }
+        const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                                 .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                                 .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+        ComPtr<ID3D11SamplerState> sampler;
+        if (FAILED(device->CreateSamplerState(&sampler_desc, &sampler))) return 3;
+        context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+
+        SetConstants(0, recorded_camera.data(), static_cast<UINT>(recorded_camera.size()));
+        // ssao_resolve_PS: g_AOResolution (c1.zw) and g_VerticalFieldOfView (c2.x), here from the camera's projection (its _m11).
+        float projection_y = 0.f;
+        std::memcpy(&projection_y, recorded_camera.data() + (((6 * 4) + 1) * sizeof(float)), sizeof(projection_y));
+        std::array<float, 12> resolve = {};
+        resolve[6] = WIDTH, resolve[7] = HEIGHT;
+        resolve[8] = 2.f * std::atan(1.f / projection_y);
+        SetConstants(1, resolve.data(), sizeof(resolve));
+        // ao_history_motion: the view's pixels and the pass's texels (c9), as large as the camera that may lie at b11.
+        std::array<uint32_t, 30 * 4> history = {};
+        history[9 * 4] = history[(9 * 4) + 2] = WIDTH;
+        history[(9 * 4) + 1] = history[(9 * 4) + 3] = HEIGHT;
+        SetConstants(11, history.data(), sizeof(history));
+        attila::ShaderInjectData settings = {};
+        settings.ssao_strength = 1.f;
+        settings.ssao_radius = 12.5f;
+        settings.units_per_metre = 1.f;
+        settings.ssao_thickness = SHIPPED_THICKNESS;
+        settings.ssao_quality = 2.f;
+        settings.ssao_directions = 0.f;
+        settings.ssao_auto_thickness = 1.f;
+        settings.ssao_exact_depth = 0.f;
+        settings.ssao_temporal = 1.f;  // its own target: the value and its distance
+        constexpr int TURNS = 6;
+        constexpr uint32_t TILE = 4;
+        const Texture sum = Make(WIDTH, HEIGHT, RGBA32);
+        // The mean over the turns and the tile's first `side` x `side` pixels.
+        const auto occluded = [&](uint32_t side) {
+          constexpr float ZERO[4] = {};
+          context->ClearRenderTargetView(sum.rtvs[0].Get(), ZERO);
+          for (uint32_t pixel = 0; pixel < side * side; ++pixel) {
+            const std::array<uint32_t, 4> offset = {pixel % side, pixel / side, 0, 0};
+            SetConstants(9, offset.data(), sizeof(offset));
+            for (int turn = 1; turn <= TURNS; ++turn) {
+              settings.ssao_frame = static_cast<float>(turn);
+              SetConstants(13, &settings, sizeof(settings));
+              Draw(occlusion.Get(), {sum.rtvs[0].Get()}, {{0, depth.srv.Get()}, {41, every_level.Get()}}, WIDTH, HEIGHT, passes.accumulate_blend.Get());
+            }
+          }
+          const auto texels = ReadBack(sum);
+          std::vector<float> mean;
+          for (UINT y = 0; y < TRACE_HEIGHT; ++y) {
+            for (UINT x = 0; x < TRACE_WIDTH; ++x) {
+              mean.push_back(std::bit_cast<float>(texels[(size_t{y} * SCALE * WIDTH) + (size_t{x} * SCALE)][0]) / static_cast<float>(side * side * TURNS));
+            }
+          }
+          return mean;
+        };
+        const auto whole_tile = occluded(TILE);
+        const auto one_pixel = occluded(1);
+        size_t surfaces = 0;
+        size_t outside = 0;
+        size_t covered = 0;
+        size_t apart = 0;
+        double total = 0;
+        for (size_t i = 0; i < whole_tile.size(); ++i) {
+          outside += (whole_tile[i] >= 0.f && whole_tile[i] <= 1.0001f) ? 0 : 1;
+          if (sky[i]) continue;
+          ++surfaces;
+          total += whole_tile[i];
+          if (whole_tile[i] >= 0.95f) continue;
+          ++covered;
+          apart += (std::abs(whole_tile[i] - one_pixel[i]) > 0.02f) ? 1 : 0;
+        }
+        std::printf("%s, today's ambient occlusion: radius %.1f m, thickness %.2f m, Auto Thickness on, 32 steps, 1 direction, strength 1, size 1 (players' 3/4 is not drawn), fov %.3f\n",
+                    recorded.c_str(), settings.ssao_radius, settings.ssao_thickness, resolve[8]);
+        // The bars, before the first run.
+        Invalid(outside == 0 && covered > 1000, "   %zu surface texels, mean %.4f, %zu covered (under .95), %zu outside 0 to 1", surfaces, total / static_cast<double>(surfaces), covered, outside);
+        Invalid(apart * 20 > covered, "   CONTROL one pixel of the noise's tile alone: %zu of the covered texels over .02 apart", apart);
+        for (const auto& [name, values] : {std::pair{"ao", &whole_tile}, std::pair{"ao_one_pixel", &one_pixel}}) {
+          std::ofstream(picture_folder + "\\" + name + ".bin", std::ios::binary).write(reinterpret_cast<const char*>(values->data()), static_cast<std::streamsize>(values->size() * sizeof(float)));
+        }
+        return (invalid == 0) ? 0 : 1;
+      }
       if (radiosity) {
         // The second layer, the pixel of each texel whose place its depth is (her minify's rule for a level's texel).
         Texture behind_light = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, LEVELS);
@@ -3430,6 +3576,9 @@ int main(int argc, char** argv) {
                                               std::pair{"moments", moments.Get()}, std::pair{"moments_covered", moments_covered.Get()}}) {
             keep(Trace(prepared, passes, shader, Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true), every), name);
           }
+          // Back-Face Rejection off: a sample turned away covers and sends its light too (the sum of ambient and bounce is judged with it off).
+          keep(Trace(prepared, passes, shipped_published.Get(), Inputs::SHIPPED_PLANES, Settings(20, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, false), every),
+               "covered");
         }
       }
       if (dense && timed_rounds > 0) {
