@@ -1,7 +1,7 @@
 {
  "commit": "fc6bd1025c382a102b20e6c7622d9c63e3ff6f8c",
  "epoch": 1798150887,
- "asked": 1798151751,
+ "asked": 1798151760,
  "jobs": [
   {
    "target": "tests",
@@ -11,5 +11,31 @@
  "rows": [
   "dlss_rows"
  ],
- "plants": []
+ "plants": [
+  {
+   "file": "src/games/twattila/graphics_page.hpp",
+   "old": "const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };",
+   "new": "const auto denoised = reconstructing;"
+  },
+  {
+   "file": "src/games/twattila/graphics_page.hpp",
+   "old": "page.Take({.match = \"AntiAliasingRenderScale\", .section = section, .shown = [] { return false; }});",
+   "new": "page.Take({.match = \"AntiAliasingRenderScale\", .section = section, .shown = [] { return true; }});"
+  },
+  {
+   "file": "src/games/twattila/graphics_page.hpp",
+   "old": "    page.Take({.match = \"AntiAliasingReflectionDistanceHint\", .section = section, .shown = more(&more_aa, reconstructing), .only_some_games = true});",
+   "new": ""
+  },
+  {
+   "file": "src/games/twattila/graphics_page.hpp",
+   "old": "\"DLAA (100%%)\"",
+   "new": "\"DLAA (100%)\""
+  },
+  {
+   "file": "src/games/twattila/reflex.hpp",
+   "old": "std::clamp(row, 20.f, 240.f)",
+   "new": "std::clamp(row, 1.f, 240.f)"
+  }
+ ]
 }
