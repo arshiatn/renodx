@@ -1,18 +1,17 @@
 {
- "commit": "8fa635107c55d6f69fc52943c7f59a6ea20d370e",
- "epoch": 1798142295,
- "asked": 1798144341,
+ "commit": "3f16a0475d2bbf7b684d5ad3d40c25ea1cabc3bc",
+ "epoch": 1798144441,
+ "asked": 1798144526,
  "jobs": [
   {
-   "target": "tests",
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
    "arch": "x64"
   }
  ],
- "rows": [
-  "campaign_ranges",
-  "addon_rows",
-  "divinity_pages",
-  "bridge_bits"
- ],
+ "rows": [],
  "plants": []
 }
