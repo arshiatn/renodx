@@ -9,13 +9,14 @@
 // stand-ins. A texture holds a pose's number in each of its bones, and every drawn part must read its own.
 // One part object stands in several lists, as in the game: the torch, the picture and the picking list the same parts,
 // the sun maps a share of them, and the torch and each sun map some that no other list has.
-// pack_window_test.exe <the game's Linux executable> [flagged | bench | dll <the plugin DLL> <variant>]; exit code =
-// failures, 77 without the game's file.
+// pack_window_test.exe <the game's Linux executable> [flagged | bench | dll <the plugin DLL> <variant | mixes> |
+// dll-mix <the plugin DLL> <install> <key> <key>]; exit code = failures, 77 without the game's file.
 
 #include <windows.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -643,7 +644,7 @@ void TestWindow() {
 void TestNodes() {
   Scenes scenes;
   for (uint32_t index = 0; index < pack_window::state.nodes.size() + 2; ++index) scenes.push_back(MakeScene(SMALL));
-  const Pass both = {{.name = MAP_1}, {.name = MAP_2}, {.name = MAP_2, .scene = 1}, {.name = MAP_3}, {.name = MAP_4},
+  const Pass both = {{.name = MAP_1}, {.name = MAP_2}, {.name = MAP_3}, {.name = MAP_2, .scene = 1}, {.name = MAP_4},
                      {.name = PICTURE}, {.name = PICTURE, .scene = 1}};
   bool right = true;
   bool windows = true;
@@ -667,67 +668,128 @@ void TestNodes() {
   Expect(right, "nodes: every part with its own bones, more nodes than slots too");
 }
 
+// A list of a few parts, each with a pose of its own, for the picture (type 8) and one for the second sun map in front.
+std::unique_ptr<Scene> MakeOwnPoses(uint32_t parts, bool picking) {
+  std::vector<uint32_t> pose_of(parts + 40 + PARTS_BEHIND);
+  std::array<std::vector<uint32_t>, pack_window::VIEW_TYPES> types;
+  for (uint32_t part = 0; part < pose_of.size(); ++part) {
+    pose_of[part] = part;
+    if (part < parts + 40) types[(part < parts) ? 8 : 2].push_back(part);
+  }
+  if (picking) types[19] = types[8];
+  return MakeScene(pose_of, static_cast<uint32_t>(pose_of.size()), types, 10, 512);
+}
+// No thread has this number: as with the view draw's hook out, nobody has named the drawing thread.
+constexpr DWORD NOBODY = ~DWORD{0};
+
 // T6, in a process of its own: a pack that never ends is what it looks for. Lists of a few parts, each with a pose of its
-// own, drawn by the flagged view, as the frame's first pack and behind another view's.
+// own, drawn by the flagged view, as the frame's first pack and behind another view's; the same lists drawn by the
+// picture with a last pose wider than a row; then made-up plays with the flagged view among the others.
 void TestFlagged() {
   for (const bool drawn_only : {true, false}) {
     for (const SoldierPack soldier_pack : {PACK_OFF, PACK_ON}) {
       for (const uint32_t parts : {1u, 20u, 6000u}) {
         for (const bool picking : {false, true}) {
           for (const bool first : {true, false}) {
-            // With the whole list in the first pack the flagged view has no pack of its own.
-            if (!first && !drawn_only) continue;
-            std::vector<uint32_t> pose_of(parts + 40 + PARTS_BEHIND);
-            std::array<std::vector<uint32_t>, pack_window::VIEW_TYPES> types;
-            for (uint32_t part = 0; part < pose_of.size(); ++part) {
-              pose_of[part] = part;
-              if (part < parts + 40) types[(part < parts) ? 8 : 2].push_back(part);
+            for (const bool thread_known : {true, false}) {
+              for (const bool wide : {false, true}) {
+                // With the whole list in the first pack the flagged view has no pack of its own.
+                if (!first && !wide && (!drawn_only || !thread_known)) continue;
+                Scenes scenes;
+                scenes.push_back(MakeOwnPoses(parts, picking));
+                if (wide) {
+                  At<uint32_t>(&scenes[0]->poses[(parts - 1) * POSE_BYTES], pack_rows::ANIMATION_BONES) = ROW_BONES + 1;
+                }
+                Begin(scenes, {.drawn_only = drawn_only, .soldier_pack = soldier_pack});
+                if (!thread_known) {
+                  battle_core::state.drawing_tid = NOBODY;
+                }
+                Pass pass = {{.name = (wide ? PICTURE : BAKE)}};
+                // The sun map's list alone is in the window then.
+                if (!first) pass.insert(pass.begin(), ViewCall{.name = MAP_2});
+                bool right = true;
+                bool alone = true;
+                for (uint32_t frame = 0; frame < 2; ++frame) {
+                  if (!first) pack_window::state.nodes = {};  // a first frame again: nothing was drawn before
+                  const Seen run = Play(pass);
+                  right = right && Right(pass, run);
+                  alone = alone && run.crowded == 0;
+                }
+                Expect(right, "flagged: the view's own range, each part once with its own bones, nothing from behind it");
+                Expect(alone, "flagged: each pose alone in a cleared row");
+              }
             }
-            if (picking) types[19] = types[8];
-            Scenes scenes;
-            scenes.push_back(MakeScene(pose_of, static_cast<uint32_t>(pose_of.size()), types, 10, 512));
-            Begin(scenes, {.drawn_only = drawn_only, .soldier_pack = soldier_pack});
-            Pass pass = {{.name = BAKE}};
-            // The sun map's list alone is in the window then.
-            if (!first) pass.insert(pass.begin(), ViewCall{.name = MAP_2});
-            bool right = true;
-            bool alone = true;
-            for (uint32_t frame = 0; frame < 2; ++frame) {
-              if (!first) pack_window::state.nodes = {};  // a first frame again: nothing was drawn before
-              const Seen run = Play(pass);
-              right = right && Right(pass, run);
-              alone = alone && run.crowded == 0;
-            }
-            Expect(right, "flagged: the view's own range, each part once with its own bones, nothing from behind it");
-            Expect(alone, "flagged: each pose alone in a cleared row");
           }
         }
       }
     }
   }
+  std::mt19937 random(1225);
+  bool right = true;
+  for (uint32_t round = 0; round < 100; ++round) {
+    ListShape shape = SMALL;
+    shape.textures = std::array{1u, 2u, 10u}[random() % 3];
+    shape.rows = std::array{4u, 32u}[random() % 2];
+    shape.picking = random() % 2 == 0;
+    Scenes scenes;
+    scenes.push_back(MakeScene(shape));
+    Begin(scenes, {.drawn_only = random() % 4 != 0, .soldier_pack = static_cast<SoldierPack>(random() % 3)});
+    if (random() % 4 == 0) {
+      battle_core::state.drawing_tid = NOBODY;
+    }
+    for (uint32_t frame = 0; frame < 6; ++frame) {
+      Pass pass;
+      for (uint32_t view = random() % 6; view != 0; --view) {
+        pass.push_back({.name = std::array{MAP_2, MAP_3, PICTURE, TORCH, BAKE, BAKE}[random() % 6],
+                        .skipped = random() % 4 == 0});
+      }
+      right = right && Right(pass, Play(pass));
+    }
+  }
+  Expect(right, "flagged: among other views every part has its own bones");
 }
-void StartFlagged(const wchar_t* game_file) {
+
+// This test once more with other arguments, ended when it takes longer than any run that ends: by the processor's time,
+// since a full PC makes every run long, and by the clock for one that only waits.
+struct Child {
+  bool started = false;
+  bool ended = false;
+  DWORD code = 1;
+};
+Child RunChild(const std::wstring& arguments, uint64_t limit_cpu_seconds) {
+  constexpr DWORD LIMIT_MS = 300000;
+  constexpr DWORD STEP_MS = 50;
   std::array<wchar_t, MAX_PATH> path = {};
   GetModuleFileNameW(nullptr, path.data(), MAX_PATH);
-  std::wstring line = L"\"" + std::wstring(path.data()) + L"\" \"" + game_file + L"\" flagged";
+  std::wstring line = L"\"" + std::wstring(path.data()) + L"\" " + arguments;
   STARTUPINFOW startup = {.cb = sizeof(startup)};
-  PROCESS_INFORMATION child = {};
-  if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child) == 0) {
-    Expect(false, "flagged: the child process starts");
-    return;
+  PROCESS_INFORMATION process = {};
+  Child child;
+  child.started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process) != 0;
+  if (!child.started) return child;
+  for (DWORD waited = 0; waited < LIMIT_MS && !child.ended; waited += STEP_MS) {
+    child.ended = WaitForSingleObject(process.hProcess, STEP_MS) == WAIT_OBJECT_0;
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    GetProcessTimes(process.hProcess, &created, &exited, &kernel, &user);
+    if (std::bit_cast<uint64_t>(kernel) + std::bit_cast<uint64_t>(user) > limit_cpu_seconds * 10'000'000) break;
   }
-  constexpr DWORD LIMIT_MS = 10000;
-  const bool ended = WaitForSingleObject(child.hProcess, LIMIT_MS) == WAIT_OBJECT_0;
-  if (!ended) {
-    TerminateProcess(child.hProcess, 1);
-    WaitForSingleObject(child.hProcess, LIMIT_MS);
+  if (!child.ended) {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, INFINITE);
   }
-  DWORD code = 1;
-  GetExitCodeProcess(child.hProcess, &code);
-  CloseHandle(child.hThread);
-  CloseHandle(child.hProcess);
-  Expect(ended, "flagged: every flagged pack ends");
-  Expect(!ended || code == 0, "flagged: the child process's checks");
+  GetExitCodeProcess(process.hProcess, &child.code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return child;
+}
+void StartFlagged(const wchar_t* game_file) {
+  const Child child = RunChild(L"\"" + std::wstring(game_file) + L"\" flagged", 30);
+  Expect(child.started, "flagged: the child process starts");
+  Expect(child.ended, "flagged: every flagged pack ends");
+  Expect(!child.ended || child.code == 0, "flagged: the child process's checks");
 }
 
 // T7: a refused map in the frame's first pack and in a view's own.
@@ -941,16 +1003,133 @@ void Bench() {
   }
 }
 
-// The built DLL on the game's image. on: no key, as at a player's first start; drawn-0 and picking-0: that key at 0;
-// row-out: the pack's hook refused; changed: a byte of the pack's code changed between init and the start.
-int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
-  Scenes scenes;
-  scenes.push_back(MakeScene(MIDDLE));
+// The ini file the DLL reads: beside this program.
+std::wstring FreshIni() {
   std::array<wchar_t, MAX_PATH> path = {};
   GetModuleFileNameW(nullptr, path.data(), MAX_PATH);
   std::wstring ini_path(path.data());
   ini_path = ini_path.substr(0, ini_path.rfind(L'\\')) + L"\\ReShade.ini";
   DeleteFileW(ini_path.c_str());
+  return ini_path;
+}
+// The frames go through the game's own image, whose hooks are the DLL's: its node draw names the thread and the view in
+// the hook and ends in front of its lists; its view draw follows.
+void PlayWithDll() {
+  WriteJump(GAME_DRAW_PARTS, reinterpret_cast<void*>(&DrawParts));
+  *reinterpret_cast<uint8_t*>(MODELS_SWITCH) = 0;
+  with_dll = true;
+  draw_view = reinterpret_cast<ViewDrawFn>(GAME_NODE_DRAW);
+}
+
+// Every mix of the two keys with each part of the plugin out, each in a process of its own: a flagged pack whose last
+// part has a pose of its own must end. The picking list is there when the picking word is not 0, as in the game.
+constexpr std::array<const wchar_t*, 11> INSTALLS = {
+    L"whole",        // every row in
+    L"off",          // no plugin at all
+    L"pass-key",     // the view draw's hook: its key at 0,
+    L"pass-foreign", // another mod's byte at its site,
+    L"pass-late",    // its site put back between init and the start
+    L"pack-key",     // the pack's hook the same
+    L"pack-foreign",
+    L"pack-late",
+    L"picking-foreign",  // the picking lists' hook
+    L"picking-late",
+    L"changed",      // a byte of the pack's code changed between init and the start
+};
+int TestMix(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view install, bool drawn_only, bool picking_key) {
+  struct Part {
+    std::wstring_view name;
+    uintptr_t site = 0;
+  };
+  constexpr std::array<Part, 3> PARTS = {
+      {{L"pass", GAME_NODE_DRAW}, {L"pack", GAME_PACK}, {L"picking", pack_window::SCENE_VIEWS}}};
+  const auto part = std::ranges::find_if(PARTS, [&](const Part& entry) { return install.starts_with(entry.name); });
+  const std::wstring_view how = ((part == PARTS.end()) ? L"" : install.substr(part->name.size()));
+  auto* const site = ((part == PARTS.end()) ? nullptr : reinterpret_cast<uint8_t*>(part->site));
+  std::array<uint8_t, 16> games_bytes = {};
+  if (site != nullptr) {
+    std::memcpy(games_bytes.data(), site, games_bytes.size());
+  }
+  const std::wstring ini_path = FreshIni();
+  const auto write_keys = [&](bool drawn_value, bool picking_value) {
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PACK_DRAWN_ONLY, (drawn_value ? L"1" : L"0"), ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PICKING_LISTS, (picking_value ? L"1" : L"0"), ini_path.c_str());
+  };
+  write_keys(drawn_only, picking_key);
+  if (how == L"-key") {
+    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[(part->site == GAME_NODE_DRAW) ? ROW_PASS_DRAW : ROW_BONE_FLUSH],
+                               L"0", ini_path.c_str());
+  }
+  if (how == L"-foreign") {
+    site[-1] ^= 1;
+  }
+  WriteTweakObjects();
+  WriteLoaderGuards();
+  if (install != L"off") {
+    const Plugin plugin = LoadPlugin(dll_path);
+    if (plugin.init == nullptr) return failures + 1;
+    Expect(plugin.init(&api) == 0, "mix: init");
+    if (how == L"-late") {
+      std::memcpy(site, games_bytes.data(), games_bytes.size());
+    }
+    auto* const code = reinterpret_cast<uint8_t*>(GAME_VIEW_DRAW + 0x40);
+    if (install == L"changed") *code ^= 1;
+    plugin.game_started(&api);
+    if (install == L"changed") *code ^= 1;
+    // The keys turned in the running game wait for the next start; a second start in the same game changes nothing.
+    write_keys(!drawn_only, !picking_key);
+    plugin.game_started(&api);
+  }
+  DeleteFileW(ini_path.c_str());
+  const bool picking_off = picking_key && install != L"off" && !install.starts_with(L"pack") && install != L"changed"
+                           && !install.starts_with(L"picking");
+  const bool listed = PickingWord(RunSceneViews(~uint64_t{0}, false)) != 0;
+  Expect(listed != picking_off, "mix: the picking lists are empty only with their key and with every hook they need");
+  PlayWithDll();
+  Scenes scenes;
+  scenes.push_back(MakeOwnPoses(20, listed));
+  scenes.push_back(MakeOwnPoses(20, listed));
+  Begin(scenes, {});
+  // The flagged view as a frame's first pack, and behind another view's.
+  const Pass pass = {{.name = BAKE}, {.name = MAP_2, .scene = 1}, {.name = BAKE, .scene = 1}};
+  const bool cut = drawn_only && install != L"off" && !install.starts_with(L"pack") && install != L"changed"
+                   && !install.starts_with(L"pass");
+  bool right = true;
+  for (uint32_t frame = 0; frame < 3; ++frame) {
+    const Seen run = Play(pass);
+    right = right && Right(pass, run);
+    // One texture for each node. A flagged pack's last part takes one more, without a picking list behind it. Where the
+    // first frame's window leaves the flagged view out, its own pack takes two.
+    const uint32_t wanted = 2 + (listed ? 0 : 1) + ((cut && frame == 0) ? 2 : 0);
+    Expect(run.fills == wanted, "mix: the textures filled a frame, the flagged view's own pack behind a window without it");
+  }
+  Expect(right, "mix: every part with its own bones");
+  return failures;
+}
+int StartMixes(const wchar_t* game_file, const wchar_t* dll_path) {
+  for (const wchar_t* const install : INSTALLS) {
+    for (const uint32_t keys : {3u, 2u, 1u, 0u}) {
+      const std::wstring words = std::wstring(install) + ((keys & 2) != 0 ? L" 1" : L" 0") + ((keys & 1) != 0 ? L" 1" : L" 0");
+      const Child child = RunChild(L"\"" + std::wstring(game_file) + L"\" dll-mix \"" + dll_path + L"\" " + words, 5);
+      if (child.ended && child.code == EXIT_SKIPPED) return EXIT_SKIPPED;
+      std::printf("mix %ls: %s\n", words.c_str(), (!child.ended ? "HUNG" : ((child.code == 0) ? "right" : "WRONG")));
+      Expect(child.started, "mix: the child process starts");
+      Expect(child.ended, "mix: every flagged pack ends");
+      Expect(!child.ended || child.code == 0, "mix: the child process's checks");
+    }
+  }
+  std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
+  return failures;
+}
+
+// The built DLL on the game's image. on: no key, as at a player's first start; drawn-0 and picking-0: that key at 0;
+// row-out: the pack's hook refused; pass-out: the view draw's hook out, by its key; changed: a byte of the pack's code
+// changed between init and the start.
+int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
+  Scenes scenes;
+  scenes.push_back(MakeScene(MIDDLE));
+  const std::wstring ini_path = FreshIni();
+  if (variant == L"pass-out") WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_PASS_DRAW], L"0", ini_path.c_str());
   if (variant == L"drawn-0") WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PACK_DRAWN_ONLY, L"0", ini_path.c_str());
   if (variant == L"picking-0") WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PICKING_LISTS, L"0", ini_path.c_str());
   WriteTweakObjects();
@@ -963,7 +1142,9 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   Expect(plugin.init(&api) == 0 && ((plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) == (variant != L"row-out"),
          "DLL: init puts the pack's hook in, but where its place differs");
   DeleteFileW(ini_path.c_str());
-  Expect(Logged("soldiers: PackDrawnOnly 0 in") == (variant == L"drawn-0"), "DLL: the drawn lists' key at 0 is said");
+  Expect(Logged("soldiers: PackDrawnOnly 0 in") == (variant == L"drawn-0")
+             && Logged("soldiers: the game packs every list of a frame (the pass draw row is out)") == (variant == L"pass-out"),
+         "DLL: the drawn lists' key at 0 is said, and the view draw's hook that is out");
   Expect(Logged("picking lists: the game's (PickingLists 0") == (variant == L"picking-0")
              && Logged("picking lists: the game's (the bone flush row is out)") == (variant == L"row-out"),
          "DLL: the picking lists' key at 0 is said, and a row that is out");
@@ -974,6 +1155,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   if (variant == L"changed") *code ^= 1;
   const bool guarded = variant != L"row-out" && variant != L"changed";
   const bool picking_off = guarded && variant != L"picking-0";
+  const bool window = guarded && variant != L"drawn-0" && variant != L"pass-out";
   Expect(Logged("picking lists: off") == picking_off
              && Logged("picking lists: the game's (code changed since init)") == (variant == L"changed")
              && Logged("soldiers: the game packs every list of a frame (its code changed since init)") == (variant == L"changed"),
@@ -983,11 +1165,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     words = words && PickingWord(RunSceneViews(before, false)) == (picking_off ? 0 : before);
   }
   Expect(words, "DLL: the picking word is 0, or as it was without the pack's hook or with the key at 0");
-  // The game's node draw names the thread and the view in the hook and ends in front of its lists; its view draw follows.
-  WriteJump(GAME_DRAW_PARTS, reinterpret_cast<void*>(&DrawParts));
-  *reinterpret_cast<uint8_t*>(MODELS_SWITCH) = 0;
-  with_dll = true;
-  draw_view = reinterpret_cast<ViewDrawFn>(GAME_NODE_DRAW);
+  PlayWithDll();
   Begin(scenes, {});
   uint32_t fills = 0;
   bool right = true;
@@ -997,9 +1175,9 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     fills = run.fills;
   }
   std::printf("  DLL: %u textures a frame\n", fills);
-  const uint32_t wanted = ((guarded && variant != L"drawn-0") ? 16 : 24);
+  const uint32_t wanted = (window ? 16 : 24);
   Expect(right && fills + 1 >= wanted && fills <= wanted + 1, "DLL: every part with its own bones, only the drawn lists packed");
-  Expect(Logged("listed parts left out of the first big frame") == (guarded && variant != L"drawn-0"), "DLL: the left-out parts' line");
+  Expect(Logged("listed parts left out of the first big frame") == window, "DLL: the left-out parts' line");
   uint8_t* const node = scenes[0]->node.data();
   At<uint8_t>(node, NODE_PACKED) = 0;
   seen = {};
@@ -1024,6 +1202,8 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("SKIPPED: the test needs the game's file\n");
     return EXIT_SKIPPED;
   }
+  const std::wstring_view part = ((argc > 2) ? argv[2] : L"");
+  if (part == L"dll" && argc > 4 && std::wstring_view(argv[4]) == L"mixes") return StartMixes(argv[1], argv[3]);
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
     std::printf("SKIPPED: the game's address range is taken (error %lu)\n", GetLastError());
     return EXIT_SKIPPED;
@@ -1045,8 +1225,10 @@ int wmain(int argc, wchar_t** argv) {
   WriteJump(GAME_UPLOAD_BODY, reinterpret_cast<void*>(&UploadBody));
   *reinterpret_cast<uint8_t*>(UPLOAD_SWITCH) = 1;
   *reinterpret_cast<uint8_t*>(TASKS_SWITCH) = 0;
-  const std::wstring_view part = ((argc > 2) ? argv[2] : L"");
   if (part == L"dll" && argc > 4) return TestDll(api, argv[3], argv[4]);
+  if (part == L"dll-mix" && argc > 6) {
+    return TestMix(api, argv[3], argv[4], std::wstring_view(argv[5]) == L"1", std::wstring_view(argv[6]) == L"1");
+  }
   WriteJump(GAME_DRAW_PARTS, reinterpret_cast<void*>(&DrawParts));
 
   Expect(pack_rows::CheckGameCode(false, nullptr, api), "code: the game's file is the code that was read");

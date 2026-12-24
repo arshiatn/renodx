@@ -378,9 +378,10 @@ foreach ($variant in @('', 'on', 'both', 'no-key', 'check', 'plain', 'foreign', 
   }
 }
 # The drawn lists, the flagged pack, the refused texture and the picking lists on the game's own code, then the DLL's
-# start, once per process: without a key, each of the two keys at 0, the pack's hook refused, and the pack's code changed
-# between init and the start.
-foreach ($variant in @('', 'on', 'drawn-0', 'picking-0', 'row-out', 'changed')) {
+# start, once per process: without a key, each of the two keys at 0, the pack's hook refused, the view draw's hook out,
+# and the pack's code changed between init and the start; then every mix of the two keys with each part of the plugin out,
+# each in a process of its own with a time limit.
+foreach ($variant in @('', 'on', 'drawn-0', 'picking-0', 'row-out', 'pass-out', 'changed', 'mixes')) {
   $window_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $window_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
