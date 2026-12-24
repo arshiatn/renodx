@@ -708,6 +708,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // a texel left of and above D3D11's (unshifted, every ray started up to 0.69 m under the ground at 200 m at 256 x 144:
   // all blocked, tw_ruse_bridge 12). The captures' rows keep the game's clip (CaptureScene's, unjittered).
   const float* inverse = bridge.camera.data() + 16;
+  const std::array<float, 2> drawn_jitter = bridge::DrawnJitter();
   const std::array<double, 2> shift = bridge::RasterShift();
   twattila::rt_scene::Camera camera = {};
   for (size_t row = 0; row < 4; ++row) {

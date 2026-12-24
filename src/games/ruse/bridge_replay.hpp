@@ -5,7 +5,8 @@
 
 #pragma once
 
-#include <d3d11.h>
+#include <d3d11_1.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <include/reshade.hpp>
@@ -14,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -22,7 +24,9 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -42,6 +46,8 @@
 // indices, the vertex constants it reads), replayed at the game's present into one stream output buffer. A rigid draw
 // seen at its place in an earlier frame (its placement) isn't replayed again: about 1,800 of the B0 trace's 2,200 scene
 // draws a frame (tools/nontw/ruse/scripts/ru_trace_static.py), so a frame replays its skinned and moved draws alone.
+// R-323: with the anti-aliasing the units that moved since the last frame are drawn once more before the upscaler, for their
+// own motion (DrawObjectMotion).
 namespace ruse::replay {
 
 using Microsoft::WRL::ComPtr;
@@ -61,6 +67,10 @@ constexpr uint64_t PLACE_STILL_FRAMES = 16;
 // (300-odd draws in the same vertex declaration on the B0 trace, each a part of the patches), so those stay out (Record).
 constexpr uint32_t GROUND_SHADER = 0xF01502EA;
 constexpr uint32_t TERRAIN_SHADER = 0xF28418A2;  // the main pass's terrain
+// A unit is the one of its mesh that stood at most this far away in the last frame, in world units [NV: dxvk-remix
+// rtx_options.h:527 uniqueObjectDistance, a setting for each game, 300 "in game units"]. 1,000 (10 m) here: the planes fly
+// 34,900 units a second, 998 a frame at 35 fps; units of one mesh stand 200 to 714 apart at the closest, planes over 28,000.
+constexpr double MATCH_REACH = 1000.0;
 
 struct Placement {
   std::array<double, 3> translation = {};
@@ -97,6 +107,7 @@ struct Element {
 // A vertex declaration; `serial` tells a declaration made again at a freed handle from the one before.
 struct Declaration {
   std::vector<Element> elements;
+  uint32_t streams = 0;  // those its elements read (bits)
   uint64_t serial = 0;
 };
 
@@ -128,6 +139,15 @@ struct Draw {
   uint32_t place_index = 0;
   bool placed = false;
   bool skinned = false;  // bone inputs (BLENDINDICES): never placed, its own capture each frame
+  // Blended, yet it writes the depth, so the final depth is its (a whole unit): recorded for its motion alone.
+  bool see_through = false;
+  uint32_t streams_read = 0;  // the streams its declaration reads (bits)
+  // Its shader, its declaration and where its vertices and indices lie, not what is in them [NV: dxvk-remix
+  // rtx_draw_call_tracker.cpp:271, :410-423].
+  uint64_t mesh_key = 0;
+  // Its mesh and everything its position reads beside the camera, in bits; 0: not to be told from one frame to the next (its
+  // place isn't known, or it has a camera of its own).
+  uint64_t identity = 0;
 };
 
 // Why recorded draws were not replayed (logged with Trace One Frame).
@@ -144,8 +164,20 @@ struct Counts {
   uint32_t see_through = 0;
 };
 
+// DrawObjectMotion's objects on the proxy, made on the first unit that moves.
+struct MotionObjects {
+  std::unordered_map<uint32_t, ComPtr<ID3D11VertexShader>> shaders;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  ComPtr<ID3D11Buffer> constants;        // each unit's vertex constants of both frames, in windows
+  ComPtr<ID3D11Buffer> raster_shift;     // b3
+  ComPtr<ID3D11Buffer> pixel_constants;  // b12, motion.hlsli's
+};
+
 struct State {
-  bool enabled = false;  // the Scene Replay row (restart)
+  bool enabled = false;     // the rows below, any (restart): the game's buffers, declarations and binds are followed
+  bool stream_out = false;  // the Scene Replay row (restart)
+  bool motion = false;      // the Object Motion Vectors row, with the anti-aliasing
   bool rays = false;     // ray_tracing.hpp's row (restart): the draws go to the next frame's trace (CaptureScene)
   // This frame's draws recorded (with the rays only for a try that takes them: addon.cpp sets it at each present), and
   // whether `previous` holds a frame recorded from its start (the next trace's scene whole).
@@ -153,6 +185,7 @@ struct State {
   bool previous_whole = false;
   bool log_next = false;
   bool log_capture = false;
+  bool log_motion = false;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Mirror, std::shared_mutex> mirrors;
   renodx::utils::data::ParallelFlatHashMap<uint64_t, Mapping, std::shared_mutex> mappings;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Declaration, std::shared_mutex> declarations;
@@ -178,9 +211,10 @@ struct State {
   uint64_t frame = 0;
   std::unordered_map<uint64_t, std::vector<Placement>> placements;
   uint32_t serials = 0;
-  // The last frame's draws, constants and inverse view-projection, for this frame's trace (rays).
+  // The last frame's draws, constants and inverse view-projection, for this frame's trace (rays) and motion.
   std::vector<Draw> previous;
   std::vector<float> previous_constants;
+  std::vector<uint64_t> previous_written;  // log_motion's: the game's writes to each one's vertex buffers until then
   std::array<float, 16> previous_inverse = {};
   bool previous_valid = false;
   // The proxy's objects (made on the first replay).
@@ -191,8 +225,27 @@ struct State {
   ComPtr<ID3D11Query> statistics;
   ComPtr<ID3D11DepthStencilView> capture_depth;    // bound for rt_core's test of the main view (nothing drawn into it)
   std::array<UINT, 2> capture_size = {};           // capture_depth's: the helper's
+  MotionObjects motion_objects;
+  // The middle of a mesh's box in its own units, by mesh_key, read once (DrawObjectMotion).
+  std::unordered_map<uint64_t, std::array<double, 3>> middles;
 };
 inline State state;
+
+constexpr uint64_t KEY_START = 14695981039346656037ull;
+inline void Mix(uint64_t* key, uint64_t value) {
+  *key = (*key ^ value) * 1099511628211ull;
+  *key ^= *key >> 32;  // else two values that differ in their top bits alone cancel out
+}
+
+// The game's writes to a buffer so far.
+inline uint64_t Written(uint64_t handle) {
+  uint64_t count = 0;
+  state.mirrors.if_contains(handle, [&](const auto& entry) {
+    const auto& [key, mirror] = entry;
+    count = mirror.written;
+  });
+  return count;
+}
 
 // A1: the game's writes (map_buffer_region fires after Lock with its pointer, unmap before Unlock); the D3D9 device's
 // alone (none of the proxy's or another D3D11 device's resources in the mirrors).
@@ -250,6 +303,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (subobjects[index].type != reshade::api::pipeline_subobject_type::input_layout) continue;
     const auto* elements = static_cast<const reshade::api::input_element*>(subobjects[index].data);
     std::vector<Element> copied;
+    uint32_t streams = 0;
     for (uint32_t element = 0; element < subobjects[index].count; ++element) {
       copied.push_back({
           .semantic = (elements[element].semantic != nullptr) ? elements[element].semantic : "",
@@ -258,8 +312,10 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
           .offset = elements[element].offset,
           .format = elements[element].format,
       });
+      streams |= 1u << (elements[element].buffer_binding & 31u);
     }
-    state.declarations.insert_or_assign(pipeline.handle, Declaration{.elements = std::move(copied), .serial = ++state.declarations_made});
+    state.declarations.insert_or_assign(
+        pipeline.handle, Declaration{.elements = std::move(copied), .streams = streams, .serial = ++state.declarations_made});
   }
 }
 
@@ -333,14 +389,16 @@ inline void Record(const ReplayShader* shader, uint32_t index_count, uint32_t fi
   // The game's shadow maps keep the shadows of those that cast one (Rays Replace Shadow Maps on: the forests' only).
   // The trace's blended terrain (0x801A516E, 192 draws) is a ground layer above: each inside one of the pre-pass's patches
   // (the same vertices and indices).
-  if (state.blended || !state.depth_tested || !state.depth_written || state.color_mask == 0) {
+  // For the motion a blended draw with a matrix of its own that writes the depth too: 3 to 10 a frame, up to 4 of them whole
+  // units with nothing solid at their place. The upscaler gets their depth, so it gets their motion.
+  if ((state.blended && !(state.motion && shader->model >= 0)) || !state.depth_tested || !state.depth_written || state.color_mask == 0) {
     ++state.counts.see_through;
     return;
   }
   const size_t constants = state.constants.size();
   const auto& game = bridge::state.vertex_constants;
   state.constants.insert(state.constants.end(), game.begin(), game.begin() + (shader->registers * 4));
-  state.draws.push_back({
+  Draw& draw = state.draws.emplace_back(Draw{
       .shader = shader,
       .declaration = state.declaration,
       .streams = state.streams,
@@ -354,7 +412,50 @@ inline void Record(const ReplayShader* shader, uint32_t index_count, uint32_t fi
       .vertex_offset = vertex_offset,
       .topology = state.topology,
       .constants = constants,
+      .skinned = std::ranges::any_of(std::span(shader->inputs).first(shader->input_count),
+                                     [](const ShaderInput& input) { return std::strcmp(input.semantic, "BLENDINDICES") == 0; }),
+      .see_through = state.blended,
+      .mesh_key = KEY_START,
   });
+  state.declarations.if_contains(draw.declaration, [&](const auto& entry) {
+    const auto& [handle, declared] = entry;
+    draw.streams_read = declared.streams;
+  });
+  Mix(&draw.mesh_key, shader->hash);
+  Mix(&draw.mesh_key, draw.declaration);
+  // D3D9 keeps a stream nothing reads bound from the draw before: not part of the mesh.
+  for (UINT stream = 0; stream < STREAMS; ++stream) {
+    if ((draw.streams_read & (1u << stream)) == 0) continue;
+    Mix(&draw.mesh_key, draw.streams[stream]);
+    Mix(&draw.mesh_key, (uint64_t{draw.strides[stream]} << 32) | draw.offsets[stream]);
+  }
+  Mix(&draw.mesh_key, draw.index_buffer);
+  Mix(&draw.mesh_key, (uint64_t{draw.index_offset} << 32) | draw.index_size);
+  Mix(&draw.mesh_key, (uint64_t{draw.index_count} << 32) | draw.first_index);
+  Mix(&draw.mesh_key, (uint64_t{static_cast<uint32_t>(draw.vertex_offset)} << 32) | draw.topology);
+  const auto& camera = bridge::state;
+  if (!state.motion || shader->model == -2 || camera.scene_rows_frame != camera.frame
+      || std::memcmp(game.data() + (shader->clip * 4), camera.scene_rows.data(), sizeof(camera.scene_rows)) != 0) {
+    return;
+  }
+  // What its position reads beside the camera: not the other constants (the sun's view, the eye and the haze change with the
+  // camera), and of the bones the ones the game sent with it (above them lie an earlier draw's).
+  draw.identity = draw.mesh_key;
+  const auto mix_registers = [&](uint32_t first, uint32_t count) {
+    for (uint32_t index = first * 4; index < (first + count) * 4; index += 2) {
+      Mix(&draw.identity, (uint64_t{std::bit_cast<uint32_t>(game[index + 1])} << 32) | std::bit_cast<uint32_t>(game[index]));
+    }
+  };
+  if (draw.skinned) {
+    mix_registers(shader->model, 3);
+    mix_registers(0, camera.bone_registers);
+    return;
+  }
+  for (uint32_t index = 0; index < 16; ++index) {
+    if ((shader->place_constants >> index & 1) != 0) {
+      mix_registers(index, 1);
+    }
+  }
 }
 
 // The declaration's elements for `shader`'s inputs as a D3D11 input layout and b1's conversions (made once a pair).
@@ -473,18 +574,9 @@ inline void Replay(std::span<const float> inverse_view_projection) {
     return;
   }
   ++state.frame;
-  const auto written = [](uint64_t handle) {
-    uint64_t count = 0;
-    state.mirrors.if_contains(handle, [&](const auto& entry) {
-      const auto& [key, mirror] = entry;
-      count = mirror.written;
-    });
-    return count;
-  };
   for (auto& draw : state.draws) {
-    const auto inputs = std::span(draw.shader->inputs).first(draw.shader->input_count);
-    draw.skinned = std::ranges::any_of(inputs, [](const ShaderInput& input) { return std::strcmp(input.semantic, "BLENDINDICES") == 0; });
-    if (draw.skinned || inverse_view_projection.size() != 16 || draw.shader->clip < 0) continue;
+    // The placements are the rays' and Scene Replay's.
+    if (!(state.rays || state.stream_out) || draw.skinned || draw.see_through || inverse_view_projection.size() != 16 || draw.shader->clip < 0) continue;
     // Its model's rows 0-2 (the inverse x its camera rows, acting on column vectors), in doubles.
     const float* registers = state.constants.data() + draw.constants;
     const float* camera = registers + (draw.shader->clip * 4);
@@ -496,27 +588,19 @@ inline void Replay(std::span<const float> inverse_view_projection) {
         }
       }
     }
-    uint64_t key = 14695981039346656037ull;
-    const auto mix = [&key](uint64_t value) { key = (key ^ value) * 1099511628211ull; };
-    mix(draw.shader->hash);
-    mix(draw.declaration);
+    uint64_t key = draw.mesh_key;
     for (UINT stream = 0; stream < STREAMS; ++stream) {
-      mix(draw.streams[stream]);
-      mix((uint64_t{draw.strides[stream]} << 32) | draw.offsets[stream]);
-      mix(written(draw.streams[stream]));
+      if ((draw.streams_read & (1u << stream)) == 0) continue;
+      Mix(&key, Written(draw.streams[stream]));
     }
-    mix(draw.index_buffer);
-    mix(written(draw.index_buffer));
-    mix((uint64_t{draw.index_offset} << 32) | draw.index_size);
-    mix((uint64_t{draw.index_count} << 32) | draw.first_index);
-    mix((uint64_t{static_cast<uint32_t>(draw.vertex_offset)} << 32) | draw.topology);
+    Mix(&key, Written(draw.index_buffer));
     for (int row = 0; row < 3; ++row) {
       for (int column = 0; column < 3; ++column) {
-        mix(static_cast<uint64_t>(std::llround(model[(row * 4) + column] * 1024.0)));
+        Mix(&key, static_cast<uint64_t>(std::llround(model[(row * 4) + column] * 1024.0)));
       }
     }
     for (uint32_t index = 0; index < draw.shader->registers * 4u; ++index) {
-      if ((draw.shader->place_constants >> (index / 4) & 1) != 0) mix(std::bit_cast<uint32_t>(registers[index]));
+      if ((draw.shader->place_constants >> (index / 4) & 1) != 0) Mix(&key, std::bit_cast<uint32_t>(registers[index]));
     }
     const std::array<double, 3> translation = {model[3], model[7], model[11]};
     auto& candidates = state.placements[key];
@@ -545,10 +629,19 @@ inline void Replay(std::span<const float> inverse_view_projection) {
       return std::ranges::all_of(candidates, [](const Placement& placement) { return placement.frame + PLACE_RELEASE_FRAMES < state.frame; });
     });
   }
-  // With ray tracing the next frame's trace takes them (CaptureScene, in its camera): nothing replayed here.
-  if (state.rays) {
-    state.log_capture = state.log_next;
-    state.log_next = false;
+  if (state.log_next && state.motion) {
+    state.log_motion = true;
+    state.previous_written.clear();
+    for (const auto& draw : state.draws) {
+      uint64_t count = 0;
+      for (UINT stream = 0; stream < STREAMS; ++stream) {
+        if ((draw.streams_read & (1u << stream)) != 0) count += Written(draw.streams[stream]);
+      }
+      state.previous_written.push_back(count);
+    }
+  }
+  // The next frame's trace takes them (CaptureScene, in its camera), and its motion.
+  const auto keep_frame = [&] {
     state.previous_valid = inverse_view_projection.size() == 16;
     if (state.previous_valid) std::ranges::copy(inverse_view_projection, state.previous_inverse.begin());
     state.previous = std::move(state.draws);
@@ -557,6 +650,11 @@ inline void Replay(std::span<const float> inverse_view_projection) {
     state.draws.clear();
     state.constants.clear();
     state.counts = {};
+  };
+  if (state.rays || !state.stream_out) {
+    state.log_capture = state.log_next && state.rays;
+    state.log_next = false;
+    keep_frame();
     return;
   }
   auto* device = reinterpret_cast<ID3D11Device*>(proxy_reshade->get_native());
@@ -584,7 +682,7 @@ inline void Replay(std::span<const float> inverse_view_projection) {
   ID3D11Buffer* const game_constants = state.game_constants.Get();
   if (state.log_next) context->Begin(state.statistics.Get());
   for (const auto& draw : state.draws) {
-    if (draw.placed) continue;
+    if (draw.placed || draw.see_through) continue;
     if (draw.topology != static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list)
         && draw.topology != static_cast<uint32_t>(reshade::api::primitive_topology::triangle_strip)) {
       ++state.counts.fan;
@@ -658,9 +756,28 @@ inline void Replay(std::span<const float> inverse_view_projection) {
                               .c_str());
     state.log_next = false;
   }
-  state.draws.clear();
-  state.constants.clear();
-  state.counts = {};
+  keep_frame();
+}
+
+// What a draw is drawn again with on the proxy: its layout and its mirrored buffers; not usable: a strip or a fan, a layout
+// D3D11 has no format for, a buffer the game never wrote through a map.
+struct DrawInputs {
+  const Layout* layout = nullptr;
+  std::array<ID3D11Buffer*, STREAMS> streams = {};
+  ID3D11Buffer* indices = nullptr;
+  bool usable = false;
+};
+
+inline DrawInputs FindInputs(ID3D11Device* device, ID3D11DeviceContext* context, const Draw& draw) {
+  DrawInputs inputs = {.layout = GetLayout(device, draw), .indices = GetBuffer(device, context, draw.index_buffer)};
+  inputs.usable = draw.topology == static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list) && inputs.layout->usable
+                  && inputs.indices != nullptr && (inputs.layout->streams >> STREAMS) == 0;
+  for (UINT stream = 0; inputs.usable && stream < STREAMS; ++stream) {
+    if ((inputs.layout->streams & (1u << stream)) == 0) continue;
+    inputs.streams[stream] = GetBuffer(device, context, draw.streams[stream]);
+    inputs.usable = inputs.streams[stream] != nullptr;
+  }
+  return inputs;
 }
 
 // A5, at this frame's trace (ray_tracing.hpp; rays): the last frame's scene draws into rt_core's scene in this frame's
@@ -709,6 +826,7 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
   uint32_t skipped = 0;
   std::array<float, 1024> registers = {};
   for (const auto& draw : state.previous) {
+    if (draw.see_through) continue;
     Placement* placement = nullptr;
     if (const auto found = state.placements.find(draw.place_key); found != state.placements.end() && draw.place_index < found->second.size()) {
       placement = &found->second[draw.place_index];
@@ -721,16 +839,7 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
       ++skipped;
       continue;
     }
-    const Layout* layout = GetLayout(device, draw);
-    std::array<ID3D11Buffer*, STREAMS> streams = {};
-    ID3D11Buffer* indices = GetBuffer(device, context.Get(), draw.index_buffer);
-    bool usable = draw.topology == static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list) && layout->usable
-                  && indices != nullptr && (layout->streams >> STREAMS) == 0;
-    for (UINT stream = 0; usable && stream < STREAMS; ++stream) {
-      if ((layout->streams & (1u << stream)) == 0) continue;
-      streams[stream] = GetBuffer(device, context.Get(), draw.streams[stream]);
-      usable = streams[stream] != nullptr;
-    }
+    const auto [layout, streams, indices, usable] = FindInputs(device, context.Get(), draw);
     // Its reason stays while its placement does (a buffer the game writes later, or written again, is a new placement).
     if (!usable && placement != nullptr) {
       placement->unusable = true;
@@ -793,6 +902,388 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
   }
 }
 
+// At the bloom, over the camera's motion of the prepare pass: every unit that moved since the last frame drawn once more into
+// the bridge's motion texture, each vertex at its place now and at its place then in one vertex shader [NV: Donut
+// gbuffer_vs.hlsl:98-116], where it is the final depth (object_motion.ps_5_0).
+// Who a draw was in the last frame [NV: dxvk-remix a437ee8 rtx_draw_call_tracker.cpp], one step after the other over all of
+// the frame's draws: a. draws equal in everything are one, in both frames (:238-260); b. the last frame's equal one: it stands,
+// all bits, no tolerance (rtx_instance_manager.cpp:352-365), and keeps the camera's motion; c. the one at the same matrix with
+// other bones (:283-316), or of the same mesh where the mesh stands in the world; d. of those left the closest pairs of a mesh
+// first, within MATCH_REACH (:318-332 with the repair's order :678-737: its walk sees one draw at a time and is repaired after,
+// here all are known; in draw order a unit that comes into view takes its neighbour's past, and that one the next one's: 46
+// standing draws in the four recorded frames would move); e. none: the camera's motion.
+inline void DrawObjectMotion(ID3D11DeviceContext* context) {
+  if (!state.motion || !state.previous_whole || state.previous.empty() || state.draws.empty()) return;
+  const auto started = std::chrono::steady_clock::now();
+  const bool log = std::exchange(state.log_motion, false);
+  struct Past {
+    const Draw* draw = nullptr;
+    bool taken = false;
+  };
+  std::vector<Past> pasts;
+  std::unordered_map<uint64_t, size_t> past_of_identity;
+  for (const auto& draw : state.previous) {
+    if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {
+      pasts.push_back({.draw = &draw});
+    }
+  }
+  struct Unit {
+    const Draw* draw = nullptr;
+    const Draw* past = nullptr;
+  };
+  std::vector<Unit> units;  // those that don't stand
+  std::unordered_set<uint64_t> drawn;
+  uint32_t standing = 0;
+  uint32_t standing_rewritten = 0;
+  for (const auto& draw : state.draws) {
+    if (draw.identity == 0 || !drawn.insert(draw.identity).second) continue;
+    const auto same = past_of_identity.find(draw.identity);
+    if (same == past_of_identity.end()) {
+      units.push_back({.draw = &draw});
+      continue;
+    }
+    Past& past = pasts[same->second];
+    past.taken = true;
+    ++standing;
+    if (log && state.previous_written.size() == state.previous.size()) {
+      uint64_t written = 0;
+      for (UINT stream = 0; stream < STREAMS; ++stream) {
+        if ((draw.streams_read & (1u << stream)) != 0) written += Written(draw.streams[stream]);
+      }
+      standing_rewritten += (written != state.previous_written[past.draw - state.previous.data()]) ? 1u : 0u;
+    }
+  }
+  std::unordered_map<uint64_t, std::vector<size_t>> free_pasts;  // by mesh_key
+  for (size_t index = 0; index < pasts.size(); ++index) {
+    if (!pasts[index].taken) {
+      free_pasts[pasts[index].draw->mesh_key].push_back(index);
+    }
+  }
+  const auto matrix_of = [](const Draw& draw, const std::vector<float>& constants) {
+    return constants.data() + draw.constants + (draw.shader->model * 4);
+  };
+  uint32_t by_matrix = 0;
+  for (auto& unit : units) {
+    const auto group = free_pasts.find(unit.draw->mesh_key);
+    if (group == free_pasts.end()) continue;
+    const auto found = std::ranges::find_if(group->second, [&](size_t index) {
+      const Past& past = pasts[index];
+      return !past.taken
+             && (unit.draw->shader->model < 0
+                 || std::memcmp(matrix_of(*unit.draw, state.constants), matrix_of(*past.draw, state.previous_constants), 12 * sizeof(float)) == 0);
+    });
+    if (found == group->second.end()) continue;
+    pasts[*found].taken = true;
+    unit.past = pasts[*found].draw;
+    ++by_matrix;
+  }
+
+  // A draw's place: its matrix x the middle of its mesh's box [NV: rtx_draw_call_tracker.cpp:414-415]. The box from the
+  // processor's copies of the vertices its indices name, once a mesh: both places take the same one, so an old box moves both
+  // alike. Not read (an unknown format, a buffer never written through a map): the mesh's own origin.
+  uint32_t boxes_not_read = 0;
+  const auto place_of = [&](const Draw& draw, const std::vector<float>& constants) {
+    const auto [entry, added] = state.middles.try_emplace(draw.mesh_key);
+    std::array<double, 3>& middle = entry->second;
+    if (added) {
+      Element position;
+      state.declarations.if_contains(draw.declaration, [&](const auto& found) {
+        const auto& [handle, declared] = found;
+        const auto element = std::ranges::find_if(declared.elements, [](const Element& candidate) {
+          return candidate.semantic == "POSITION" && candidate.semantic_index == 0 && candidate.stream < STREAMS;
+        });
+        if (element != declared.elements.end()) {
+          position = *element;
+        }
+      });
+      std::vector<uint32_t> indices;
+      state.mirrors.if_contains(draw.index_buffer, [&](const auto& found) {
+        const auto& [handle, mirror] = found;
+        const size_t first = draw.index_offset + (size_t{draw.first_index} * draw.index_size);
+        if (first + (size_t{draw.index_count} * draw.index_size) > mirror.bytes.size()) return;
+        indices.resize(draw.index_count);
+        for (size_t index = 0; index < indices.size(); ++index) {
+          std::memcpy(&indices[index], mirror.bytes.data() + first + (index * draw.index_size), draw.index_size);
+        }
+      });
+      std::array<double, 3> low = {1e30, 1e30, 1e30};
+      std::array<double, 3> high = {-1e30, -1e30, -1e30};
+      state.mirrors.if_contains(draw.streams[position.stream], [&](const auto& found) {
+        const auto& [handle, mirror] = found;
+        for (const uint32_t index : indices) {
+          const int64_t vertex = int64_t{index} + draw.vertex_offset;
+          const size_t offset = draw.offsets[position.stream] + (static_cast<size_t>(vertex) * draw.strides[position.stream]) + position.offset;
+          std::array<uint8_t, 12> bytes = {};
+          if (vertex < 0 || offset + 8 > mirror.bytes.size()) continue;
+          std::memcpy(bytes.data(), mirror.bytes.data() + offset, std::min(bytes.size(), mirror.bytes.size() - offset));
+          std::array<double, 3> value = {};
+          switch (position.format) {
+            case reshade::api::format::r32g32b32_float:
+            case reshade::api::format::r32g32b32a32_float:
+              std::ranges::copy(std::bit_cast<std::array<float, 3>>(bytes), value.begin());
+              break;
+            case reshade::api::format::r16g16b16a16_float: {
+              const auto halves = std::bit_cast<std::array<DirectX::PackedVector::HALF, 6>>(bytes);
+              for (size_t axis = 0; axis < 3; ++axis) value[axis] = DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]);
+              break;
+            }
+            case reshade::api::format::r16g16b16a16_sint:
+            case reshade::api::format::r16g16b16a16_snorm: {
+              const auto shorts = std::bit_cast<std::array<int16_t, 6>>(bytes);
+              const double scale = (position.format == reshade::api::format::r16g16b16a16_snorm ? 1.0 / 32767.0 : 1.0);
+              for (size_t axis = 0; axis < 3; ++axis) value[axis] = shorts[axis] * scale;
+              break;
+            }
+            default: continue;
+          }
+          for (size_t axis = 0; axis < 3; ++axis) {
+            low[axis] = std::min(low[axis], value[axis]);
+            high[axis] = std::max(high[axis], value[axis]);
+          }
+        }
+      });
+      if (low[0] <= high[0]) {
+        for (size_t axis = 0; axis < 3; ++axis) middle[axis] = (low[axis] + high[axis]) * 0.5;
+      } else {
+        ++boxes_not_read;
+      }
+    }
+    const float* matrix = matrix_of(draw, constants);
+    std::array<double, 3> place = {};
+    for (size_t row = 0; row < 3; ++row) {
+      const float* values = matrix + (row * 4);
+      place[row] = (values[0] * middle[0]) + (values[1] * middle[1]) + (values[2] * middle[2]) + values[3];
+    }
+    return place;
+  };
+  struct Pair {
+    double distance = 0.0;
+    size_t unit = 0;
+    size_t past = 0;
+  };
+  std::vector<Pair> pairs;
+  std::vector<double> beyond_reach;  // the trace line's: the nearest past of a unit that has none within it
+  for (size_t index = 0; index < units.size(); ++index) {
+    const Draw& draw = *units[index].draw;
+    const auto group = free_pasts.find(draw.mesh_key);
+    if (units[index].past != nullptr || draw.shader->model < 0 || group == free_pasts.end()) continue;
+    const std::array<double, 3> place = place_of(draw, state.constants);
+    double nearest = 1e30;
+    for (const size_t past : group->second) {
+      if (pasts[past].taken) continue;
+      const std::array<double, 3> before = place_of(*pasts[past].draw, state.previous_constants);
+      const double distance = std::hypot(place[0] - before[0], place[1] - before[1], place[2] - before[2]);
+      nearest = std::min(nearest, distance);
+      if (distance <= MATCH_REACH) {
+        pairs.push_back({.distance = distance, .unit = index, .past = past});
+      }
+    }
+    if (nearest > MATCH_REACH && nearest < 1e30) {
+      beyond_reach.push_back(nearest);
+    }
+  }
+  std::ranges::sort(pairs, {}, [](const Pair& pair) { return std::tie(pair.distance, pair.unit, pair.past); });
+  uint32_t by_place = 0;
+  uint32_t doubtful = 0;
+  double largest_distance = 0.0;
+  for (const auto& pair : pairs) {
+    Unit& unit = units[pair.unit];
+    if (unit.past != nullptr || pasts[pair.past].taken) continue;
+    unit.past = pasts[pair.past].draw;
+    pasts[pair.past].taken = true;
+    ++by_place;
+    largest_distance = std::max(largest_distance, pair.distance);
+    if (log && std::ranges::any_of(pairs, [&](const Pair& other) {
+          return other.unit == pair.unit && other.past != pair.past && other.distance <= pair.distance * 2.0;
+        })) {
+      ++doubtful;
+    }
+  }
+
+  auto& camera = bridge::state;
+  auto& objects = state.motion_objects;
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  struct Redraw {
+    const Unit* unit = nullptr;
+    DrawInputs inputs;
+    ID3D11VertexShader* shader = nullptr;
+    UINT first = 0;  // this frame's constants in `constants`, the last frame's after them
+    UINT window = 0;
+  };
+  std::vector<Redraw> redraws;
+  UINT registers = 0;
+  uint32_t unusable = 0;
+  for (const auto& unit : units) {
+    if (unit.past == nullptr) continue;
+    const ReplayShader& replayed = *unit.draw->shader;
+    const DrawInputs inputs = FindInputs(device.Get(), context, *unit.draw);
+    auto& shader = objects.shaders[replayed.hash];
+    if (inputs.usable && shader == nullptr) {
+      device->CreateVertexShader(replayed.motion.data(), replayed.motion.size(), nullptr, shader.GetAddressOf());
+    }
+    if (!inputs.usable || shader == nullptr) {
+      ++unusable;
+      continue;
+    }
+    // VSSetConstantBuffers1's windows begin at multiples of 16 constants.
+    const UINT window = (replayed.registers + 15u) & ~15u;
+    redraws.push_back({.unit = &unit, .inputs = inputs, .shader = shader.Get(), .first = registers, .window = window});
+    registers += 2 * window;
+  }
+  if (!redraws.empty()) {
+    ComPtr<ID3D11DeviceContext1> context1;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> depth;
+    // Every window is as long as the shaders' 256 constants: 256 more after the last one's.
+    const UINT constants_size = (registers + 256) * 16;
+    D3D11_BUFFER_DESC constants_desc = {};
+    if (objects.constants != nullptr) {
+      objects.constants->GetDesc(&constants_desc);
+    }
+    bool made = SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))
+                && SUCCEEDED(device->CreateRenderTargetView(camera.motion.proxy.Get(), nullptr, target.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(camera.depth.proxy.Get(), nullptr, depth.GetAddressOf()));
+    if (made && constants_desc.ByteWidth < constants_size) {
+      constants_desc = {.ByteWidth = std::bit_ceil(constants_size), .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+                        .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+      made = SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.ReleaseAndGetAddressOf()));
+    }
+    if (made && objects.pixel_shader == nullptr) {
+      const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+      const D3D11_BUFFER_DESC raster_shift = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC pixel_constants = {.ByteWidth = 13 * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      made = SUCCEEDED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreateBuffer(&raster_shift, nullptr, objects.raster_shift.ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreateBuffer(&pixel_constants, nullptr, objects.pixel_constants.ReleaseAndGetAddressOf()))
+             && SUCCEEDED(device->CreatePixelShader(__object_motion.data(), __object_motion.size(), nullptr, objects.pixel_shader.GetAddressOf()));
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (!made || FAILED(context->Map(objects.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+      reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Object motion: its objects weren't made: off, the camera's motion alone");
+      state.motion = false;
+      return;
+    }
+    for (const auto& redraw : redraws) {
+      auto* window = static_cast<uint8_t*>(mapped.pData) + (size_t{redraw.first} * 16);
+      const size_t size = size_t{redraw.unit->draw->shader->registers} * 16;
+      std::memcpy(window, state.constants.data() + redraw.unit->draw->constants, size);
+      std::memcpy(window + (size_t{redraw.window} * 16), state.previous_constants.data() + redraw.unit->past->constants, size);
+    }
+    context->Unmap(objects.constants.Get(), 0);
+    const auto [shift_x, shift_y] = bridge::RasterShift();
+    const std::array<float, 4> raster_shift = {static_cast<float>(shift_x), static_cast<float>(shift_y)};
+    context->UpdateSubresource(objects.raster_shift.Get(), 0, nullptr, raster_shift.data(), 0, 0);
+    std::array<float, 13 * 4> pixel_constants = {};
+    pixel_constants[34] = static_cast<float>(camera.width);  // motion_times.zw; the rest 0: the clip positions hold no jitter
+    pixel_constants[35] = static_cast<float>(camera.height);
+    context->UpdateSubresource(objects.pixel_constants.Get(), 0, nullptr, pixel_constants.data(), 0, 0);
+
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(camera.width), .Height = static_cast<float>(camera.height), .MaxDepth = 1.f};
+    ID3D11Buffer* const constants = objects.constants.Get();
+    context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->RSSetState(objects.rasterizer.Get());
+    context->RSSetViewports(1, &viewport);
+    context->GSSetShader(nullptr, nullptr, 0);
+    context->PSSetShader(objects.pixel_shader.Get(), nullptr, 0);
+    context->PSSetConstantBuffers(12, 1, objects.pixel_constants.GetAddressOf());
+    context->PSSetShaderResources(0, 1, depth.GetAddressOf());
+    context->VSSetConstantBuffers(3, 1, objects.raster_shift.GetAddressOf());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    constexpr UINT WINDOW = 256;
+    for (const auto& redraw : redraws) {
+      const Draw& draw = *redraw.unit->draw;
+      const UINT now = redraw.first;
+      const UINT before = redraw.first + redraw.window;
+      context1->VSSetConstantBuffers1(0, 1, &constants, &now, &WINDOW);
+      context1->VSSetConstantBuffers1(2, 1, &constants, &before, &WINDOW);
+      context->VSSetConstantBuffers(1, 1, redraw.inputs.layout->conversion.GetAddressOf());
+      context->VSSetShader(redraw.shader, nullptr, 0);
+      context->IASetInputLayout(redraw.inputs.layout->layout.Get());
+      context->IASetVertexBuffers(0, STREAMS, redraw.inputs.streams.data(), draw.strides.data(), draw.offsets.data());
+      context->IASetIndexBuffer(redraw.inputs.indices, (draw.index_size == 4) ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT, draw.index_offset);
+      context->DrawIndexed(draw.index_count, draw.first_index, draw.vertex_offset);
+    }
+    const std::array<ID3D11Buffer*, 4> no_constants = {};
+    ID3D11ShaderResourceView* const no_texture = nullptr;
+    const std::array<ID3D11Buffer*, STREAMS> no_streams = {};
+    const std::array<UINT, STREAMS> zeros = {};
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->RSSetState(nullptr);
+    context->PSSetShader(nullptr, nullptr, 0);
+    context->PSSetConstantBuffers(12, 1, no_constants.data());
+    context->PSSetShaderResources(0, 1, &no_texture);
+    context->VSSetShader(nullptr, nullptr, 0);
+    context->VSSetConstantBuffers(0, 4, no_constants.data());
+    context->IASetInputLayout(nullptr);
+    context->IASetVertexBuffers(0, STREAMS, no_streams.data(), zeros.data(), zeros.data());
+    context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
+  }
+  if (!log) return;
+
+  // Trace One Frame: this frame's match.
+  const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  uint32_t place_unknown = 0;
+  uint32_t other_camera = 0;
+  uint32_t other_bones = 0;
+  std::unordered_map<uint64_t, int> number_changed;  // by mesh, of the draws with a matrix
+  std::unordered_set<uint64_t> places;
+  for (const auto& draw : state.draws) {
+    if (draw.shader->model == -2) {
+      ++place_unknown;
+    } else if (draw.identity == 0) {
+      ++other_camera;
+    }
+    if (draw.shader->model < 0) continue;
+    ++number_changed[draw.mesh_key];
+    if (!draw.skinned || drawn.erase(draw.identity) == 0) continue;  // each once
+    uint64_t place = draw.mesh_key;
+    const float* matrix = matrix_of(draw, state.constants);
+    for (size_t index = 0; index < 12; ++index) Mix(&place, std::bit_cast<uint32_t>(matrix[index]));
+    other_bones += places.insert(place).second ? 0u : 1u;
+  }
+  for (const auto& draw : state.previous) {
+    if (draw.shader->model >= 0) --number_changed[draw.mesh_key];
+  }
+  std::unordered_map<uint64_t, uint32_t> group_sizes;
+  uint32_t without_past = 0;
+  uint32_t largest_group = 0;
+  for (const auto& unit : units) {
+    without_past += (unit.past == nullptr) ? 1u : 0u;
+    if (unit.draw->shader->model >= 0) {
+      largest_group = std::max(largest_group, ++group_sizes[unit.draw->mesh_key]);
+    }
+  }
+  std::ranges::sort(beyond_reach, std::greater());
+  std::string nearest;
+  for (size_t index = 0; index < std::min<size_t>(beyond_reach.size(), 3); ++index) nearest += std::format(" {:.0f}", beyond_reach[index]);
+  int64_t camera_steps = 0;
+  for (size_t index = 0; index < camera.game_previous_rows.size(); ++index) {
+    camera_steps = std::max(camera_steps, std::abs(int64_t{std::bit_cast<int32_t>(camera.game_previous_rows[index])}
+                                                   - int64_t{std::bit_cast<int32_t>(camera.camera[index])}));
+  }
+  uint64_t copied = 0;
+  state.mirrors.for_each([&](const auto& entry) {
+    const auto& [handle, mirror] = entry;
+    copied += mirror.bytes.size();
+  });
+  reshade::log::message(
+      reshade::log::level::info,
+      std::format("[R.U.S.E.] Object motion: {} draws ({} blended), {} standing ({} with vertices written since the last frame), {} moved at their "
+                  "matrix, {} by the nearest place (largest distance {:.0f}, {} with another one within twice theirs, largest group {}), {} drawn "
+                  "again, {} not (strip or fan, no layout, unmirrored buffer), {} without a past (nearest beyond {:.0f}:{}), not matched: {} place "
+                  "unknown, {} another camera; {} at one matrix with other bones, {} meshes in another number, {} boxes not read; the game's last "
+                  "camera {} float steps off the drawn one; {:.1f} MB of buffer copies, {:.3f} ms",
+                  state.draws.size(), std::ranges::count_if(state.draws, &Draw::see_through), standing, standing_rewritten, by_matrix, by_place,
+                  largest_distance, doubtful, largest_group, redraws.size(), unusable, without_past, MATCH_REACH, (nearest.empty() ? " none" : nearest),
+                  place_unknown, other_camera, other_bones,
+                  std::ranges::count_if(number_changed, [](const auto& entry) { return entry.second != 0; }), boxes_not_read, camera_steps,
+                  static_cast<double>(copied) / (1 << 20), milliseconds)
+          .c_str());
+}
+
 // The game's D3D9 device going: its buffers and declarations with it; the proxy's: its objects (made again on the next
 // replay); no other device's.
 inline void OnDestroyDevice(reshade::api::device* device) {
@@ -805,6 +1296,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     state.previous.clear();
     state.previous_whole = false;
     state.placements.clear();
+    state.middles.clear();
     return;
   }
   if (!renodx::utils::device_proxy::IsProxyDevice(device)) return;
@@ -814,6 +1306,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   state.positions.Reset();
   state.statistics.Reset();
   state.capture_depth.Reset();
+  state.motion_objects = {};
+  state.middles.clear();
   state.mirrors.for_each_m([](auto& entry) {
     auto& [handle, mirror] = entry;
     mirror.buffer.Reset();

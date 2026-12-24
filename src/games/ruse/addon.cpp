@@ -176,7 +176,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
       shader = &*found;
     }
   }
-  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
+  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0, shader != nullptr);
   ruse::ray_tracing::OnSpriteDraw(cmd_list, [&] { cmd_list->draw_indexed(index_count, 1, first_index, vertex_offset, 0); });
   if (ruse::replay::state.enabled && scene_draw) {
     ruse::replay::Record(shader, index_count, first_index, vertex_offset);
@@ -767,9 +767,10 @@ void OnPresentFrame(
     ruse::replay::Replay(ruse::bridge::state.camera_valid ? std::span<const float>(ruse::bridge::state.camera).subspan(16, 16)
                                                          : std::span<const float>());
   }
-  // With the rays the next frame's scene draws are recorded only for a try that takes them: no replay work while they
-  // don't trace.
-  ruse::replay::state.recording = !ruse::replay::state.rays || ruse::ray_tracing::SceneWanted();
+  // For the units' motion every frame; with the rays alone only for a try that takes them: no replay work while they don't
+  // trace.
+  ruse::replay::state.recording = ruse::replay::state.motion
+                                  || (ruse::replay::state.rays ? ruse::ray_tracing::SceneWanted() : ruse::replay::state.stream_out);
   native_gui_phase = false;
   skip_host_present = false;
   proxy_present_started = false;
@@ -1584,7 +1585,7 @@ void ConfigureAddon() {
                                    {
                                      const twattila::rt_scene::internal::CpuTime timed(
                                          ruse::ray_tracing::Timed(&ruse::ray_tracing::state.steps.evaluate));
-                                     ruse::bridge::Evaluate(cmd_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
+                                     ruse::bridge::Evaluate(cmd_list, __bridge_quad, __bridge_prepare, __bridge_writeback, &ruse::replay::DrawObjectMotion);
                                    }
                                    ruse::bridge::StampPass(host, ruse::bridge::ANTI_ALIASED);
                                    ruse::ray_tracing::OnBloom(cmd_list);
@@ -1608,6 +1609,27 @@ void ConfigureAddon() {
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
     ruse::bridge::state.gpu_sync = ruse::bridge::state.enabled && setting->GetValue() != 0.f;
+  }
+  {
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "RuseAntiAliasingObjectMotion",
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Object Motion Vectors",
+        .section = AA_SECTION,
+        .tooltip = "Moving units tell the upscaler how they move, so they stay sharp.\n"
+                   "Off: a little faster in big battles, moving units can smear.\n"
+                   "Turning it on after a start with it off needs a restart.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return ruse::bridge::state.enabled; },
+        .is_global = true,
+        // Live only where this start follows the game's buffers and draws (replay_followed).
+        .on_change_value = [](float, float current) { ruse::replay::state.motion = replay_followed && ruse::bridge::state.enabled && current != 0.f; },
+    };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    settings.push_back(setting);
+    ruse::replay::state.motion = ruse::bridge::state.enabled && setting->GetValue() != 0.f;
+    ruse::replay::state.enabled = ruse::replay::state.enabled || ruse::replay::state.motion;
   }
   // Frame generation and Reflex (live): Attila's rows and keys.
   const auto generating = [] { return ruse::bridge::state.enabled && generation_sliders.frame_generation != 0.f; };
@@ -1722,9 +1744,10 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
-    ruse::replay::state.enabled = setting->GetValue() != 0.f;
-    ruse::replay::state.log_next = ruse::replay::state.enabled;
-    readable_depth_enabled = readable_depth_enabled || ruse::replay::state.enabled;
+    ruse::replay::state.stream_out = setting->GetValue() != 0.f;
+    ruse::replay::state.enabled = ruse::replay::state.enabled || ruse::replay::state.stream_out;
+    ruse::replay::state.log_next = ruse::replay::state.stream_out;
+    readable_depth_enabled = readable_depth_enabled || ruse::replay::state.stream_out;
   }
   {
     auto* setting = new renodx::utils::settings::Setting{
@@ -2069,8 +2092,7 @@ void ConfigureAddon() {
                                       ChangeRenderSize(host, static_cast<UINT>(width), static_cast<UINT>(height));
                                     }
                                     ruse::bridge::StampPass(host, ruse::bridge::CAMERA_PASS);
-                                    std::memcpy(bridge.camera.data(), bridge.pixel_registers.data(), sizeof(bridge.camera));
-                                    bridge.camera_valid = true;
+                                    ruse::bridge::NoteCameraPass();
                                     ruse::ray_tracing::OnCameraPass();
                                     return true;
                                   }};
@@ -2309,6 +2331,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(ruse::bridge::OnDestroyDevice);
   }
   if (ruse::replay::state.enabled) {
+    replay_followed = true;
     // Before the game's device: ReShade hooks the buffers' Lock / Unlock once an add-on asks for map / unmap.
     reshade::register_event<reshade::addon_event::map_buffer_region>(ruse::replay::OnMapBuffer);
     reshade::register_event<reshade::addon_event::unmap_buffer_region>(ruse::replay::OnUnmapBuffer);
