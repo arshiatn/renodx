@@ -209,9 +209,9 @@ def build():
     code = run('configure', '--preset', f'clang-{arch}', '-DCMAKE_CXX_COMPILER=' + os.path.join(TOOLS, 'llvm', 'bin', 'clang-cl.exe').replace('\\', '/'))
     if code == 0:
         wanted = (target,)
-        if target == 'tests':  # the shader headers its rows include, and the library those link
+        if target == 'tests':  # the shader headers its rows include, and the libraries those link
             wanted = sorted({s + '-shaders' for r in test_rows(arch) for s in r.get('shaders', [])})
-            wanted = (*wanted, 'detours_build') if wanted else ()
+            wanted = (*wanted, 'detours_build', 'minhook') if wanted else ()
         make = ('--build', folder, '--config', 'Release', '--target', *wanted, '--', '-k', '0')
         code = run('build', *make) if wanted else 0
         if code != 0:  # what failed once more, with every error instead of the first 20
