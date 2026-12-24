@@ -748,7 +748,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Fog Strength",
         .section = "Extra",
-        .tooltip = "How thick the game's fog and haze are. 0 = none, 1 = the game's, 2 = double.",
+        .tooltip = "How dense the game's fog and haze are. 0 = none, 1 = the game's, 2 = twice as dense.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",

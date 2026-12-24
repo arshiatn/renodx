@@ -18,7 +18,7 @@ Texture2D<float4> t_rt_fog_positions : register(t45);
 
 // What the fog in full shadow keeps of its sun-lit colour (the sky's light it scatters), where that colour holds both.
 // A look number (OP-164): the game's fog has one colour for both lights. NVIDIA's forest sample, which has them apart, keeps 0.2 of
-// the sun's and dims the sky's by up to 0.35 [NV: dx12_forest_ray_tracing fog_common.h:369-395]; it comes with that sample's march.
+// the sun's and 0.65 of the sky's [NV: dx12_forest_ray_tracing fog_common.h:369, :375]: Attila does (rt_battle_fog.hlsli FOG_KEEPS_*); this stays for the games not ported yet.
 #ifndef RT_FOG_SHADE
 #define RT_FOG_SHADE 0.35f
 #endif
