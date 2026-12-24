@@ -84,7 +84,7 @@ constexpr uint32_t AMD = regeneration::AMD_VENDOR;
 
 // A game's start on `vendor`'s card: the page made anew, the helper's block empty.
 struct Game {
-  feature::SssSliders shadows = {.mode = 0.f};
+  feature::SssSliders shadows;
   feature::AaSliders aa = {.method = 6.f};
   core::Sliders rays;
   float ssao_mode = 0.f;
