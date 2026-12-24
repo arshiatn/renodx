@@ -140,7 +140,7 @@ if ($Fault -and -not $RunOnly) {
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
     'swapped' { "const UINT now = redraw.first;`n      const UINT before = redraw.first + redraw.window;", "const UINT before = redraw.first;`n      const UINT now = redraw.first + redraw.window;" }
-    'shift' { '{static_cast<float>(shift_x), static_cast<float>(shift_y)}', '{shift_x * 0.f, shift_y * 0.f}' }
+    'shift' { '{static_cast<float>(shift_x), static_cast<float>(shift_y)}', '{static_cast<float>(shift_x * 0.0), static_cast<float>(shift_y * 0.0)}' }
     'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
     'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
     'inverse' { 'if (state.scene_rows_frame != state.frame || !Invert(', 'if (true || !Invert(' }

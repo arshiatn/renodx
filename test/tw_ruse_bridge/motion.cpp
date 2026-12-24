@@ -559,7 +559,7 @@ int main(int argc, char** argv) {
           }
         }
         for (uint32_t id = 0; id < IDS; ++id) {
-          const bool here = id <= GROUND_ID || std::ranges::contains(things, id, &Thing::id);
+          const bool here = id <= GROUND_ID || std::ranges::find(things, id, &Thing::id) != things.end();
           if (!here) continue;
           std::printf("  %-16s %8zu pixels, %s: %zu off (%.3f %%), largest %.3f px\n", NAMES[id], pixels[id], moved[id].known ? "its own motion" : "the camera's in bits",
                       wrong[id], 100.0 * static_cast<double>(wrong[id]) / static_cast<double>(std::max<size_t>(pixels[id], 1)), largest[id]);
