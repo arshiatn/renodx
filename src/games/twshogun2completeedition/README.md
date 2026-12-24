@@ -2,6 +2,9 @@
 
 ## Next release: notes draft
 
+- Changed: **PsychoV35** follows every map's own film curve in the shadows, Fall of the Samurai's campaign map too: that map's
+  shadows are much brighter than before (they were up to 4.5 times too dark), as in the game's SDR picture. V35 Contrast,
+  Shadows, Saturation and Highlight Contrast start at 1 again; saved values are cleared once. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Fixed: with the game's own DLSS, frame generation off and every ray-traced effect off, the video memory of the add-on's DLSS, FSR
   or XeSS is given back. Before, it stayed taken until the game was restarted. (Not run in game.)
@@ -115,10 +118,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
 - Proven offline: test/tw_shogun2_romer_toe (WARP, the add-on's 0xEF060C7C): the shipped values within 4.3 % of the
   game's SDR below 15 nits and the fit's best; CONTROLS Musa's own fails (521.9 %), HDR (Extended) the game's grey
   (0.00 %).
-- Not yet: Fall of the Samurai's campaign map (bos_japan, data_fots.pack: slope 0.52 / 0.63 / 0.68 with their own toe
-  and shoulder) keeps the battle maps' fit; there PsychoV35 sits off the game's SDR below 15 nits: winter x0.82..x1.12
-  (Musa's own x1.38..x10.35), slope 0.63 x0.39..x0.70 (was x1.22..x5.10), slope 0.68 x0.22..x0.66 (was x1.11..x3.23). A
-  per-map fit is next.
+- Overtaken on 2026-12-25: PsychoV35 follows each map's own film curve (top of this file), no slider imitates it.
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
@@ -259,7 +259,7 @@ white), the proxy decodes and scales by UI.
 | SDR | Stock, at Paper White. |
 | HDR (Extended) | Default (v3). marat569's UE Filmic Extended as in Expeditions: Rome / Tales of Arise, on the game's curve (no RRT or blue correction: the game has none): the curve below mid gray, its tangent at mid gray above, 37.5% back to the curve, the game's grading, then above Paper White a per-channel roll-off to Peak (AP1; until 2026-12-22 a shoulder from the curve's mid gray). Same as SDR up to about scene 0.5. v1-v2: the curve's shoulder asymptote raised to Peak (fire about 300 nits: too little). |
 | HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. |
-| HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored as V31 on the curve's mid gray with each map's contrast; Hue Clip Emulation (default 70) toward the game's curve on each AP1 channel, clipped; the game's grading after it. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
+| HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), behind each map's own film curve below mid gray (its shadows; since 2026-12-25), PsychoV35's straight line at the map's contrast above it; Hue Clip Emulation (default 70) toward the game's curve on each AP1 channel, clipped; the game's grading after it. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
 Both HDR modes: the game's gamma (menu Gamma / 10 = g_gamma_output, 2.0 by default) shown as SDR shows it, x^(2.2 /
 gamma) below 1, its tangent above (v1-v2 left it out: HDR mid tones 25-35% brighter than SDR); the menu's Brightness

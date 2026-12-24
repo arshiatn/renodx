@@ -20,6 +20,11 @@
 #include "../../twattila/psycho_test31.hlsli"
 #include "../../twattila/psycho35.hlsli"
 
+// PsychoV35: the exponent by which the film curve falls off above mid gray toward PsychoV35's own line. Fitted: 0.004 to
+// 0.005 keep both the highlights within 20 % of Musa's own at 2500 / 275 nits and the game's picture within 1 % from 15 to
+// 100 nits (test/tw_shogun2_romer_toe).
+static const float V35_GAME_FADE = 0.005f;
+
 cbuffer camera_VS_PS : register(b0)
 {
   float4 screen_size : packoffset(c37);
@@ -409,16 +414,23 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
     scene = graded;
     hue_shift = (SHOGUN_SDR_OUTPUT ? 0.f : SI.ext_highlight_hue_shift);
   } else if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) as V31: on the curve's mid gray, each map's contrast, the grading after it.
+    // PsychoV35 (twattila/psycho35.hlsli) behind the map's own film curve, a channel at a time as that curve works: below
+    // mid gray the curve itself, above it the larger of it and PsychoV35's straight line at the map's contrast (its slope
+    // over the battle maps' 0.88), as Warhammer II's and III's t00; there the game's curve gives way a little toward that
+    // line (V35_GAME_FADE: 0.35 % a stop, under 1 % up to 100 nits). The grading after it.
+    const float3 curve_input = max(untonemapped, 0.f);
+    const float3 game = FilmToneMap(curve_input, white_clip);
+    float3 unused_slope;
+    const float3 above = mid_gray * renodx::tonemap::psychov::custom_psycho35_ApplyAnchoredTonalGrading(
+                                        curve_input / 0.18f, g_tone_mapping_film_slope / 0.88f, 0.f, 1.f, 1.f, 1.f, 1.f, unused_slope);
+    const float3 game_above = game * pow(max(curve_input / 0.18f, 1.f), -V35_GAME_FADE);
+    float3 handoff = AP1ToBT709((curve_input < 0.18f) ? game : max(above, game_above));
     // Hue Clip Emulation toward the hue the game's curve gives each channel, clipped; it replaces V31's highlight shifts.
-    float3 untonemapped_bt709 = AP1ToBT709(untonemapped);
     [branch]
     if (SI.hue_clip > 0.f) {
-      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(
-          untonemapped_bt709, AP1ToBT709(saturate(FilmToneMap(untonemapped, white_clip))), SI.hue_clip);
+      handoff = renodx::tonemap::psychov::HueTransfer(handoff, AP1ToBT709(saturate(game)), SI.hue_clip);
     }
-    colour = GradeAP1(BT709ToAP1(
-        ApplyPsychoV35(untonemapped_bt709, peak, SHOGUN_SDR_OUTPUT, mid_gray, g_tone_mapping_film_slope / 0.88f)));
+    colour = GradeAP1(BT709ToAP1(ApplyPsychoV35(handoff * (0.18f / mid_gray), peak, SHOGUN_SDR_OUTPUT, mid_gray)));
     scene = untonemapped;
     hue_shift = 0.f;
   } else {

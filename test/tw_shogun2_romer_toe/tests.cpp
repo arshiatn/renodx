@@ -2,14 +2,14 @@
 // (build\<game>.include\embed): Shogun 2's tonemap00 0xEF060C7C (UE4's FilmToneMap with the game's constants, its
 // grading neutral, Gamma 2.0) and Rome Remastered's t00 0xB72063D6 (Feral's Hable on the luminance, the LUT's strength 0,
 // the auto exposure's 1, no vignette, no dither). Recommended (PsychoV35 at its defaults, each game's Hue Clip: Shogun 2
-// 70, Rome Remastered 80) and Shogun 2's "SDR-like" preset (the V35 fit's sliders, Roll-off 2) against Rendering Mode
+// 70, Rome Remastered 80) and Shogun 2's "SDR-like" preset (Roll-off 2) against Rendering Mode
 // SDR, both as a 2.2 display shows them, 1000 / 203 nits: grey where SDR is 0.05 - 1, 1 - 15 and 15 - 100 nits; colour (OkLab
 // chroma at equal lightness) where SDR is 1 - 30 and 30 - 150 nits (tw_psychov35 part 8's bands); each grey ramp must
-// rise and SDR reach 150 nits (the bindings reach the curves). Then the V35 FIT: PsychoV35's Contrast, Shadows,
-// Saturation and Highlight Contrast minimax-fitted to Shogun 2's SDR below white (slope 0.88); shared.h SHOGUN_V35_* must
-// sit within 5 % and within 0.5 % of the fit's best, keep PsychoV35's highlights within 15 % at 1000 / 203 (the fit's
-// guard) and 20 % at 2500 / 275 (below white there a report); controls: Musa's own sliders must fail the 5 %, HDR
-// (Extended) must be the game's grey. Rome Remastered's fit: a report.
+// rise and SDR reach 150 nits (the bindings reach the curves). Shogun 2's PsychoV35 sits behind each map's own film curve:
+// its bars on all four curves of the game (below), PsychoV35's highlights within 15 % of Musa's own at 1000 / 203 and 20 % at
+// 2500 / 275 among them; controls: Musa's own must fail the shadows, HDR (Extended) must be the game's grey. Then the V35 FIT for
+// Rome Remastered: PsychoV35's sliders minimax-fitted to the game's SDR below white, shared.h ROME_V35_* within 5 % and
+// within 0.5 % of the fit's best; control: Musa's own sliders must fail the 5 %.
 // At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fits
 // and the bars on that first tile.
 // First Shogun 2's tone mapper by itself (TestShogun2Output): HDR (Extended)'s roll-off starts at Paper White whatever the
@@ -35,6 +35,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_changed_shader.hpp"
 #include "../tw_device.hpp"
 #include "../tw_tiles.hpp"
 
@@ -566,14 +567,10 @@ int main(int argc, char** argv) {
   for (const auto& [label, scene] : std::array<std::pair<const char*, const Bindings*>, 2>{
            {{"slope 0.88, shoulder 0.135", &battle}, {"bos_japan winter, slope 0.519, toe 0.525, shoulder 0.230", &winter}}}) {
     const auto sdr = RunShogun2(tonemap00.Get(), *scene, Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f));
-    Report(std::format("Shogun 2 Musa's own sliders, {}", label).c_str(), sdr,
+    Report(std::format("Shogun 2 PsychoV35's defaults, {}", label).c_str(), sdr,
            RunShogun2(tonemap00.Get(), *scene, Psycho35<ShogunData>(3.f, 0.7f, 1.f, 1.f)));
-    auto sdr_like = Psycho35<ShogunData>(3.f, 0.7f, SHOGUN_V35_CONTRAST, 2.f);
-    sdr_like.v35_shadows = SHOGUN_V35_SHADOWS;
-    sdr_like.v35_saturation = SHOGUN_V35_SATURATION;
-    sdr_like.v35_highlight_contrast = SHOGUN_V35_HIGHLIGHT_CONTRAST;
-    Report(std::format("Shogun 2 SDR-like (the fit's sliders, Roll-off 2), {}", label).c_str(), sdr,
-           RunShogun2(tonemap00.Get(), *scene, sdr_like));
+    Report(std::format("Shogun 2 SDR-like (Roll-off 2), {}", label).c_str(), sdr,
+           RunShogun2(tonemap00.Get(), *scene, Psycho35<ShogunData>(3.f, 0.7f, 1.f, 2.f)));
   }
 
   // V35 FIT (handle-sdr-tonemap-lut: the defaults match the vanilla look; the recipe every game copies:
@@ -591,13 +588,6 @@ int main(int argc, char** argv) {
   };
   using Sliders = std::array<Slider, 5>;
   using Values = std::array<float, 5>;
-  // Shogun 2: Exposure stays Musa's (1).
-  constexpr Sliders SLIDERS = {{{"Contrast", 0.8f, 2.f},
-                                {"Shadows", 0.3f, 1.5f},
-                                {"Saturation", 0.7f, 1.3f},
-                                {"Highlight Contrast", 0.6f, 1.2f},
-                                {"Exposure", 1.f, 1.f}}};
-  constexpr Values CENTRE = {1.4f, 0.9f, 1.f, 0.9f, 1.f};  // pass 1's
   // Rome Remastered: its residual a flat ratio below 15 nits (Musa's own x0.89..x0.92), so Exposure is the fifth knob
   // (ATN 2026-11-22), the other four near Musa's.
   constexpr Sliders ROME_SLIDERS = {{{"Contrast", 0.8f, 1.2f},
@@ -628,8 +618,7 @@ int main(int argc, char** argv) {
     return worst;
   };
   // The displays the highlights are measured on: Peak / Paper White (UI at Paper White). The fit keeps them on the
-  // first; a bright display moves them further (Shogun 2: 20 % at 2500 / 275, a look-risk row for ATN; a fit keeping
-  // both within 15 % misses the game by 40.7 % below white, within 20 % by 14.7 %).
+  // first; Shogun 2's bars hold on both.
   constexpr std::array<std::pair<float, float>, 2> DISPLAYS = {{{1000.f, 203.f}, {2500.f, 275.f}}};
   const auto on_display = [](auto si, const std::pair<float, float>& display) {
     si.peak_white_nits = display.first;
@@ -700,36 +689,6 @@ int main(int argc, char** argv) {
     const auto draw = [&](const ShogunData& si) { return RunShogun2(tonemap00.Get(), battle, si); };
     const auto sdr = draw(Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f));
     const auto own = Psycho35<ShogunData>(3.f, 0.7f, 1.f, 1.f);
-    const auto shipped =
-        with(own, {SHOGUN_V35_CONTRAST, SHOGUN_V35_SHADOWS, SHOGUN_V35_SATURATION, SHOGUN_V35_HIGHLIGHT_CONTRAST, 1.f});
-    std::printf("Shogun 2 V35 fit, slope 0.88:\n");
-    // The fit's guard (DISPLAYS[0]) and the bright display's bound (DISPLAYS[1]: the shipped sliders measure 20.04 %).
-    constexpr std::array<float, DISPLAYS.size()> HIGHLIGHT_TOLERANCE = {0.15f, 0.205f};
-    const Fit best = fit(draw, own, sdr, HIGHLIGHT_TOLERANCE[0], SLIDERS, CENTRE);
-    for (const float tolerance : {0.1f, 0.2f}) fit(draw, own, sdr, tolerance, SLIDERS, CENTRE);
-    const float own_score = below_white(Compare(sdr, draw(own)));
-    const auto shipped_ramp = draw(shipped);
-    const float shipped_score = below_white(Compare(sdr, shipped_ramp));
-    std::printf("   shared.h SHOGUN_V35_* (%.2f / %.2f / %.2f / %.2f): worst %.1f %%; Musa's own (control, must fail 5 %%): "
-                "%.1f %%\n",
-                SHOGUN_V35_CONTRAST, SHOGUN_V35_SHADOWS, SHOGUN_V35_SATURATION, SHOGUN_V35_HIGHLIGHT_CONTRAST,
-                100.f * shipped_score, 100.f * own_score);
-    CHECK(shipped_score < 0.05f, "Shogun 2's V35 defaults miss the game by %.1f %%", 100.f * shipped_score);
-    CHECK(shipped_score <= best.score + 0.005f, "Shogun 2's V35 defaults (%.1f %%) are not the fit's best (%.1f %%)",
-          100.f * shipped_score, 100.f * best.score);
-    CHECK(own_score > 0.05f, "control: Musa's own sliders pass (%.1f %%): the measure sees nothing", 100.f * own_score);
-    Report("Shogun 2 V35 defaults (after the fit), slope 0.88", sdr, shipped_ramp);
-    for (size_t i = 0; i < DISPLAYS.size(); ++i) {
-      const auto& [peak, paper_white] = DISPLAYS[i];
-      const float worst = highlights(draw(on_display(shipped, DISPLAYS[i])), draw(on_display(own, DISPLAYS[i])), paper_white, peak);
-      std::printf("   highlights, Peak %.0f / Paper White %.0f: grey within %.2f %% of Musa's own (100 nits - 95 %% of Peak)\n",
-                  peak, paper_white, 100.f * worst);
-      CHECK(worst <= HIGHLIGHT_TOLERANCE[i] + 1e-4f, "Shogun 2's V35 defaults move PsychoV35's highlights by %.2f %% at %.0f / %.0f", 100.f * worst,
-            peak, paper_white);
-    }
-    // Below white on the bright display (Paper White 275 moves the toe): a report.
-    Report("Shogun 2 V35 defaults (after the fit), slope 0.88", draw(on_display(Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f), DISPLAYS[1])),
-           draw(on_display(shipped, DISPLAYS[1])), "2500 / 275");
     // The measure's own check: HDR (Extended) is the game's curve below mid grey (every grey band here), so a wrong
     // decode or white would show.
     auto extended = Psycho35<ShogunData>(1.f, 0.7f, 1.f, 1.f);
@@ -740,15 +699,43 @@ int main(int argc, char** argv) {
     std::printf("   control, HDR (Extended): grey %.2f %% off, chroma x%.3f (must be the game's grey)\n", 100.f * extended_grey,
                 extended_comparison.chroma[0]);
     CHECK(extended_grey < 0.005f, "HDR (Extended) is %.2f %% off the game's grey below mid grey", 100.f * extended_grey);
-    // Fall of the Samurai's campaign map, its three tuples (data_fots.pack bos_japan *.lighting; each map's contrast slope
-    // / 0.88): reports (the per-map fit is a HANDOFF item).
-    for (const auto& [label, slope, toe, shoulder] : std::array<std::tuple<const char*, float, float, float>, 3>{
-             {{"winter", 0.519126f, 0.52459f, 0.229508f}, {"B", 0.628415f, 0.442623f, 0.284153f}, {"C", 0.68306f, 0.393443f, 0.398907f}}}) {
+    // PsychoV35 at its defaults on every curve the game has (data.pack's battle maps; data_fots.pack bos_japan *.lighting's
+    // three). Bars, set before the card's run: grey where SDR shows 0.05 - 15 nits within 1 % of SDR's, 15 - 100 nits not
+    // under 0.99 of it (Warhammer III's, tw_psychov35 8b), colour where SDR shows 1 - 30 nits within 5 % (the V35 fit's).
+    // The V35 fit's bars for the highlights: grey within 15 % of Musa's own at 1000 / 203 nits and within 20 % at 2500 / 275,
+    // from 100 nits to 95 % of Peak. Musa's own: PsychoV35 on the scene's light alone (`musa`, this shader without the game's
+    // curve). CONTROLS that must miss the first bar: Contrast 1.2 and Musa's own.
+    constexpr std::array<float, DISPLAYS.size()> HIGHLIGHT_TOLERANCE = {0.15f, 0.2f};
+    const std::filesystem::path shaders = build.parent_path() / "src/games/twshogun2completeedition/shaders";
+    const auto musa_code = tw_test::CompileChanged(shaders / "tonemap00_0xEF060C7C.ps_5_0.hlsl", shaders / "tonemap.hlsli",
+                                                   "AP1ToBT709((curve_input < 0.18f) ? game : max(above, game_above))", "AP1ToBT709(above)");
+    ComPtr<ID3D11PixelShader> musa;
+    device->CreatePixelShader(musa_code->GetBufferPointer(), musa_code->GetBufferSize(), nullptr, musa.GetAddressOf());
+    for (const auto& [label, slope, toe, shoulder] : std::array<std::tuple<const char*, float, float, float>, 4>{
+             {{"battle maps", 0.88f, 0.5f, 0.135f}, {"bos_japan winter", 0.519126f, 0.52459f, 0.229508f},
+              {"bos_japan B", 0.628415f, 0.442623f, 0.284153f}, {"bos_japan C", 0.68306f, 0.393443f, 0.398907f}}}) {
       const Bindings map = Shogun2Scene(slope, toe, shoulder);
-      Report(std::format("Shogun 2 bos_japan {} (slope {:.3f}), Musa's own sliders", label, slope).c_str(),
-             RunShogun2(tonemap00.Get(), map, Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f)), RunShogun2(tonemap00.Get(), map, own));
-      Report(std::format("Shogun 2 bos_japan {} (slope {:.3f}), V35 defaults (the 0.88 fit)", label, slope).c_str(),
-             RunShogun2(tonemap00.Get(), map, Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f)), RunShogun2(tonemap00.Get(), map, shipped));
+      const auto map_sdr = RunShogun2(tonemap00.Get(), map, Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f));
+      const auto map_v35 = RunShogun2(tonemap00.Get(), map, own);
+      Report(std::format("Shogun 2 V35 defaults, {} (slope {:.3f})", label, slope).c_str(), map_sdr, map_v35);
+      const Comparison c = Compare(map_sdr, map_v35);
+      CHECK(grey_error(c) <= 0.01f, "%s: PsychoV35's shadows %.2f %% off the game's", label, 100.f * grey_error(c));
+      CHECK(c.grey[2].low >= 0.99f, "%s: PsychoV35 x%.3f of the game's between 15 and 100 nits", label, c.grey[2].low);
+      CHECK(std::abs(c.chroma[0] - 1.f) <= 0.05f, "%s: PsychoV35's colour x%.3f the game's", label, c.chroma[0]);
+      const float control = grey_error(Compare(map_sdr, RunShogun2(tonemap00.Get(), map, Psycho35<ShogunData>(3.f, 0.7f, 1.2f, 1.f))));
+      CHECK(control > 0.01f, "control: %s with Contrast 1.2 passes (%.2f %%)", label, 100.f * control);
+      const float musa_grey = grey_error(Compare(map_sdr, RunShogun2(musa.Get(), map, own)));
+      std::printf("   control, Musa's own: grey %.1f %% off below 15 nits\n", 100.f * musa_grey);
+      CHECK(musa_grey > 0.01f, "control: %s, Musa's own passes (%.2f %%)", label, 100.f * musa_grey);
+      for (size_t i = 0; i < DISPLAYS.size(); ++i) {
+        const auto& [peak, paper_white] = DISPLAYS[i];
+        const float worst = highlights(RunShogun2(tonemap00.Get(), map, on_display(own, DISPLAYS[i])),
+                                       RunShogun2(musa.Get(), map, on_display(own, DISPLAYS[i])), paper_white, peak);
+        std::printf("   highlights, Peak %.0f / Paper White %.0f: grey within %.2f %% of Musa's own (100 nits - 95 %% of Peak)\n", peak,
+                    paper_white, 100.f * worst);
+        CHECK(worst <= HIGHLIGHT_TOLERANCE[i], "%s: PsychoV35's highlights moved by %.2f %% at %.0f / %.0f", label, 100.f * worst, peak,
+              paper_white);
+      }
     }
   }
   // Rome Remastered: the same fit with Exposure (Hable's white 11.2, Uncharted 2's; it follows the auto exposure in game).
