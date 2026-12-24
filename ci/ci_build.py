@@ -149,6 +149,16 @@ def externals():
     say('TIME', 'externals', round(time.time() - start))
 
 
+def test_rows(arch):
+    """tests.json's rows of this architecture that the commit has and the request asks for."""
+    with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
+        rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
+    names = request().get('rows')
+    for name in set(names or ()) - {r['name'] for r in rows}:
+        say('ERROR', name, 'no such row in tests.json or in this commit for', arch)
+    return [r for r in rows if not names or r['name'] in names]
+
+
 def build():
     target, arch = os.environ['CI_TARGET'], os.environ['CI_ARCH']
     folder, vcvars, suffix = ARCHES[arch]
@@ -198,8 +208,12 @@ def build():
 
     code = run('configure', '--preset', f'clang-{arch}', '-DCMAKE_CXX_COMPILER=' + os.path.join(TOOLS, 'llvm', 'bin', 'clang-cl.exe').replace('\\', '/'))
     if code == 0:
-        make = ('--build', folder, '--config', 'Release', '--target', *(('twattila-shaders', 'detours_build') if target == 'tests' else (target,)), '--', '-k', '0')
-        code = run('build', *make)
+        wanted = (target,)
+        if target == 'tests':  # the shader headers its rows include, and the library those link
+            wanted = sorted({s + '-shaders' for r in test_rows(arch) for s in r.get('shaders', [])})
+            wanted = (*wanted, 'detours_build') if wanted else ()
+        make = ('--build', folder, '--config', 'Release', '--target', *wanted, '--', '-k', '0')
+        code = run('build', *make) if wanted else 0
         if code != 0:  # what failed once more, with every error instead of the first 20
             run('errors', *make, CL='/clang:-ferror-limit=0')
 
@@ -244,13 +258,7 @@ def tests(arch, vs):
         with open(path, 'w') as f:
             f.write(versions[-1] + '\n')
     env = os.environ | {'PATH': os.pathsep.join([os.path.dirname(VSWHERE), os.path.join(TOOLS, 'cmake', 'bin'), os.path.join(TOOLS, 'ninja'), os.environ['PATH']])}
-    with open(os.path.join(HERE, 'tests.json'), encoding='utf-8') as f:
-        rows = [r for r in json.load(f) if arch in r.get('arch', ['x64']) and os.path.exists(os.path.join(SRC, 'test', r['run']))]
-    wanted_rows = request().get('rows')
-    if wanted_rows:
-        for name in set(wanted_rows) - {r['name'] for r in rows}:
-            say('ERROR', name, 'no such row in tests.json or in this commit for', arch)
-        rows = [r for r in rows if r['name'] in wanted_rows]
+    rows = test_rows(arch)
     end = time.time() + 35 * 60  # the job itself has 60 minutes
 
     def one(row):
