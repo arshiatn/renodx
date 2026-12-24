@@ -10,8 +10,10 @@
  * pixel's bits the first 32 lights', and the 8 x 8 tiles' light lists) and the shadow-ratio words. CONTROL: lit and
  * blocked differ, and the shader with the rays' visibility dropped fails. Also the diffuse share of the lamp's colour (base
  * colour 1 less base colour 0, over N.L and the falloff) against the scale the rays' lamps are sent with (ray_tracing.hpp
- * HOST.local_light_scale), within 0.5 %. CONTROL: an unscaled colour and the G-buffer's metal left at 0.5 fail. Run by
- * test/tw_tales_unit; its argument is the add-on's source folder.
+ * HOST.local_light_scale), within 0.5 %. CONTROL: an unscaled colour and the G-buffer's metal left at 0.5 fail. And the
+ * lamp as OnLocalLight sends it (LampForRays): metres, reach, that share of its colour, a spot's shadow alone. CONTROL: the
+ * raw colour, and 1 / reach read from the exponent's place, fail. Run by test/tw_tales_unit; its argument is the add-on's
+ * source folder.
  */
 
 #include <array>
@@ -23,6 +25,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../ray_tracing.hpp"
@@ -267,6 +270,29 @@ int wmain(int argc, wchar_t** argv) {
     if (shares_scale(share, 1.f)) throw std::runtime_error("CONTROL: the unscaled colour was not caught");
     if (shares_scale(metal_share, scale)) throw std::runtime_error("CONTROL: the G-buffer's metal at 0.5 was not caught");
     std::cout << "PASS the lamp's colour for the rays; CONTROL: the unscaled colour and metal 0.5 fail\n";
+
+    // What OnLocalLight sends of a lamp at (1, -2, 3) m that reaches 2 m, its colour's share the one drawn above.
+    namespace rays = talesofarise::dlss::ray_tracing;
+    const rays::LampRows point = {{{100.f, -200.f, 300.f, 0.005f}, {0.5f, 2.f, 4.f, 8.f}, {0.f, 0.f, -1.f, 0.f}, {}, {-2.f, 1.f, 0.f, 0.f}}};
+    const auto sent_right = [&](const twattila::rt_scene::LocalLight& sent) {
+      constexpr std::array<float, 4> PLACE_AND_REACH = {1.f, -2.f, 3.f, 2.f};
+      bool right = true;
+      for (size_t axis = 0; axis < 4; ++axis) right = right && std::abs(sent.light[axis] - PLACE_AND_REACH[axis]) < 1e-4f;
+      for (size_t channel = 0; channel < 3; ++channel) right = right && shares_scale(share * point[1][channel], sent.colour[channel]);
+      return right;
+    };
+    const auto sent = rays::LampForRays(point);
+    if (!sent_right(sent) || sent.shadows_only) throw std::runtime_error("the lamp sent to the rays is not the game's (LampForRays)");
+    auto spot = point;
+    spot[4] = {0.8f, 10.f, 0.f, 0.f};
+    if (!rays::LampForRays(spot).shadows_only) throw std::runtime_error("a spot lights the paths all around it");
+    auto raw = sent;
+    raw.colour = point[1];
+    if (sent_right(raw)) throw std::runtime_error("CONTROL: the raw colour was not caught");
+    auto swapped = point;
+    std::swap(swapped[0][3], swapped[1][3]);
+    if (sent_right(rays::LampForRays(swapped))) throw std::runtime_error("CONTROL: 1 / reach from the exponent's place was not caught");
+    std::cout << "PASS the lamp sent to the rays; CONTROL: the raw colour and a wrong 1 / reach fail\n";
 
     // CONTROL: the shader with the rays' visibility dropped (traced pixels lit) is caught by the blocked case.
     std::string text = warp::Read(shader_file);
