@@ -420,8 +420,8 @@ WebScene RandomWeb(uint32_t seed) {
     float* parameters = &scene.materials[material * PARAMETERS];
     for (const size_t index : {GLOBAL_MASK_ON, DEPTH_FADE_SWITCH, NORMAL_FADE_IN_OUT, VFX_MESH_ALPHA}) parameters[index] = between(0.f, 1.f);
     parameters[PIXEL_DEPTH_FADE] = between(0.5f, 8.f);
-    // As bright as the game's material files: colours up to 3, both strengths 2.
-    for (size_t index = COLOR_END; index < COLOR_STRENGTH; ++index) parameters[index] = between(0.f, 3.f);
+    // As bright as the game's material files: colours up to 3, both strengths 2. Some below 0, for the lower cut.
+    for (size_t index = COLOR_END; index < COLOR_STRENGTH; ++index) parameters[index] = between(-1.f, 3.f);
     parameters[COLOR_STRENGTH] = 2.f;
     parameters[TOTAL_ALPHA_STRENGTH] = 2.f;
   }
