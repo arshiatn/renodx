@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../addon.cpp"
@@ -52,8 +53,9 @@ int wmain(int argc, wchar_t** argv) {
   bridge::bridge.shared = shared.get();
   bridge::bridge.width = 2194;
   bridge::bridge.height = 1234;
-  const auto check = [&failures](const char* what, uint32_t upscaler, uint32_t ray_reconstruction, uint32_t mode, const std::optional<Size>& wanted) {
-    talesofarise::upscaling::SetUse({.upscaler = upscaler, .ray_reconstruction = ray_reconstruction});
+  const auto check = [&failures](const char* what, uint32_t upscaler, uint32_t ray_reconstruction, uint32_t mode, const std::optional<Size>& wanted,
+                                const Size& screen = {2194, 1234}) {
+    talesofarise::upscaling::SetUse({.upscaler = upscaler, .ray_reconstruction = ray_reconstruction, .width = screen[0], .height = screen[1]});
     const bool passed = talesofarise::upscaling::OptimalSize(mode) == wanted;
     std::cout << (passed ? "PASS: " : "FAIL: ") << what << "\n";
     failures += (passed ? 0 : 1);
@@ -63,7 +65,7 @@ int wmain(int argc, wchar_t** argv) {
   check("NGX not asked yet: no size", DLSS, 0, QUALITY, std::nullopt);
   shared->render_sizes_known = 1u << bridge::RENDER_SIZES_DLSS;
   check("DLSS: its size", DLSS, 0, QUALITY, Size{1463, 823});
-  check("Ray Reconstruction not asked yet: no size", DLSS, 1, QUALITY, std::nullopt);
+  check("Ray Reconstruction not asked yet: DLSS's size", DLSS, 1, QUALITY, Size{1463, 823});
   shared->render_sizes_known |= 1u << bridge::RENDER_SIZES_RR;
   check("Ray Reconstruction: its own size", DLSS, 1, QUALITY, Size{1465, 825});
   bridge::bridge.rr_refused = true;
@@ -73,13 +75,18 @@ int wmain(int argc, wchar_t** argv) {
   check("XeSS: no size of NVIDIA's", bridge::UPSCALER_XESS + 1, 0, QUALITY, std::nullopt);
   check("Custom: no size of NVIDIA's", DLSS, 0, bridge::RENDER_SIZES_MODES, std::nullopt);
   check("a mode NGX gives none for", DLSS, 0, bridge::RENDER_SIZES_BALANCED, std::nullopt);
+  const auto ray_reconstructions = std::exchange(shared->render_sizes[bridge::RENDER_SIZES_RR][QUALITY], {});
+  check("Ray Reconstruction gives none for good: DLSS's size", DLSS, 1, QUALITY, Size{1463, 823});
+  shared->render_sizes[bridge::RENDER_SIZES_RR][QUALITY] = ray_reconstructions;
+  // The bridge is prepared by an evaluation, and that needs a frame in the mode's range: the last screen's size kept it away.
+  check("a new screen, the bridge still the last one's: no size", DLSS, 0, QUALITY, std::nullopt, {1920, 1080});
   bridge::bridge.width = 1920;
-  check("another output size: no size", DLSS, 0, QUALITY, std::nullopt);
+  check("the bridge is the new screen's, the answer the last one's: no size", DLSS, 0, QUALITY, std::nullopt, {1920, 1234});
 
   // Whose frames wait for an answer: none without a helper that can give one, or a mode that needs one.
-  const auto runs = [&failures](const char* what, uint32_t upscaler, uint32_t mode) {
+  const auto runs = [&failures](const char* what, uint32_t upscaler, uint32_t mode, const Size& drawn = {1463, 823}) {
     talesofarise::upscaling::SetUse({.upscaler = upscaler, .width = 2194, .height = 1234});
-    const bool passed = !talesofarise::upscaling::AskOptimalSize(nullptr, mode);
+    const bool passed = !talesofarise::upscaling::AskOptimalSize(nullptr, mode, drawn);
     std::cout << (passed ? "PASS: " : "FAIL: ") << what << ": the frame is upscaled\n";
     failures += (passed ? 0 : 1);
   };
@@ -91,6 +98,11 @@ int wmain(int argc, wchar_t** argv) {
   runs("Custom", DLSS, bridge::RENDER_SIZES_MODES);
   bridge::bridge.width = 2194;
   runs("a known size", DLSS, QUALITY);
+  // The size before NVIDIA's is still under way in Unreal: no feature for it, but never for good.
+  uint32_t kept = 0;
+  while (kept < 100 && talesofarise::upscaling::AskOptimalSize(nullptr, QUALITY, {1464, 824})) ++kept;
+  std::cout << (kept == 3 ? "PASS: " : "FAIL: ") << "another size than NVIDIA's waits " << kept << " frames, then it is upscaled\n";
+  failures += (kept == 3 ? 0 : 1);
   bridge::bridge.width = 0;
   bridge::bridge.shared = nullptr;
 
@@ -98,7 +110,7 @@ int wmain(int argc, wchar_t** argv) {
   for (const char* game : {"talesofarise", "expeditionsrome"}) {
     const std::string text = warp::Read(std::filesystem::path(argv[1]) / ".." / game / "dlss_graphics.hpp");
     const size_t evaluate = text.find("bool Evaluate(Frame* frame, bool replace) {");
-    const size_t asks = text.find("if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode)) {");
+    const size_t asks = text.find("if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode, {frame->render_width, frame->render_height})) {");
     const size_t evaluates = text.find("dlaa_bridge::Evaluate(context");
     const bool passed = evaluate != std::string::npos && asks != std::string::npos && evaluates != std::string::npos && evaluate < asks && asks < evaluates;
     std::cout << (passed ? "PASS: " : "FAIL: ") << game << ": Evaluate asks NGX for the mode's size before it evaluates\n";

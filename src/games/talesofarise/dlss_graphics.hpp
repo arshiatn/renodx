@@ -1231,8 +1231,8 @@ bool Evaluate(Frame* frame, bool replace) {
     const std::shared_lock lock(state.mutex);
     if (frame->generation != state.generation || frame->frame != state.frame || requested_mode.load() != frame->mode) return false;
   }
-  if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode)) {
-    SetStatus("Game TAA: asking NVIDIA for its render size", frame->generation);
+  if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode, {frame->render_width, frame->render_height})) {
+    SetStatus("Game TAA: waiting for NVIDIA's render size", frame->generation);
     return false;
   }
   const auto use = talesofarise::upscaling::Use();
