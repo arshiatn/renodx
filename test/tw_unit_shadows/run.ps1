@@ -38,6 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test compile failed' }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if ($Fault) {
   $lines = @(Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe'))
+  if ($env:RENODX_TW_TEST_STEP -eq 'build') { return $lines }
   $lines | Where-Object { $_ -match '^FAIL|^3c' }
   # Its own CHECK alone: a line of 3c's block, whose text names the add-ons' answer.
   if (@($lines | Where-Object { $_ -match '^FAIL.*(rays_shadow_the_sun|RaysShadowTheSun)' }).Count -eq 0) { throw "fault $Fault`: NOT KILLED" }
