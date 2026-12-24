@@ -29,7 +29,7 @@ if (-not $RunOnly) {
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if ($Rows.Count -eq 0) {
-  $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays',
+  $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays', 'case=switched_in_battle',
     'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
     'case=change_in_battle', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=rays_turned_off|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',

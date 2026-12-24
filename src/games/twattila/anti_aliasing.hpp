@@ -3431,12 +3431,13 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       if (device != nullptr) {
         device->GetImmediateContext(context.GetAddressOf());
         if (settings.warm_ahead) {
-          // What the set will open (PrepareBridge): one with the guides opens Ray Reconstruction, also when DLSS runs. Another
-          // anti-aliasing: nothing (what waits for its first use goes).
-          const bool guides = settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides;
+          // NVIDIA's runtimes for DLSS and for Ray Reconstruction, whichever of the two runs: a switch in a battle then makes the
+          // feature alone [NV: RTX Remix a437ee8 rtx_ngx_wrapper.cpp:345-362, every feature's at the device's creation; vk_gltf_renderer
+          // ec55fd4 dlss.cpp:163-195, :394-397, Ray Reconstruction's also while it is off; Streamline sl.common commonEntry.cpp:1497-1509,
+          // D3D11's and D3D12's one after the other]. Another anti-aliasing: nothing (what waits for its first use goes).
           uint32_t features = 0;
           if (settings.method == Method::DLAA) {
-            features = (settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS) | (guides ? dlaa_bridge::WARM_RECONSTRUCTION : 0u);
+            features = dlaa_bridge::WARM_DLSS | (dlaa_bridge::OnNvidia() ? dlaa_bridge::WARM_RECONSTRUCTION : 0u);
           }
           if (Upscales(settings.method) && settings.ray_tracing) {
             features |= dlaa_bridge::WARM_RAY_TRACING;

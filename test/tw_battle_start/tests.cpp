@@ -227,9 +227,9 @@ int RunCase(std::string_view name) {
     return end();
   }
   if (name == "reconstruction_stays" || name == "reconstruction_freed") {
-    // Between battles Ray Reconstruction's runtime and feature stay while it is chosen (R-2431); off, with the guides still
-    // there (DLSS beside path tracing), both go. `reconstruction_freed`: the test arm, its feature freed, the runtime kept
-    // (RENODX_TW_TEST_FREE_RECONSTRUCTION=1).
+    // Between battles Ray Reconstruction's runtime and feature stay (R-2431); switched off, its feature goes with DLSS's first
+    // request and its runtime stays (R-2951), another anti-aliasing lets it go. `reconstruction_freed`: the test arm, its feature
+    // freed, the runtime kept (RENODX_TW_TEST_FREE_RECONSTRUCTION=1).
     const bool freed = name == "reconstruction_freed";
     menus.Tell(WARM_RECONSTRUCTION, "Ray Reconstruction made in the menus");
     menus.guides = true;
@@ -243,7 +243,43 @@ int RunCase(std::string_view name) {
     Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines("Ray Reconstruction opened in") == 1, "nothing of it made or opened again");
     menus.features = WARM_DLSS | WARM_RECONSTRUCTION;
     for (unsigned frame = 0; frame < 30; ++frame) menus.Evaluate(false);
-    Check(menus.PresentUntil([] { return Lines(RECONSTRUCTION_RELEASED) == 1; }, 20000), "switched off: its runtime shut down");
+    menus.PresentFor(12000);
+    Check(Lines(RECONSTRUCTION_RELEASED) == 0, "switched off: its runtime stays with DLSS");
+    menus.features = 0;
+    Check(freed || menus.PresentUntil([] { return Lines(RECONSTRUCTION_RELEASED) == 1; }, 20000), "another anti-aliasing: its runtime shut down");
+    return end();
+  }
+  if (name == "switched_in_battle") {
+    // R-2951, R-2956: both of NVIDIA's runtimes made in the menus and kept, Ray Reconstruction switched on and off in a running
+    // battle, in a new set and in the same one (the guides stay, as beside path tracing without the Reflection Distance Hint): each
+    // switch makes a feature alone and is waited for as an opening, also with no other request between the two evaluations. Another
+    // anti-aliasing then lets DLSS's runtime go, although its empty set comes before the settings are told (anti_aliasing.hpp Update).
+    menus.Tell(WARM_DLSS | WARM_RECONSTRUCTION, "both runtimes made in the menus");
+    menus.EvaluateSoon(false, "the battle with DLSS alone");
+    for (const auto started = Clock::now(); MsSince(started) < 12000.0;) Check(menus.Evaluate(false), "DLSS answers");
+    Check(Lines(RECONSTRUCTION_RELEASED) == 0, "Ray Reconstruction's runtime stays beside DLSS");
+    menus.guides = true;
+    for (unsigned turn = 0; turn < 6; ++turn) {
+      const bool reconstruct = turn % 2 == 0;
+      menus.longest_request = 0.0;
+      Check(menus.Evaluate(reconstruct), "the switch answered");
+      Check(!bridge.pending, "the switch waited for");
+      std::printf("RESULT switched_in_battle: %s in %.1f ms\n", reconstruct ? "Ray Reconstruction" : "DLSS", menus.longest_request);
+      for (unsigned frame = 0; frame < 30; ++frame) Check(menus.Evaluate(reconstruct), "every frame answered");
+      Check(bridge.pending, "steady again");
+    }
+    Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines("Initialized public D3D11 NGX SDK") == 1 && Lines("Opened side by side") == 0,
+          "each runtime started once, ahead");
+    Check(Lines("DLSS let go: Ray Reconstruction took over") == 3, "DLSS's feature let go at each switch");
+    Release(true);
+    Check(menus.PresentUntil([] { return Lines("DLSS let go: another anti-aliasing") == 1; }, 20000), "another anti-aliasing: DLSS's feature let go");
+    menus.PresentFor(2500.0);
+    Check(Lines("DLSS let go: no longer asked for") == 0, "its runtime stays while the settings ask for it");
+    menus.features = 0;
+    Check(menus.PresentUntil([] { return Lines("DLSS let go: no longer asked for") == 1; }, 20000), "told: DLSS's runtime let go");
+    menus.PresentFor(2500.0);
+    Check(Lines("DLSS let go: no longer asked for") == 1, "once");
+    Check(Faults() == 0, "nothing failed");
     return end();
   }
   if (name == "killed") {
@@ -491,12 +527,12 @@ int RunCase(std::string_view name) {
   if (name == "all_in_battle") {
     // Ray tracing, Ray Reconstruction and frame generation all turned on in a battle with DLSS alone, in one new set: their
     // devices and runtimes made in one request beside the rays' programs. The longest request is reported (NVIDIA's runtimes
-    // start in it; past 5 s, on a full PC, the frames go on without the helper until its answer). Told what the add-on tells with
-    // Ray Reconstruction on: not DLSS (anti_aliasing.hpp WarmAhead).
+    // start in it; past 5 s, on a full PC, the frames go on without the helper until its answer). Ray
+    // Reconstruction not made ahead (low memory, or switched on before the warm-ahead).
     menus.Tell(WARM_DLSS, "DLSS's runtime made in the menus");
     menus.EvaluateSoon(false, "the battle with DLSS alone");
     for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
-    menus.features = WARM_RECONSTRUCTION | WARM_RAY_TRACING | WARM_FRAME_GENERATION;
+    menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING | WARM_FRAME_GENERATION;
     menus.guides = true;
     menus.rays = true;
     menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -511,7 +547,7 @@ int RunCase(std::string_view name) {
     // so that no pause of a full PC's puts it (its requests skipped meanwhile) among the frames counted below.
     menus.PresentFor(2500.0);
     menus.EvaluateSoon(true, "Ray Reconstruction answers after a pause");
-    Check(Lines("Warmed ahead (the settings): DLSS's runtime in") == 1, "DLSS's runtime not started again beside Ray Reconstruction");
+    Check(Lines("Initialized public D3D11 NGX SDK") == 1, "DLSS's runtime not started again beside Ray Reconstruction");
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
