@@ -63,7 +63,7 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // presets for the same modes; its plain defaults, SampleUI.h:208-209 and :273, are Balanced's]. The counts are compiled in:
 // each pair here is a build of every shader that picks (rt_neeat.hlsli).
 // The row of a frame: ngx_mode.hpp ChooseNgxMode's for its size, also for a Custom scale (the nearest mode) and for FSR and
-// XeSS, by the same shares; DLAA's for a frame at full size without DLSS.
+// XeSS (the paths' filter; their torches are not picked here), by the same shares; DLAA's for a frame at full size without DLSS.
 // The filter takes light away: a sample brighter than NeeatFrame::firefly_threshold is cut down to it. How much hangs on the
 // middle grey (NeeatView), so on the scene and its exposure, not on the mode alone. test/tw_rt_neeat's town of 1,000 torches,
 // one frame of picks a trace, loses (DLAA / Quality / Balanced / Performance / Ultra Performance) 1.0 / 1.5 / 1.7 / 3.5 / 9.2 %

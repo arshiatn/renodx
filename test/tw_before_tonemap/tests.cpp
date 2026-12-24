@@ -101,7 +101,8 @@
 // B22 (R-2992, bars set before any run) the limit of Ray Reconstruction's picture, 4096 middle greys (anti_aliasing.hpp
 //     RECONSTRUCTION_BRIGHTEST_GREYS), at 100 % and 50 %: a pixel whose brightest channel is at or under it bit for bit as it was;
 //     over it, its light times limit / brightest channel within 1 half-float step; infinite: as 65504,
-//     with every upscaler and without a grey too; not a number and below 0: 0. No pixel is cut to the limit while the grey is not known, with DLSS, with Ray Reconstruction refused, with FSR, XeSS, and after the tone mapper.
+//     with every upscaler and without a grey too; not a number and below 0: 0. No pixel is cut to the limit while the grey is not
+//     known, with DLSS, with Ray Reconstruction refused, with FSR, XeSS, and after the tone mapper.
 //     `before_tonemap.exe L` runs it alone; `L luminance <shader folder>`, `L infinite <shader folder>`: cut by the luminance, and
 //     without the clamp to 65504, which leaves an infinite channel infinite, not a number under a limit: both of which B22 must refuse.
 // W14 the picture before what is see-through is cut as the colour is: the same bits beside the see-through layers under a limit that
