@@ -1807,7 +1807,7 @@ void OnInitDevice(reshade::api::device*) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 30> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS = {{
     {.hash = 0x0334E480, .motion_shader = __motion_rigid_rope_0334, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_0334},
     {.hash = 0x048B32D8, .motion_shader = __motion_ocean_deep_ocean2_048b, .kind = MotionKind::HISTORY, .history_textures = 0b1},
     {.hash = 0x0959BF4F, .motion_shader = __motion_ocean_coast_ocean2_0959, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
@@ -1825,18 +1825,27 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 30> MOTION_SHADERS =
     {.hash = 0x772F13E0, .motion_shader = __motion_unit_weighted4_animated_overl_772f, .kind = MotionKind::UNIT},
     {.hash = 0x7DF335FF, .motion_shader = __motion_unit_banner_7df3, .kind = MotionKind::UNIT},  // the units' floating banners
     {.hash = 0x7FDEE7B4, .motion_shader = __motion_branch_branch_v3_7fde},
+    {.hash = 0x82A75475, .motion_shader = __motion_rigid_sand_tornado, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_sand_tornado},  // its own clock (POSITION6.w) last frame is not known: its travel alone
     {.hash = 0x8F4BAB8C, .motion_shader = __motion_vertexpush_8f4b},
+    {.hash = 0x91C9D8E6, .motion_shader = __motion_rigid_vortex_coils, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vortex_coils, .waves = true},  // a battle vortex
     {.hash = 0x9ECDC023, .motion_shader = __motion_rope_rope_9ecd, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_9ecd},
+    {.hash = 0xA3631EC0, .motion_shader = __motion_rigid_prop_liquid, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_prop_liquid, .waves = true},  // the liquid in a held chalice
     {.hash = 0xA52E5460, .motion_shader = __motion_vortex_beam_a52e},
     {.hash = 0xB228811C, .motion_shader = __motion_unit_weighted2_emissive_wind_b228, .kind = MotionKind::UNIT},
-    {.hash = 0xB7CE3413, .motion_shader = __motion_rigid_rigidtextureblendwind_b7ce, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_b7ce},
+    {.hash = 0xB7CE3413, .motion_shader = __motion_rigid_rigidtextureblendwind_b7ce, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_b7ce, .waves = true},
+    {.hash = 0xB7E0C92F, .motion_shader = __motion_rigid_wind_plane_alpha, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_wind_plane_alpha, .waves = true},  // cloth on tombs, sails
     {.hash = 0xBB80BC52, .motion_shader = __motion_sail_sailsymbol_bb80, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_bb80},
     {.hash = 0xC251DF91, .motion_shader = __motion_unit_weighted4_emissive_wind_c251, .kind = MotionKind::UNIT},
+    {.hash = 0xC44AFF96, .motion_shader = __motion_rigid_vfx_wind_alpha, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vfx_wind_alpha, .waves = true},  // a ghost ship's sails
     {.hash = 0xC5CD75C5, .motion_shader = __motion_rigid_rigidtextureblend_c5cd, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblend_c5cd},
+    {.hash = 0xCB878258, .motion_shader = __motion_rigid_vertexpush_battle_alpha, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_battle_alpha, .waves = true},  // grapevines
     {.hash = 0xCD0E0357, .motion_shader = __motion_leaf_leaf_v3_cd0e},
+    {.hash = 0xE8630E41, .motion_shader = __motion_rigid_vortex_tube, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vortex_tube, .waves = true},  // a battle vortex
+    {.hash = 0xEB5C8CFF, .motion_shader = __motion_rigid_vfx_mushroom, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vfx_mushroom, .waves = true},  // magic fungi
     {.hash = 0xEBA791E9, .motion_shader = __motion_ocean_shallow_ocean2_eba7, .kind = MotionKind::HISTORY, .history_textures = 0b101},
     {.hash = 0xEBF2233E, .motion_shader = __motion_unit_weighted4_wind_alpha_xml_ebf2, .kind = MotionKind::UNIT},
     {.hash = 0xF43EAAD7, .motion_shader = __motion_unit_weighted_f43e, .kind = MotionKind::UNIT},
+    {.hash = 0xFF36EFA5, .motion_shader = __motion_rigid_wind_worldspace, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_wind_worldspace, .waves = true},  // seaweed
     {.hash = 0xFF9FC42C, .motion_shader = __motion_sail_sail_ff9f, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_ff9f},
 }};
 

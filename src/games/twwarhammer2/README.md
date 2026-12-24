@@ -21,6 +21,8 @@
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: **cloth, sails, flags, vines, seaweed, magic mushrooms and the liquid in Isabella's chalice** no longer smear with
+  DLSS while what they hang on stands still or walks; battle vortices too. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
