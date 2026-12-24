@@ -44,6 +44,8 @@
 
 #include <trace_motion.hpp>
 
+extern "C" __declspec(dllexport) const char* const NAME = "UE velocity test";
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
