@@ -16012,7 +16012,7 @@ class RtScene12 {
     }
     if (kept_geo_normals_ && kept_geo_normals_used_ + HISTORY_FRAMES < frame) {
       device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
-      release("drawn triangles' normals'", {std::addressof(kept_geo_normals_)}, {});
+      release("drawn triangles' normals", {std::addressof(kept_geo_normals_)}, {});
       geo_normals_held_ = 0;
     }
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});

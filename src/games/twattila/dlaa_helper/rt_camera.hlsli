@@ -313,7 +313,7 @@ DrawnFace DrawnFaceAt(int2 pixel, float4 start_place) {
 // RtxdiApplicationBridge.slangh:1026-1050]. [OURS OP-010: the test for it; no object is known here (R-2381).] It is still there where one
 // of the four pixels around the place has it on its plane, within half of what the start stands off it: the start's part along the
 // normal, not its length, for a start toward a low sun runs along the surface and a step under half that length already covers it.
-// No nearer than either place is known (DepthPlaceError, along the camera's way). A place off this picture says nothing: still, as
+// No nearer than either place is known (DepthPlaceError, along the camera's way; between two drawn places float32's part alone). A place off this picture says nothing: still, as
 // Remix's objects without a motion. Asked of the history's own surface: of a pixel's last place instead, every place just uncovered
 // counts as moved (0.8 % of the torches' light lost there under a moving camera). `face`: its own (NO_DRAWN_FACE: `start` is a finished one); with a
 // normal its kept start is the place, and the step is the one its rays take (OffsetRay).
@@ -332,7 +332,11 @@ bool SurfaceGone(float4 place, float3 start, DrawnFace face) {
     if (!(now.w > 0.f)) continue;
     const float3 normal = SurfaceNormal(at, now);  // the depth's, no normal map in it
     const float stands_off = any(face.normal != 0.f) ? length(place.xyz) / 65536.f : min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));
-    if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, abs(dot(error, normal)))) return false;
+    // Between two drawn places the depth's error has no part: it would pass a body that came 10 mm at 200 m, where a start stands 3 mm off, and the ray would start
+    // inside that body. What float32 loses of the map's coordinates is left: 2 steps of them (0.2 mm 900 m from the map's middle). [OURS OP-010]
+    const bool exact = any(face.normal != 0.f) && any(DrawnFaceAt(at, now).normal != 0.f);
+    const float known = exact ? (length(eye.xyz) + length(sun[uint2(1, 0)].xyz) + place.w) * (2.f / 8388608.f) : abs(dot(error, normal));
+    if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, known)) return false;
   }
   return true;
 }

@@ -1137,7 +1137,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
 // The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
 // include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
 // its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark). Bit 16
-// says whether the draw is a plant's (../rt_positions.cs_5_0.hlsl) and is read with the number: one step of its 65534 at most, no normal more than 1e-4 rad off.
+// says whether the draw is a plant's (../rt_positions.cs_5_0.hlsl) and is read with the number: one step of its 65534 at most, which turns no normal by more than 0.75e-4 rad.
 bool UnpackFace(uint texel, out float3 face) {
   const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
   face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
