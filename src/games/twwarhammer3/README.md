@@ -1,5 +1,12 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Motion of unit banners (2026-12-24; built only, not run in game)
+
+- Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;
+  now it writes its own, cloth and pole, from last frame's place and pose, which the game keeps beside this frame's. NVIDIA's way
+  (Donut's G-buffer pass). Part of Object Motion Vectors (on by default). To see it: a unit with its banner marching past a still
+  camera. `test/tw_warhammer3_shaders -Part motion` holds it against the game's own draw of last frame.
+
 ### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
 
 - Fixed: **the guide holds the blur alone.** The game's first depth of field pass also moves the picture by the heat haze over fires;

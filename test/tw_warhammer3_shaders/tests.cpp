@@ -1,6 +1,7 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
-//   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone.
+//   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
+//   =motion: part 14 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -36,6 +37,7 @@
 // 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
 // 13. Ray-Traced Reflections: the AO dims none of the rays' light in reflection00; the game's own reflections keep it.
 //    CONTROLS: the older build's rays take the AO, and so does the game's water without the rays.
+// 14. Unit banners' motion: last frame's place out of their instance record (dxbc.hpp), against the game's own draw of last frame.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -2131,6 +2133,530 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
   }
 }
 
+// 14. Last frame's place of what the game's instance record moves (dxbc.hpp AddPreviousPosition with INSTANCE_RECORD, AddVelocityTarget): the game's
+//     vertex shader (its bytes) with random vertices, poses, records and materials, 6 instances, every output streamed out.
+//     A: the patched shader's last place = the game's own place in a second draw whose record, pose and time are last frame's, within 1e-4 m; every
+//     other output the game's bits. B: standing, the time still: last = now within 1e-5 m. Refused: a record whose pose lies elsewhere.
+//     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose.
+//     C (the banners' pair): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form of both places (as they reach the pixel, read
+//     by a shader of ours) within 1e-3 px, the flag byte 228, every other target the game's bits. PLANTED: last and now the wrong way round.
+constexpr UINT PLACE_VERTICES = 3;
+constexpr UINT PLACE_INSTANCES = 6;
+constexpr UINT RECORD_BYTES = 184;
+constexpr UINT POSES_WIDTH = 1023;  // a bone's three texels never break over two rows
+constexpr UINT POSES_HEIGHT = 16;
+
+struct PlaceShader {
+  const char* hash;
+  const char* what;
+  const char* last;       // the output that takes last frame's place
+  const char* now;
+  bool time;              // it moves by the time too
+  UINT material_slot;     // its structured material, 0: none
+  UINT material_stride;
+};
+constexpr std::array PLACE_SHADERS = {
+    PlaceShader{"C0ED2883", "unit banners", "TEXCOORD6", "TEXCOORD0", false, 0, 0},
+};
+
+struct PlaceScene {
+  std::vector<uint8_t> records;
+  std::array<float, 66 * 4> camera = {};
+  ComPtr<ID3D11ShaderResourceView> poses;
+  std::vector<std::array<float, 4>> positions;  // empty: random vertices
+};
+
+using Streams = std::map<std::string, std::vector<uint32_t>>;  // an output's bits, vertex by vertex
+
+static float AsFloat(uint32_t bits) { return std::bit_cast<float>(bits); }
+
+static void PutRow(std::vector<uint8_t>* records, UINT instance, UINT byte, const std::array<float, 4>& row) {
+  std::memcpy(records->data() + (size_t{instance} * RECORD_BYTES) + byte, row.data(), 16);
+}
+
+// Rows of a turn about y by `angle` at `place`, into a record from `byte` on.
+static void PutRows(std::vector<uint8_t>* records, UINT instance, UINT byte, float angle, const std::array<float, 3>& place) {
+  PutRow(records, instance, byte, {std::cos(angle), 0.f, std::sin(angle), place[0]});
+  PutRow(records, instance, byte + 16, {0.f, 1.f, 0.f, place[1]});
+  PutRow(records, instance, byte + 32, {-std::sin(angle), 0.f, std::cos(angle), place[2]});
+}
+
+static ComPtr<ID3D11ShaderResourceView> BufferView(const void* data, UINT bytes, UINT stride) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                  .MiscFlags = static_cast<UINT>(stride != 0 ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS), .StructureByteStride = stride};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+  ComPtr<ID3D11Buffer> buffer;
+  device->CreateBuffer(&desc, &initial, &buffer);
+  D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = (stride != 0 ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS), .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX};
+  view_desc.BufferEx = {.FirstElement = 0, .NumElements = bytes / (stride != 0 ? stride : 4), .Flags = (stride != 0 ? 0u : static_cast<UINT>(D3D11_BUFFEREX_SRV_FLAG_RAW))};
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(buffer.Get(), &view_desc, &view);
+  return view;
+}
+
+// `code`, a vertex shader of the game's (or patched), with everything it reads; false: refused by the runtime. `inputs`: the game's own bytes.
+static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8_t>& inputs, const PlaceShader& shader, const PlaceScene& scene) {
+  context->ClearState();
+  ComPtr<ID3D11ShaderReflection> reflection;
+  ComPtr<ID3D11VertexShader> vs;
+  if (code.empty() || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &vs))
+      || FAILED(D3DReflect(inputs.data(), inputs.size(), IID_PPV_ARGS(&reflection)))) {
+    return false;
+  }
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+  std::vector<UINT> semantic_indices;
+  for (UINT p = 0; p < shader_desc.InputParameters; ++p) {
+    D3D11_SIGNATURE_PARAMETER_DESC param = {};
+    reflection->GetInputParameterDesc(p, &param);
+    if (param.SystemValueType != D3D_NAME_UNDEFINED) continue;
+    const bool position = std::string_view(param.SemanticName) == "POSITION";
+    semantic_indices.push_back(position ? param.SemanticIndex : 99u);
+    elements.push_back({(position ? "POSITION" : "COLOR"), param.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(elements.size() * 16), D3D11_INPUT_PER_VERTEX_DATA, 0});
+  }
+  std::mt19937 random(777);
+  std::uniform_real_distribution<float> share(0.f, 1.f);
+  std::vector<std::array<float, 4>> vertices;
+  for (UINT v = 0; v < PLACE_VERTICES; ++v) {
+    for (const UINT index : semantic_indices) {
+      std::array<float, 4> value = {share(random), share(random), share(random), share(random)};
+      if (index == 0) value = (scene.positions.empty() ? std::array<float, 4>{4.f * value[0] - 2.f, 4.f * value[1] - 2.f, 4.f * value[2] - 2.f, 1.f} : scene.positions[v]);
+      // A four-bone shader's weights: together at most 1.
+      if (index == 2) value = {value[0] / 3.f, value[1] / 3.f, value[2] / 3.f, value[3]};
+      vertices.push_back(value);
+    }
+  }
+  ComPtr<ID3D11InputLayout> layout;
+  if (FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), inputs.data(), inputs.size(), &layout))) return false;
+  const D3D11_BUFFER_DESC vertex_desc = {.ByteWidth = static_cast<UINT>(vertices.size() * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+  const D3D11_SUBRESOURCE_DATA vertex_data = {.pSysMem = vertices.data()};
+  ComPtr<ID3D11Buffer> vertex_buffer;
+  device->CreateBuffer(&vertex_desc, &vertex_data, &vertex_buffer);
+  const auto stride = static_cast<UINT>(elements.size() * 16);
+  const UINT zero = 0;
+  context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &zero);
+  context->IASetInputLayout(layout.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vs.Get(), nullptr, 0);
+
+  // The records behind 64 bytes of other data (cb3[0].x), the poses' width in cb2[0].z, no pixel selection (cb1), random material constants (cb4).
+  std::vector<uint8_t> bytes(64, 0x55);
+  bytes.insert(bytes.end(), scene.records.begin(), scene.records.end());
+  const std::array<uint32_t, 4> first_byte = {64, 0, 0, 0};
+  const std::array<float, 4> poses_size = {static_cast<float>(POSES_HEIGHT), static_cast<float>(POSES_HEIGHT), static_cast<float>(POSES_WIDTH), static_cast<float>(POSES_WIDTH)};
+  const std::array<float, 8 * 4> none = {};
+  std::array<float, 32 * 4> material = {};
+  for (float& value : material) value = 0.25f + share(random);
+  const std::array<ComPtr<ID3D11Buffer>, 5> constants = {ConstantBuffer(scene.camera.data(), sizeof(scene.camera)), ConstantBuffer(none.data(), sizeof(none)),
+                                                         ConstantBuffer(poses_size.data(), sizeof(poses_size)), ConstantBuffer(first_byte.data(), sizeof(first_byte)),
+                                                         ConstantBuffer(material.data(), sizeof(material))};
+  for (UINT slot = 0; slot < constants.size(); ++slot) context->VSSetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+  std::vector<float> noise(64 * 64 * 4);
+  for (float& value : noise) value = share(random);
+  const auto noise_view = ColourTexture(64, 64, false, noise);
+  const auto records_view = BufferView(bytes.data(), static_cast<UINT>(bytes.size()), 0);
+  context->VSSetShaderResources(0, 1, scene.poses.GetAddressOf());
+  context->VSSetShaderResources(2, 1, records_view.GetAddressOf());
+  context->VSSetShaderResources(3, 1, noise_view.GetAddressOf());
+  context->VSSetShaderResources(4, 1, noise_view.GetAddressOf());
+  if (shader.material_slot != 0) {
+    std::vector<float> materials(4 * shader.material_stride / 4);
+    for (float& value : materials) value = 0.1f + share(random);
+    const auto materials_view = BufferView(materials.data(), static_cast<UINT>(materials.size() * 4), shader.material_stride);
+    context->VSSetShaderResources(shader.material_slot, 1, materials_view.GetAddressOf());
+  }
+  D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                     .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, &sampler);
+  context->VSSetSamplers(0, 1, sampler.GetAddressOf());
+  return true;
+}
+
+// Every output of `code` for the scene's vertices; empty: refused.
+static Streams StreamPlaces(const std::vector<uint8_t>& code, const std::vector<uint8_t>& inputs, const PlaceShader& shader, const PlaceScene& scene) {
+  if (!BindPlaces(code, inputs, shader, scene)) return {};
+  ComPtr<ID3D11ShaderReflection> reflection;
+  if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return {};
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
+  UINT parts = 0;
+  for (UINT p = 0; p < shader_desc.OutputParameters; ++p) {
+    D3D11_SIGNATURE_PARAMETER_DESC param = {};
+    reflection->GetOutputParameterDesc(p, &param);
+    entries.push_back({.SemanticName = param.SemanticName, .SemanticIndex = param.SemanticIndex, .ComponentCount = static_cast<BYTE>(std::popcount(param.Mask))});
+    parts += entries.back().ComponentCount;
+  }
+  const UINT stride = parts * 4;
+  ComPtr<ID3D11GeometryShader> gs;
+  if (FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), static_cast<UINT>(entries.size()), &stride, 1,
+                                                          D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &gs))) {
+    return {};
+  }
+  D3D11_BUFFER_DESC so_desc = {.ByteWidth = stride * PLACE_VERTICES * PLACE_INSTANCES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
+  ComPtr<ID3D11Buffer> so;
+  device->CreateBuffer(&so_desc, nullptr, &so);
+  so_desc.Usage = D3D11_USAGE_STAGING;
+  so_desc.BindFlags = 0;
+  so_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&so_desc, nullptr, &staging);
+  context->GSSetShader(gs.Get(), nullptr, 0);
+  const UINT zero = 0;
+  context->SOSetTargets(1, so.GetAddressOf(), &zero);
+  context->DrawInstanced(PLACE_VERTICES, PLACE_INSTANCES, 0, 0);
+  context->ClearState();
+  context->CopyResource(staging.Get(), so.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  Streams streams;
+  const auto* word = static_cast<const uint32_t*>(mapped.pData);
+  for (UINT vertex = 0; vertex < PLACE_VERTICES * PLACE_INSTANCES; ++vertex) {
+    for (const auto& entry : entries) {
+      auto& stream = streams[std::string(entry.SemanticName) + std::to_string(entry.SemanticIndex)];
+      stream.insert(stream.end(), word, word + entry.ComponentCount);
+      word += entry.ComponentCount;
+    }
+  }
+  context->Unmap(staging.Get(), 0);
+  return streams;
+}
+
+// The largest distance along an axis between output `a_name` of `a` and `b_name` of `b` (xyz), infinite: missing or no number.
+static double PlacesApart(const Streams& a, const std::string& a_name, const Streams& b, const std::string& b_name) {
+  const auto a_found = a.find(a_name);
+  const auto b_found = b.find(b_name);
+  if (a_found == a.end() || b_found == b.end()) return std::numeric_limits<double>::infinity();
+  constexpr size_t VERTICES = PLACE_VERTICES * PLACE_INSTANCES;
+  const size_t a_parts = a_found->second.size() / VERTICES;
+  const size_t b_parts = b_found->second.size() / VERTICES;
+  double worst = 0.0;
+  for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
+    for (size_t part = 0; part < 3; ++part) {
+      const double apart = std::fabs(double(AsFloat(a_found->second[(vertex * a_parts) + part])) - AsFloat(b_found->second[(vertex * b_parts) + part]));
+      worst = (std::isfinite(apart) ? std::max(worst, apart) : std::numeric_limits<double>::infinity());
+    }
+  }
+  return worst;
+}
+
+// The patched program's part of our own, edited: `edit` gets its tokens and where the added `iadd r.xyzw, r.xxxx, l(48, 64, 80, 180)` begins.
+template <typename EditFunction>
+static std::vector<uint8_t> EditProgram(const std::vector<uint8_t>& code, const EditFunction& edit) {
+  namespace dxbc = twattila::dxbc;
+  dxbc::Program program = dxbc::Read(code);
+  size_t offsets_at = 0;
+  for (size_t at = 2; at < program.tokens.size(); at += dxbc::Length(program.tokens, at)) {
+    constexpr std::array<uint32_t, 4> PAST_BYTES = {48, 64, 80, 180};
+    if ((program.tokens[at] & 0x7FF) == dxbc::OP_IADD && dxbc::Length(program.tokens, at) == 10 && std::equal(PAST_BYTES.begin(), PAST_BYTES.end(), &program.tokens[at + 6])) offsets_at = at;
+  }
+  if (!edit(&program.tokens, offsets_at)) return {};
+  program.tokens[1] = static_cast<uint32_t>(program.tokens.size());
+  return dxbc::Write(code, program);
+}
+
+struct Drawn {
+  std::array<std::vector<uint32_t>, 7> targets;  // each pixel's words, x to w
+};
+
+// `vs` and `ps` over the whole screen into targets 0 to 3 (rgba floats, 3: two) and 6 (a number).
+static std::optional<Drawn> DrawBanner(const std::vector<uint8_t>& vs_code, const std::vector<uint8_t>& vs_inputs, const std::vector<uint8_t>& ps_code, const PlaceScene& scene) {
+  ComPtr<ID3D11PixelShader> ps;
+  if (ps_code.empty() || !BindPlaces(vs_code, vs_inputs, PLACE_SHADERS[0], scene) || FAILED(device->CreatePixelShader(ps_code.data(), ps_code.size(), nullptr, &ps))) return std::nullopt;
+  std::mt19937 random(4321);
+  std::uniform_real_distribution<float> share(0.f, 1.f);
+  std::vector<float> noise(64 * 64 * 4);
+  std::array<ComPtr<ID3D11ShaderResourceView>, 11> textures;
+  for (UINT slot = 0; slot < textures.size(); ++slot) {
+    for (float& value : noise) value = share(random);
+    textures[slot] = ColourTexture(64, 64, false, noise);
+    context->PSSetShaderResources(slot, 1, textures[slot].GetAddressOf());
+  }
+  std::array<float, 16 * 4> blend = {};
+  for (float& value : blend) value = share(random);
+  for (size_t value = (11 * 4) + 3; value < (13 * 4) + 3; ++value) blend[value] = 0.f;  // no texture cuts holes
+  std::array<float, 8 * 4> scales = {};
+  for (float& value : scales) value = share(random);
+  const std::array<ComPtr<ID3D11Buffer>, 4> constants = {ConstantBuffer(scene.camera.data(), sizeof(scene.camera)), ConstantBuffer(scales.data(), sizeof(scales)),
+                                                         ConstantBuffer(scales.data(), sizeof(scales)), ConstantBuffer(blend.data(), sizeof(blend))};
+  for (UINT slot = 0; slot < constants.size(); ++slot) context->PSSetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, &sampler);
+  for (UINT slot = 0; slot < 4; ++slot) context->PSSetSamplers(slot, 1, sampler.GetAddressOf());
+  const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> raster;
+  device->CreateRasterizerState(&raster_desc, &raster);
+  context->RSSetState(raster.Get());
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(PASS_WIDTH), .Height = static_cast<float>(PASS_HEIGHT), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->PSSetShader(ps.Get(), nullptr, 0);
+
+  constexpr std::array<std::pair<UINT, DXGI_FORMAT>, 5> TARGETS = {{{0, DXGI_FORMAT_R32G32B32A32_FLOAT}, {1, DXGI_FORMAT_R32G32B32A32_FLOAT}, {2, DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                                                    {3, DXGI_FORMAT_R32G32_FLOAT}, {6, DXGI_FORMAT_R32_UINT}}};
+  std::array<ComPtr<ID3D11Texture2D>, 7> targets;
+  std::array<ComPtr<ID3D11RenderTargetView>, 7> views;
+  std::array<ID3D11RenderTargetView*, 7> bound = {};
+  D3D11_TEXTURE2D_DESC desc = {.Width = PASS_WIDTH, .Height = PASS_HEIGHT, .MipLevels = 1, .ArraySize = 1, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                               .BindFlags = D3D11_BIND_RENDER_TARGET};
+  for (const auto& [slot, format] : TARGETS) {
+    desc.Format = format;
+    device->CreateTexture2D(&desc, nullptr, &targets[slot]);
+    device->CreateRenderTargetView(targets[slot].Get(), nullptr, &views[slot]);
+    constexpr std::array<float, 4> CLEAR = {77.f, 77.f, 77.f, 77.f};
+    context->ClearRenderTargetView(views[slot].Get(), CLEAR.data());
+    bound[slot] = views[slot].Get();
+  }
+  context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
+  context->DrawInstanced(PLACE_VERTICES, 1, 0, 0);
+  context->ClearState();
+  Drawn drawn;
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  for (const auto& [slot, format] : TARGETS) {
+    desc.Format = format;
+    const size_t words = (slot == 6 ? 1 : (slot == 3 ? 2 : 4));
+    ComPtr<ID3D11Texture2D> staging;
+    device->CreateTexture2D(&desc, nullptr, &staging);
+    context->CopyResource(staging.Get(), targets[slot].Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::nullopt;
+    drawn.targets[slot].resize(size_t{PASS_WIDTH} * PASS_HEIGHT * words);
+    for (size_t y = 0; y < PASS_HEIGHT; ++y) {
+      std::memcpy(&drawn.targets[slot][y * PASS_WIDTH * words], static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), PASS_WIDTH * words * 4);
+    }
+    context->Unmap(staging.Get(), 0);
+  }
+  return drawn;
+}
+
+static void TestLastPlaces(const std::string& pack) {
+  namespace dxbc = twattila::dxbc;
+  constexpr double PLACE_BAR = 1e-4;     // m
+  constexpr double STANDING_BAR = 1e-5;  // m
+  constexpr double MOTION_BAR = 1e-3;    // px of 3840 x 2160
+  std::mt19937 random(20261224);
+  std::uniform_real_distribution<float> any(-1.f, 1.f);
+  const auto poses = [&](float spread, float shift) {
+    std::vector<float> texels(size_t{POSES_WIDTH} * POSES_HEIGHT * 4);
+    for (size_t texel = 0; texel < texels.size() / 4; ++texel) {
+      for (size_t part = 0; part < 4; ++part) texels[(texel * 4) + part] = (part == 3 ? shift * any(random) : (part == texel % 3 ? 1.f : 0.f) + (spread * any(random)));
+    }
+    return ColourTexture(POSES_WIDTH, POSES_HEIGHT, false, texels);
+  };
+  const Matrix projection = Projection(1.0472, double(PASS_WIDTH) / PASS_HEIGHT, 1.0, 13000.0);
+  const auto camera = [&](float time, float last_time) {
+    auto values = CameraBuffer({0.0, 0.0, 0.0}, View({0.0, 0.0, 0.0}, 0.0, 0.0), projection, 1.f, 13000.f, PASS_WIDTH, PASS_HEIGHT);
+    values[35 * 4] = time;
+    values[(35 * 4) + 1] = last_time;
+    // The game's jitter, in clip units: this frame's c64.yz, last frame's c65.xy; c14 to c17 last frame's view-projection.
+    values[(64 * 4) + 1] = 0.31f * 2.f / PASS_WIDTH;
+    values[(64 * 4) + 2] = -0.44f * 2.f / PASS_HEIGHT;
+    values[65 * 4] = -0.12f * 2.f / PASS_WIDTH;
+    values[(65 * 4) + 1] = 0.27f * 2.f / PASS_HEIGHT;
+    const Matrix last = Multiply(projection, View({0.03, -0.02, 0.05}, 0.01, 0.004));
+    for (size_t k = 0; k < 16; ++k) values[(14 * 4) + k] = static_cast<float>(last[k]);
+    return values;
+  };
+  const auto put_number = [](std::vector<uint8_t>* records, UINT instance, UINT byte, auto value) { std::memcpy(records->data() + (size_t{instance} * RECORD_BYTES) + byte, &value, 4); };
+
+  for (const PlaceShader& shader : PLACE_SHADERS) {
+    const std::vector<uint8_t> game = ReadFile(pack + "\\0x" + shader.hash + ".vs_5_0.cso");
+    const std::vector<uint8_t> ours = dxbc::AddPreviousPosition(game, dxbc::PastPlacement::INSTANCE_RECORD);
+    CHECK(!game.empty() && !ours.empty(), "vs %s: not patched", shader.hash);
+    if (ours.empty()) continue;
+
+    PlaceScene now = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = camera(12.7f, 11.9f), .poses = poses(0.5f, 1.f)};
+    for (UINT instance = 0; instance < PLACE_INSTANCES; ++instance) {
+      for (UINT byte = 0; byte < RECORD_BYTES; byte += 4) put_number(&now.records, instance, byte, any(random));
+      PutRows(&now.records, instance, 0, 3.f * any(random), {15.f * any(random), 15.f * any(random), 15.f * any(random)});
+      PutRows(&now.records, instance, 48, 3.f * any(random), {15.f * any(random), 15.f * any(random), 15.f * any(random)});
+      put_number(&now.records, instance, 96, 90.f * static_cast<float>(instance));
+      put_number(&now.records, instance, 180, 90.f * static_cast<float>(instance) + (instance == 5 ? 45.f : 30.f));
+      put_number(&now.records, instance, 176, (instance % 4) | 0x70000u);  // its material's number, another in the upper half
+    }
+    PlaceScene last = now;
+    last.camera[35 * 4] = now.camera[(35 * 4) + 1];
+    PlaceScene standing = now;
+    standing.camera[(35 * 4) + 1] = standing.camera[35 * 4];
+    for (UINT instance = 0; instance < PLACE_INSTANCES; ++instance) {
+      uint8_t* last_record = last.records.data() + (size_t{instance} * RECORD_BYTES);
+      std::memmove(last_record, last_record + 48, 48);
+      std::memcpy(last_record + 96, last_record + 180, 4);
+      uint8_t* standing_record = standing.records.data() + (size_t{instance} * RECORD_BYTES);
+      std::memcpy(standing_record + 48, standing_record, 48);
+      std::memcpy(standing_record + 180, standing_record + 96, 4);
+    }
+
+    const Streams game_now = StreamPlaces(game, game, shader, now);
+    const Streams game_last = StreamPlaces(game, game, shader, last);
+    const Streams ours_now = StreamPlaces(ours, game, shader, now);
+    const Streams ours_standing = StreamPlaces(ours, game, shader, standing);
+    const double error = PlacesApart(ours_now, shader.last, game_last, shader.now);
+    const double moved = PlacesApart(game_now, shader.now, game_last, shader.now);
+    const double stands = PlacesApart(ours_standing, shader.last, ours_standing, shader.now);
+    size_t other_values = 0;
+    size_t other_bits = 0;
+    for (const auto& [name, values] : game_now) {
+      const auto found = ours_now.find(name);
+      const size_t parts = values.size() / (PLACE_VERTICES * PLACE_INSTANCES);
+      for (size_t value = 0; value < values.size(); ++value) {
+        if (name == shader.last && value % parts < 3) continue;  // the game's zero or half of a last place
+        ++other_values;
+        other_bits += (found == ours_now.end() || found->second.size() != values.size() || found->second[value] != values[value] ? 1 : 0);
+      }
+    }
+    std::printf("last place %s (%s): %.7f m from the game's own draw of last frame (moved up to %.2f m), standing %.7f m; %zu of %zu other values not the game's bits\n",
+                shader.hash, shader.what, error, moved, stands, other_bits, other_values);
+    CHECK(error <= PLACE_BAR, "vs %s: last place %.6f m off", shader.hash, error);
+    CHECK(moved > 1.0, "vs %s: the scene does not move (%.4f m)", shader.hash, moved);
+    CHECK(stands <= STANDING_BAR, "vs %s: standing, last is %.7f m from now", shader.hash, stands);
+    CHECK(other_values > 0 && other_bits == 0, "vs %s: %zu of %zu other values", shader.hash, other_bits, other_values);
+
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> planted;
+    for (size_t load = 0; load < 4; ++load) {
+      planted.emplace_back("load " + std::to_string(load) + " left out", EditProgram(ours, [&](std::vector<uint32_t>* tokens, size_t offsets_at) {
+                             if (offsets_at == 0) return false;
+                             const size_t at = offsets_at + 10 + (7 * load);
+                             if ((*tokens)[at] != (dxbc::OP_LD_RAW | (7u << 24))) return false;
+                             tokens->erase(tokens->begin() + static_cast<std::ptrdiff_t>(at), tokens->begin() + static_cast<std::ptrdiff_t>(at + 7));
+                             return true;
+                           }));
+    }
+    planted.emplace_back("this frame's pose", EditProgram(ours, [](std::vector<uint32_t>* tokens, size_t offsets_at) {
+                           if (offsets_at == 0) return false;
+                           (*tokens)[offsets_at + 9] = 96;
+                           return true;
+                         }));
+    if (shader.time) {
+      planted.emplace_back("this frame's time", EditProgram(ours, [](std::vector<uint32_t>* tokens, size_t) {
+                             size_t changed = 0;
+                             size_t temps_at = 0;
+                             for (size_t at = dxbc::internal::FirstInstruction(*tokens, &temps_at); at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+                               const size_t end = at + dxbc::Length(*tokens, at);
+                               dxbc::Operand operand;
+                               for (size_t next = dxbc::internal::FirstOperand(*tokens, at); next < end; next += operand.length) {
+                                 operand = {};
+                                 if (dxbc::ParseOperand(*tokens, next, end, &operand) == 0) return false;
+                                 if (operand.type != 8 || operand.index[0] != 0 || operand.index[1] != 35) continue;
+                                 // The copy's: every component read is .y (prev_time_in_sec).
+                                 if ((((*tokens)[next] >> 4) & 3) != 1) continue;
+                                 (*tokens)[next] &= ~(0xFFu << 4);
+                                 ++changed;
+                               }
+                             }
+                             return changed != 0;
+                           }));
+    }
+    for (const auto& [name, code] : planted) {
+      const double off = PlacesApart(StreamPlaces(code, game, shader, now), shader.last, game_last, shader.now);
+      std::printf("  PLANTED %s: %.5f m\n", name.c_str(), off);
+      CHECK(std::isfinite(off) && off > PLACE_BAR, "vs %s: PLANTED %s passes", shader.hash, name.c_str());
+    }
+    // The record's pose at +100: not the record this patch knows.
+    std::vector<uint8_t> elsewhere;
+    {
+      dxbc::Program program = dxbc::Read(game);
+      size_t changed = 0;
+      for (size_t at = 2; at < program.tokens.size(); at += dxbc::Length(program.tokens, at)) {
+        if ((program.tokens[at] & 0x7FF) != dxbc::OP_IADD) continue;
+        for (size_t token = at + 1; token < at + dxbc::Length(program.tokens, at); ++token) {
+          if (program.tokens[token] != 96) continue;
+          program.tokens[token] = 100;
+          ++changed;
+        }
+      }
+      if (changed == 1) elsewhere = dxbc::Write(game, program);
+    }
+    CHECK(!elsewhere.empty() && dxbc::AddPreviousPosition(elsewhere, dxbc::PastPlacement::INSTANCE_RECORD).empty(), "vs %s: a record with its pose elsewhere is patched", shader.hash);
+  }
+
+  // C: one banner over the whole screen, 10 m away, nearly at rest in its pose.
+  const std::vector<uint8_t> game_vs = ReadFile(pack + "\\0xC0ED2883.vs_5_0.cso");
+  const std::vector<uint8_t> game_ps = ReadFile(pack + "\\0x1405BFB4.ps_5_0.cso");
+  const std::vector<uint8_t> our_vs = dxbc::AddPreviousPosition(game_vs, dxbc::PastPlacement::INSTANCE_RECORD);
+  PlaceScene scene = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = camera(12.7f, 11.9f), .poses = poses(0.01f, 0.05f),
+                      .positions = {{-30.f, -20.f, 0.f, 1.f}, {30.f, -20.f, 0.f, 1.f}, {0.f, 40.f, 0.f, 1.f}}};
+  PutRows(&scene.records, 0, 0, 0.02f, {0.f, 0.f, 10.f});
+  PutRows(&scene.records, 0, 48, 0.f, {0.12f, -0.03f, 10.1f});
+  put_number(&scene.records, 0, 96, 30.f);
+  put_number(&scene.records, 0, 180, 60.f);
+  const char* probe_source =
+      "struct I { float4 position : SV_Position; float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4;"
+      "float4 t5 : TEXCOORD5; float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6; };"
+      "struct O { float4 now : SV_Target0; float4 last : SV_Target1; };"
+      "O main(I i) { O o; o.now = float4(i.t0.xyz, 1); o.last = float4(i.last, 1); return o; }";
+  ComPtr<ID3DBlob> probe_blob;
+  D3DCompile(probe_source, std::strlen(probe_source), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &probe_blob, nullptr);
+  CHECK(probe_blob != nullptr, "the probe does not compile");
+  if (probe_blob == nullptr) return;
+  const auto* probe_bytes = static_cast<const uint8_t*>(probe_blob->GetBufferPointer());
+  const std::vector<uint8_t> probe(probe_bytes, probe_bytes + probe_blob->GetBufferSize());
+  dxbc::SignatureElement element;
+  CHECK(dxbc::FindSignatureElement(probe, dxbc::Read(probe), "ISGN",
+                                   [](const dxbc::SignatureElement& candidate, uint32_t reg) { return candidate.name == "TEXCOORD" && candidate.index == 6 && reg == dxbc::LAST_PLACE_REGISTER; }, &element),
+        "the probe reads last frame's place from another register");
+  const auto game_drawn = DrawBanner(game_vs, game_vs, game_ps, scene);
+  const auto ours_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, dxbc::LAST_PLACE_REGISTER, 1), scene);
+  const auto swapped_drawn = DrawBanner(our_vs, game_vs, dxbc::AddVelocityTarget(game_ps, 1, dxbc::LAST_PLACE_REGISTER), scene);
+  const auto places = DrawBanner(our_vs, game_vs, probe, scene);
+  CHECK(game_drawn && ours_drawn && swapped_drawn && places, "the banners' pair is refused (%d %d %d %d)", game_drawn.has_value(), ours_drawn.has_value(), swapped_drawn.has_value(),
+        places.has_value());
+  if (!game_drawn || !ours_drawn || !swapped_drawn || !places) return;
+  constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
+  size_t covered = 0;
+  size_t flags_wrong = 0;
+  size_t others_wrong = 0;
+  size_t swapped_right = 0;
+  double worst = 0.0;
+  double largest = 0.0;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    if (AsFloat(places->targets[0][(pixel * 4) + 3]) != 1.f) continue;  // no pixel of the banner
+    ++covered;
+    // Both places through the camera buffer's rows, the jitter out: this frame's less last frame's, in clip units.
+    std::array<double, 2> expected = {};
+    for (const auto& [target, row, sign, jitter] : {std::tuple{0, 10, 1.0, (64 * 4) + 1}, std::tuple{1, 14, -1.0, 65 * 4}}) {
+      const auto dot = [&](int at) {
+        double sum = scene.camera[static_cast<size_t>((at * 4) + 3)];
+        for (size_t part = 0; part < 3; ++part) sum += double(scene.camera[(static_cast<size_t>(at) * 4) + part]) * AsFloat(places->targets[static_cast<size_t>(target)][(pixel * 4) + part]);
+        return sum;
+      };
+      const double w = dot(row + 3);
+      for (size_t axis = 0; axis < 2; ++axis) expected[axis] += sign * ((dot(row + static_cast<int>(axis)) / w) - scene.camera[static_cast<size_t>(jitter) + axis]);
+    }
+    const auto off = [&](const Drawn& drawn) {
+      double error = 0.0;
+      for (size_t axis = 0; axis < 2; ++axis) {
+        const double apart = std::fabs(AsFloat(drawn.targets[3][(pixel * 2) + axis]) - expected[axis]) * (axis == 0 ? PASS_WIDTH : PASS_HEIGHT) / 2.0;
+        error = (std::isfinite(apart) ? std::max(error, apart) : std::numeric_limits<double>::infinity());
+      }
+      return error;
+    };
+    worst = std::max(worst, off(*ours_drawn));
+    largest = std::max({largest, std::fabs(expected[0]) * PASS_WIDTH / 2.0, std::fabs(expected[1]) * PASS_HEIGHT / 2.0});
+    swapped_right += (off(*swapped_drawn) <= MOTION_BAR ? 1 : 0);
+    flags_wrong += (AsFloat(ours_drawn->targets[2][(pixel * 4) + 3]) == 228.f / 255.f && std::lround(AsFloat(game_drawn->targets[2][(pixel * 4) + 3]) * 255.f) == 224 ? 0 : 1);
+    bool same = ours_drawn->targets[6][pixel] == game_drawn->targets[6][pixel];
+    for (const size_t target : {0u, 1u, 2u}) {
+      for (size_t part = 0; part < (target == 2 ? 3u : 4u); ++part) same = same && ours_drawn->targets[target][(pixel * 4) + part] == game_drawn->targets[target][(pixel * 4) + part];
+    }
+    others_wrong += (same ? 0 : 1);
+  }
+  std::printf("banner drawn: %zu of %zu pixels, motion up to %.1f px, rt3 at most %.6f px from the closed form, %zu flags wrong, %zu pixels with another target not the game's bits; "
+              "PLANTED last and now swapped: %zu pixels right\n",
+              covered, PIXELS, largest, worst, flags_wrong, others_wrong, swapped_right);
+  CHECK(covered == PIXELS, "the banner covers %zu pixels", covered);
+  CHECK(worst <= MOTION_BAR, "rt3 is %.6f px off", worst);
+  CHECK(largest > 10.0, "the banner moves %.3f px only", largest);
+  CHECK(flags_wrong == 0, "%zu flags", flags_wrong);
+  CHECK(others_wrong == 0, "%zu pixels' other targets", others_wrong);
+  CHECK(swapped_right < PIXELS / 100, "PLANTED last and now swapped passes on %zu pixels", swapped_right);
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
@@ -2148,7 +2674,13 @@ int main(int argc, char** argv) {
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
+  if (std::string_view(part.data()) == "motion") {
+    TestLastPlaces(argv[1]);
+    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (std::string_view(part.data()) != "shadows") {
+    TestLastPlaces(argv[1]);
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);

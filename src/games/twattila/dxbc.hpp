@@ -58,6 +58,7 @@ constexpr uint32_t OP_GE = 29;
 constexpr uint32_t OP_IADD = 30;
 constexpr uint32_t OP_IF = 31;
 constexpr uint32_t OP_IEQ = 32;
+constexpr uint32_t OP_IMAD = 35;
 constexpr uint32_t OP_IMUL = 38;
 constexpr uint32_t OP_INE = 39;
 constexpr uint32_t OP_ISHL = 41;
@@ -124,6 +125,7 @@ constexpr uint32_t OP_USUBB = 133;
 constexpr uint32_t OP_SWAPC = 142;
 constexpr uint32_t OP_DCL_STREAM = 143;
 constexpr uint32_t OP_DCL_FUNCTION_BODY = 144;
+constexpr uint32_t OP_LD_RAW = 165;
 // The in-draw motion's targets (AddMotionTargets): the motion in render pixels, the surface's depth.
 constexpr uint32_t MOTION_TARGET = 6;
 constexpr uint32_t MOTION_DEPTH_TARGET = 7;
@@ -1589,18 +1591,21 @@ inline std::vector<uint8_t> AddSurfaceTargets(std::span<const uint8_t> code, boo
   return internal::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
 }
 
+// Where a vertex shader of WH3 without an output for last frame's world position hands it on (AddPreviousPosition to AddVelocityTarget).
+constexpr uint32_t LAST_PLACE_REGISTER = 12;
+constexpr uint32_t LAST_PLACE_TEXCOORD = 6;
+
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
-// fx_rigid's end), SV_Target3.xy from its previous world position (v1.xyz) and world position (v2.xyz), with `camera` at b0; first thing, in
-// temporaries of its own; and the flag byte in o2.w's literals with bit 4 ("this draw wrote its motion", ps D409F9B5) set and
-// bit 16 ("no motion") clear. Empty: not patched (not the G-buffer's layout, flag not from literals, interpolation not its own).
-inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
+// fx_rigid's end), SV_Target3.xy from its previous world position (`last_register`, v1.xyz) and world position (`now_register`, v2.xyz), with
+// `camera` at b0; first thing, in temporaries of its own; and the flag byte in o2.w's literals with bit 4 ("this draw wrote its motion", ps
+// D409F9B5) set and bit 16 ("no motion") clear. LAST_PLACE_REGISTER is added to its inputs. Empty: not patched (not the G-buffer's layout,
+// flag not from literals, interpolation not its own).
+inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code, uint32_t last_register = 1, uint32_t now_register = 2) {
   constexpr uint32_t CAMERA_REGISTERS = 66;
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t INPUT = 1;
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t CONSTANT_BUFFER = 8;
-  constexpr uint32_t PREVIOUS = 1;
-  constexpr uint32_t CURRENT = 2;
   constexpr uint32_t VELOCITY = 3;
   constexpr uint32_t FLAG_OUTPUT = 2;
   Program program = Read(code);
@@ -1611,8 +1616,13 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
   std::vector<internal::Element> inputs;
   std::vector<internal::Element> outputs;
   if (!internal::ReadElements(code, program, input_chunk, &inputs) || !internal::ReadElements(code, program, output_chunk, &outputs)) return {};
-  for (const uint32_t reg : {PREVIOUS, CURRENT}) {
+  const std::array<uint32_t, 2> places = {last_register, now_register};
+  for (const uint32_t reg : places) {
     const auto input = std::ranges::find(inputs, reg, &internal::Element::reg);
+    if (input == inputs.end() && reg == LAST_PLACE_REGISTER) {
+      inputs.push_back({.name = "TEXCOORD", .index = LAST_PLACE_TEXCOORD, .component_type = 3, .reg = reg, .mask = 0x7, .rw_mask = 0x7});
+      continue;
+    }
     if (input == inputs.end() || (input->mask & 0x7) != 0x7 || input->system_value != 0) return {};
     input->rw_mask |= 0x7;
   }
@@ -1627,7 +1637,7 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
   const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
   if (first_instruction == 0) return {};
 
-  // Its declarations: the camera's whole range, v1 and v2 linear.
+  // Its declarations: the camera's whole range, both places linear.
   bool camera_declared = false;
   std::array<bool, 2> input_declared = {};
   for (size_t at = 2; at < first_instruction; at += Length(tokens, at)) {
@@ -1641,11 +1651,12 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
       }
     } else if (opcode == OP_DCL_INPUT_PS) {
       if (ParseOperand(tokens, at + 1, at + Length(tokens, at), &operand) == 0) return {};
-      if (operand.index[0] != PREVIOUS && operand.index[0] != CURRENT) continue;
+      const auto place = static_cast<size_t>(std::ranges::find(places, operand.index[0]) - places.begin());
+      if (place == places.size()) continue;
       const uint32_t interpolation = (tokens[at] >> 11) & 0xF;
       if (interpolation != 2 && interpolation != 3) return {};  // linear, linear centroid
-      if (input_declared[operand.index[0] - PREVIOUS]) return {};
-      input_declared[operand.index[0] - PREVIOUS] = true;
+      if (input_declared[place]) return {};
+      input_declared[place] = true;
       tokens[at + 1] |= 0x7u << 4;
     }
   }
@@ -1707,9 +1718,9 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
   const uint32_t r1 = temp + 1;
   const uint32_t r2 = temp + 2;
   std::vector<uint32_t> velocity = {OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, 0x3), VELOCITY};
-  for (const uint32_t reg : {PREVIOUS, CURRENT}) {
-    if (!input_declared[reg - PREVIOUS]) {
-      velocity.insert(velocity.end(), {OP_DCL_INPUT_PS | (2u << 11) | (3u << 24), masked(INPUT, 0x7), reg});
+  for (size_t place = 0; place < places.size(); ++place) {
+    if (!input_declared[place]) {
+      velocity.insert(velocity.end(), {OP_DCL_INPUT_PS | (2u << 11) | (3u << 24), masked(INPUT, 0x7), places[place]});
     }
   }
   if (temps_at != 0) {
@@ -1728,11 +1739,11 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
     dp4(0x2, into, position, row_x + 1);
     dp4(w_mask, r0, position, row_w);
   };
-  clip(CURRENT, r0, r1, 0x1, 10, 13);
+  clip(now_register, r0, r1, 0x1, 10, 13);
   // div r0.xy, r1.xyxx, r0.xxxx; add r0.xy, r0.xyxx, -cb0[64].yzyy
   velocity.insert(velocity.end(), {OP_DIV | (7u << 24), masked(TEMP, 0x3), r0, swizzled(TEMP, 0, 1, 0, 0), r1, swizzled(TEMP, 0, 0, 0, 0), r0});
   velocity.insert(velocity.end(), {OP_ADD | (9u << 24), masked(TEMP, 0x3), r0, swizzled(TEMP, 0, 1, 0, 0), r0, camera(1, 2, 1, 1) | NEGATED, NEGATE, 0u, 64u});
-  clip(PREVIOUS, r1, r2, 0x4, 14, 17);
+  clip(last_register, r1, r2, 0x4, 14, 17);
   // div r0.zw, r2.xxxy, r0.zzzz; add r0.zw, r0.zzzw, -cb0[65].xxxy
   velocity.insert(velocity.end(), {OP_DIV | (7u << 24), masked(TEMP, 0xC), r0, swizzled(TEMP, 0, 0, 0, 1), r2, swizzled(TEMP, 2, 2, 2, 2), r0});
   velocity.insert(velocity.end(), {OP_ADD | (9u << 24), masked(TEMP, 0xC), r0, swizzled(TEMP, 2, 2, 2, 3), r0, camera(0, 0, 0, 1) | NEGATED, NEGATE, 0u, 65u});
@@ -1743,11 +1754,20 @@ inline std::vector<uint8_t> AddVelocityTarget(std::span<const uint8_t> code) {
   return internal::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
 }
 
-// A WH3 G-buffer vertex shader that moves by time_in_sec and writes o1.xyz (the pixel shader's previous world position) as 0: its whole
-// program again before its `ret`, in temporaries of its own, its outputs into temporaries, with prev_time_in_sec for time_in_sec; o1.xyz
-// from that copy's o2.xyz. Every other output stays the game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed
-// temporaries or prev_time_in_sec already read aren't).
-inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code) {
+// Where AddPreviousPosition's copy of the program finds last frame's rows and pose.
+enum class PastPlacement : uint8_t {
+  NONE,             // this frame's: the shader moves by the time alone
+  INSTANCE_RECORD,  // the 184-byte record in t2 (first byte cb3[0].x): this frame's rows at +0, +16, +32 and pose (its first texel) at +96, last frame's
+                    // at +48, +64, +80 and +180, as the game's own unit shader reads them (vs B8C567C3)
+};
+
+// A WH3 G-buffer vertex shader without last frame's whole motion in o1.xyz (the pixel shader's previous world position): its whole program again
+// before its `ret`, in temporaries of its own, its outputs into temporaries, with prev_time_in_sec for time_in_sec and with INSTANCE_RECORD last
+// frame's rows and pose; o1.xyz from that copy's o2.xyz [NV: Donut gbuffer_vs.hlsl:101-114, last frame's vertex x last frame's transform]. With
+// INSTANCE_RECORD a shader that has no output for it (no TEXCOORD10; its place is o1) gets one, LAST_PLACE_REGISTER. Every other output stays the
+// game's own bits. Empty: not patched (loops are fine; a second ret, calls, indexed temporaries or prev_time_in_sec already read aren't, nor a
+// record read in another way).
+inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code, PastPlacement placement = PastPlacement::NONE) {
   constexpr uint32_t OUTPUT_REGISTERS = 32;
   constexpr uint32_t PREVIOUS = 1;
   constexpr uint32_t CURRENT = 2;
@@ -1790,11 +1810,128 @@ inline std::vector<uint8_t> AddPreviousPosition(std::span<const uint8_t> code) {
     }
     at += length;
   }
+  const uint32_t all_temps = outputs_at + OUTPUT_REGISTERS + (placement == PastPlacement::INSTANCE_RECORD ? 1u : 0u);
+  uint32_t last_output = PREVIOUS;
+  uint32_t now_output = CURRENT;
+  if (placement == PastPlacement::INSTANCE_RECORD) {
+    constexpr uint32_t OPERAND_RESOURCE = 7;
+    constexpr uint32_t OPERAND_CONSTANTS = 8;
+    constexpr uint32_t RECORD_BYTES = 184;
+    constexpr uint32_t RECORD_VIEW = 2;  // t2
+    constexpr uint32_t RECORD_BYTE = 3;  // cb3[0].x
+    constexpr uint32_t POSE_AT = 96;
+    constexpr uint32_t UNKNOWN = 0xFFFFFFFFu;
+    // What each component of the temporaries holds, followed through the copy up to its last load from the record: a byte of the record's address,
+    // or the four bytes loaded from there.
+    using Bytes = std::array<uint32_t, 4>;
+    std::vector<Bytes> addresses(all_temps, Bytes{UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN});
+    std::vector<Bytes> loaded = addresses;
+    std::vector<uint32_t> first_address;  // its `imad`, the record's first byte
+    size_t behind_loads = 0;
+    bool loads_ended = false;
+    for (size_t at = 0; at < copy.size(); at += Length(copy, at)) {
+      const uint32_t opcode = copy[at] & 0x7FF;
+      const size_t end = at + Length(copy, at);
+      std::vector<Operand> operands;
+      if (opcode == OP_IMAD || opcode == OP_IADD || opcode == OP_LD_RAW) {
+        for (size_t next = internal::FirstOperand(copy, at); next < end; next += operands.back().length) {
+          if (ParseOperand(copy, next, end, &operands.emplace_back()) == 0) return {};
+        }
+      }
+      const bool to_temp = !operands.empty() && operands[0].type == internal::OPERAND_TEMP && operands[0].mode == 0 && operands[0].index[0] < all_temps;
+      // The component a source gives the destination's component `part`.
+      const auto part_of = [](const Operand& source, uint32_t part) { return (source.mode == 1 ? (source.select >> (2 * part)) & 3 : source.select & 3); };
+      if (opcode == OP_IMAD && first_address.empty() && to_temp && operands.size() == 4 && operands[0].select == 0x1 && operands[1].type == OPERAND_IMMEDIATE
+          && operands[1].values[0] == RECORD_BYTES && operands[2].type == internal::OPERAND_INPUT && operands[3].type == OPERAND_CONSTANTS
+          && operands[3].index[0] == RECORD_BYTE && operands[3].index[1] == 0 && part_of(operands[3], 0) == 0) {
+        first_address.assign(copy.begin() + static_cast<std::ptrdiff_t>(at), copy.begin() + static_cast<std::ptrdiff_t>(end));
+        addresses[operands[0].index[0]][0] = 0;
+        continue;
+      }
+      const bool from_record = opcode == OP_LD_RAW && operands.size() == 3 && operands[2].type == OPERAND_RESOURCE && operands[2].index[0] == RECORD_VIEW;
+      const bool adds = opcode == OP_IADD && to_temp && operands.size() == 3 && operands[1].type == internal::OPERAND_TEMP && !operands[1].modified
+                        && operands[2].type == OPERAND_IMMEDIATE;
+      if (first_address.empty()) {
+        if (from_record) return {};
+        continue;
+      }
+      if (from_record) {
+        // Between its loads only their addresses are made, so nothing has read what is loaded anew below.
+        if (loads_ended || !to_temp || operands[1].type != internal::OPERAND_TEMP || operands[1].index[0] >= all_temps) return {};
+        behind_loads = end;
+      } else if (!adds) {
+        loads_ended = true;
+      }
+      if (loads_ended) continue;
+      const Bytes from = addresses[std::min(operands[1].index[0], all_temps - 1)];
+      for (uint32_t part = 0; part < 4; ++part) {
+        if (((operands[0].select >> part) & 1) == 0) continue;
+        const uint32_t base = from[part_of(operands[1], (from_record ? 0 : part))];
+        if (base == UNKNOWN) return {};
+        addresses[operands[0].index[0]][part] = (from_record ? UNKNOWN : base + operands[2].values[part]);
+        loaded[operands[0].index[0]][part] = (from_record ? base + (4 * part_of(operands[2], part)) : UNKNOWN);
+      }
+    }
+    if (behind_loads == 0) return {};
+    // Last frame's into the registers that took this frame's: the record's first byte again, imad r.x; iadd r.xyzw, r.xxxx, l(48, 64, 80, 180); the loads.
+    const uint32_t address = all_temps - 1;
+    std::vector<uint32_t> past = first_address;
+    past[internal::FirstOperand(past, 0) + 1] = address;
+    past.insert(past.end(), {OP_IADD | (10u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, 0xF), address, 2u | (1u << 2) | (internal::OPERAND_TEMP << 12) | (1u << 20), address,
+                             2u | (OPERAND_IMMEDIATE << 12), 48u, 64u, 80u, 180u});
+    for (uint32_t row = 0; row < 4; ++row) {
+      const bool pose = row == 3;
+      uint32_t taken = 0;
+      for (uint32_t reg = 0; reg < all_temps; ++reg) {
+        for (uint32_t part = 0; part < 4; ++part) {
+          const uint32_t byte = (pose ? POSE_AT : (16 * row) + (4 * part));
+          if (loaded[reg][part] != byte) continue;
+          ++taken;
+          if (!pose && part != 0) {
+            // One load takes the row whole.
+            if (loaded[reg][0] != 16 * row) return {};
+            continue;
+          }
+          constexpr uint32_t XYZW = 0xE4;
+          past.insert(past.end(), {OP_LD_RAW | (7u << 24), internal::MaskedOperand(internal::OPERAND_TEMP, (pose ? 1u << part : 0xFu)), reg,
+                                   internal::ComponentOperand(internal::OPERAND_TEMP, row), address,
+                                   2u | (1u << 2) | ((pose ? 0u : XYZW) << 4) | (OPERAND_RESOURCE << 12) | (1u << 20), RECORD_VIEW});
+        }
+      }
+      if (taken != (pose ? 1u : 4u)) return {};
+    }
+    copy.insert(copy.begin() + static_cast<std::ptrdiff_t>(behind_loads), past.begin(), past.end());
+  }
+
+  const size_t output_chunk = internal::FindChunk(code, program, "OSGN");
+  std::vector<internal::Element> outputs;
+  if (placement == PastPlacement::INSTANCE_RECORD) {
+    if (output_chunk == program.offsets.size() || !internal::ReadElements(code, program, output_chunk, &outputs)) return {};
+    const auto texcoord = [&](uint32_t index) {
+      return std::ranges::find_if(outputs, [&](const internal::Element& output) { return internal::Named(output, "texcoord") && output.index == index; });
+    };
+    const auto last_place = texcoord(10);
+    if (const auto place = texcoord(0); place == outputs.end() || place->reg != (last_place == outputs.end() ? PREVIOUS : CURRENT)) return {};
+    if (last_place == outputs.end()) {
+      const bool taken = std::ranges::any_of(outputs, [](const internal::Element& output) { return output.reg >= LAST_PLACE_REGISTER; });
+      if (taken || texcoord(LAST_PLACE_TEXCOORD) != outputs.end()) return {};
+      last_output = LAST_PLACE_REGISTER;
+      now_output = PREVIOUS;
+      outputs.push_back({.name = "TEXCOORD", .index = LAST_PLACE_TEXCOORD, .component_type = 3, .reg = LAST_PLACE_REGISTER, .mask = 0x7, .rw_mask = 0x8});
+    } else if (last_place->reg != PREVIOUS) {
+      return {};
+    }
+  }
   constexpr uint32_t DESTINATION_XYZ = 2u | (0x7u << 4) | (2u << 12) | (1u << 20);  // o#.xyz
   const uint32_t source_xyz = 2u | (1u << 2) | ((0u | (1u << 2) | (2u << 4) | (2u << 6)) << 4) | (0u << 12) | (1u << 20);  // r#.xyzz
-  copy.insert(copy.end(), {OP_MOV | (5u << 24), DESTINATION_XYZ, PREVIOUS, source_xyz, outputs_at + CURRENT});
-  tokens[temps_at] = outputs_at + OUTPUT_REGISTERS;
+  copy.insert(copy.end(), {OP_MOV | (5u << 24), DESTINATION_XYZ, last_output, source_xyz, outputs_at + now_output});
+  tokens[temps_at] = all_temps;
   tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(ret_at), copy.begin(), copy.end());
+  if (last_output == LAST_PLACE_REGISTER) {
+    internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV, {OP_DCL_OUTPUT | (3u << 24), DESTINATION_XYZ, LAST_PLACE_REGISTER});
+    tokens[1] = static_cast<uint32_t>(tokens.size());
+    return internal::ReplaceChunks(code, program, program.offsets.size(), output_chunk, {}, outputs);
+  }
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return Write(code, program);
 }
