@@ -25,27 +25,10 @@ if (-not $NoCompile) {
     & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" @defines -Fo "$testBuild\$($shader[0]).cso" $shader[1]
     if ($LASTEXITCODE -ne 0) { throw "$($shader[0]) failed" }
   }
-  # SIGMA's sun-disk masks as rt_d3d12.hpp uploads them, the four slices its cycle reads: R the 128 x 128 one, G the 64 x 64 one tiled.
-  Add-Type -AssemblyName PresentationCore
-  $read = {
-    param([string]$name, [int]$size)
-    $stream = [IO.File]::OpenRead("$helper\blue_noise\$name.png")
-    try {
-      $bytes = [byte[]]::new($size * $size)
-      [System.Windows.Media.Imaging.PngBitmapDecoder]::new($stream, 'PreservePixelFormat', 'OnLoad').Frames[0].CopyPixels($bytes, $size, 0)
-      , $bytes
-    } finally { $stream.Dispose() }
-  }
+  # The sun's four slices of the blue noise rt_d3d12.hpp uploads.
+  $noise = [IO.File]::ReadAllBytes("$helper\blue_noise\sobol_128x128x12.bin")
   $mask = [byte[]]::new(128 * 128 * 4 * 2)
-  foreach ($z in 0..3) {
-    $large = & $read "bn_2Dx1D_128x128x64_$z" 128
-    $small = & $read "bn_2Dx1D_$z" 64
-    for ($texel = 0; $texel -lt 128 * 128; ++$texel) {
-      $at = ($z * 128 * 128 + $texel) * 2
-      $mask[$at] = $large[$texel]
-      $mask[$at + 1] = $small[((($texel -shr 7) -band 63) * 64) + ($texel -band 63)]
-    }
-  }
+  [Array]::Copy($noise, $mask, $mask.Length)
   [IO.File]::WriteAllBytes("$testBuild\mask.bin", $mask)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

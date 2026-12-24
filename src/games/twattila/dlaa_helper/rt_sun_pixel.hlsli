@@ -179,13 +179,12 @@
         // Uniform over the sun's disk (sun_cone: the tan of its angular radius). NRD_SUN only (RT_NRD is never sent
         // under RR, so X20's white-noise rule does not reach it). Default (R-1819, T5d's S1s): blue noise for SIGMA
         // [NV: NRD-Sample TraceOpaque.cs.hlsl:654-663; Shared.hlsli:25 "a must have for SIGMA"; NRD README.md:591-611,
-        // :600 names STBN] from the t17 texture (rt_sun.hlsli sun_blue_noise), one value a coordinate, z the frame; the
+        // :602 names the tables] from the t17 texture (rt_sun.hlsli sun_blue_noise), the frame the slice; the
         // 8-bit values as bin centres, (k + 0.5) / 256 [NV: RaytracingShared.hlsli:772], so u never reaches 0 or 1.
-        // DiskPoint takes the radius from u.x and the angle from u.y. [OURS: (a) licence: Falcor's masks are BSD-3 (ATN
-        // 12-12, Q3), NRD-Sample's Heitz et al. 2019 tables carry none. (b) robustness: without the masks (null t17,
+        // DiskPoint takes the radius from u.x and the angle from u.y. [OURS: robustness: without the texture (null t17,
         // GetDimensions 0) the gradient noise, not every ray to one point.] Null t17 is also the look key (ReShade.ini
         // [Total War] SigmaSunNoise=1, rt_d3d12.hpp): T5d's S0, gradient noise, 8 patterns in turn [OURS].
-        // NOISE_SEED_TERM: the seed moves the masks by a screen-constant offset and slice (they stay blue); the
+        // NOISE_SEED_TERM: the seed moves the tables by a screen-constant offset and slice (they stay blue); the
         // gradient's tilt reads the pixel without its frame terms (rt_scene.hlsli), so its 8-frame pattern stays.
         // CONTROL_SIGMA_WHITE (tests, T5d's positive control W): white noise, NRD's baseline that SIGMA's blue-noise
         // ask is measured against.

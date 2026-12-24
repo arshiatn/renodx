@@ -248,7 +248,7 @@
 #include "rt_ao_half_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_ao_spatial.h"        // dxc -Fh (build.ps1)
 #include "rt_ao_temporal.h"       // dxc -Fh (build.ps1)
-// SIGMA's sun-disk masks (R-1819 #5): build.ps1's from blue_noise\*.png (NVIDIA Falcor, BSD-3: its notice in credits.hpp).
+// The blue noise of NRD's rays (R-1819 #5, R-2840): build.ps1's from blue_noise\ (Heitz et al. 2019, AMD, MIT: its notice in credits.hpp).
 #include "rt_blue_noise.h"
 // NVIDIA's SHaRC (NVIDIA RTX SDKs License; build.ps1 compiles its headers into these when build\downloads\sharc holds
 // them): SHaRC Radiance Cache.
@@ -1051,6 +1051,9 @@ class RtScene12 {
         if (arm.family == NRD_ARM_ZS && !int64_shader_ops) {
           nrd_sampler_note += std::format(" Its {} site keeps its own sampler: {} needs 64-bit shader integers.", site_name, arm_name);
           continue;
+        }
+        if (arm.family == NRD_ARM_M && arm.log2_cycle > ((site == NRD_SITE_SUN) ? 2u : 3u)) {
+          return Fail(std::format("RENODX_TW_NRD_SAMPLER: '{}' has more frames than its site's table (the sun 4, the others 8)", entry));
         }
         nrd_sampler_arms_ |= (arm.family | control) << (8 * site);
         nrd_sampler_cycles_ |= arm.log2_cycle << (8 * site);
@@ -11100,7 +11103,7 @@ class RtScene12 {
     // RT AO at Half Resolution (NVIDIA)'s temporal pass with RT_SCENE_TRACE_MOTION. Null without this frame's motion
     // (NrdMotion).
     RENDER_MOTION,
-    // t17, an SRV range of its own after the UAVs (R-1819 #5): SIGMA's sun-disk blue-noise masks (rt_sun.hlsli
+    // t17, an SRV range of its own after the UAVs (R-1819 #5): the blue noise of NRD's rays (rt_sun.hlsli
     // sun_blue_noise; made at the first trace, null until then).
     SUN_BLUE_NOISE,
     // t19, t20 (EnsureEnvironment; null until a request brought the game's cube): the cube and the lobes' mean weight
@@ -12316,8 +12319,8 @@ class RtScene12 {
   }
 #endif
 #if defined(NRD_SAMPLER_ARMS)
-  // R-1931's b5 (rt_nrd_sampler.hlsli NrdSampler) for a request at `frame`, bound once its masks are known (an M arm keeps
-  // its site's own sampler while SIGMA's masks are not made, said once): made by MakeNrdSamplerConstants into the slot's
+  // R-1931's b5 (rt_nrd_sampler.hlsli NrdSampler) for a request at `frame`, bound once its tables are known (an M arm keeps
+  // its site's own sampler while they are not made, said once): made by MakeNrdSamplerConstants into the slot's
   // own buffer, which one request a slot writes once (a slot comes round only after its last list ran).
   void BindNrdSampler(ID3D12GraphicsCommandList* list, Slot* slot, uint32_t frame) {
     uint32_t arms = nrd_sampler_arms_;
@@ -12325,7 +12328,7 @@ class RtScene12 {
       if (((arms >> (8 * site)) & NRD_ARM_FAMILY) != NRD_ARM_M) continue;
       arms &= ~(0xFFu << (8 * site));
       if (!std::exchange(nrd_sampler_masks_said_, true)) {
-        slow_report_ += std::format("{}[TW ray tracing] NRD sampler arms: no blue-noise masks, so the M arms keep their sites' own samplers.",
+        slow_report_ += std::format("{}[TW ray tracing] NRD sampler arms: no blue noise, so the M arms keep their sites' own samplers.",
                                     slow_report_.empty() ? "" : "\n");
       }
     }
@@ -13725,10 +13728,9 @@ class RtScene12 {
   // The paired-neighbour patterns' tiles (Falcor's neighborCount5-stdev5.3 then neighborCount3-stdev2.7: rt_path.hlsli's
   // PAIRING_TILES) and their view (as RWBuffer<uint> pairing declares it; NumElements 1: without them).
   static constexpr uint32_t PAIRING_TILES = 8;
-  // SIGMA's sun-disk masks (rt_sun.hlsli sun_blue_noise: R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2).
+  // The blue noise of NRD's rays (rt_sun.hlsli sun_blue_noise: slices 0 to 3 the sun's, 4 to 11 the occlusions').
   static constexpr UINT SUN_BLUE_NOISE_SIZE = 128;
-  static constexpr UINT SUN_BLUE_NOISE_SMALL = 64;  // the second mask's side, tiled 2 x 2
-  static constexpr UINT SUN_BLUE_NOISE_SLICES = 64;
+  static constexpr UINT SUN_BLUE_NOISE_SLICES = 12;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC SUN_BLUE_NOISE_VIEW = {.Format = DXGI_FORMAT_R8G8_UNORM,
                                                                           .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -14961,7 +14963,7 @@ class RtScene12 {
     return request;
   }
 
-  // The occlusion's rays' masks (t17) away or back. One table serves every slot, so only a change writes it, once no list reads it.
+  // The occlusion's rays' blue noise (t17) away or back. One table serves every slot, so only a change writes it, once no list reads it.
   void SetRrgWhiteNoise(bool white) {
     if (white == rrg_white_noise_ || !WaitFor(own_value_)) return;
     device_->CreateShaderResourceView((white ? nullptr : sun_blue_noise_.Get()), &SUN_BLUE_NOISE_VIEW, Descriptor(SUN_BLUE_NOISE));
@@ -19367,12 +19369,11 @@ class RtScene12 {
 #else
     constexpr bool torch_written = false;
 #endif
-    // SIGMA's sun-disk masks (t17, rt_sun.hlsli sun_blue_noise), made and uploaded once, at the first trace, as NRD-Sample
-    // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: R Falcor's 128 x 128 x 64 mask, G its
-    // 64 x 64 x 64 one tiled 2 x 2 (rt_blue_noise.h: four texels a word, the first in the low byte). Rows of 256 bytes and
-    // slices of 32 KiB meet the copy's pitch and placement alignments as they are.
+    // The blue noise of NRD's rays (t17, rt_sun.hlsli sun_blue_noise), made and uploaded once, at the first trace, as NRD-Sample
+    // loads its blue-noise tables once [NV: NRD-Sample NRDSample.cpp:3202-3205]: rt_blue_noise.h's bytes as they are. Rows of
+    // 256 bytes and slices of 32 KiB meet the copy's pitch and placement alignments.
     // A look key (no page row): ReShade.ini beside the helper, [Total War] SigmaSunNoise=1, leaves them unmade, so
-    // SIGMA's sun samples take the gradient noise (rt_sun_pixel.hlsli: t17 null). Every other value: the masks (read as
+    // SIGMA's sun samples take the gradient noise (rt_sun_pixel.hlsli: t17 null). Every other value: the tables (read as
     // text, so a word such as "on" is said in the log too, not read as 0).
     if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
       std::array<wchar_t, 16> sun_noise = {};
@@ -19385,46 +19386,15 @@ class RtScene12 {
         sun_blue_noise_unmade_ = true;
       } else if (sun_noise_text != L"0") {
         slow_report_ += std::format("{}[TW ray tracing] ReShade.ini [Total War] SigmaSunNoise is not 0 or 1: NRD SIGMA's sun samples take the "
-                                    "blue-noise masks.",
+                                    "blue noise.",
                                     slow_report_.empty() ? "" : "\n");
       }
     }
-#if defined(CONTROL_SIGMA_S2B)
-    // T5c's S2b (tests only, R-1853): the file RENODX_TW_SIGMA_S2B_MASK names holds 4 slices in this upload's layout, our
-    // run of Belcour & Heitz 2021's MIT optimizer (scrambling keys for Sobol's first 4 points) made into NRD-Sample's
-    // GetBlueNoise values [NV: RaytracingShared.hlsli:764-775] by bnt_1212's s2b_convert.py; slice z takes slice z % 4.
-    // [OURS: read at run time, so the test needs no rebuild after the optimizer's queued run; a default would embed it.]
-    constexpr size_t S2B_BYTES = size_t{SUN_BLUE_NOISE_SIZE} * SUN_BLUE_NOISE_SIZE * 2 * 4;
-    std::vector<uint8_t> s2b_tables;
-    if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
-      if (std::array<char, MAX_PATH> s2b_path = {};
-          GetEnvironmentVariableA("RENODX_TW_SIGMA_S2B_MASK", s2b_path.data(), static_cast<DWORD>(s2b_path.size())) != 0) {
-        std::ifstream file(s2b_path.data(), std::ios::binary);
-        s2b_tables.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-      }
-      if (s2b_tables.size() != S2B_BYTES) {
-        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (S2b: RENODX_TW_SIGMA_S2B_MASK unset, "
-                                    "unreadable or not {} bytes: {} read).",
-                                    slow_report_.empty() ? "" : "\n", S2B_BYTES, s2b_tables.size());
-        sun_blue_noise_unmade_ = true;
-      } else {
-        // T5d (fqbnt_1212 S5): the load is said with the table's FNV-1a 64 hash, so a judge can require it (a failed
-        // load falls back to the gradient noise, S0's sampler).
-        uint64_t table_hash = 14695981039346656037ull;
-        for (const uint8_t byte : s2b_tables) {
-          table_hash = (table_hash ^ byte) * 1099511628211ull;
-        }
-        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's S2b table loaded: {} bytes, FNV-1a 64 {:016x}.",
-                                    slow_report_.empty() ? "" : "\n", s2b_tables.size(), table_hash);
-      }
-    }
-#endif
     if (!sun_blue_noise_ && !sun_blue_noise_unmade_) {
       constexpr uint64_t ROW_BYTES = uint64_t{SUN_BLUE_NOISE_SIZE} * 2;
       constexpr uint64_t SLICE_BYTES = ROW_BYTES * SUN_BLUE_NOISE_SIZE;
       static_assert(ROW_BYTES % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 && SLICE_BYTES % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0);
-      static_assert(blue_noise::MASK_128.size() * 4 == size_t{SUN_BLUE_NOISE_SIZE} * SUN_BLUE_NOISE_SIZE * SUN_BLUE_NOISE_SLICES
-                    && blue_noise::MASK_64.size() * 4 == size_t{SUN_BLUE_NOISE_SMALL} * SUN_BLUE_NOISE_SMALL * SUN_BLUE_NOISE_SLICES);
+      static_assert(sizeof(blue_noise::TABLE) == SLICE_BYTES * SUN_BLUE_NOISE_SLICES);
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = SUN_BLUE_NOISE_SIZE, .Height = SUN_BLUE_NOISE_SIZE,
                                         .DepthOrArraySize = SUN_BLUE_NOISE_SLICES, .MipLevels = 1, .Format = DXGI_FORMAT_R8G8_UNORM,
@@ -19439,29 +19409,12 @@ class RtScene12 {
         map_result = upload->Map(0, nullptr, &mapped);
       }
       if (FAILED(made) || FAILED(map_result)) {
-        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA's blue-noise masks could not be made (texture 0x{:08X}, upload 0x{:08X}): its sun "
+        slow_report_ += std::format("{}[TW ray tracing] NRD's blue noise could not be made (texture 0x{:08X}, upload 0x{:08X}): its sun "
                                     "samples take the gradient noise until the ray tracing restarts.",
                                     slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(made), static_cast<uint32_t>(map_result));
         sun_blue_noise_unmade_ = true;
       } else {
-#if !defined(CONTROL_SIGMA_S2B)
-        const auto texel = [](std::span<const uint32_t> mask, size_t index) { return static_cast<uint8_t>(mask[index / 4] >> ((index % 4) * 8)); };
-#endif
-        auto* bytes = static_cast<uint8_t*>(mapped);
-        for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
-          for (UINT y = 0; y < SUN_BLUE_NOISE_SIZE; ++y) {
-            for (UINT x = 0; x < SUN_BLUE_NOISE_SIZE; ++x) {
-              uint8_t* rg = bytes + (slice * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2);
-#if defined(CONTROL_SIGMA_S2B)
-              std::memcpy(rg, s2b_tables.data() + ((slice % 4) * SLICE_BYTES) + (y * ROW_BYTES) + (x * 2), 2);
-#else
-              rg[0] = texel(blue_noise::MASK_128, (((size_t{slice} * SUN_BLUE_NOISE_SIZE) + y) * SUN_BLUE_NOISE_SIZE) + x);
-              rg[1] = texel(blue_noise::MASK_64, (((size_t{slice} * SUN_BLUE_NOISE_SMALL) + (y % SUN_BLUE_NOISE_SMALL)) * SUN_BLUE_NOISE_SMALL)
-                                                     + (x % SUN_BLUE_NOISE_SMALL));
-#endif
-            }
-          }
-        }
+        std::memcpy(mapped, blue_noise::TABLE.data(), sizeof(blue_noise::TABLE));
         upload->Unmap(0, nullptr);
         for (UINT slice = 0; slice < SUN_BLUE_NOISE_SLICES; ++slice) {
           const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = masks.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
@@ -24955,7 +24908,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> rtxdi_offsets_;     // its neighbour offsets (RTXDI_OFFSETS)
   ComPtr<ID3D12Resource> pairing_;           // the unified mode's paired-neighbour patterns (PAIRING; U3 item 4's arm)
   bool pairing_failed_ = false;              // they could not be made (said once; the arm stays off until Close)
-  ComPtr<ID3D12Resource> sun_blue_noise_;    // SIGMA's sun-disk masks (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
+  ComPtr<ID3D12Resource> sun_blue_noise_;    // the blue noise of NRD's rays (SUN_BLUE_NOISE, R-1819 #5; made at the first trace)
   // Not made: failed, or SigmaSunNoise=1 (said once; SIGMA's samples the gradient until Close).
   bool sun_blue_noise_unmade_ = false;
   // EnsureEnvironment's: the add-on's six slices, the cube of their used corners (ENVIRONMENT) and the count it was last

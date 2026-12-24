@@ -1,27 +1,38 @@
-SIGMA's sun-disk blue noise (R-1819 #5): the 128 PNGs here are unchanged copies of NVIDIA Falcor's data/bluenoise/2Dx1D
-spatio-temporal blue-noise masks (github.com/NVIDIAGameWorks/Falcor, commit 759aad033ff610fb0d82c74f7e0a508d0096d5f2):
-bn_2Dx1D_128x128x64_0..63.png (128 x 128 x 64) and bn_2Dx1D_0..63.png (64 x 64 x 64), 8-bit grey, one z slice a file.
-Falcor's readme there: void and cluster, energy only within a slice or along z; each texture fully blue noise, and each
-pixel also 1D blue noise over z. build.ps1 converts them at build time into rt_blue_noise.h in the build folder; the helper
-uploads them once as one R8G8 128 x 128 x 64 array (R the 128 x 128 x 64 mask, G the 64 x 64 x 64 one tiled 2 x 2;
-rt_sun.hlsli sun_blue_noise). They are spatio-temporal blue-noise masks of the kind of Wolfe et al. 2022, "Spatiotemporal
-Blue Noise Masks" (an option NVIDIA NRD's README names beside Heitz's LDS). NVIDIA NRD-Sample's own form, the ranking
-and scrambling tables of Heitz et al. 2019, is not used. Credit: NVIDIA Falcor (the masks). Falcor's licence, as in its
-LICENSE.md:
+The blue noise of the rays NVIDIA's NRD denoises (SIGMA's sun, REBLUR's ambient and specular occlusion; R-1819 #5, R-2840):
+sobol_128x128x12.bin, 393,216 bytes, sha256 d99987d2855bf31a7ba1d7e63c5492e170e34c359c735b4531bb4021daf20012.
 
-Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
-Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions
-are met:
-  * Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-  * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the distribution.
-  * Neither the name of NVIDIA CORPORATION nor the names of its contributors may be used to endorse or promote products derived
-    from this software without specific prior written permission.
+It is made of the numbers of two table files of AMD FidelityFX SSSR: samplerBlueNoiseErrorDistribution_128x128_OptimizedFor_2d2d2d2d_4spp.cpp
+(FidelityFX SDK 1.1.4) and ..._8spp.cpp (github.com/GPUOpen-Effects/FidelityFX-SSSR, sample/libs/samplerCPP). They hold the ranking
+and scrambling tables of Heitz, Belcour, Ostromoukhov, Coeurjolly, Iehl 2019, "A Low-Discrepancy Sampler that Distributes Monte
+Carlo Errors as a Blue Noise in Screen Space". NVIDIA's NRD-Sample reads tables of the same authors in the same way; its own files
+come without a licence and are not used.
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
-THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
-IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
-OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
-OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
-EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+Slices of 128 x 128 texels, two bytes a texel; in the file: slice, y, x, (first number, second number).
+Slices 0 to 3: the table made for 4 samples, sample 0 to 3 (the sun, 4 frames a cycle).
+Slices 4 to 11: the table made for 8 samples, sample 0 to 7 (the occlusions, 8 frames a cycle).
+For sample s, pixel (x, y), number d (0 or 1), at = (x + y * 128) * 8 + d of its own table:
+  value = sobol_256spp_256d[(s ^ rankingTile[at]) * 256 + d] ^ scramblingTile[at]
+(rankingTile holds the same key for both numbers.) build.ps1 puts the bytes into rt_blue_noise.h in the build folder; the helper
+uploads them once as one R8G8 128 x 128 x 12 array (rt_sun.hlsli sun_blue_noise).
+
+Credit: Heitz et al. 2019 (the tables), AMD FidelityFX SSSR (the files). AMD's licence:
+
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

@@ -251,7 +251,7 @@ Vec3 Direction(const Vec3& normal, double x, double y) {
 // The blue-noise mask given to the pass (128 x 128 x 64, two bytes): a lattice, each slice another, each byte even over a
 // patch's column. Not the helper's masks: only which texel is read, and what is made of it, is asked here.
 constexpr uint32_t MASK = 128;
-constexpr uint32_t MASK_SLICES = 64;
+constexpr uint32_t MASK_SLICES = 12;
 std::array<uint8_t, 2> MaskTexel(uint32_t x, uint32_t y, uint32_t slice) {
   const uint32_t a = (77u * x + 29u * y + 41u * slice) % MASK;
   const uint32_t b = (45u * y + 17u * x + 53u * slice) % MASK;
@@ -262,7 +262,7 @@ std::array<uint8_t, 2> MaskTexel(uint32_t x, uint32_t y, uint32_t slice) {
 // steps of MathLib's Weyl2D. `x`, `y`: the noise's cell; `pixel_x`, `pixel_y`: the pixel that traced (a leaf's own number).
 double Texel(const Patch& patch, const Vec3& normal, double reach, double camera_distance, const Vec3& at, uint32_t x, uint32_t y, uint32_t pixel_x, uint32_t pixel_y,
              uint32_t frame, uint32_t rays) {
-  const std::array<uint8_t, 2> mask = MaskTexel((x + 1u) % MASK, (y + 1u) % MASK, frame % 8u);
+  const std::array<uint8_t, 2> mask = MaskTexel((x + 1u) % MASK, (y + 1u) % MASK, 4u + (frame % 8u));
   const auto part = [](double value) { return value - std::floor(value); };
   const auto weyl = [&](double start, uint32_t index, uint32_t step) { return part(start + static_cast<double>(index * step) / 16777216.0); };
   double sum = 0.0;
@@ -775,7 +775,7 @@ int main(int argc, char** argv) {
   constexpr uint16_t OPEN = 0x4000;   // half 2
   constexpr double TOLERANCE = 0.004;
   constexpr double TEXEL_TOLERANCE = 0.002;
-  constexpr uint32_t FRAME = 13;  // 5 of 8, 1 of 4, 13 of 64: each cycle another slice
+  constexpr uint32_t FRAME = 13;  // 5 of 8, 1 of 4: each cycle another slice
   constexpr uint32_t RAYS = 4;
   uint32_t failures = 0;
   for (const Run& run : runs) {
