@@ -3653,8 +3653,8 @@ static void TestSoldierNumbers() {
         const auto targets = om::Target(context.Get(), frame_number);
         seen.resolves += (objects.drawn_motion.Get() != before ? 1u : 0u);
         seen.bindings_apart += (targets.drawn_motion != objects.drawn_motion_srv || targets.drawn_depth != objects.drawn_depth_srv ? 1u : 0u);
-        seen.views_apart += (om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), 0)
-                                     && om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), 1)
+        seen.views_apart += (om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), twattila::dxbc::MOTION_TARGET)
+                                     && om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), twattila::dxbc::MOTION_DEPTH_TARGET)
                                  ? 0u
                                  : 1u);
       }
