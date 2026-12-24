@@ -1671,6 +1671,30 @@ int wmain(int argc, wchar_t** argv) {
     Expect(begun && submit.row_set_count == 64 && submit.dropped == 6 && who_of(63.f) == (4u | (63u << SOLDIER_INDEX_BITS))
                && who_of(64.f) == 0,
            "a soldier of 70 instances of one mesh: 64 parts, 6 counted");
+    // The compare with the last add's rows: rows that differ from them in one of the 12 floats alone are other rows, equal
+    // ones keep the key, and what an earlier submit left there counts for nothing.
+    game.SetCounter(game.Counter() + 1);
+    const bool begun_again = soldier_id::Begin(game.display.data(), nullptr, game.Record(3), &submit);
+    keys = reinterpret_cast<const SoldierKeySlot*>(submit.table->slots);
+    const std::array<float, 12> base = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f, 9.f, 10.f, 11.f, 12.f};
+    submit.last_rows = std::bit_cast<std::array<uint32_t, 12>>(base);
+    submit.last_key = {};
+    soldier_id::AddInstance(&submit, &meshes[0], base.data());
+    uint32_t rows_right =
+        ((SoldierFind(keys, submit.frame.slots, submit.frame.number, KeyOfRows(base)) == 4u) ? 1u : 0u);
+    for (uint32_t value = 0; value < base.size(); ++value) {
+      std::array<float, 12> rows = base;
+      rows[value] += 0.5f;
+      soldier_id::AddInstance(&submit, &meshes[0], rows.data());
+      soldier_id::AddInstance(&submit, &meshes[0], base.data());
+      rows_right += ((SoldierFind(keys, submit.frame.slots, submit.frame.number, KeyOfRows(rows))
+                      == (4u | ((value + 1u) << SOLDIER_INDEX_BITS)))
+                         ? 1u
+                         : 0u);
+    }
+    soldier_id::AddInstance(&submit, &meshes[1], base.data());
+    Expect(begun_again && rows_right == 13 && submit.keys == 13 && submit.row_set_count == 14 && submit.dropped == 0,
+           "the last add's rows: one other float of the 12 makes other rows, equal rows keep the key");
   }
 
   // The block's versions: an add-on built before soldier_moves (versions 1-3's Callbacks) is never called; the row not

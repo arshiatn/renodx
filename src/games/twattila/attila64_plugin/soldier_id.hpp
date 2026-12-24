@@ -317,10 +317,19 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
 // key [OURS: the hash is most of an add's cost, and a model's meshes come one after another with its rows; measured on
 // 16 threads, one model of 12 meshes: 486-529 -> 300-327 ns a submit (review m6b's bench of this change)].
 inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noexcept {
-  std::array<uint32_t, 12> words;
-  std::memcpy(words.data(), rows, sizeof(words));
-  if (submit->row_set_count == 0 || words != submit->last_rows) {
-    submit->last_rows = words;
+  bool rows_known = submit->row_set_count != 0;
+  if (rows_known) {
+    // In line, a bit for each equal byte: the compiler makes a call of memcmp of the arrays' own compare, for each add.
+    const auto* now = reinterpret_cast<const __m128i*>(rows);
+    const auto* last = reinterpret_cast<const __m128i*>(submit->last_rows.data());
+    const __m128i first = _mm_cmpeq_epi8(_mm_loadu_si128(now), _mm_loadu_si128(last));
+    const __m128i second = _mm_cmpeq_epi8(_mm_loadu_si128(now + 1), _mm_loadu_si128(last + 1));
+    const __m128i third = _mm_cmpeq_epi8(_mm_loadu_si128(now + 2), _mm_loadu_si128(last + 2));
+    rows_known = _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(first, second), third)) == 0xffff;
+  }
+  if (!rows_known) {
+    std::memcpy(submit->last_rows.data(), rows, sizeof(submit->last_rows));
+    std::array<uint32_t, 12> words = submit->last_rows;
     for (uint32_t& word : words) {
       word = SoldierKeyWord(word);
     }
