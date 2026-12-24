@@ -30,7 +30,7 @@
 #include "./vfx_patch.hpp"
 #include "./vfx_rows.hpp"
 
-// VFX Brightness: the game's effects drawn with vfx_patch.hpp's copy of their own shader. A draw whose row is at 1 and whose
+// VFX Brightness, Player and Local Light Intensity: the game's effects and lights drawn with vfx_patch.hpp's copy of their own shader. A draw whose row is at 1 and whose
 // shader has no opened clamp (SDR: none is open) keeps the game's shader object and pays the row's look-up alone.
 namespace divinity::vfx_draws {
 
@@ -39,7 +39,7 @@ using vfx_rows::Row;
 using vfx_rows::ROW_COUNT;
 
 // The page's rows by Row, 1 the game's.
-static std::array<float, ROW_COUNT> gains = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+static std::array<float, ROW_COUNT> gains = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
 
 // A texture whose first level, as the game makes it, is one of vfx_rows::FIRE_TEXTURES. Only textures of their sizes and formats are hashed.
 inline bool IsFireTexture(const reshade::api::resource_desc& desc, const reshade::api::subresource_data* initial_data) {
@@ -213,6 +213,8 @@ inline void Install() {
   add(Row::BLOOD, vfx_rows::BLOOD_SHADERS);
   add(Row::SKY, vfx_rows::SKY_SHADERS);
   add(Row::MARKERS, vfx_rows::MARKERS_SHADERS);
+  add(Row::PLAYER_LIGHT, vfx_rows::PLAYER_LIGHT_SHADERS);
+  add(Row::LOCAL_LIGHT, vfx_rows::LOCAL_LIGHT_SHADERS);
   renodx::utils::pipeline::RegisterOnInitCallback(internal::OnInitPipeline);
   reshade::register_event<reshade::addon_event::init_resource>(internal::OnInitResource);
   reshade::register_event<reshade::addon_event::destroy_resource>(internal::OnDestroyResource);

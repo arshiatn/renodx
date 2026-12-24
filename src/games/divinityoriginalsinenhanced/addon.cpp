@@ -128,36 +128,64 @@ bool ShowPeak() {
 constexpr float HUE_CLIP_DEFAULT = 90.f;
 constexpr float HIGHLIGHT_SATURATION_DEFAULT = 0.5f;
 
-// VFX Brightness (vfx_draws.hpp), "Extra (Experimental)" on the page.
+// VFX Brightness and the lights' strength (vfx_draws.hpp), "Extra (Experimental)" on the page.
 struct VfxRow {
   const char* key = "";
   const char* label = "";
   divinity::vfx_rows::Row row = {};
   float min = 0.01f;
   float max = 30.f;
+  const char* tooltip = "1 = the game's own. Brighter effects also add bloom, and in some levels the game then darkens\n"
+                        "the picture a little.";
 };
 constexpr std::array<VfxRow, divinity::vfx_rows::ROW_COUNT> VFX_ROWS = {{
     {.key = "vfx_fire", .label = "VFX Brightness: Fire & Torches", .row = divinity::vfx_rows::Row::FIRE, .min = 1.f},
-    {.key = "vfx_glow", .label = "VFX Brightness: Glow, Sparks & Lightning", .row = divinity::vfx_rows::Row::GLOW},
+    {.key = "vfx_glow",
+     .label = "VFX Brightness: Glow, Sparks & Lightning",
+     .row = divinity::vfx_rows::Row::GLOW,
+     .tooltip = "1 = the game's own. Also the status icons over characters: they share a shader with the glows.\n"
+                "Brighter effects also add bloom, and in some levels the game then darkens the picture a little."},
     {.key = "vfx_spells", .label = "VFX Brightness: Spells & Status Effects", .row = divinity::vfx_rows::Row::SPELLS},
     {.key = "vfx_smoke", .label = "VFX Brightness: Smoke, Dust, Clouds, Fog & Snow", .row = divinity::vfx_rows::Row::SMOKE},
     {.key = "vfx_blood", .label = "VFX Brightness: Blood, Splashes, Oil & Poison", .row = divinity::vfx_rows::Row::BLOOD},
     {.key = "vfx_sky", .label = "VFX Brightness: Sky, Sun Beams & Light Shafts", .row = divinity::vfx_rows::Row::SKY},
-    {.key = "marker_brightness", .label = "Marker & Target Circle Brightness", .row = divinity::vfx_rows::Row::MARKERS, .min = 0.f, .max = 2.f},
+    {.key = "marker_brightness",
+     .label = "Marker & Target Circle Brightness",
+     .row = divinity::vfx_rows::Row::MARKERS,
+     .min = 0.f,
+     .max = 10.f,
+     .tooltip = "Brightness of target circles, range previews and chosen bodies. 1 = the game's own."},
+    {.key = "player_light",
+     .label = "Player Light Intensity",
+     .row = divinity::vfx_rows::Row::PLAYER_LIGHT,
+     .min = 0.f,
+     .max = 2.f,
+     .tooltip = "The light around your party, and the few lamps that cast shadows. 1 = the game's own."},
+    {.key = "local_light",
+     .label = "Local Light Intensity",
+     .row = divinity::vfx_rows::Row::LOCAL_LIGHT,
+     .min = 0.f,
+     .max = 2.f,
+     .tooltip = "The light that torches, lamps and spells cast around them. 1 = the game's own."},
 }};
 
-// Every look row at its default, in `rendering_mode`. Peak, Paper White, UI, Gamma Correction and Output are the player's.
-void ApplyLook(float rendering_mode) {
+// Hides the interface (OnPictureDraw), for screenshots.
+float ui_off = 0.f;
+
+// Every look row at its default, in `rendering_mode`. Peak, Paper White, UI and Output are the player's.
+void ApplyLook(float rendering_mode, float bloom = 1.f) {
   auto rows = twattila::psycho35::Defaults(HUE_CLIP_DEFAULT);
   std::erase_if(rows, [](const auto& row) { return row.first == "hue_clip"; });
   rows.insert(rows.end(), {
                               {"rendering_mode", rendering_mode},
+                              {"gamma_correction", 1.f},
                               {"hue_clip_emulation", HUE_CLIP_DEFAULT},
                               {"highlight_saturation_shift", HIGHLIGHT_SATURATION_DEFAULT},
-                              {"bloom", 1.f},
+                              {"bloom", bloom},
                               {"vignette", 1.f},
                               {"depth_of_field", 1.f},
                               {"sun_shadow_softness", 1.f},
+                              {"ui_off", 0.f},
                           });
   for (const auto& row : VFX_ROWS) rows.emplace_back(row.key, 1.f);
   renodx::utils::settings::UpdateSettings(rows);
@@ -168,9 +196,9 @@ void ApplySdrPreset() {
   ApplyLook(RENDERING_MODE_SDR);
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
-void ApplyRecommendedPreset() {
-  ApplyLook(RENDERING_MODE_PSYCHO35);
+// Reset to default, and the first start with HDR: Output Auto takes it once when Windows HDR comes on after a first start without.
+void ApplyDefaultPreset() {
+  ApplyLook(RENDERING_MODE_EXTENDED);
 }
 
 // The 3D view drew this frame (the tone mapper ran): the frame trace's FrameTrace count.
@@ -179,8 +207,12 @@ std::atomic_bool tonemap_drawn = false;
 // The picture from the tone mapper to the back buffer, and the light shafts' own way before it, lies in RGBA8 targets, the only
 // places that cut it at 1 (no shader on the way does): each of its draws gets RGBA16F targets instead (view cloning, asked for
 // by the draw and never by size: the anti-aliasing's edge and weight targets have the picture's size and stay). CURSOR_DRAWS
-// draw into other pictures too: theirs only when the picture they read (t0) already is a float one.
+// draw into other pictures too: theirs only when the picture they read (t0) already is a float one (0x323FDD7E: the camera's
+// motion blur, the others the cursor's highlight).
 constexpr std::array<uint32_t, 4> CURSOR_DRAWS = {0x9B114FEF, 0x83553BB1, 0x323FDD7E, 0x878A9E36};
+// The light shafts' own way: the pass that adds them to the scene (0x39D208D4) does not cut them, so Rendering Mode SDR keeps
+// the game's RGBA8 there.
+constexpr std::array<uint32_t, 6> LIGHT_SHAFT_DRAWS = {0x68B1856C, 0x3147C000, 0x3D82DEFA, 0x25539638, 0xAD516F39, 0x47E69078};
 
 template <uint32_t HASH>
 bool OnPictureDraw(reshade::api::command_list* cmd_list) {
@@ -202,6 +234,20 @@ bool OnPictureDraw(reshade::api::command_list* cmd_list) {
   }
   const auto targets = renodx::utils::swapchain::GetRenderTargets(cmd_list);
   bool changed = false;
+  if constexpr (std::ranges::find(LIGHT_SHAFT_DRAWS, HASH) != LIGHT_SHAFT_DRAWS.end()) {
+    if (!IsHdrMode()) {
+      for (const auto& target : targets) {
+        if (target.handle == 0u) continue;
+        changed = renodx::mods::swapchain::DeactivateCloneHotSwap(cmd_list->get_device(), target) || changed;
+      }
+      if (changed) {
+        renodx::mods::swapchain::FlushDescriptors(cmd_list);
+        cmd_list->bind_render_targets_and_depth_stencil(static_cast<uint32_t>(targets.size()), targets.data(),
+                                                        renodx::utils::swapchain::GetDepthStencil(cmd_list));
+      }
+      return true;
+    }
+  }
   for (const auto& target : targets) {
     changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), target) || changed;
   }
@@ -217,6 +263,7 @@ bool OnPictureDraw(reshade::api::command_list* cmd_list) {
     divinity::upscaling::OnTonemap(context);
   } else if constexpr (HASH == 0x20163A55) {
     divinity::upscaling::OnCombineUi(context);
+    return ui_off == 0.f;
   }
   return true;
 }
@@ -239,7 +286,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {
     PictureShader(0xDDBCD866),  // Vignette
     PictureDraw(0x9B114FEF),    // Highlighting with the cursor
     PictureDraw(0x83553BB1),    // Highlighting with the cursor
-    PictureDraw(0x323FDD7E),    // Highlighting with the cursor
+    PictureDraw(0x323FDD7E),    // Camera motion blur
     PictureDraw(0x878A9E36),    // Highlighting with the cursor
     PictureShader(0x20163A55),  // CombineUI, the back buffer
     __ALL_CUSTOM_SHADERS,
@@ -356,9 +403,9 @@ renodx::utils::settings::Settings settings = {
         .is_visible = IsHdrOutput,
     },
     Button("Reset to default", "preset-line-1", "HDR (Extended), every image setting at its default.\nPeak, Paper White, UI and Output are kept.",
-           [] { ApplyLook(RENDERING_MODE_EXTENDED); }),
-    Button("Recommended", "preset-line-1", "HDR (PsychoV35), every image setting at its default.\nPeak, Paper White, UI and Output are kept.",
-           &ApplyRecommendedPreset),
+           &ApplyDefaultPreset),
+    Button("Recommended", "preset-line-1", "HDR (PsychoV35), Bloom at 0.25, every other image setting at its default.\nPeak, Paper White, UI and Output are kept.",
+           [] { ApplyLook(RENDERING_MODE_PSYCHO35, 0.25f); }),
     Button("SDR (monitors without HDR)", "preset-line-1",
            "The game's own picture. Output Auto already gives a monitor without HDR an SDR picture.\nPeak, Paper White, UI and Output are kept.",
            &ApplySdrPreset),
@@ -393,6 +440,16 @@ renodx::utils::settings::Settings settings = {
                 "Strength of the darkened screen edges, in the levels that have them. 1.00: the game's.", 2.f),
     StrengthRow("depth_of_field", &shader_injection.depth_of_field, "Depth of Field",
                 "Strength of the blur outside the focus, in the scenes that have it. 1.00: the game's.", 1.f),
+    new renodx::utils::settings::Setting{
+        .key = "ui_off",
+        .binding = &ui_off,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "UI Off (Screenshots)",
+        .section = "Extra",
+        .tooltip = "On: the game without its interface. Every start of the game begins with it Off.",
+        .labels = {"Off", "On"},
+    },
     new renodx::utils::settings::Setting{
         .key = "sun_shadow_softness",
         .binding = &shader_injection.sun_shadow_softness,
@@ -612,6 +669,12 @@ void ConfigureAddon() {
         .is_global = true,
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    // A player from before the new HDR part has none of its rows saved: Output Auto's memory of the old rows would keep the
+    // SDR preset from a display without HDR.
+    float saved_mode = 0.f;
+    if (!reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "rendering_mode", saved_mode)) {
+      renodx::utils::settings::WriteGlobalString(twattila::output_encoding::PRESET_SWITCH_KEY, "");
+    }
     // Decided at each new swap chain (device_loss's create_swapchain, before the swap chain mod's), Auto by Windows HDR
     // for the game's display.
     twattila::output_encoding::Configure({
@@ -619,7 +682,7 @@ void ConfigureAddon() {
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
         .first_start_key = "rendering_mode",
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyDefaultPreset,
         .log_name = "[Divinity]",
         .peak_key = "peak_white_nits",
     });
@@ -629,7 +692,7 @@ void ConfigureAddon() {
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
-          .label = twattila::credits::Methods({.psycho_v31 = false, .bend = true, .smaa = true, .cmaa2 = true}),
+          .label = twattila::credits::Methods({.psycho_v30 = false, .bend = true, .smaa = true, .cmaa2 = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -686,20 +749,17 @@ void ConfigureAddon() {
   twattila::psycho35::InsertBefore(&settings, "Extra", v35_rows);
   std::vector<renodx::utils::settings::Setting*> vfx_rows;
   for (const auto& row : VFX_ROWS) {
-    const bool marker = row.row == divinity::vfx_rows::Row::MARKERS;
     vfx_rows.push_back(new renodx::utils::settings::Setting{
         .key = row.key,
         .binding = &divinity::vfx_draws::gains[static_cast<size_t>(row.row)],
         .default_value = 1.f,
         .label = row.label,
         .section = "Extra (Experimental)",
-        .tooltip = (marker ? "Brightness of target circles, range previews and chosen bodies. 1 = the game's own."
-                           : "1 = the game's own. Brighter effects also add bloom, and in some levels the game then darkens\n"
-                             "the picture a little."),
+        .tooltip = row.tooltip,
         .min = row.min,
         .max = row.max,
         .format = "%.1f",
-        .is_visible = (marker ? std::function<bool()>(IsHdrMode) : nullptr),
+        .is_visible = (row.row == divinity::vfx_rows::Row::MARKERS ? std::function<bool()>(IsHdrMode) : nullptr),
     });
   }
   twattila::psycho35::InsertBefore(&settings, "Game's Graphics", vfx_rows);
@@ -840,6 +900,8 @@ bool AttachAddon() {
                                               "v35_shadow_contrast", "v35_flare", "v35_saturation", "v35_dechroma", "v35_roll_off",
                                               "v35_gamut_compression", "v35_highlight_saturation", "bloom", "vignette"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // A start without the game's menu would look broken.
+  renodx::utils::settings::UpdateSetting("ui_off", 0.f);
   // Scripted runs (RENODX_TW_SET / SHOT, renodx_test_hooks.txt next to the exe): nothing without them.
   twattila::test_hooks::Install(&settings, true, "[Divinity]");
   // The rays when an effect is on at launch (restart to turn the first one on) and the helper is there to trace them;

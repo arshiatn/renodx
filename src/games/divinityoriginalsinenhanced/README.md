@@ -9,6 +9,8 @@
 - **Hue Clip Emulation** and **Highlight Saturation Shift** keep fire yellow-orange and the sky blue-cyan as in SDR. Fire too
   pale? Lower Highlight Saturation Shift. Fire too yellow? Lower Hue Clip Emulation.
 - **VFX Brightness**: make fire and torches, glows, spells, smoke, blood and light shafts brighter. 1 = the game's own.
+- **Player Light Intensity** and **Local Light Intensity**: how much light your party, torches and lamps cast around them.
+- **UI Off (Screenshots)** hides the interface until you turn it off again or start the game anew.
 - **Peak**, **Paper White** (how bright the game is) and **UI** (how bright menus and text are) are separate.
 
 **Setup:** turn on HDR in Windows, set Peak to your display's peak, leave the game's Gamma Correction at its default.
@@ -24,7 +26,7 @@ level's A, B and D, gamma 2.2, the level's colour matrix and its pull toward a t
 
 | Rendering Mode | What it does |
 | --- | --- |
-| SDR | The game's own instructions, cut at 1 as its 8-bit target did. |
+| SDR | The game's own instructions, cut at 1 after the fade as its 8-bit target did. |
 | HDR (Extended) | First start and Reset. The same curve carried on above its knee (UC2 Extended), Hue Clip Emulation and Highlight Saturation Shift, the grade, a Neutwo shoulder per channel from Paper White to Peak. Gray under mid gray is the game's in every level. |
 | HDR (PsychoV35) | Recommended. Musa's PsychoV35 after the same pair, fitted to the level's curve each frame: mid gray, the slope there, the game's value 3 stops under it (Shadow Contrast) and Extended's at white (Highlight Contrast); the player's rows multiply that. Then the grade. |
 
@@ -36,24 +38,25 @@ level's A, B and D, gamma 2.2, the level's colour matrix and its pull toward a t
 - From the tone mapper to the swap chain's pass the frame is the game's own: gamma 2.2, 1 = Paper White. CombineUI (0x20163A55)
   brings the interface to UI's brightness; SMAA's edge search reads the picture cut at 1, so it finds the game's edges.
 - The pictures after the tone mapper and the light shafts' own were RGBA8, the only places that cut a colour at 1. Each draw of the
-  picture gets RGBA16F targets instead (view cloning, asked for by the draw, never by size). Copies into the game's 8-bit
+  picture gets RGBA16F targets instead (view cloning, asked for by the draw, never by size); in Rendering Mode SDR the light shafts keep the
+  game's. Copies into the game's 8-bit
   textures (a save's picture) are cut at 1.
 
 ## Page
 
 - **HDR & Effects**: Peak (follows your display's own peak until you move it), Paper White, UI, Rendering Mode, Gamma Correction (On: gamma
   2.2, which the game encodes with; Off: 2.0), Hue Clip Emulation and Highlight Saturation Shift (both HDR modes), PsychoV35's rows, Bloom,
-  Vignette, Depth of Field, the VFX Brightness rows, Sun Shadow Softness (Experimental: the PCSS light size x the row, Ultra
+  Vignette, Depth of Field, UI Off (Screenshots), the VFX Brightness rows, Player and Local Light Intensity, Sun Shadow Softness (Experimental: the PCSS light size x the row, Ultra
   shadows), Game's Screen-Space Reflections (Experimental, off, restart: see Engine facts), Output (Auto: HDR10 with Windows HDR on, else
   SDR; HDR10; scRGB; SDR), Trace One Frame (`tw_frame_trace.txt`), Time Each Pass (`divinity_pass_timing.txt`).
 - **Reset to default** (HDR Extended), **Recommended** (HDR PsychoV35) and **SDR (monitors without HDR)** set the image rows and
-  leave Peak, Paper White, UI, Gamma Correction and Output.
+  leave Peak, Paper White, UI and Output. Bloom is 1, with Recommended .25.
 - The interface's own pictures, portraits and inventory are SDR and stay so. Videos play at the UI row's or the picture's brightness: which draw
   plays them is not known yet.
 
 ## VFX Brightness (`vfx_rows.hpp`, `vfx_patch.hpp`, `vfx_draws.hpp`)
 
-326 of the game's pixel shaders in seven rows, each patched in its own compiled code when a row first needs it: the effect's light times
+323 of the game's pixel shaders in seven rows (and the four that add the lamps' light, in two rows of their own), each patched in its own compiled code when a row first needs it: the effect's light times
 the row, before the height fog where the shader takes fog off it; opacity, fog and the other targets stay. A row at 1 draws with
 the game's own shader. The particle shaders every effect shares (0x93AEBB93, 0x9FCDCFED, 0xF1B70091, 0x7447EBA3) follow Fire &
 Torches when their texture is one of ten fire textures, known by the CRC-32 of its bytes. Nine clamps that cut an effect's light at 1
@@ -148,6 +151,8 @@ range).
   zeroed, the bounce's apply against the pass's ambient (2.4e-7), under a denoiser its own texel at Full and the same
   spread as without one at Half; the scene's walls, trees, copies and moved things (`capture_tests.cpp`); the rays' sun and
   AO in its light with the in-game ones off (`switch_tests.cpp`); each with a control that must fail.
+- `test/tw_d1_addon/run.ps1 -Addon <the built add-on> -OutDir <folder>`: the add-on under a real ReShade on the card: the light
+  shafts' cut in Rendering Mode SDR, Local Light Intensity, UI Off.
 - `test/tw_d1_post/run.ps1`: the 7 other replaced passes Vanilla exact against the game's census bytes, each with a wrong copy
   that must fail. The PCSS sun shadows (0x8F114E47) also with R1 save
   T1's traced PerShadow / PerView (`pcss_r1_cb0.txt`, `pcss_r1_cb12.txt`; the cascades' projection, not in the trace,

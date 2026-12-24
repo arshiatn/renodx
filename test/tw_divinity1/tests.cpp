@@ -1,5 +1,5 @@
 // Divinity: Original Sin EE: the parts of the HDR tests that run the add-on's own C++ or the graphics card.
-//   patch <the game's compiled shaders> <folder>: every effect shader of vfx_rows.hpp through vfx_patch::Patch, written to
+//   patch <the game's compiled shaders> <folder>: every effect and light shader of vfx_rows.hpp through vfx_patch::Patch, written to
 //     <folder>\<hash>.cso (vfx.py reads them)
 //   textures <list>: lines "<start level> <dds file>"; vfx_draws::IsFireTexture on the texture as the game makes it from that
 //     level, then with one byte changed (must not be found)
@@ -45,7 +45,8 @@ static int PatchAll(const std::filesystem::path& census, const std::filesystem::
   for (const std::span<const uint32_t> shaders : {std::span<const uint32_t>(FIRE_SHADERS), std::span<const uint32_t>(GLOW_SHADERS),
                                                   std::span<const uint32_t>(SPELLS_SHADERS), std::span<const uint32_t>(SMOKE_SHADERS),
                                                   std::span<const uint32_t>(BLOOD_SHADERS), std::span<const uint32_t>(SKY_SHADERS),
-                                                  std::span<const uint32_t>(MARKERS_SHADERS)}) {
+                                                  std::span<const uint32_t>(MARKERS_SHADERS), std::span<const uint32_t>(PLAYER_LIGHT_SHADERS),
+                                                  std::span<const uint32_t>(LOCAL_LIGHT_SHADERS)}) {
     for (const uint32_t hash : shaders) {
       const auto code = ReadFile(census / std::format("0x{:08X}.ps_5_0.cso", hash));
       const auto result = divinity::vfx_patch::Patch(code, hash);
