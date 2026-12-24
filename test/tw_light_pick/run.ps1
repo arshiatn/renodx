@@ -22,9 +22,9 @@ if (-not $NoBuild) {
     [IO.File]::WriteAllText((Join-Path $baseSource $name), $text + "`n")
   }
   $compile = {
-    param([string]$Source, [string]$Out)
+    param([string]$Source, [string]$Out, [string[]]$Defines = @())
     $ErrorActionPreference = 'Continue'
-    $output = & $fxc $Source -T cs_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /Qstrip_reflect -E main -Fo $Out 2>&1
+    $output = & $fxc $Source -T cs_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG @Defines /Gec /nologo /O3 /Qstrip_reflect -E main -Fo $Out 2>&1
     if ($LASTEXITCODE -ne 0) { throw "fxc $Source failed: $($output -join ' ')" }
   }
   foreach ($form in $forms) {
@@ -32,6 +32,10 @@ if (-not $NoBuild) {
     & $compile (Join-Path $baseSource "$form.cs_5_0.hlsl") (Join-Path $testBuild "base_$form.cso")
   }
   & $compile (Join-Path $repairRoot 'src\games\twattila\sss_lights_whole.cs_5_0.hlsl') (Join-Path $testBuild 'tree_sss_lights_whole.cso')
+  # Case 3: the pick with Bend's own dispatch list, the base's.
+  foreach ($form in @('sss_lights_reach', 'sss_lights_whole')) {
+    & $compile (Join-Path $repairRoot "src\games\twattila\$form.cs_5_0.hlsl") (Join-Path $testBuild "list1_$form.cso") @('/D', 'BEND_SSS_TEST_LIST=1')
+  }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Push-Location -LiteralPath $testBuild
