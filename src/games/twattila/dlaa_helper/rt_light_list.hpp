@@ -176,6 +176,57 @@ inline void MatchLights(std::span<const LightPlace> current, std::span<const Lig
   }
 }
 
+// The torches by the ground they reach, for a place that adds up every torch near it (rt_smoke_light.hlsl): a grid on the ground
+// round the eye [NV: dx12_forest_ray_tracing 86e32b7 shaders/scene/scene_update_light_grid.comp.hlsl: each light in every cell it
+// reaches], made on the processor [Persson 2013, "Practical Clustered Shading"; Bevy cluster/assign.rs: starts + one list; NVIDIA's own
+// warning about the card's order: scene_dx12.cpp:577-581]: another order is another ray and another last digit. No limit a cell.
+// [OURS OP-287: cells of 16 m, 160 x 160; NVIDIA's are 100 m and its fog reads 32 lights of one.]
+inline constexpr uint32_t TORCH_GRID_CELLS = 160;  // each way
+inline constexpr float TORCH_GRID_CELL = 16.f;     // metres
+struct GridTorch {
+  float x = 0.f;  // from the grid's first corner (metres)
+  float z = 0.f;
+  float reach = 0.f;
+  uint32_t number = 0;  // in the frame's list
+  bool operator==(const GridTorch&) const = default;
+};
+// The world place (x or z) of the grid's first corner for an eye there: whole cells, so a torch that stands still keeps its cells.
+inline double TorchGridCorner(float eye) {
+  return (std::floor(double{eye} / TORCH_GRID_CELL) - (TORCH_GRID_CELLS / 2)) * TORCH_GRID_CELL;
+}
+// Cell n (x first) holds entries starts[n] to starts[n + 1], the torches' numbers in the order given: each torch whose circle on the
+// ground meets the cell's square. False: more than `room` entries, none written.
+inline bool MakeTorchGrid(std::span<const GridTorch> torches, size_t room, std::vector<uint32_t>* starts, std::vector<uint32_t>* entries) {
+  const auto each_cell = [&](const auto& visit) {
+    constexpr double LAST = TORCH_GRID_CELLS - 1;
+    for (const GridTorch& torch : torches) {
+      const double first_row = std::max(std::floor((double{torch.z} - torch.reach) / TORCH_GRID_CELL), 0.0);
+      const double last_row = std::min(std::floor((double{torch.z} + torch.reach) / TORCH_GRID_CELL), LAST);
+      for (double row = first_row; row <= last_row; ++row) {
+        const double away = std::max({(row * TORCH_GRID_CELL) - torch.z, torch.z - ((row + 1.0) * TORCH_GRID_CELL), 0.0});
+        const double half = std::sqrt(std::max((double{torch.reach} * torch.reach) - (away * away), 0.0));
+        const double first = std::max(std::floor((torch.x - half) / TORCH_GRID_CELL), 0.0);
+        const double last = std::min(std::floor((torch.x + half) / TORCH_GRID_CELL), LAST);
+        for (double column = first; column <= last; ++column) {
+          visit((static_cast<size_t>(row) * TORCH_GRID_CELLS) + static_cast<size_t>(column), torch.number);
+        }
+      }
+    }
+  };
+  starts->assign((size_t{TORCH_GRID_CELLS} * TORCH_GRID_CELLS) + 1, 0);
+  size_t total = 0;
+  each_cell([&](size_t cell, uint32_t) {
+    ++(*starts)[cell + 1];
+    ++total;
+  });
+  if (total > room) return false;
+  for (size_t cell = 1; cell < starts->size(); ++cell) (*starts)[cell] += (*starts)[cell - 1];
+  entries->resize(total);
+  std::vector<uint32_t> next(starts->begin(), starts->end() - 1);
+  each_cell([&](size_t cell, uint32_t number) { (*entries)[next[cell]++] = number; });
+  return true;
+}
+
 }  // namespace twattila::dlaa_helper
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_LIGHT_LIST_HPP_
