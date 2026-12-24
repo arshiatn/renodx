@@ -30,7 +30,7 @@ FAULTS = [
     (20, "B12", "another level keeps the things", CORE, "  runtime.things.Clear();\n  runtime.view_meshes.clear();\n  runtime.mesh_ranges.clear();\n  runtime.new_sets.clear();",
      "  if (tw_fault != 20) runtime.things.Clear();\n  runtime.view_meshes.clear();\n  runtime.mesh_ranges.clear();\n  runtime.new_sets.clear();"),
     (21, "B13", "a new shape is a new thing", PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {", "if (tw_fault != 21 && standing == 1 && found->last_frame + 1 == frame) {"),
-    (22, "B14", "the shadow maps' meshes under their own keys", CORE, "found != runtime.view_meshes.end() && runtime.things.Holds(found->second.geometry)) {", "tw_fault != 22 && found != runtime.view_meshes.end() && runtime.things.Holds(found->second.geometry)) {"),
+    (22, "B14", "the shadow maps' meshes under their own keys", CORE, "if (runtime.things.Holds(mesh.geometry)) {", "if (tw_fault != 22 && runtime.things.Holds(mesh.geometry)) {"),
     (23, "B17", "a mesh for each place", CORE, "      mix(world_object.place.shape);\n", "      mix(world_object.place.shape);\n      if (tw_fault == 23) mix(object_places::PlaceKey(world_object.place));\n"),
     (24, "B19", "the sky test by the flag", CORE, "(world_captures && capture.first_vertex >= world_first)) continue;", "(tw_fault == 24 ? (capture.flags & dlaa_bridge::RT_INSTANCED) != 0 : (world_captures && capture.first_vertex >= world_first))) continue;"),
     (25, "B20", "a new shape takes any thing at its point", PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {", None),
@@ -39,6 +39,9 @@ FAULTS = [
      "      if (tw_fault != 27 && !cascade_draw && runtime.settings.casters_out_of_view && runtime.main_view_frame != runtime.frame) {\n        if (const Camera* view = object_camera(); view != nullptr) {"),
     (28, "L", "a mask's scale not in the shape", CORE, "for (const MaskTransform::Register& constant : shader.mask_transform->registers) {\n        ComPtr<ID3D11Buffer> material;",
      "for (const MaskTransform::Register& constant : shader.mask_transform->registers) {\n        if (tw_fault == 28) break;\n        ComPtr<ID3D11Buffer> material;"),
+    (29, "B14", "what the shadow maps drew first stays under its old key", PLACES, "if (source == groups_.end()) return;", "if (tw_fault == 29 || source == groups_.end()) return;"),
+    (30, "I", "its place not in the key of what is captured every frame", CORE, "  if (own_place) mix(*own_place);\n", "  if (own_place && tw_fault != 30) mix(*own_place);\n"),
+    (31, "B11", "a run of instances taken as one thing", CORE, "&& (arguments.instance_count <= 1 || host.object_engine->scatter_shader != 0);", "&& (tw_fault == 31 || arguments.instance_count <= 1 || host.object_engine->scatter_shader != 0);"),
     # The helper's part: tests.cpp HelperFault.
     (101, "B6", "the claim asked for things of the list", None, None, None),
     (102, "B6", "RT_PLACE_LISTED not known to the helper", None, None, None),

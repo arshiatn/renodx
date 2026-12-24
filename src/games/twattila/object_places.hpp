@@ -72,8 +72,9 @@ struct Place {
   uint64_t shape = 0;                  // Engine::other_constants' content
 };
 
-// [OURS: Remix compares the matrix bit for bit, :237-260; CryEngine's has the camera added and taken out.] The same place: within a millimetre and what a float holds that far out (a place from the camera is a sum of two), the matrix
-// within a ten-thousandth of its scale (a millimetre at ten metres).
+// The same place: within a millimetre and what a float holds that far out, the matrix within a ten-thousandth of its scale (a
+// millimetre at ten metres). [OURS: Remix compares the matrix bit for bit, :237-260; CryEngine's has the camera added and taken out, a
+// sum of two.]
 constexpr float PLACE_ROOM = 0.001f;
 constexpr float AXIS_ROOM = 0.0001f;
 inline bool SamePlace(const Place& first, const Place& second) {
@@ -267,21 +268,10 @@ class Tracker {
   // The thing a draw of `geometry` at `place` is; `mesh`: its key with the place's shape.
   Drawn Draw(uint64_t geometry, uint64_t mesh, const Place& place, bool other_constants, uint64_t frame) {
     Group& group = groups_[geometry];
-    const auto [middle, boxed, longest_own] = MiddleOf(mesh, place);
+    const Middle where = MiddleOf(mesh, place);
+    const auto& middle = where.point;
     // 1. The very same [NV: :84-138, :237-260].
-    float longest = 0.f;
-    for (const float axis : place.axes) longest = std::max(longest, std::abs(axis));
-    std::array<float, 3> room = {};
-    for (size_t axis = 0; axis < room.size(); ++axis) {
-      room[axis] = PLACE_ROOM + (5.f * std::numeric_limits<float>::epsilon() * (std::abs(place.position[axis]) + std::abs(middle[axis])))
-                   + (AXIS_ROOM * longest * longest_own);
-    }
-    Instance* found = nullptr;
-    group.by_middle.Near(group.things, middle, room, [&](Instance& thing) {
-      if (found == nullptr && thing.mesh == mesh && SamePlace(thing.place, place)) {
-        found = &thing;
-      }
-    });
+    Instance* found = At(&group, mesh, place, where);
     if (found != nullptr) {
       found->last_frame = frame;
       return {.thing = found};
@@ -317,7 +307,7 @@ class Tracker {
       found = nullptr;
     }
     // 2b. The nearest one not drawn in this frame moved here [NV: :317-334, :153-178].
-    if (boxed) {
+    if (where.boxed) {
       float nearest = UNIQUE_OBJECT_DISTANCE * UNIQUE_OBJECT_DISTANCE;
       group.by_middle.Near(group.things, middle, {UNIQUE_OBJECT_DISTANCE, UNIQUE_OBJECT_DISTANCE, UNIQUE_OBJECT_DISTANCE}, [&](Instance& thing) {
         if (thing.last_frame == frame || !thing.boxed) return;
@@ -337,15 +327,37 @@ class Tracker {
       return {.thing = found, .found = Found::MOVED, .shape_beside = shape_beside};
     }
     // 3. A new one [NV: :337-358].
-    const auto index = static_cast<uint32_t>(group.things.size());
-    group.things.push_back({.place = place, .mesh = mesh, .first_frame = frame, .last_frame = frame, .middle = middle, .boxed = boxed});
     group.other_constants = other_constants;
-    group.by_middle.Add(middle, index);
-    if (other_constants) {
-      group.by_pivot.Add(place.position, index);
-    }
-    ++count_;
+    File(&group, {.place = place, .mesh = mesh, .first_frame = frame, .last_frame = frame, .middle = middle, .boxed = where.boxed});
     return {.thing = &group.things.back(), .found = Found::NEW, .shape_beside = shape_beside};
+  }
+
+  // One mesh had two keys, `from` as the shadow maps drew it and `to` as the view does: `from`'s things of this shape are `to`'s from now on,
+  // each once. [OURS: hers has one key, the shadow maps' draws aren't in her scene (d3d9_rtx.cpp:522-536). Undrawn under the old key, those
+  // out of view would stay beside what is drawn under the new one.]
+  void HandOver(uint64_t from, uint64_t to, uint64_t shape, uint64_t mesh) {
+    const auto source = groups_.find(from);
+    if (source == groups_.end()) return;
+    std::vector<Instance> taken;
+    Erase(&source->second, [&](const Instance& thing) {
+      if (thing.place.shape != shape) return false;
+      taken.push_back(thing);
+      return true;
+    });
+    if (taken.empty()) return;
+    Group& group = groups_[to];
+    for (Instance& thing : taken) {
+      const Middle where = MiddleOf(mesh, thing.place);
+      if (Instance* const there = At(&group, mesh, thing.place, where); there != nullptr) {
+        there->first_frame = std::min(there->first_frame, thing.first_frame);
+        there->last_frame = std::max(there->last_frame, thing.last_frame);
+        continue;
+      }
+      thing.mesh = mesh;
+      thing.middle = where.point;
+      thing.boxed = where.boxed;
+      File(&group, thing);
+    }
   }
 
   // `mesh` is captured (again): its box is on its way, told apart from an earlier capture's by what this returns. `over_gone`: over one whose
@@ -546,6 +558,32 @@ class Tracker {
       for (size_t axis = 0; axis < own.size(); ++axis) middle.point[row] += place.axes[(row * 3) + axis] * own[axis];
     }
     return middle;
+  }
+  // The thing of `mesh` that stands at `place`; null: none.
+  static Instance* At(Group* group, uint64_t mesh, const Place& place, const Middle& middle) {
+    float longest = 0.f;
+    for (const float axis : place.axes) longest = std::max(longest, std::abs(axis));
+    std::array<float, 3> room = {};
+    for (size_t axis = 0; axis < room.size(); ++axis) {
+      room[axis] = PLACE_ROOM + (5.f * std::numeric_limits<float>::epsilon() * (std::abs(place.position[axis]) + std::abs(middle.point[axis])))
+                   + (AXIS_ROOM * longest * middle.own);
+    }
+    Instance* found = nullptr;
+    group->by_middle.Near(group->things, middle.point, room, [&](Instance& thing) {
+      if (found == nullptr && thing.mesh == mesh && SamePlace(thing.place, place)) {
+        found = &thing;
+      }
+    });
+    return found;
+  }
+  void File(Group* group, const Instance& thing) {
+    const auto index = static_cast<uint32_t>(group->things.size());
+    group->things.push_back(thing);
+    group->by_middle.Add(thing.middle, index);
+    if (group->other_constants) {
+      group->by_pivot.Add(thing.place.position, index);
+    }
+    ++count_;
   }
   void Refile(Group* group, uint32_t index, bool other_constants) {
     Instance& thing = group->things[index];

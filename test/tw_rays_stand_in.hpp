@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,12 @@ struct TestCard {
   Microsoft::WRL::ComPtr<ID3D12PipelineState> boxes;
 };
 static std::unique_ptr<TestCard> test_card;
+
+inline void StartCard(std::span<const BYTE> place, std::span<const BYTE> boxes) {
+  test_card = std::make_unique<TestCard>();
+  test_card->place = test_card->card.Pipeline(place);
+  test_card->boxes = test_card->card.Pipeline(boxes);
+}
 
 inline void ResetScene() {
   test_scene = {};

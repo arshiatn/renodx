@@ -5,12 +5,14 @@
 
 // The casters of Ryse's Torch and Lamp Shadows through the ray scene's own code on the graphics card: the add-on's SceneDraw
 // (rysesonofrome/ray_tracing.hpp, torch_shadows.hpp), then rt_core's Capture and Trace; the helper is a stand-in that reads the
-// captured triangles. Three people of one mesh behind the camera, drawn into one lamp's square (and two of the sun's maps), every
-// matrix through one buffer written again before each draw, as the game does it.
-// Bars: with the row off all three are in the scene from the sun's maps, each at most once a map; with it on a square the rays take over (Square::whole) has all three people in the scene, each triangle once; it goes back to the
-// game's map only where rt_core has no room; the game's caster pixel shaders of the lamps' atlas are taken (SceneCoverage).
-// Faults planted by the test itself (Planted), each must break a bar: the first copy of a mesh alone (no every_draw), rt_core not
-// asked whether it took a caster (no Settle), no view from a known still thing.
+// captured triangles. Three things of one mesh behind the camera, crates that stand (Host::object_engine: one capture, placed) and people
+// (skinned: captured every frame), drawn into one lamp's square and two of the sun's maps, every matrix through one buffer written again
+// before each draw, as the game does it. Each play starts with a scene the rays know nothing of.
+// Bars: all three are in the scene, each triangle once, with the row off (from the sun's maps) and with it on where the rays take the
+// square over (Square::whole); the square goes back to the game's map only for people, where rt_core has no room; the game's caster pixel
+// shaders of the lamps' atlas are taken (SceneCoverage).
+// Faults planted by the test itself (Planted), each must break a bar: rt_core not asked whether it took a person (no Settle), asked for a
+// crate too, which brings no new corners (its square would go back to the game's map).
 // tests.exe <the game's packs' csos>
 #include <windows.h>
 #include <d3d11.h>
@@ -29,71 +31,15 @@
 #include <map>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
 
-#include "src/games/twattila/dlaa_bridge.hpp"
+#include "kept_boxes.h"
+#include "place.h"
 
-// The helper's stand-in, in place of the two calls that would start and ask the real one.
-namespace twattila::dlaa_bridge {
-struct TestScene {
-  using Corner = std::array<float, 3>;
-  using Triangle = std::array<Corner, 3>;
-  struct Still {
-    uint64_t drawn = 0;
-    std::vector<Triangle> triangles;
-  };
-  std::map<uint64_t, Still> still;
-  std::vector<Triangle> moving;
-  uint64_t frame = 0;
-};
-static TestScene test_scene;
-
-inline bool PrepareForTest(ID3D11Device*, UINT, UINT, bool, bool, DXGI_FORMAT, bool, uint32_t, uint32_t, uint32_t, bool, const PrepareOptions&) {
-  return true;
-}
-
-inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& request) {
-  ++test_scene.frame;
-  test_scene.moving.clear();
-  D3D11_TEXTURE2D_DESC desc = {};
-  bridge.rt_vertices.texture->GetDesc(&desc);
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.MiscFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
-  context->GetDevice(device.GetAddressOf());
-  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
-  context->CopyResource(staging.Get(), bridge.rt_vertices.texture.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-  for (const RtCapture& capture : request.captures) {
-    std::vector<TestScene::Triangle> triangles;
-    for (uint32_t first = 0; first + 2 < capture.vertex_count; first += 3) {
-      TestScene::Triangle triangle;
-      for (uint32_t corner = 0; corner < 3; ++corner) {
-        const uint32_t vertex = capture.first_vertex + first + corner;
-        std::memcpy(triangle[corner].data(), static_cast<const uint8_t*>(mapped.pData) + (size_t{vertex / RT_TRANSFER_WIDTH} * mapped.RowPitch)
-                                                 + (size_t{vertex % RT_TRANSFER_WIDTH} * 16), 12);
-      }
-      if (!std::isnan(triangle[0][0])) triangles.push_back(triangle);
-    }
-    if ((capture.flags & RT_DYNAMIC) != 0) {
-      test_scene.moving.insert(test_scene.moving.end(), triangles.begin(), triangles.end());
-    } else {
-      test_scene.still[capture.key] = {.drawn = test_scene.frame, .triangles = std::move(triangles)};
-    }
-  }
-  context->Unmap(staging.Get(), 0);
-  for (const uint64_t key : request.drawn) {
-    if (const auto mesh = test_scene.still.find(key); mesh != test_scene.still.end()) mesh->second.drawn = test_scene.frame;
-  }
-  return true;
-}
-}  // namespace twattila::dlaa_bridge
+#include "../tw_rays_stand_in.hpp"
 
 #define Prepare PrepareForTest
 #define TraceScene TraceSceneForTest
@@ -144,7 +90,7 @@ struct Constants {
 };
 
 enum { RIGID, SKINNED, SHADERS };
-enum class Planted { NONE, FIRST_COPY_ALONE, NOT_ASKED, NO_VIEW };
+enum class Planted { NONE, NOT_ASKED, STILL_ASKED };
 
 std::array<float, 3> Corner(UINT mesh, UINT corner) {
   const float at = static_cast<float>((mesh * CORNERS) + corner);
@@ -166,6 +112,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   cmd_list.owner = &device;
+  twattila::dlaa_bridge::StartCard(PLACE, KEPT_BOXES);
   auto* context = cmd_list.native.Get();
 
   // A view 60 degrees wide from (0, -30, 6) along +y, z up.
@@ -273,6 +220,8 @@ int main(int argc, char** argv) {
   {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
     if (FAILED(device.native->CreateBuffer(&desc, nullptr, matrix.GetAddressOf()))) return 2;
+    twattila::object_places::internal::OnInitResource(&device, reshade::api::resource_desc(desc.ByteWidth, reshade::api::memory_heap::cpu_to_gpu, reshade::api::resource_usage::constant_buffer), nullptr,
+                                                      reshade::api::resource_usage::constant_buffer, {reinterpret_cast<uint64_t>(matrix.Get())});
   }
   constexpr UINT ATLAS = 256;
   const auto make_map = [&](ComPtr<ID3D11DepthStencilView>* view) {
@@ -308,7 +257,10 @@ int main(int argc, char** argv) {
     const Constants constants = {.world = {{{1.f, 0.f, 0.f, thing.place[0]}, {0.f, 1.f, 0.f, thing.place[1]}, {0.f, 0.f, 1.f, thing.place[2]}}}};
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(matrix.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
+    const reshade::api::resource handle = {reinterpret_cast<uint64_t>(matrix.Get())};
+    twattila::object_places::internal::OnMapBuffer(&device, handle, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mapped.pData);
     std::memcpy(mapped.pData, &constants, sizeof(constants));
+    twattila::object_places::internal::OnUnmapBuffer(&device, handle);
     context->Unmap(matrix.Get(), 0);
     copy(matrix.Get(), &constants, sizeof(constants));
     const UINT stride = STRIDE;
@@ -329,10 +281,10 @@ int main(int argc, char** argv) {
     torch::internal::current_draw = {.corners = CORNERS, .instances = 1};  // OnDraw's
     core::SceneShader shader = {.hash = hashes[thing.shader]};
     if (planted == Planted::NOT_ASKED) state.asked.reset();
-    const uint64_t view_frame = runtime.main_view_frame;
     const bool taken = host.scene_draw(context, &shader);
-    if (planted == Planted::FIRST_COPY_ALONE) shader.every_draw = false;
-    if (planted == Planted::NO_VIEW) runtime.main_view_frame = view_frame;
+    if (planted == Planted::STILL_ASKED && taken && !state.squares.empty() && map == atlas_view.Get() && thing.shader == RIGID) {
+      state.asked = {.key = 1, .corners = CORNERS, .atlas = reinterpret_cast<uintptr_t>(atlas.Get()), .rect = state.squares.front().rect, .scene_corners = state.scene_corners};
+    }
     if (taken) {
       action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list, .arguments = {.index_count = CORNERS, .instance_count = 1}};
       core::internal::Capture(command, shader);
@@ -340,13 +292,18 @@ int main(int argc, char** argv) {
   };
   const std::array<float, 4> square = {0.f, 0.f, 64.f, 64.f};
   const std::array<float, 4> whole_map = {0.f, 0.f, float(ATLAS), float(ATLAS)};
-  const std::array<Thing, 3> people = {{{1, {-3.f, -45.f, 0.f}}, {1, {3.f, -50.f, 0.f}}, {1, {0.f, -60.f, 0.f}}}};  // behind the camera
+  std::array<Thing, 3> people = {{{1, {-3.f, -45.f, 0.f}}, {1, {3.f, -50.f, 0.f}}, {1, {0.f, -60.f, 0.f}}}};  // behind the camera
   // `row`: Torch and Lamp Shadows on. `units`: corners of characters rt_core already has this frame.
   // `known`: the lane's own count has them too. How many bars it breaks.
   const auto play = [&](const char* what, bool row, bool sun, uint32_t units, bool may_leave_to_the_map, bool soldier_in_view = true, bool known = true) {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      core::internal::ForgetScene();
+    }
+    twattila::dlaa_bridge::ResetScene();
     rays::Update(settings);
-    torch::SetLamps(row ? 8 : 0, false);
-    torch::SetLamps(row ? 8 : 0, false);
+    torch::SetLamps(row ? 8 : 0);
+    torch::SetLamps(row ? 8 : 0);
     state.last_atlases = {reinterpret_cast<uintptr_t>(atlas.Get())};
     state.last_middles = {{32.f / ATLAS, 32.f / ATLAS}};
     rysesonofrome::shadow_skip::internal::state.sun_maps = {reinterpret_cast<uintptr_t>(sun_maps[0].Get()), reinterpret_cast<uintptr_t>(sun_maps[1].Get())};
@@ -366,9 +323,9 @@ int main(int argc, char** argv) {
     draw({0, {0.f, 0.f, 0.f}}, depth_view.Get(), {0.f, 0.f, float(TARGET_SIZE), float(TARGET_SIZE)}, true);  // the frame goes on
     runtime.unit_vertices -= units;
     runtime.dynamic_vertices -= units;
-    core::Trace(context, nullptr, camera);
+    CHECK(core::Trace(context, nullptr, camera));
     std::array<int, 3> found = {};
-    for (const auto& triangle : test_scene.moving) {
+    for (const auto& triangle : twattila::dlaa_bridge::SceneTriangles()) {
       for (size_t person = 0; person < people.size(); ++person) {
         for (UINT first = 0; first < CORNERS; first += 3) {
           bool same = true;
@@ -383,11 +340,9 @@ int main(int argc, char** argv) {
     const bool square_whole = !state.squares.empty() && std::ranges::all_of(state.squares, [](const auto& drawn) { return drawn.wanted && drawn.whole; });
     std::printf("%-66s triangles of the three %2d %2d %2d, square %s\n", what, found[0], found[1], found[2], !row ? "-" : (square_whole ? "whole: the rays take it" : "left to the game's map"));
     context->ClearState();
-    if (!row) {
-      return std::ranges::all_of(found, [&](int triangles) { return triangles >= int(TRIANGLES) && triangles <= int(TRIANGLES * std::size(sun_views)); }) ? 0 : 1;
-    }
     const bool once = std::ranges::all_of(found, [](int triangles) { return triangles == static_cast<int>(TRIANGLES); });
-    return (square_whole ? once : may_leave_to_the_map) ? 0 : 1;
+    if (!row) return once ? 0 : 1;
+    return (square_whole ? once : (may_leave_to_the_map && people[0].shader == SKINNED)) ? 0 : 1;
   };
   // The game's caster pixel shaders: those of the lamps' atlas in the recordings (the first two) have to be taken.
   for (const char* name : {"1A6DEFEB", "7D0BFBDB", "78B445B5", "9112241F", "410F6112", "5EEBC7F6", "85219D96", "05B74DB5", "7460F0CF", "99EE7E65", "BDF0773D", "FF4EC1EB",
@@ -423,10 +378,18 @@ int main(int argc, char** argv) {
         play("only a known still thing in view, row off, two sun maps", false, true, 0, false, false),
     };
   };
-  CHECK(play_all() == (std::array<int, 10>{}));
-  for (const auto& [fault, name] : {std::pair{Planted::FIRST_COPY_ALONE, "the first copy of a mesh alone"}, std::pair{Planted::NOT_ASKED, "rt_core not asked whether it took a caster"},
-                                    std::pair{Planted::NO_VIEW, "no view from a known still thing"}}) {
+  const auto be = [&](size_t shader) {
+    std::printf("%s\n", shader == RIGID ? "three crates that stand" : "three people");
+    for (Thing& person : people) person.shader = shader;
+  };
+  for (const size_t shader : {SKINNED, RIGID}) {
+    be(shader);
+    CHECK(play_all() == (std::array<int, 10>{}));
+  }
+  for (const auto& [fault, name, shader] : {std::tuple{Planted::NOT_ASKED, "rt_core not asked whether it took a person", SKINNED},
+                                            std::tuple{Planted::STILL_ASKED, "rt_core asked for a crate too", RIGID}}) {
     std::printf("PLANTED %s\n", name);
+    be(shader);
     planted = fault;
     const auto broken = play_all();
     const bool caught = std::ranges::any_of(broken, [](int bars) { return bars != 0; });

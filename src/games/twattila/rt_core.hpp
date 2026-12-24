@@ -1584,8 +1584,8 @@ struct Runtime {
   // The main view's meshes by their buffers and ranges (SceneShader::cascade_keep): its shadow maps' draws of one have another vertex
   // shader and streams.
   struct ViewMesh {
-    uint64_t geometry = 0;  // things'
-    uint64_t frame = 0;
+    uint64_t geometry = 0;  // things', as the view drew it last (0: not yet)
+    uint64_t caster = 0;    // things', as the shadow maps drew it while no thing was the view's (0: never)
   };
   gtl::flat_hash_map<uint64_t, ViewMesh> view_meshes;
   // The bytes of the game's buffers each thing's mesh was captured from (OnIndexWrite).
@@ -1610,7 +1610,8 @@ struct Runtime {
     uint32_t waited = 0;
     uint32_t shape_beside = 0;  // new shapes at a pivot where two or more stand
     uint32_t other_mesh = 0;    // shadow maps' things at a main view's thing's matrix with another mesh
-    uint32_t empty = 0;         // meshes without a corner (skies)
+    uint32_t empty = 0;         // meshes without a corner
+    uint32_t emptied = 0;       // meshes taken for a sky (rt_skies): a hut round the camera at its first draw would be one, at all its places
     uint32_t written = 0;       // meshes whose buffers were written again
     object_places::Tracker::Gone gone;  // no_box: the last trace's
     std::unordered_map<uint32_t, uint32_t> not_read;     // draws by vertex shader
@@ -3586,6 +3587,7 @@ void Capture(Context& command, const SceneShader& shader) {
     std::ranges::for_each(constant_buffers, note);
   };
   uint64_t geometry = 0;  // a thing's mesh without its shape (Runtime::things)
+  uint64_t caster = 0;    // the same as the shadow maps drew it before the view did (Runtime::ViewMesh)
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
@@ -3738,15 +3740,17 @@ void Capture(Context& command, const SceneShader& shader) {
       };
       geometry = key;
       if (cascade_draw) {
-        if (const auto found = runtime.view_meshes.find(by_buffers()); found != runtime.view_meshes.end() && runtime.things.Holds(found->second.geometry)) {
-          geometry = found->second.geometry;
+        Runtime::ViewMesh& mesh = runtime.view_meshes[by_buffers()];
+        if (runtime.things.Holds(mesh.geometry)) {
+          geometry = mesh.geometry;
           key = geometry;
+        } else {
+          mesh.caster = geometry;
         }
       } else if (runtime.settings.casters_out_of_view) {
         Runtime::ViewMesh& mesh = runtime.view_meshes[by_buffers()];
-        if (mesh.geometry != geometry || mesh.frame != runtime.frame) {
-          mesh = {.geometry = geometry, .frame = runtime.frame};
-        }
+        mesh.geometry = geometry;
+        caster = mesh.caster;
       }
       mix(world_object.place.shape);
       const auto drawn = runtime.things.Draw(geometry, key, world_object.place, host.object_engine->other_constants, runtime.frame);
@@ -3797,6 +3801,9 @@ void Capture(Context& command, const SceneShader& shader) {
       // [OURS: her budget (rtx_blas_build_budget.h:51-72) is for replacement meshes, whose original is drawn meanwhile; what waits here is
       // missing for some frames.]
       if (waits) return;
+      if (known && caster != 0u && caster != geometry) {
+        runtime.things.HandOver(caster, geometry, world_object.place.shape, key);
+      }
       if (alone) {
         mix(object_places::PlaceKey(world_object.place));
         dynamic = true;
@@ -5010,6 +5017,9 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.build_rows.push_back({.texel = next_vertex + texels, .rows = object_places::PlaceRows(world_object.place), .geometry = geometry, .mesh = key,
                                   .capture = runtime.things.Captured(geometry, key, over_gone, runtime.frame), .first_vertex = next_vertex,
                                   .vertices = vertex_count});
+    if (caster != 0u && caster != geometry) {
+      runtime.things.HandOver(caster, geometry, world_object.place.shape, key);
+    }
     runtime.mesh_budget.taken += triangles;
     auto& ranges = runtime.mesh_ranges[key];
     ranges.clear();
@@ -5434,7 +5444,7 @@ inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
     std::array<uint32_t, 4> mesh;
     std::array<float, 16> clip_to_own;
   };
-  Objects::BoxRead read;
+  DeviceObjects::BoxRead read;
   for (const Runtime::BuildRows& build : runtime.build_rows) {
     // The rows' inverse times the view's, in doubles: the place leaves a sum of two large numbers.
     const auto at = [&](size_t row, size_t column) { return static_cast<double>(build.rows[(row * 4) + column]); };
@@ -5450,7 +5460,7 @@ inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
       }
     }
     for (size_t row = 0; row < 3; ++row) determinant += at(row, 0) * own_from_world[row];
-    BoxConstants constants = {.mesh = {build.first_vertex, build.vertices, static_cast<uint32_t>(read.meshes.size()), 0u}};
+    BoxConstants constants = {.mesh = {build.first_vertex, build.vertices, static_cast<uint32_t>(read.meshes.size()), dlaa_bridge::RT_TRANSFER_WIDTH}};
     for (size_t column = 0; column < 4; ++column) {
       const double w = camera.inverse_view_projection[12 + column];
       for (size_t row = 0; row < 3; ++row) {
@@ -5462,7 +5472,7 @@ inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
       }
       constants.clip_to_own[12 + column] = static_cast<float>(w);
     }
-    Dispatch(native, objects.boxes_shader.Get(), {objects.captured_srv.Get(), nullptr}, {objects.boxes_uav.Get(), nullptr}, &constants, sizeof(constants), 1, 1);
+    Dispatch(native, objects.boxes_shader.Get(), {objects.captured_srv.Get(), dlaa_bridge::bridge.rt_vertices.srv.Get()}, {objects.boxes_uav.Get(), nullptr}, &constants, sizeof(constants), 1, 1);
     read.meshes.push_back({build.geometry, build.mesh, build.capture});
   }
   if (objects.spare_boxes.empty()) {
@@ -5484,7 +5494,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native, const Camera& camera, bool
   for (const Runtime::BuildRows& build : runtime.build_rows) WriteRows(native, build.texel, {&build.rows, 1});
   runtime.build_rows.clear();
   while (!objects.box_reads.empty()) {
-    Objects::BoxRead& read = objects.box_reads.front();
+    DeviceObjects::BoxRead& read = objects.box_reads.front();
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     const HRESULT result = native->Map(read.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) break;
@@ -5495,6 +5505,7 @@ inline void PlaceObjects(ID3D11DeviceContext* native, const Camera& camera, bool
         const auto& high = corners[(index * 2) + 1];
         const object_places::Box box = {.low = {low[0], low[1], low[2]}, .high = {high[0], high[1], high[2]}, .any_corner = low[3] != 0.f};
         runtime.object_report.empty += (box.any_corner ? 0u : 1u);
+        runtime.object_report.emptied += (high[3] != 0.f ? 1u : 0u);
         const auto& [geometry, mesh, capture] = read.meshes[index];
         runtime.things.SetBox(geometry, mesh, capture, box);
       }
@@ -7527,10 +7538,10 @@ inline void Update(const Settings& settings) {
         return (line.empty() ? std::string("none") : line);
       };
       renodx::utils::log::i(std::format("[Total War] Ray tracing: things by their matrix in 10 s: {} draws read; {} things of {} meshes, at most {} of one; {} moved, {} in another shape "
-                                        "({} new shapes where several stand), {} drawn alone, {} waited for the frame's room, {} meshes written again, {} without a corner; {} shadows of "
+                                        "({} new shapes where several stand), {} drawn alone, {} waited for the frame's room, {} meshes written again, {} without a corner, {} emptied as skies; {} shadows of "
                                         "another mesh at a thing in view.",
                                         report.read, runtime.things.Count(), meshes, most, report.moved, report.changed, report.shape_beside, report.alone, report.waited, report.written,
-                                        report.empty, report.other_mesh));
+                                        report.empty, report.emptied, report.other_mesh));
       renodx::utils::log::i(std::format("[Total War] Ray tracing: things gone in 10 s: {} in view, {} seen once, {} moving, {} without a mesh, {} at a cut, {} at {}; {} wait for their box; {} "
                                         "bytes of constants kept, {} reads back; matrix not read: {}; drawn after the trace: {}.",
                                         report.gone.in_view, report.gone.once, report.gone.moving, report.gone.mesh, report.gone.cut, report.gone.most, object_places::OBJECTS_TO_KEEP,
@@ -7918,7 +7929,7 @@ inline void Update(const Settings& settings) {
       const auto known = [&](uint64_t mesh) { return runtime.known.contains(mesh); };
       runtime.things.ForgetBoxes(known);
       erase_if(runtime.mesh_ranges, [&](const auto& ranges) { return !known(ranges.first); });
-      erase_if(runtime.view_meshes, [&](const auto& mesh) { return !runtime.things.Holds(mesh.second.geometry); });
+      erase_if(runtime.view_meshes, [&](const auto& mesh) { return !runtime.things.Holds(mesh.second.geometry) && !runtime.things.Holds(mesh.second.caster); });
     }
   }
   if (!runtime.keep_seen) {

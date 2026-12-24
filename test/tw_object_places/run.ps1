@@ -36,7 +36,7 @@ if ($Step -in 'both', 'faults') {
   $lines = @('0 all nothing planted') + @(& python -I "$PSScriptRoot\faults.py" --list)
   foreach ($line in $lines) {
     $number, $bar, $what = $line -split ' ', 3
-    $arguments = @('fault', $number) + $(if ($bar -ne 'all') { @($bar) } else { @('B4', 'B7', 'B11', 'B13', 'B14', 'B17', 'L') })
+    $arguments = @('fault', $number) + $(if ($bar -ne 'all') { @($bar) } else { @('B4', 'B7', 'B11', 'B13', 'B14', 'B17', 'I', 'L') })
     $said = @(Invoke-OnCard -Exe (Join-Path $build 'object_places_faults.exe') -Arguments $arguments -Minutes 3 -VramGb 2 -RamGb 3 -NoLock:$NoLock)
     $caught = $LASTEXITCODE -eq 1 -and @($said -match "^$bar\s+FAIL").Count -ne 0
     $good = if ($number -eq '0') { $LASTEXITCODE -eq 0 } else { $caught }

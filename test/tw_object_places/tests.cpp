@@ -21,7 +21,7 @@
 //   B10 a buffer written again, freed and taken again;   B11 matrices that can't be read;   B12 lost read-backs, many rows, another level;
 //   B13 a shape that changes;   B14 one mesh to the view and the shadow maps;   B16 rt_place without a list writes what it wrote before;
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
-//   still things alone;   L two materials whose masks are scaled otherwise.
+//   still things alone;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
 // Planted faults (faults.py: one build with all of them, chosen by `fault <n>`; each must FAIL its bar).
 #include <windows.h>
 #include <d3d11.h>
@@ -150,6 +150,9 @@ struct Object {
   bool casts = false;        // drawn into every shadow map (CryEngine's styles); not `drawn`: there alone
   UINT material = 0;              // its pixel shader's constants: 1 or 2 (0: none), the scale of its mask's UV
   bool sky = false;               // rt_skies empties it
+  bool every_frame = false;       // the host has it captured every frame (skinned, waving)
+  uint32_t passes = 1;            // the picture's passes that draw it
+  uint32_t run = 1;               // instances of one draw without rows of their own, all at its place
   bool written = false;  // its constants as they are now
   ComPtr<ID3D11Buffer> constants;
   uint32_t number = UINT32_MAX;
@@ -158,7 +161,7 @@ struct Object {
 static std::array<float, MESHES> mesh_shift = {};  // written into the buffer: along x, metres
 
 Vector Corner(UINT mesh, UINT corner) {
-  if (mesh == 7) {
+  if (mesh == 6 || mesh == 7) {
     // Round its place on every side: six corners of a cube of 2 m and more.
     constexpr std::array<Vector, 6> CUBE = {{{-1.f, -1.f, -1.f}, {1.f, -1.f, 1.f}, {-1.f, 1.f, 1.f}, {1.f, 1.f, -1.f}, {1.f, 1.f, 1.f}, {-1.f, -1.f, 1.f}}};
     return CUBE[(corner + (corner / 3)) % CUBE.size()];
@@ -383,7 +386,8 @@ class Game {
     bridge.ray_tracing = true;
     bridge.width = TARGET_SIZE;
     bridge.height = TARGET_SIZE;
-    bridge.rt_vertices.texture = Texture(twattila::dlaa_bridge::RT_TRANSFER_WIDTH, 1024, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+    bridge.rt_vertices.texture = Texture(twattila::dlaa_bridge::RT_TRANSFER_WIDTH, 1024, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
+    device_.native->CreateShaderResourceView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.srv.GetAddressOf());
     device_.native->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.uav.GetAddressOf());
     device_.native->CreateRenderTargetView(Texture(TARGET_SIZE, TARGET_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET).Get(), nullptr, target_.GetAddressOf());
     device_.native->CreateDepthStencilView(Texture(TARGET_SIZE, TARGET_SIZE, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_.GetAddressOf());
@@ -608,10 +612,11 @@ class Game {
       Object& object = objects[draws[at]];
       Bind(&object, at);
       action::CommandContext<action::DrawIndexedArguments> command = {
-          .cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = static_cast<uint32_t>(joined), .first_index = (object.mesh == SECTION ? SECTION_INDEX : 0u)}};
+          .cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = static_cast<uint32_t>(joined) * object.run, .first_index = (object.mesh == SECTION ? SECTION_INDEX : 0u)}};
       const size_t moving = (object.moves ? 1 : 0);
       context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
-      core::SceneShader shader = {.hash = hashes_[moving]};
+      core::SceneShader shader = {.hash = hashes_[moving], .dynamic = object.every_frame};
+      shader.every_draw = every_draw && object.every_frame;
       static const core::MaskTransform MASK = [] {
         core::MaskTransform mask;
         mask.registers = {{.slot = 3, .index = 0}};
@@ -622,10 +627,10 @@ class Game {
         context_->PSSetConstantBuffers(3, 1, materials_[object.material - 1].GetAddressOf());
       }
       const uint32_t read = core::internal::runtime.object_report.read;
-      core::internal::Capture(command, shader);
+      for (uint32_t pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
       const uint32_t things = core::internal::runtime.object_report.read - read;
       view_known = view_known || things != 0;
-      CHECK(things == 0 || things == joined);
+      CHECK(things == 0 || things == joined * object.passes);
       for (size_t instance = 0; instance < joined; ++instance) {
         const size_t index = draws[at + instance];
         if (things != 0) {
@@ -664,6 +669,7 @@ class Game {
   Counts last;
   bool traced = true;
   bool strict = false;  // the scene is what was drawn, no more: the judge isn't asked
+  bool every_draw = false;  // the host says SceneShader::every_draw of what is captured every frame
   float shadow_reach = 1e9f;  // metres from the eye that the shadow maps reach
   UINT unread_mesh = UINT32_MAX;  // its things' constants aren't known
 
@@ -907,13 +913,13 @@ class Game {
         context_->VSSetShader(shadow_shader_.Get(), nullptr, 0);
         context_->PSSetShader(nullptr, nullptr, 0);
         context_->OMSetRenderTargets(0, nullptr, shadow_maps_[map].Get());
-        core::SceneShader shader = {.hash = shadow_hash_};
+        core::SceneShader shader = {.hash = shadow_hash_, .dynamic = object.every_frame};
         shader.cascade_keep = __rt_outside_view;
         action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
         const uint32_t read = core::internal::runtime.object_report.read;
         core::internal::Capture(command, shader);
         const bool thing = core::internal::runtime.object_report.read != read;
-        CHECK(thing == view_known);  // taken where the picture shows known still things alone, too (B22)
+        CHECK(thing == (view_known && !object.every_frame));  // taken where the picture shows known still things alone, too (B22)
         if (thing) judge.Draw(index, object, object.mesh, now);
         if (strict) Expect(index);
       }
@@ -973,7 +979,9 @@ class Game {
       counts.drawn_missing += drawn ? missing : 0;
       if (missing_names.find(object.name) == std::string::npos) missing_names += (missing_names.empty() ? "" : ", ") + std::string(object.name);
     };
-    for (const size_t index : expected_) look(objects[index], objects[index].mesh, true);
+    for (const size_t index : expected_) {
+      for (uint32_t instance = 0; instance < objects[index].run; ++instance) look(objects[index], objects[index].mesh, true);
+    }
     if (!strict) {
       for (const auto& thing : judge.things) {
         if (!thing.unsure) look(thing.as, thing.mesh, thing.seen == now);
@@ -1400,6 +1408,56 @@ void Unread(Game* game) {
   const Worst worst = Stand(game, 10);
   game->unread_mesh = UINT32_MAX;
   Tell(game, "B11", "two walls whose matrix can't be read, a crate whose can", worst);
+
+  // A run of instances without rows: told by its buffers, the helper keeps it for 300 frames.
+  Begin(game, CRY_OWN);
+  game->strict = true;
+  game->Add({.name = "a crate", .mesh = 2, .place = {0.f, 4.f, 0.f}});
+  const size_t run = game->Add({.name = "a run of two", .mesh = 1, .place = {-4.f, 0.f, 0.f}, .run = 2});
+  game->Add({.name = "a second run of two", .mesh = 1, .place = {4.f, 0.f, 0.f}, .run = 2});
+  const Worst runs = Stand(game, 10);
+  const uint32_t made = runs.still;
+  game->objects[run].drawn = false;
+  game->Frame();
+  Tell(game, "B11", "two runs of instances without rows beside a crate, kept while undrawn", runs, made == 3 && game->Holds(run));
+}
+
+// I: what is captured every frame, two soldiers and two flags of one mesh each and a soldier that the shadow maps alone draw: each in once,
+// however many passes and maps draw it.
+void EveryFrame(Game* game, Style style) {
+  Begin(game, style);
+  game->strict = true;
+  const std::string name = NAMES[style];
+  game->Add({.name = "a crate", .mesh = 2, .place = {0.f, 2.f, 0.f}});
+  std::vector<size_t> walking = {game->Add({.name = "a soldier", .mesh = 3, .place = {3.f, 5.f, 0.f}, .every_frame = true}),
+                                 game->Add({.name = "a second soldier", .mesh = 3, .place = {5.f, 5.f, 0.f}, .every_frame = true})};
+  const std::array<size_t, 2> waving = {game->Add({.name = "a flag", .mesh = 5, .place = {9.f, 14.f, 0.f}, .every_frame = true}),
+                                        game->Add({.name = "a second flag", .mesh = 5, .place = {11.f, 14.f, 0.f}, .every_frame = true})};
+  uint32_t triangles = 4 * TRIANGLES;
+  if (style < UE_421) {
+    walking.push_back(game->Add({.name = "a soldier behind the camera", .mesh = 4, .place = {0.f, -64.f, 0.f}, .drawn = false, .casts = true, .every_frame = true}));
+    triangles += TRIANGLES;
+  }
+  const auto judged = [&](const char* what, uint32_t frames, const auto& each) {
+    bool as_drawn = true;
+    const Worst worst = Run(game, frames, [&](uint32_t frame) {
+      as_drawn = as_drawn && (frame == 0 || (game->last.moving == triangles && game->last.still == 0));
+      each();
+    });
+    Tell(game, "I", name + ", captured every frame: " + what, worst, as_drawn);
+  };
+  Stand(game, 6);
+  judged("soldiers walk, flags wave, the camera moves", 12, [&] {
+    for (const size_t index : walking) game->Move(index, {0.1f, 0.05f, 0.f}, 0.03f);
+    for (const size_t index : waving) game->Bend(index, 0.03f);
+    game->eye[0] += 0.1f;
+  });
+  Stand(game, 3);  // Unreal 4.23's rows come back
+  for (Object& object : game->objects) object.passes = 2;
+  judged("each drawn in two passes", 6, [] {});
+  game->every_draw = true;
+  judged("the host says every_draw of them", 6, [] {});
+  game->every_draw = false;
 }
 
 // R3: Unreal 4.23's whole read-back that never comes. R8: more rows than a row of the texture holds. R9: another level. R10: mapped, not written.
@@ -1541,9 +1599,12 @@ void Skies(Game* game) {
   game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
   game->Add({.name = "a hut", .mesh = 7, .place = {0.f, 0.f, 0.f}, .scale = 6.f});
   const Worst without = Stand(game, 5);
-  const size_t sky = game->Add({.name = "a sky", .mesh = 7, .place = {0.f, -30.f, 1.f}, .scale = 9000.f});
+  core::internal::runtime.object_report = {};
+  core::internal::runtime.new_static_time = GetTickCount64();  // the log's ten seconds start now
+  const size_t sky = game->Add({.name = "a sky", .mesh = 6, .place = {0.f, -30.f, 1.f}, .scale = 9000.f});
   game->objects[sky].sky = true;
-  Tell(game, "B19", "a sky's capture is emptied, a hut's isn't", Stand(game, 5), without.bad == 0);
+  const Worst with = Stand(game, 5);
+  Tell(game, "B19", "a sky's capture is emptied and counted, a hut's isn't", with, without.bad == 0 && core::internal::runtime.object_report.emptied == 1);
 }
 
 // B21: the list's meshes fill the room.
@@ -1657,10 +1718,7 @@ int main(int argc, char** argv) {
     }
     bars.emplace_back(argv[index]);
   }
-  twattila::dlaa_bridge::test_card = std::make_unique<twattila::dlaa_bridge::TestCard>();
-  auto& card = *twattila::dlaa_bridge::test_card;
-  card.place = (planted == FAULT_CLAIMED ? card.card.Pipeline(PLACE_CLAIMED) : card.card.Pipeline(PLACE));
-  card.boxes = card.card.Pipeline(KEPT_BOXES);
+  twattila::dlaa_bridge::StartCard(planted == FAULT_CLAIMED ? std::span<const BYTE>(PLACE_CLAIMED) : std::span<const BYTE>(PLACE), KEPT_BOXES);
   static Game game;
   if (!game.Start()) return 2;
   const auto asked = [&](std::string_view bar) { return bars.empty() || std::ranges::find(bars, bar) != bars.end(); };
@@ -1684,6 +1742,9 @@ int main(int argc, char** argv) {
   }
   if (asked("B10")) Written(&game);
   if (asked("B11")) Unread(&game);
+  if (asked("I")) {
+    for (int style = 0; style < STYLES; ++style) EveryFrame(&game, static_cast<Style>(style));
+  }
   if (asked("B12")) ReaderB(&game);
   if (asked("B13") || asked("B20")) Shapes(&game);
   if (asked("B14") || asked("B22")) {

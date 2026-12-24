@@ -7,10 +7,11 @@
 // of that frame's view: what the list of things finds a moved one by and drops an unseen one in view by [NV: dxvk-remix
 // rtx_draw_call_tracker.cpp:263-264, :590-595].
 Buffer<float4> captured : register(t0);
-RWBuffer<float4> boxes : register(u0);  // two a mesh: the smallest corner and 1 (0: no corner), the largest
+Texture2D<float4> vertices : register(t1);  // the same corners in the world, after rt_skies
+RWBuffer<float4> boxes : register(u0);  // two a mesh: the smallest corner and 1 (0: no corner), the largest and 1 (rt_skies emptied it)
 
 cbuffer rt_object_boxes : register(b0) {
-  uint4 mesh;             // its first vertex, its vertices, its place in `boxes`
+  uint4 mesh;             // its first vertex, its vertices, its place in `boxes`, the width of `vertices`
   float4 clip_to_own[4];  // from where it was captured into its own space (rows, w last)
 };
 
@@ -43,6 +44,8 @@ void main(uint thread : SV_GroupIndex) {
     high = max(high, highs[other]);
   }
   const bool any_corner = low.x <= high.x;
+  const uint first_x = asuint(vertices.Load(int3(mesh.x % mesh.w, mesh.x / mesh.w, 0)).x);
+  const bool emptied = (first_x & 0x7F800000u) == 0x7F800000u;
   boxes[mesh.z * 2u] = any_corner ? float4(low, 1.f) : 0.f;
-  boxes[mesh.z * 2u + 1u] = any_corner ? float4(high, 0.f) : 0.f;
+  boxes[mesh.z * 2u + 1u] = any_corner ? float4(high, emptied ? 1.f : 0.f) : 0.f;
 }
