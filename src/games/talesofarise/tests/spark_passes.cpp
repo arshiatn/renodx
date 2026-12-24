@@ -191,9 +191,9 @@ int main() {
     spark_fix.store(true);
     for (const Case& test : CASES) {
       const std::string label = std::string(test.label) + ": ";
-      const Size small = {test.scene[0] / test.divisor, test.scene[1] / test.divisor};
-      const Picture particles = make(small, DXGI_FORMAT_R16G16B16A16_FLOAT);
-      const Picture edges = make(small, DXGI_FORMAT_R8_UNORM);
+      const Size sprite_size = {test.scene[0] / test.divisor, test.scene[1] / test.divisor};
+      const Picture particles = make(sprite_size, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const Picture edges = make(sprite_size, DXGI_FORMAT_R8_UNORM);
       const Picture scene = make(test.scene, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const Picture empty = make(test.scene, DXGI_FORMAT_R32G32_FLOAT);
       const Picture depth_out = make(test.scene, DXGI_FORMAT_R32_FLOAT);
@@ -217,7 +217,7 @@ int main() {
         view[114 + row][row] = 1.f;
       }
       view[118] = {jitter[0], jitter[1], 0.f, 0.f};
-      view[122] = {static_cast<float>(small[0]), static_cast<float>(small[1]), 1.f / static_cast<float>(small[0]), 1.f / static_cast<float>(small[1])};
+      view[122] = {static_cast<float>(sprite_size[0]), static_cast<float>(sprite_size[1]), 1.f / static_cast<float>(sprite_size[0]), 1.f / static_cast<float>(sprite_size[1])};
       view[123] = view[122];
       // The material: the cards face the camera, no distance fade, corners from their middle.
       std::array<Row, 6> own = {};
@@ -320,7 +320,7 @@ int main() {
         context->ClearRenderTargetView(depth_out.rtv.Get(), HALF_DEPTH.data());
         context->ClearRenderTargetView(empty.rtv.Get(), ZERO.data());
 
-        draw_sprite(particles, small, written.Get());
+        draw_sprite(particles, sprite_size, written.Get());
         context->IASetInputLayout(nullptr);
         context->VSSetShader(screen.Get(), nullptr, 0);
         context->PSSetShader(composite.Get(), nullptr, 0);
@@ -337,7 +337,7 @@ int main() {
         expect(spark_motion.texture != nullptr && spark_motion.frame == state.frame, label + "no sprite motion");
         D3D11_TEXTURE2D_DESC motion_desc = {};
         spark_motion.texture->GetDesc(&motion_desc);
-        expect(motion_desc.Width == small[0] && motion_desc.Height == small[1], label + "the sprites' motion has another size than their picture");
+        expect(motion_desc.Width == sprite_size[0] && motion_desc.Height == sprite_size[1], label + "the sprites' motion has another size than their picture");
         if (frame == 0) {
           first_motion = spark_motion.texture.Get();
         }
@@ -347,10 +347,11 @@ int main() {
         struct {
           std::array<Row, 4> clip_to_previous = {Row{1.f, 0.f, 0.f, 0.f}, Row{0.f, 1.f, 0.f, 0.f}, Row{0.f, 0.f, 1.f, 0.f}, Row{0.f, 0.f, 0.f, 1.f}};
           Size extent = {};
-          std::array<float, 2> jitter = JITTER_PIXELS;
+          std::array<float, 2> jitter = {};
           std::array<uint32_t, 4> switches = {0u, 1u, 0u, 1u};  // the particles' mask and motion, no last mask
         } preparation;
         preparation.extent = test.scene;
+        preparation.jitter = JITTER_PIXELS;
         const auto preparation_constants = constants(std::array{preparation});
         context->ClearState();
         context->CSSetShader(prepare.Get(), nullptr, 0);
