@@ -1,7 +1,7 @@
 {
- "commit": "6a8a248943ebae0d9058411dff47a72e627bffc9",
- "epoch": 1798154643,
- "asked": 1798154804,
+ "commit": "0783b4742c3865f7d871710517abb2e7867214ec",
+ "epoch": 1798154833,
+ "asked": 1798154888,
  "jobs": [
   {
    "target": "divinity2originalsindefinitive",
@@ -64,12 +64,12 @@
    "arch": "x64"
   },
   {
-   "target": "twattila",
-   "arch": "x64"
-  },
-  {
    "target": "twrome2",
    "arch": "x86"
+  },
+  {
+   "target": "twattila",
+   "arch": "x64"
   },
   {
    "target": "tests",
@@ -77,13 +77,17 @@
   }
  ],
  "rows": [
-  "fg_vsync",
-  "fg_camera",
-  "dlss_rows",
   "bridge_bits",
   "bridge_layout",
   "bridge_old_block",
-  "addon_rows"
+  "dlss_rows",
+  "sharc_depth",
+  "pipeline_list",
+  "camera_cut",
+  "cluster_places",
+  "rt_light_list",
+  "scene_lifetimes",
+  "mt_defaults"
  ],
  "plants": []
 }
