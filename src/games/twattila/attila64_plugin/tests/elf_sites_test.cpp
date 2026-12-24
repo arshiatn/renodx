@@ -1350,12 +1350,13 @@ int wmain(int argc, wchar_t** argv) {
   // default, the page's last taker). It holds only with every row in but the rows off by default.
   constexpr size_t HOOK_BLOCKS_BYTES = hook_blocks_bytes(false);
   // The plugin's own blocks in front of the game code row's stubs: each mid-function site's stub of a row on by default
-  // (the soldier identity row's rigid part stubs are not written here), which cover the row's gap (with rows off the
-  // gap's lead grows by at most what those rows no longer take).
+  // (the soldier identity row's rigid part stubs are not written here, nor the sky cube row's, off the DirectX 11 route),
+  // which cover the row's gap (with rows off the gap's lead grows by at most what those rows no longer take).
   constexpr size_t OWN_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
-      if (site.kind == SITE_MID && (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(site.row))) == 0) {
+      if (site.kind == SITE_MID && site.row != ROW_SKY_CUBE
+          && (ROWS_OFF_BY_DEFAULT & RowBit(static_cast<Row>(site.row))) == 0) {
         bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
       }
     }
@@ -2052,6 +2053,92 @@ int wmain(int argc, wchar_t** argv) {
                  && ((copy.block->rows_refused & RowBit(ROW_SHADOW_MAP)) == 0) == cascade_case.row_in && sites_hold
                  && Logged(cascade_case.line) && Logged("shadow cascades 2: patched") == (cascade_case.cascades == TWO_CASCADES),
              "cascades on the game file: the row, its seven sites' bytes and its line for the key");
+    }
+    SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
+  }
+
+  // Clean Sky in the game's own code, each case a copy's init on the file mapped again: the game's instructions that make a
+  // sky texel's random factor, at both of its two loops, and the ones behind its pick of the cube's format run with a ret
+  // planted behind them. With the row in the factor is 1 for every state of the game's generator and format 46 becomes 23.
+  {
+    constexpr std::array<std::pair<uint32_t, uint32_t>, 2> FACTORS = {{{0x32c8972, 0x32c89a9}, {0x3389450, 0x338948c}}};
+    const Site& format_site = SITES[LABEL_SKY_CUBE_FORMAT];
+    // The first loop: the state at [r15], 1 in xmm8, the factor in xmm1. The second: at [rsp + 0x30], xmm6, xmm0.
+    const auto factor_1 = [](uintptr_t enter, uint32_t state) {
+      const float one = 1.f;
+      float factor = 0.f;
+      __asm__ volatile(
+          "movq %[state], %%r15\n\tmovss %[one], %%xmm8\n\tcallq *%[enter]\n\tmovss %%xmm1, %[factor]"
+          : [factor] "=m"(factor), "+m"(state)
+          : [state] "r"(&state), [one] "m"(one), [enter] "r"(enter)
+          : "rax", "r15", "xmm1", "xmm8", "cc");
+      return factor;
+    };
+    const auto factor_2 = [](uintptr_t enter, uint32_t state) {
+      const float one = 1.f;
+      float factor = 0.f;
+      __asm__ volatile(
+          "movss %[one], %%xmm6\n\tsubq $0x40, %%rsp\n\tmovl %[state], 0x28(%%rsp)\n\tcallq *%[enter]\n\t"
+          "addq $0x40, %%rsp\n\tmovss %%xmm0, %[factor]"
+          : [factor] "=m"(factor)
+          : [state] "r"(state), [one] "m"(one), [enter] "r"(enter)
+          : "rcx", "xmm0", "xmm6", "cc", "memory");
+      return factor;
+    };
+    const auto format_after = [&](uint32_t picked) {
+      uint32_t format = 0;
+      __asm__ volatile("callq *%[enter]\n\tmovl %%r14d, %[format]"
+                       : [format] "=m"(format), "+a"(picked)
+                       : [enter] "r"(uintptr_t{format_site.address})
+                       : "rdi", "r14", "cc", "memory");
+      return format;
+    };
+    struct SkyCase {
+      const wchar_t* folder;
+      const wchar_t* key;
+      bool clean;
+      bool second_loop_missed;  // a control: the game's own bytes back at the second loop's two sites
+    };
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, "1");
+    for (const SkyCase& sky : {SkyCase{L"sky_no_key", nullptr, true, false}, SkyCase{L"sky_0", L"0", false, false},
+                               SkyCase{L"sky_control", nullptr, true, true}}) {
+      const Plugin copy = copy_on_the_game_again(sky.folder);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CLEAN_SKY, sky.key, ini_path.c_str());
+      const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+      DeleteFileW(ini_path.c_str());
+      if (sky.second_loop_missed) {
+        for (const SiteLabel label : {LABEL_SKY_NOISE_SCALE_2, LABEL_SKY_NOISE_OFFSET_2}) {
+          std::memcpy(at(SITES[label].address), SITES[label].window.data() + SITE_MARGIN, SITES[label].length);
+        }
+      }
+      DWORD before = 0;
+      bool ready = VirtualProtect(at(format_site.address), format_site.length + 1, PAGE_EXECUTE_READWRITE, &before) != FALSE;
+      *at(format_site.address + format_site.length) = 0xc3;
+      for (const auto& [enter, leave] : FACTORS) {
+        ready = ready && VirtualProtect(at(enter), leave + 1 - enter, PAGE_EXECUTE_READWRITE, &before) != FALSE;
+        *at(leave) = 0xc3;
+      }
+      std::array<float, 2> lowest = {2.f, 2.f};
+      std::array<float, 2> highest = {0.f, 0.f};
+      for (uint32_t state = 1; ready && state <= 100000; ++state) {
+        const std::array<float, 2> factors = {factor_1(FACTORS[0].first, state * 2654435761u),
+                                              factor_2(FACTORS[1].first, state * 2654435761u)};
+        for (size_t loop = 0; loop < factors.size(); ++loop) {
+          lowest[loop] = std::min(lowest[loop], factors[loop]);
+          highest[loop] = std::max(highest[loop], factors[loop]);
+        }
+      }
+      std::printf("  sky %ls: factor %.6f..%.6f and %.6f..%.6f\n", sky.folder, lowest[0], highest[0], lowest[1], highest[1]);
+      const auto exact = [&](size_t loop) { return lowest[loop] == 1.f && highest[loop] == 1.f; };
+      const auto noisy = [&](size_t loop) {
+        return lowest[loop] >= 0.9929f && lowest[loop] < 0.9935f && highest[loop] > 1.0065f && highest[loop] <= 1.0071f;
+      };
+      Expect(init_ran && ready && (sky.clean ? exact(0) : noisy(0))
+                 && ((sky.clean && !sky.second_loop_missed) ? exact(1) : noisy(1)),
+             "sky on the game file: the random factor is 1 at both loops with the row in, the game's 0.7 % without a rewrite");
+      Expect(ready && format_after(46) == (sky.clean ? 23u : 46u) && format_after(7) == 7 && format_after(43) == 43,
+             "sky on the game file: the cube's format is RGBA16F with the row in, the game's other picks stay");
     }
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }

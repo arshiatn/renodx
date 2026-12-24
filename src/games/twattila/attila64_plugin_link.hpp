@@ -114,6 +114,7 @@ enum class RestartSwitch : uint8_t {
   SOLDIER_RUNS,
   PARTICLE_ADD,
   EFFECT_TYPES,
+  CLEAN_SKY,
   COUNT
 };
 
@@ -211,6 +212,7 @@ inline constexpr auto PARTICLE_ADD_KEY = Narrow(plugin::INI_PARTICLE_ADD);
 inline constexpr auto EFFECT_TYPES_KEY = Narrow(plugin::INI_EFFECT_TYPE_LIMIT);
 inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
 inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
+inline constexpr auto CLEAN_SKY_KEY = Narrow(plugin::INI_CLEAN_SKY);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -355,6 +357,11 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = EFFECT_TYPES_KEY.data(),
      .row = plugin::ROW_PARALLEL_EFFECTS,
      .absent = plugin::EFFECT_TYPES_DEFAULT},
+    {.restart_switch = RestartSwitch::CLEAN_SKY,
+     .name = CLEAN_SKY_KEY.data(),
+     .row = plugin::ROW_SKY_CUBE,
+     .absent = plugin::CLEAN_SKY_DEFAULT,
+     .on_only_at_one = true},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
@@ -535,6 +542,14 @@ inline uint32_t RowsOffered() {
 // With Result() READY: the block has v2's fields. A v1 block (an older plugin) offers its v1 rows only.
 inline bool BlockV2() {
   return internal::block->version >= 2 && internal::block->bytes >= internal::plugin::BlockBytes(2);
+}
+
+// Clean Sky's cube in this start, by the plugin's own answer (its init's, not the row's saved value): true in RGBA16F without
+// the game's noise, false the game's (the key 0, or another route than DirectX 11). None: no plugin, or its row is not in.
+inline std::optional<bool> CleanSkyCube() {
+  namespace plugin = internal::plugin;
+  if (Result() != Found::READY || !BlockV2() || (RowsOffered() & plugin::RowBit(plugin::ROW_SKY_CUBE)) == 0) return std::nullopt;
+  return (internal::block->notices.load(std::memory_order_relaxed) & plugin::NOTICE_CLEAN_SKY) != 0;
 }
 
 // The plugin offers the bone flush before each pack (a v1 block too: BONE_FLUSH is its row 0). Batched Unit Capture's
@@ -1226,9 +1241,10 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
       (notices & ~internal::notices_logged) != 0) {
     internal::notices_logged = notices;
     renodx::utils::log::i(std::format(
-        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {})", notices,
+        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {}, clean sky cube: {})", notices,
         ((notices & plugin::NOTICE_REST_PACK) != 0 ? "yes" : "no"),
-        ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no")));
+        ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no"),
+        ((notices & plugin::NOTICE_CLEAN_SKY) != 0 ? "yes" : "no")));
   }
   // A lane carries no address: the loader's log has the changed places.
   for (const auto& [shift, line] : {

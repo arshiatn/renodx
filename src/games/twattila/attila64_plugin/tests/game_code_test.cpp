@@ -7732,11 +7732,12 @@ int wmain(int argc, wchar_t** argv) {
       size_t bytes = 0;
       uint32_t requests = 0;
     };
+    // The sky cube row's stub is not among them: these cases run off the DirectX 11 route, where it is checked only.
     constexpr auto near_use = [](uint32_t rows, size_t end = SITES.size()) {
       NearUse use;
       for (size_t index = 0; index < end; ++index) {
         const Site& site = SITES[index];
-        if ((rows & RowBit(static_cast<Row>(site.row))) == 0) continue;
+        if ((rows & RowBit(static_cast<Row>(site.row))) == 0 || site.row == ROW_SKY_CUBE) continue;
         if (site.kind == SITE_HOOK) {
           use.bytes += LOADER_HOOK_BYTES;
           ++use.requests;

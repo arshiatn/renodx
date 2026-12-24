@@ -40,6 +40,11 @@ Anti-aliasing and sharpening
   [NIS_LICENSE.txt]
 
 
+Dither
+- The noise of the sky's dither: NVIDIA vk_forest_ray_tracing, Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES,
+  Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
+
+
 Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA DLSS Super Resolution, Ray Reconstruction and Frame Generation, and NVIDIA Reflex: NVIDIA Corporation.
   [NVIDIA_DLSS_LICENSE.txt, NVIDIA_REFLEX_LICENSE.txt, NVIDIA_NOTICE.txt]

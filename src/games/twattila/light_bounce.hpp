@@ -467,7 +467,7 @@ struct Runtime {
   std::span<const SunDraw> draws;  // Install's
   Run run;
   LightTwin twin;
-  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw or torch light since the last present
+  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw, torch light or sky since the last present
   ComPtr<ID3D11Device> light_device;      // and its device
   bool fallback_logged = false;
 #endif
@@ -1098,23 +1098,27 @@ inline bool EndRun(ID3D11DeviceContext* native) {
   return internal::EndRun(native);
 }
 
-// The path-traced torches are about to be added to the light buffer in target 0 (torch_di_host.hpp): its RGBA16F twin is asked for
-// as a sun draw's is, so that what they add up to is not cut by R11G11B10, also with the Light Bounce off (each of the torches' own
-// two textures still is: dlaa_bridge.hpp).
-inline void TorchesJoinLight(ID3D11DeviceContext* native) {
+// A main view's draw other than the sun's is about to go into the light buffer in target 0 (the path-traced torches,
+// torch_di_host.hpp; the sky, Clean Sky): its RGBA16F twin is asked for as a sun draw's is, so that what it brings is not cut by
+// R11G11B10, also with the Light Bounce off (each of the torches' own two textures still is: dlaa_bridge.hpp). Another target asks for
+// nothing (OnSunDraw's test: a sky cube's face, a smaller view): the present would refuse it and let go of the main view's twin. True: the
+// light buffer is there, still the game's R11G11B10_FLOAT.
+inline bool DrawJoinsLight(ID3D11DeviceContext* native) {
   ComPtr<ID3D11RenderTargetView> target;
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
-  if (target == nullptr) return;
+  if (target == nullptr) return false;
   ComPtr<ID3D11Resource> resource;
   target->GetResource(resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> light;
-  if (FAILED(resource.As(&light))) return;
+  if (FAILED(resource.As(&light))) return false;
   D3D11_TEXTURE2D_DESC desc = {};
   light->GetDesc(&desc);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const std::unique_lock lock(internal::runtime.mutex);
+  if (desc.MipLevels != 1 || desc.ArraySize != 1 || desc.Width != internal::runtime.display_width || desc.Height != internal::runtime.display_height) return false;
   internal::SeeLight(device.Get(), light.Get(), desc);
+  return desc.Format == DXGI_FORMAT_R11G11B10_FLOAT;
 }
 
 // The game wrote `buffer`'s constants (anti_aliasing.hpp's camera uploads): a run that began with them takes no more
@@ -1981,12 +1985,15 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
   }
 };
 
-// Every present: the sliders and the main view's size (the display's; not looked up while it is off).
+// Every present: the sliders and the main view's size (the display's; with the Light Bounce off for DrawJoinsLight). `swapchain`: null in
+// the tests alone, no size then.
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
-  if (sliders.strength > 0.f) {
+  if (swapchain != nullptr) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
+  }
+  if (sliders.strength > 0.f) {
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
     // Light Bounce is on, so the test hooks' env.RENODX_TW_BOUNCE_DIFFUSE switches it within one run.
     std::array<char, 2> diffuse_switch = {};

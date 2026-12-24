@@ -1142,6 +1142,18 @@ static ATTILA64_GAME_CALL void HandOverPointHandler(trampoline::MidContext* /*co
   hand_over::OnPoint(&hand_over::state, &block, *loader, POINT_INDEX);
 }
 
+// ROW_SKY_CUBE's handler: called by its site's stub where the game has just picked the sky cube's texture format (eax) from
+// its own list, only with NOTICE_CLEAN_SKY set (MID_SITE_GATES). R11G11B10F becomes RGBA16F, the next format of that list,
+// which the game's own code writes too; its other picks stay.
+inline constexpr uint32_t GAME_FORMAT_R11G11B10F = 46;
+inline constexpr uint32_t GAME_FORMAT_RGBA16F = 23;
+static ATTILA64_GAME_CALL void SkyCubeFormatHandler(trampoline::MidContext* context) noexcept {
+  LogFirstCall(LABEL_SKY_CUBE_FORMAT);
+  if (static_cast<uint32_t>(context->rax) == GAME_FORMAT_R11G11B10F) {
+    context->rax = GAME_FORMAT_RGBA16F;
+  }
+}
+
 // The scale rows. Each hook first tests its own bits of scales_active: with none set the game's call goes on as it
 // came (a tail call with the incoming registers, no frame of ours), so 1x is the game's result by construction. With
 // some set, only the values whose own bit is set change.
@@ -2549,6 +2561,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
   hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
+  hooks[LABEL_SKY_CUBE_FORMAT] = reinterpret_cast<void*>(&SkyCubeFormatHandler);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite
@@ -2557,7 +2570,8 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
 // add-on's want or the test arm opened it; a part drawn on a thread without one (a building's, a prop's) runs the
 // game's own instructions behind the closed gate [OURS: no SDK form for a hook inside a game function; the gate per
 // thread because a word for every thread sent every rigid part of the scene through the handler while the row was
-// wanted, measured on one thread +13.7 to 14.2 ns a part, against +0.4 ns behind this gate (soldier_id_test -bench)].
+// wanted, measured on one thread +13.7 to 14.2 ns a part, against +0.4 ns behind this gate (soldier_id_test -bench)]. The
+// sky cube's format: init's own answer that all of its row is in, so a row that is out leaves the game's format.
 static constexpr std::array<trampoline::MidGate, LABEL_COUNT> MID_SITE_GATES = [] {
   std::array<trampoline::MidGate, LABEL_COUNT> gates = {};
   gates[LABEL_SPRITE_DISTANCE] = {.word = &block.scales_active, .mask = SPRITE_SCALES};
@@ -2565,6 +2579,7 @@ static constexpr std::array<trampoline::MidGate, LABEL_COUNT> MID_SITE_GATES = [
   gates[POINT_LABELS[1]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT_2};
   gates[LABEL_RIGID_PART_ADD_1] = {.thread_slot = &soldier_id::state.submit_slot};
   gates[LABEL_RIGID_PART_ADD_2] = {.thread_slot = &soldier_id::state.submit_slot};
+  gates[LABEL_SKY_CUBE_FORMAT] = {.word = &block.notices, .mask = NOTICE_CLEAN_SKY};
   return gates;
 }();
 

@@ -53,6 +53,8 @@ $faults = @(
   # The torches' light not told, and the twin's device from the Light Bounce's objects, which are not made with it off.
   @('M44', 8, $bounce, "  internal::SeeLight(device.Get(), light.Get(), desc);`n", ''),
   @('M45', 8, $bounce, 'light_device = std::exchange(internal::runtime.light_device, nullptr);', 'light_device = internal::runtime.objects.device;'),
+  # A sky into another target than the main view's light buffer taken for it.
+  @('M56', 8, $bounce, '  if (desc.MipLevels != 1 || desc.ArraySize != 1 || desc.Width != internal::runtime.display_width || desc.Height != internal::runtime.display_height) return false;', ''),
   @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
   @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),

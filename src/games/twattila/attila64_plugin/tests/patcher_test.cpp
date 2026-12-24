@@ -454,13 +454,13 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   return count;
 }();
 // The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site, the
-// sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked) and the
-// step pieces row's one (checked: the fake game does not hold the code the row stands on).
+// sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked), the step
+// pieces row's one (checked: the fake game does not hold the code the row stands on) and the sky cube row's four.
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
     count += ((site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK || site.kind == SITE_DATA
-               || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST)
+               || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST || site.row == ROW_SKY_CUBE)
               && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0)
                  ? 1
                  : 0;
@@ -728,7 +728,10 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_CAMERA_CHANGE_ENTRY] == reinterpret_cast<void*>(&CameraChangeEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
                && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
-               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
+               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry)
+               && REPLACEMENTS[LABEL_SKY_CUBE_FORMAT] == reinterpret_cast<void*>(&SkyCubeFormatHandler)
+               && MID_SITE_GATES[LABEL_SKY_CUBE_FORMAT].word == &block.notices
+               && MID_SITE_GATES[LABEL_SKY_CUBE_FORMAT].mask == NOTICE_CLEAN_SKY,
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -743,9 +746,10 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       Expect((site.kind == SITE_PATCH)
                  == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST
+                     || std::ranges::count(SKY_PATCHES, site.label, &CodePatch::label) != 0
                      || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
-             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the game "
-             "code row's rewrites in place");
+             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the sky cube "
+             "row's and the game code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
@@ -755,11 +759,11 @@ int wmain(int argc, wchar_t** argv) {
                && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0
                && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
                && SITES[LABEL_ANIM_PAGES].kind == SITE_DATA && SITES[LABEL_ANIM_PAGES].row == ROW_ANIM_PAGES
-               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 + 5 + 1 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 7 + 5 + 1 + 4 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
            "kinds: the shadow row's 7 immediates, the sprite row's and the hand-over row's two mid-function sites (the "
            "second point's place and length, its bit not in the default), the soldier parts row's 2 check sites, the "
-           "animation pages row's data site, the sound guard row's 5 patch sites, the step pieces row's one, every other "
-           "site of the fake game a hook");
+           "animation pages row's data site, the sound guard row's 5 patch sites, the step pieces row's one, the sky cube "
+           "row's mid-function site and 4 patch sites, every other site of the fake game a hook");
   }
 
   // Site checks on the real sites' windows.
@@ -2725,13 +2729,14 @@ int wmain(int argc, wchar_t** argv) {
     // The soldier parts row needs the model detail row, whose hook applies its scale.
     const uint32_t dependents = ((row == ROW_MODEL_DETAIL) ? RowBit(ROW_SOLDIER_PARTS) : 0);
     const uint32_t others = ALL_ROWS & ~RowBit(row) & ~dependents;
-    // A patch, check or data site keeps the game's bytes without a key, in or out.
+    // A patch, check or data site keeps the game's bytes without a key, in or out; so does the sky cube row's
+    // mid-function site off the DirectX 11 route.
     bool only_its_site_untouched = true;
     for (const Site& site : SITES) {
       only_its_site_untouched = only_its_site_untouched
                                 && site_untouched(site)
                                        == (site.row == row || (OFF_ROWS & RowBit(static_cast<Row>(site.row))) != 0
-                                           || site.kind == SITE_PATCH
+                                           || site.kind == SITE_PATCH || site.row == ROW_SKY_CUBE
                                            || site.kind == SITE_CHECK
                                            || site.kind == SITE_DATA);
     }
@@ -3642,9 +3647,10 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
     // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked. The step pieces
-    // row's site too: the code it stands on is not there.
+    // row's site too: the code it stands on is not there. The sky cube row's: another route than DirectX 11.
     constexpr uint32_t NO_CODE_ROWS =
-        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
+        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST)
+        | RowBit(ROW_SKY_CUBE);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | OFF_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
@@ -3670,7 +3676,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_copy(L"hook_write_fails", MODULE_NAME, api);
     hook_mode = HOOK_NORMAL;
     constexpr uint32_t NO_HOOK_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES)
-                                      | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
+                                      | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST) | RowBit(ROW_SKY_CUBE);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_HOOK_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_HOOK_ROWS) | OFF_ROWS)
                && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("skipped (NO_MEMORY)")
@@ -4198,11 +4204,11 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("could not be put back"),
            "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
   }
-  // The loader refuses the third write and then the second put-back (the sprite site's and the two hand-over points'
-  // writes come between them; the sites come out last first, so the first put-back is the other written size's): that
+  // The loader refuses the third write and then the second put-back (the sprite site's, the two hand-over points' and the
+  // sky cube row's five writes come between them; the sites come out last first, so the first put-back is the other written size's): that
   // size keeps our bytes, its line says so, the row stays out and none of its sites is re-checked at the game's start.
   write_game();
-  failing_patch_calls = (1u << 2) | (1u << (3 + 1 + hand_over::POINT_COUNT + 1));
+  failing_patch_calls = (1u << 2) | (1u << (3 + 1 + hand_over::POINT_COUNT + SKY_PATCHES.size() + 1 + 1));
   {
     const auto [plugin, result] = init_copy(L"shadow_put_back_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
@@ -4222,6 +4228,65 @@ int wmain(int argc, wchar_t** argv) {
     std::snprintf(hooks_unchanged, sizeof(hooks_unchanged), "game started: %u sites unchanged", REST_SITE_COUNT);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(hooks_unchanged),
            "shadow: a site that could not be put back counts as out at the game's start");
+  }
+
+  // Clean Sky: the CleanSky key of [Attila64Plugin.Values] on the DirectX 11 route. The four rewrites and the format
+  // site's jump go in together, and NOTICE_CLEAN_SKY, the add-on's answer and that site's gate, only with all of them.
+  {
+    struct SkyCase {
+      const wchar_t* folder;
+      const wchar_t* key_text;  // nullptr: no key
+      bool dx11;
+      uint32_t failing_write;  // the init's write the loader refuses, counted from 0; NONE_FAILS: none
+      bool lying;              // the loader says it wrote it
+      bool clean;
+      bool row_in;
+    };
+    constexpr uint32_t NONE_FAILS = UINT32_MAX;
+    // The init's writes in front of the four rewrites: the sprite site's, the hand-over points' and the format site's jump.
+    constexpr uint32_t FIRST_SKY_PATCH = 1 + hand_over::POINT_COUNT + 1;
+    for (const SkyCase& sky : {
+             SkyCase{L"sky_no_key", nullptr, true, NONE_FAILS, false, true, true},
+             SkyCase{L"sky_1", L"1", true, NONE_FAILS, false, true, true},
+             SkyCase{L"sky_0", L"0", true, NONE_FAILS, false, false, true},
+             SkyCase{L"sky_2", L"2", true, NONE_FAILS, false, false, true},
+             SkyCase{L"sky_not_dx11", nullptr, false, NONE_FAILS, false, false, true},
+             SkyCase{L"sky_format_write_fails", nullptr, true, FIRST_SKY_PATCH - 1, false, false, false},
+             SkyCase{L"sky_first_write_fails", nullptr, true, FIRST_SKY_PATCH, false, false, false},
+             SkyCase{L"sky_last_write_fails", nullptr, true, FIRST_SKY_PATCH + 3, false, false, false},
+             SkyCase{L"sky_last_write_lies", nullptr, true, FIRST_SKY_PATCH + 3, true, false, false},
+         }) {
+      SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, (sky.dx11 ? "1" : nullptr));
+      set_ini_key_off(nullptr);
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CLEAN_SKY, sky.key_text, ini_path.c_str());
+      write_game();
+      if (sky.failing_write != NONE_FAILS) {
+        (sky.lying ? lying_patch_calls : failing_patch_calls) = 1u << sky.failing_write;
+      }
+      const auto [plugin, result] = init_copy(sky.folder, MODULE_NAME, api);
+      const bool sites_hold = std::ranges::all_of(SKY_PATCHES, [&](const CodePatch& patch) {
+        const Site& site = SITES[patch.label];
+        return (sky.clean ? (std::memcmp(at(site.address), patch.bytes.data(), site.length) == 0) : site_untouched(site));
+      });
+      const uint32_t row_out = (sky.row_in ? 0 : RowBit(ROW_SKY_CUBE));
+      const uint32_t notices = plugin.block->notices.load();
+      Expect(result == 0 && failing_patch_calls == 0 && lying_patch_calls == 0
+                 && plugin.block->rows_applied == (ALL_ROWS & ~row_out) && plugin.block->rows_refused == (OFF_ROWS | row_out)
+                 && sites_hold && ((notices & NOTICE_CLEAN_SKY) != 0) == sky.clean
+                 && Logged("renodx_attila64: clean sky: on,") == sky.clean && Logged("renodx_attila64: clean sky: off,") != sky.clean,
+             "sky: the four rewrites, the row and the answer for the key, the route and a refused write");
+      // The format site's own jump cannot come out again: with a rewrite missing it stays in, behind its closed gate.
+      const bool jump_in = (sky.clean || (!sky.row_in && sky.failing_write >= FIRST_SKY_PATCH));
+      Expect((*at(SITES[LABEL_SKY_CUBE_FORMAT].address) == 0xe9) == jump_in,
+             "sky: the format site's jump is in only where the row was to be written");
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0, "sky: the game's start finds the sites as init left them");
+    }
+    for (const auto& [picked, expected] : {std::pair{46ull, 23ull}, std::pair{7ull, 7ull}, std::pair{43ull, 43ull}, std::pair{23ull, 23ull}}) {
+      trampoline::MidContext context = {.rax = picked};
+      SkyCubeFormatHandler(&context);
+      Expect(context.rax == expected, "sky: R11G11B10F becomes RGBA16F, the game's other formats stay");
+    }
   }
   SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   set_ini_key_off(nullptr);

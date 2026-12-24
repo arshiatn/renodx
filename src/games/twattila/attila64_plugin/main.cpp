@@ -131,7 +131,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}, {"step pieces"}, {"camera cut"}}};
+    {"formation sort"}, {"step pieces"}, {"camera cut"}, {"sky cube"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -690,6 +690,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
+  // Clean Sky, the same way. The game makes the cube after init, so one write at init holds for the whole run.
+  const bool clean_sky_written = (values_int(INI_CLEAN_SKY, CLEAN_SKY_DEFAULT) == 1 && dx11_route);
   // The plugin's own region for its blocks near the game (OwnCodeNearGame): the first free 64 KiB from the first
   // 1 MiB boundary above the game on (where the loader's own page lies, 1.3.56: the bytes between the game's end and
   // that boundary are left as they are), the whole of it within a jmp rel32 of the game's first byte, so of every
@@ -763,7 +765,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
-    const bool checked_only = (row == ROW_SOLDIER_RUNS && !soldier_runs_wanted);
+    const bool checked_only =
+        ((row == ROW_SOLDIER_RUNS && !soldier_runs_wanted) || (row == ROW_SKY_CUBE && !clean_sky_written));
     SiteCheck check = site_checks[index];
     // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry), whose site
     // comes first in the table: with that row off or refused the soldier parts row stays out, with a line of its own.
@@ -797,6 +800,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
+    const auto sky_patch = std::ranges::find(SKY_PATCHES, site.label, &CodePatch::label);
+    const bool sky_rewritten = (clean_sky_written && sky_patch != SKY_PATCHES.end());
     // A hand-made stub's site, a call site, a slot call site, a rewrite in place (the game code row's patches), and a
     // sound guard site or the step pieces row's when it will be written, belong to their row's steps after this loop,
     // which take their code memory after this loop's rows.
@@ -808,7 +813,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK && !checked_only) {
       check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
-    } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
+    } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID && !checked_only) {
       check.refusal = ApplyMidSite(near_api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label], &applied_sites[index]);
       if (check.refusal == REFUSAL_NONE) {
@@ -828,16 +833,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::memcpy(written.data(), size.data(), sizeof(size));
       } else if (cascade_number != nullptr) {
         std::memcpy(written.data(), cascade_number, site.length);
+      } else if (sky_rewritten) {
+        written = sky_patch->bytes;
       }
-      check.refusal = ApplyPatch(*api, site, ((size_rewritten || cascade_number != nullptr) ? written.data() : nullptr),
-                                 &applied_sites[index]);
+      const bool rewritten = (size_rewritten || cascade_number != nullptr || sky_rewritten);
+      check.refusal = ApplyPatch(*api, site, (rewritten ? written.data() : nullptr), &applied_sites[index]);
     }
     if (check.refusal == REFUSAL_NONE) {
       originals[site.label] = applied_sites[index].original;
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
       // check site is only ever checked. A data site with nothing to store the same.
-      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr
+           && !sky_rewritten)
           || (site.kind == SITE_DATA && !animation_pages_written) || checked_only) {
         // Two whole lines, each as one string in the file (the tests read them there).
         loader->log((other_guard_sites[index] ? "renodx_attila64: site %s %#x: applied (another guard's bytes kept)"
@@ -1788,6 +1796,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       call_site_left = call_site_left || site.kind == SITE_CALL;
     }
   }
+  // Whole or not at all: a mid-function site stays in where a patch of its row was taken out again, so the sky cube's
+  // format changes only from here on, with the four rewrites in.
+  if (clean_sky_written && (block.rows_applied & RowBit(ROW_SKY_CUBE)) != 0) {
+    block.notices.fetch_or(NOTICE_CLEAN_SKY, std::memory_order_relaxed);
+  }
+  loader->log("renodx_attila64: clean sky: %s", (((block.notices.load(std::memory_order_relaxed) & NOTICE_CLEAN_SKY) != 0)
+                                                     ? "on, the sky cube in RGBA16F without the game's noise"
+                                                     : "off, the game's sky cube"));
   // The maths kernels' only free: no call site is in any more (every call group out, with the row out or in) and none
   // is left calling the block, and no game code has run yet (loader_api.h). A site whose bytes could not be put back
   // still calls into the block: it stays.

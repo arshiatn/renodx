@@ -224,6 +224,7 @@ void ApplyHDRPreset(
       {"v31_highlight_hue_shift", highlight_hue_shift},
       {"v31_highlight_saturation_shift", 0.f},
       {"video_autohdr", video_autohdr},
+      {"sky_clean", 1.f},
       {"sky_deband", 0.f},
       {"sky_smooth", 0.f},
       {"sky_smooth_strength", 1.f},
@@ -308,6 +309,30 @@ bool OnLateLightReader(reshade::api::command_list* cmd_list) {
   return twattila::rt_scene::OnReflectionDraw(cmd_list);
 }
 
+// Clean Sky (the port only): the engine plugin makes the sky's cube in RGBA16F without the game's noise at the next start
+// (attila64_plugin_link::MirrorSwitch, its default the plugin's key's), and the sky draw asks for the light buffer's RGBA16F twin, so the
+// target does not round the cube's values again.
+constexpr float CLEAN_SKY_ROW_DEFAULT = (twattila::attila64_plugin::CLEAN_SKY_DEFAULT != 0 ? 1.f : 0.f);
+float clean_sky_row = CLEAN_SKY_ROW_DEFAULT;
+// The row as the first present found it (none before it): the twin follows it where the plugin's row is not in.
+std::optional<bool> clean_sky_at_start;
+inline bool CleanSkyWanted() {
+  return clean_sky_row != 0.f && !renodx::utils::settings::IsPresetOff();
+}
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// The sky's draw into the light buffer (skydome.hlsl ps30_main). The game's own cube of coarse steps gets neither the twin nor the
+// dither: only this start's clean one, or, for the twin alone, where the plugin cannot make one.
+bool OnSkyDraw(reshade::api::command_list* cmd_list) {
+  const std::optional<bool> clean_cube = twattila::attila64_plugin_link::CleanSkyCube();
+  auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
+  const bool light_is_the_games = clean_cube.value_or(clean_sky_at_start.value_or(false)) && native != nullptr
+                                  && native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE
+                                  && twattila::frame_history::MainViewport(native) && twattila::light_bounce::DrawJoinsLight(native);
+  shader_injection.sky_float_dither = ((clean_cube.has_value() && light_is_the_games) ? 1.f : 0.f);
+  return true;
+}
+#endif
+
 void BuildRuntimeData() {
   custom_shaders = {
       UpgradeRTVReplaceShader(0x8BF6B657),
@@ -366,6 +391,7 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u}) {
     custom_shaders[hash].on_draw = [](reshade::api::command_list* cmd_list) { return twattila::rt_scene::PrepareReflectionDraw(cmd_list, true); };
   }
+  custom_shaders[0xA5BA3E04].on_draw = OnSkyDraw;
 #endif
 
   // Lens flares 00-03 and the vignette: part of frame generation's HUD-less image.
@@ -876,6 +902,18 @@ void BuildRuntimeData() {
         .max = 2.0f,
         .format = "%.1f",
         .is_enabled = IsHDRMode,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "sky_clean",
+        .binding = &clean_sky_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = CLEAN_SKY_ROW_DEFAULT,
+        .label = "Clean Sky",
+        .section = "Extra (Experimental)",
+        .tooltip = "Removes the color steps from the sky.\n"
+                   "Applies after a restart.",
+        .labels = {"Off", "On"},
+        .is_visible = [] { return ATTILA64; },
     },
     new renodx::utils::settings::Setting{
         .key = "sky_deband",
@@ -2697,6 +2735,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     if (twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::PENDING) {
       twattila::attila64_plugin_link::Lookup(true);
     }
+    if (!clean_sky_at_start.has_value()) {
+      clean_sky_at_start = CleanSkyWanted();
+    }
     if (twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY) {
       namespace plugin = twattila::attila64_plugin;
       // The engine values the plugin checked: found once, then the sliders applied as on 32-bit (found: no module
@@ -2787,6 +2828,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    formation_sort_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
                                                    step_pieces_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CLEAN_SKY, CleanSkyWanted());
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3888,7 +3930,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .dnsr = ATTILA64, .detours = true, .core_math = ATTILA64, .donut = true}),
+                                               .cmaa2 = true, .sssr = true, .dnsr = ATTILA64, .detours = true, .core_math = ATTILA64, .donut = true, .dither = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -4047,6 +4089,20 @@ void ConfigureAddon() {
                         .is_visible = [row = *animation_pages_setting] {
                           return (row->is_visible == nullptr || row->is_visible())
                                  && twattila::attila64_plugin_link::AnimationPagesPending();
+                        },
+                    });
+    // Clean Sky's restart note the same way; without the plugin's row by the row's own state at this start (the twin's).
+    const auto clean_sky_setting = std::ranges::find(settings, "sky_clean", &renodx::utils::settings::Setting::key);
+    settings.insert(std::next(clean_sky_setting),
+                    new renodx::utils::settings::Setting{
+                        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                        .label = RESTART_NOW,
+                        .section = (*clean_sky_setting)->section,
+                        .tint = RESTART_TINT,
+                        .is_visible = [] {
+                          return (twattila::attila64_plugin_link::CleanSkyCube().has_value()
+                                      ? twattila::attila64_plugin_link::SwitchPending(twattila::attila64_plugin_link::RestartSwitch::CLEAN_SKY)
+                                      : (clean_sky_at_start.has_value() && *clean_sky_at_start != CleanSkyWanted()));
                         },
                     });
     // The plugin's note in graphics_status's place (the engine values it reports are the 32-bit game's): one row per
@@ -5695,6 +5751,7 @@ void DetachAddon() {
   if constexpr (ATTILA64) {
     stood_down_apis = 0;
     identity_read = false;
+    clean_sky_at_start.reset();
     framebridge_on = false;
     waving_flags_on = false;
     {

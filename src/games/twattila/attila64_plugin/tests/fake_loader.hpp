@@ -734,11 +734,13 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     // A rewrite in place (the game code row's patches) is written by its row's step, like a call site.
     const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
     const bool rewritten = code_patch != CODE_PATCHES.end();
-    // Without a key nothing is written at these kinds but the two relays' sites: the site is in with the game's bytes.
+    // Without a key nothing is written at these kinds but the two relays' sites: the site is in with the game's bytes. So is
+    // the sky cube row's mid-function site here, off the DirectX 11 route.
     const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in)
                             || (site.row == ROW_STEP_PIECES_FIRST && step_pieces_in);
     const bool only_checked =
-        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
+        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA
+         || site.row == ROW_SKY_CUBE);
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));

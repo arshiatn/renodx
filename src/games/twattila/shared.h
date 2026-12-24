@@ -157,6 +157,8 @@ struct ShaderInjectData {
   float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 
   float smoke_torch_level;  // lit particles: 1 torches and fires light them at RTX Remix's level (rt_smoke_light.hlsli)
+
+  float sky_float_dither;  // Clean Sky: 1 this sky draw goes into the game's R11G11B10_FLOAT (shaders/sky00)
 };
 
 #define SI shader_injection

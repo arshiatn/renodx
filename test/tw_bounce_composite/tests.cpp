@@ -1523,7 +1523,11 @@ void Twin() {
     module::DropRun();  // a planted fault's: the next cases draw nothing with it
   }
 
-  // The torches' light alone: the present after it makes the twin, one in per-draw form or into the twin itself asks for none.
+  // The torches' light or the sky alone: the present after it makes the twin, one in per-draw form or into the twin itself asks for none.
+  const auto screen_size = [&](UINT width, UINT height) {
+    runtime.display_width = width;
+    runtime.display_height = height;
+  };
   for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
     context->ClearState();
     bounce::OnDestroySwapchain(&swapchain, true);
@@ -1531,7 +1535,8 @@ void Twin() {
     context->ClearRenderTargetView(light.rtv.Get(), LATER.data());
     const int before_form = module::composite_form.exchange(form);
     context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
-    bounce::TorchesJoinLight(context.Get());
+    screen_size(WIDTH, HEIGHT);
+    Bar(8, bounce::DrawJoinsLight(context.Get()), "a draw into the light buffer: told that it is the game's R11G11B10");
     bounce::Update(nullptr, {});
     const bool asked = form == module::FORM_COMPOSITE;
     ComPtr<ID3D11RenderTargetView> bound;
@@ -1540,8 +1545,25 @@ void Twin() {
                && bound == (asked ? clone.rtv : light.rtv) && all(read_again(asked ? clone : light), LATER),
         asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
     context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
-    bounce::TorchesJoinLight(context.Get());
-    Bar(8, runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    screen_size(WIDTH, HEIGHT);
+    Bar(8, !bounce::DrawJoinsLight(context.Get()) && runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    // The sky's other targets after it: a water reflection's of another size and a face of the sky's own cube. The twin stays.
+    const Texture reflection = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+    const D3D11_TEXTURE2D_DESC cube_desc = {.Width = WIDTH, .Height = WIDTH, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R11G11B10_FLOAT,
+                                            .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+                                            .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+    ComPtr<ID3D11Texture2D> cube;
+    ComPtr<ID3D11RenderTargetView> cube_target;
+    device->CreateTexture2D(&cube_desc, nullptr, &cube);
+    device->CreateRenderTargetView(cube.Get(), nullptr, &cube_target);
+    for (ID3D11RenderTargetView* other : {reflection.rtv.Get(), cube_target.Get()}) {
+      screen_size(WIDTH, ((other == cube_target.Get()) ? WIDTH : HEIGHT));
+      context->OMSetRenderTargets(1, &other, nullptr);
+      const bool joined = bounce::DrawJoinsLight(context.Get());
+      bounce::Update(nullptr, {});
+      Bar(8, other != nullptr && !joined && (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused,
+          "a sky into another view's target or its cube's face: nothing asked, the main view's twin stays");
+    }
     module::composite_form.store(before_form);
   }
   context->ClearState();

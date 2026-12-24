@@ -3,6 +3,9 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- New (64-bit, on by default): **Clean Sky** (Extra (Experimental)) removes the color steps from the battle sky. The game computes its
+  sky, adds a little noise and rounds it to 5 or 6 bits a color; now it is kept in 16 bits without the noise, and so is the picture
+  it is drawn into. Applies after a restart; needs the 64-bit engine plugin that comes with the mod. (Not run in game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
@@ -1528,7 +1531,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
 - Off now keeps the in-game Gamma: the 3D picture follows the in-game setting again (the SDR path forced 2.0 whatever it said). On still forces 2.0, then 2.2.
 - On with Output SDR brightens the darks (2.0 to 2.2 for the monitor's own decode), on an HDR output it darkens them (decoded at 2.2), both as in v129.
 - **Fog & Sky Smoothing** (Extra, off by default): removes the vertical lines and blocks in thick fog. The game's own: the sky cube is made at run time (the
-  .environment's SKYGEN), low resolution and 8-bit (a texel ~53 px at 4K in ATN's battle). The fog takes its colour from it and all below the horizon reads its horizon row (y clamped at
+  .environment's SKYGEN), low resolution and in R11G11B10 float, 5 or 6 bits of mantissa a color (a texel ~53 px at 4K in ATN's battle). The fog takes its colour from it and all below the horizon reads its horizon row (y clamped at
   0), so each texel of that row runs straight down the screen; the lines start at the horizon, as wide as the blocks above them. 9 taps (sky_smooth.hlsli) in the fog and the sky dome,
   when on; smoke and dust particles keep the game's sample. A stand-in for the taps on ATN's picture takes the lines from 0.13 to 0.033 codes.
 - Both built only, not run in game: ATN tests them.

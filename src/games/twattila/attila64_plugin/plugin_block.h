@@ -139,6 +139,10 @@ enum Row : uint32_t {
   // jump of an instant or a stopped change goes to the add-on's camera_cut, in the frame that draws it (hooks.hpp
   // CameraChangeEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_CAMERA_CUT,
+  // Clean Sky: the cube the game computes its battle sky into, in RGBA16F instead of R11G11B10F, and without the game's
+  // 0.7 % noise. One mid-function site and four rewrites in place, restart-only (INI_CLEAN_SKY); all of them or none, and
+  // the add-on reads which from NOTICE_CLEAN_SKY.
+  ROW_SKY_CUBE,
   ROW_COUNT
 };
 
@@ -351,6 +355,9 @@ struct TweakSlot {
 // notices: sticky fetch_or bits, no counters.
 inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
+// Set at init, once every site of the sky cube row is written and none was taken out again: this start's sky cube is RGBA16F
+// without the game's noise. Clear: the game's own cube (the row out, its value key 0, or another route than DirectX 11).
+inline constexpr uint32_t NOTICE_CLEAN_SKY = 1u << 2;
 
 // One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
@@ -491,7 +498,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
                                                            L"LightId", L"SoldierId", L"SoldierRuns",
-                                                           L"FormationSort", L"StepPiecesFirst", L"CameraCut"};
+                                                           L"FormationSort", L"StepPiecesFirst", L"CameraCut",
+                                                           L"SkyCube"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -671,6 +679,10 @@ inline constexpr wchar_t SORT_CENSUS_FILE[] = L"renodx_attila64_sort_lists.bin";
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_CASCADES[] = L"ShadowCascades";
+// Clean Sky for the next start, a whole number (ProfileInt): exactly 1, or no key, writes the sky cube row's sites; anything
+// else leaves them checked only. The add-on writes 0 or 1. Written only on the DirectX 11 route.
+inline constexpr wchar_t INI_CLEAN_SKY[] = L"CleanSky";
+inline constexpr int CLEAN_SKY_DEFAULT = 1;
 // The sprite shadows row's second site for the next start, a whole number (ProfileInt): exactly 1 writes the guard at
 // the game's sprite builder too (no shadow-pass build while Shadows Only skips the casters), anything else (0, absent)
 // leaves that site checked only.

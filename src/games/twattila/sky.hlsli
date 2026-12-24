@@ -3,7 +3,8 @@
 
 #include "./sky_smooth.hlsli"
 
-// skydome.hlsl (ps30_main, ps30_gbuffer): the sky cube, banded (its gradients are compressed). Sky Debanding
+// skydome.hlsl (ps30_main, ps30_gbuffer): the sky cube, banded (the game computes it at run time and rounds it to
+// R11G11B10_FLOAT's 5 or 6 bits of mantissa; Attila 64's Clean Sky keeps it in RGBA16F). Sky Debanding
 // (SI.sky_deband 1-3, low / medium / high, as Pharaoh's sky): 12 taps on two rings around the view direction (24 and 64
 // cube texels, the second turned by 30 degrees), each weighted by how close its colour is to the centre's (within 6 /
 // 11 / 20 code values, in a square-root encoding: cheaper than sRGB's, about as even), then 4 code values of

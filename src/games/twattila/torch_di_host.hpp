@@ -114,7 +114,7 @@ inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) 
               const std::string_view pass = name;
 #if defined(RENODX_TW_TRACED_GI_FORM)
               if (pass == "rt_di_composite") {
-                light_bounce::TorchesJoinLight(native);
+                light_bounce::DrawJoinsLight(native);
               }
 #endif
               return TimedPass{.mark = pass_timing::OwnPass(native, name, pass_timing::Stage::NONE),

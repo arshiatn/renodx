@@ -161,6 +161,14 @@ static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
 }) && static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.kind == SITE_PATCH && site.row == ROW_GAME_CODE;
 })) == CODE_PATCHES.size(), "CODE_PATCHES names the game code row's patch sites, and all of them");
+// The sky cube row is its format's mid-function site and SKY_PATCHES, whole instructions of the sites' own length: main.cpp's
+// site loop writes them all, or its withdraw loop takes them out and the format site's gate stays closed.
+static_assert(std::ranges::all_of(SKY_PATCHES, [](const CodePatch& patch) {
+  const Site& site = SITES[patch.label];
+  return site.kind == SITE_PATCH && site.row == ROW_SKY_CUBE && site.length <= patch.bytes.size();
+}) && static_cast<size_t>(std::ranges::count(SITES, uint8_t{ROW_SKY_CUBE}, &Site::row)) == SKY_PATCHES.size() + 1
+              && SITES[LABEL_SKY_CUBE_FORMAT].kind == SITE_MID && SITES[LABEL_SKY_CUBE_FORMAT].row == ROW_SKY_CUBE,
+              "the sky cube row holds SKY_PATCHES' patch sites and one mid-function site");
 // The cell copy's second site drops the game's null check, which its first site repeats: main.cpp writes
 // CODE_PATCHES in order, each only when the ones before it are in.
 static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label)

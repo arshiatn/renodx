@@ -196,6 +196,11 @@ enum SiteLabel : uint8_t {
   LABEL_SOLDIER_DEPTH_LOOP,
   LABEL_FORMATION_SORT_ENTRY,
   LABEL_STEP_PIECES_FETCH,
+  LABEL_SKY_CUBE_FORMAT,
+  LABEL_SKY_NOISE_SCALE_1,
+  LABEL_SKY_NOISE_OFFSET_1,
+  LABEL_SKY_NOISE_SCALE_2,
+  LABEL_SKY_NOISE_OFFSET_2,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -240,12 +245,13 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY",
     "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
     "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY",
-    "STEP_PIECES_FETCH",
+    "STEP_PIECES_FETCH", "SKY_CUBE_FORMAT", "SKY_NOISE_SCALE_1", "SKY_NOISE_OFFSET_1",
+    "SKY_NOISE_SCALE_2", "SKY_NOISE_OFFSET_2",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
 // immediate, the rel32 of one direct call or jmp (the sound guard row), or whole instructions with others of the
-// same total length for them (CODE_PATCHES): checked like a hook's bytes, and rewritten in place only when its
+// same total length for them (CODE_PATCHES, SKY_PATCHES): checked like a hook's bytes, and rewritten in place only when its
 // row has other bytes for it.
 // MID: whole instructions inside a function, replaced by a jump to the plugin's own stub (trampoline.hpp), whose
 // trampoline runs them. RAW_STUB: whole instructions replaced by a jump to hand-made bytes in code near the game
@@ -283,7 +289,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 165> SITES = {{
+inline constexpr std::array<Site, 170> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2429,6 +2435,71 @@ inline constexpr std::array<Site, 165> SITES = {{
             0x48, 0x8b, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x32c69b7,
+        .length = 8,
+        .row = ROW_SKY_CUBE,
+        .label = LABEL_SKY_CUBE_FORMAT,
+        .kind = SITE_MID,
+        .group = LABEL_SKY_CUBE_FORMAT,
+        .window = {
+            0xc4, 0xf8, 0x01, 0xba, 0x02, 0x00, 0x00, 0x00, 0x48, 0x89, 0xee, 0xe8, 0xd9, 0xca, 0xdc, 0xff,
+            0x41, 0x89, 0xc6, 0xbf, 0x58, 0x00, 0x00, 0x00, 0x31, 0xf6, 0xe8, 0x4a, 0xf5, 0x25, 0xfd, 0x48,
+            0x89, 0xc5, 0xc7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x32c8994,
+        .length = 8,
+        .row = ROW_SKY_CUBE,
+        .label = LABEL_SKY_NOISE_SCALE_1,
+        .kind = SITE_PATCH,
+        .group = LABEL_SKY_CUBE_FORMAT,
+        .window = {
+            0xf3, 0x0f, 0x2a, 0xc8, 0xf3, 0x0f, 0x5e, 0x0d, 0x64, 0xcf, 0x4b, 0x00, 0xf3, 0x0f, 0x58, 0xc9,
+            0xf3, 0x0f, 0x59, 0x0d, 0x68, 0xf5, 0x53, 0x00, 0xf3, 0x41, 0x0f, 0x58, 0xc8, 0xf3, 0x0f, 0x58,
+            0x0d, 0x23, 0xfd, 0x96, 0x00, 0xf3, 0x0f, 0x59, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x32c89a1,
+        .length = 8,
+        .row = ROW_SKY_CUBE,
+        .label = LABEL_SKY_NOISE_OFFSET_1,
+        .kind = SITE_PATCH,
+        .group = LABEL_SKY_CUBE_FORMAT,
+        .window = {
+            0x0f, 0x58, 0xc9, 0xf3, 0x0f, 0x59, 0x0d, 0x68, 0xf5, 0x53, 0x00, 0xf3, 0x41, 0x0f, 0x58, 0xc8,
+            0xf3, 0x0f, 0x58, 0x0d, 0x23, 0xfd, 0x96, 0x00, 0xf3, 0x0f, 0x59, 0xd1, 0xf3, 0x0f, 0x11, 0x13,
+            0xf3, 0x0f, 0x59, 0xc1, 0xf3, 0x0f, 0x11, 0x43, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x3389478,
+        .length = 8,
+        .row = ROW_SKY_CUBE,
+        .label = LABEL_SKY_NOISE_SCALE_2,
+        .kind = SITE_PATCH,
+        .group = LABEL_SKY_CUBE_FORMAT,
+        .window = {
+            0xf3, 0x0f, 0x2a, 0xc1, 0xf3, 0x0f, 0x5e, 0x05, 0x80, 0xc4, 0x3f, 0x00, 0xf3, 0x0f, 0x58, 0xc0,
+            0xf3, 0x0f, 0x59, 0x05, 0x84, 0xea, 0x47, 0x00, 0xf3, 0x0f, 0x58, 0xc6, 0xf3, 0x0f, 0x58, 0x05,
+            0x40, 0xf2, 0x8a, 0x00, 0xf3, 0x0f, 0x59, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x3389484,
+        .length = 8,
+        .row = ROW_SKY_CUBE,
+        .label = LABEL_SKY_NOISE_OFFSET_2,
+        .kind = SITE_PATCH,
+        .group = LABEL_SKY_CUBE_FORMAT,
+        .window = {
+            0xf3, 0x0f, 0x58, 0xc0, 0xf3, 0x0f, 0x59, 0x05, 0x84, 0xea, 0x47, 0x00, 0xf3, 0x0f, 0x58, 0xc6,
+            0xf3, 0x0f, 0x58, 0x05, 0x40, 0xf2, 0x8a, 0x00, 0xf3, 0x0f, 0x59, 0xe0, 0xf3, 0x0f, 0x59, 0xc8,
+            0xf3, 0x0f, 0x59, 0xc5, 0x80, 0x7b, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_PB_ENT, FORM_STLF_34F37F6, FORM_SORT_ENTRY, FORM_ATAN2_LRINT, FORM_PB_U16, FORM_PB_PTR, FORM_STLF_DCD0EB, FORM_STLF_DCD785, FORM_STLF_DCD83E, FORM_COUNT };
@@ -2604,6 +2675,27 @@ inline constexpr std::array<CodePatch, 11> CODE_PATCHES = {{
     {
         .label = LABEL_STLF_DEFC4A,
         .bytes = {0x41, 0x8b, 0x56, 0x10, 0x89, 0x54, 0x88, 0x10, 0x90},
+    },
+}};
+
+// The sky cube row's rewrites in place: its random factor without the random part. The row's other site is its
+// format's mid-function site; written together or not at all.
+inline constexpr std::array<CodePatch, 4> SKY_PATCHES = {{
+    {
+        .label = LABEL_SKY_NOISE_SCALE_1,
+        .bytes = {0x0f, 0x57, 0xc9, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+    },
+    {
+        .label = LABEL_SKY_NOISE_OFFSET_1,
+        .bytes = {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+    },
+    {
+        .label = LABEL_SKY_NOISE_SCALE_2,
+        .bytes = {0x0f, 0x57, 0xc0, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+    },
+    {
+        .label = LABEL_SKY_NOISE_OFFSET_2,
+        .bytes = {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
     },
 }};
 
