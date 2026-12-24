@@ -5,7 +5,7 @@
 #   before it opens a device; its small dump lists its DLLs (modules.py; no card). Its fault leaves an entry in Windows' event log.
 # -Step card: -Helper through tw_fg_idle_release (DLSS, frame generation; built before into -Program), under that test's own ticket.
 # -Control: the same kind of helper from before the change. It must fail: files on the switch, start and card on dbghelp.dll and dbgcore.dll.
-# Bars (12-24, before any run; bcrypt.dll and the ten names after it since the first card run, which found bcrypt.dll): files 0 faults; start every name from System32; card no name from the helper's folder, and
+# Bars (12-24, before any run; bcrypt.dll and the ten names after it since the first card run, which found bcrypt.dll; cryptsp.dll since the second): files 0 faults; start every name from System32; card no name from the helper's folder, and
 # dbghelp.dll, dbgcore.dll, version.dll and winmm.dll seen from System32. Exit 0 passed, 1 failed, 2 not run.
 param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
   [Parameter(Mandatory)][string]$Out, [string]$Program = '', [switch]$NoLock)
@@ -15,9 +15,9 @@ $main = "$root\src\games\twattila\dlaa_helper\main.cpp"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 $loaded = 'version.dll', 'winmm.dll', 'cfgmgr32.dll', 'powrprof.dll', 'dwmapi.dll', 'dbgcore.dll', 'dbghelp.dll',
-  'bcrypt.dll', 'cryptbase.dll', 'devobj.dll', 'drvstore.dll', 'iphlpapi.dll', 'profapi.dll', 'userenv.dll', 'wldp.dll', 'winhttp.dll', 'd3dscache.dll', 'dcomp.dll'
+  'bcrypt.dll', 'cryptbase.dll', 'cryptsp.dll', 'devobj.dll', 'drvstore.dll', 'iphlpapi.dll', 'profapi.dll', 'userenv.dll', 'wldp.dll', 'winhttp.dll', 'd3dscache.dll', 'dcomp.dll'
 # Beside them names the helper at work was seen with, always from Windows' folder so far, and some that nothing in it asks for.
-$names = $loaded + 'apphelp.dll', 'cryptnet.dll', 'cryptsp.dll', 'directxdatabasehelper.dll', 'dxcore.dll', 'gpapi.dll', 'kernel.appcore.dll', 'msasn1.dll', 'ntmarta.dll', 'rsaenh.dll',
+$names = $loaded + 'apphelp.dll', 'cryptnet.dll', 'directxdatabasehelper.dll', 'dxcore.dll', 'gpapi.dll', 'kernel.appcore.dll', 'msasn1.dll', 'ntmarta.dll', 'rsaenh.dll',
   'umpdc.dll', 'uxtheme.dll', 'windows.storage.dll', 'winnsi.dll', 'wininet.dll', 'dinput8.dll', 'dsound.dll', 'd3d9.dll', 'xinput1_4.dll'
 # A new folder with $Source's helper files and the copies (never into the source: vendor DLLs may be hard links).
 function New-Planted([string]$Name, [string]$Source) {

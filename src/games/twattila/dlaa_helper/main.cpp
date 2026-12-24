@@ -209,7 +209,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // DevKit there crashed the helper). dbgcore.dll: dbghelp.dll's MiniDumpWriteDump is its. A name this Windows does not have
   // is passed over. test/tw_helper_dlls finds a name that is missing here (R-2961).
   for (const wchar_t* library : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll", L"version.dll", L"winmm.dll", L"cfgmgr32.dll", L"powrprof.dll", L"dwmapi.dll", L"dbgcore.dll", L"dbghelp.dll",
-                                 L"bcrypt.dll", L"cryptbase.dll", L"devobj.dll", L"drvstore.dll", L"iphlpapi.dll", L"profapi.dll", L"userenv.dll", L"wldp.dll", L"winhttp.dll", L"d3dscache.dll", L"dcomp.dll"}) {
+                                 L"bcrypt.dll", L"cryptbase.dll", L"cryptsp.dll", L"devobj.dll", L"drvstore.dll", L"iphlpapi.dll", L"profapi.dll", L"userenv.dll", L"wldp.dll", L"winhttp.dll", L"d3dscache.dll", L"dcomp.dll"}) {
     LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   }
   // MiniDumpWriteDump's address now, not first in a fault.
