@@ -94,7 +94,7 @@ int main() {
         0xFB43A251, 0x73FDC01C, 0x79A13949, 0x0BE02F3E, 0xF812B167, 0x2491478D, 0x55663184, 0xF6987920, 0x9634A481, 0xA45907DE,
         0x4A442C07, 0xDA1B49DC, 0xFA5B705F, 0xB8250076, 0xBD381E21, 0xEBACB737, 0xCA99DB5D, 0x98FFDD73, 0x0D066F00, 0x31A1C68C};
     auto named = NAMED_AO_SHADERS;
-    auto left_out = expeditionsrome::dlss::ray_tracing::GAME_AO_SHADERS;
+    auto left_out = expeditionsrome::dlss::ray_tracing::internal::GAME_AO_SHADERS;
     std::ranges::sort(named);
     std::ranges::sort(left_out);
     if (!std::ranges::equal(named, left_out)) throw std::runtime_error("the game's ambient occlusion passes are not the 20 named ones");
