@@ -2730,8 +2730,8 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
       LARGE_INTEGER ended;
       QueryPerformanceCounter(&started);
       SetMaking made;
-      // Each index's vertex. Bytes whose UV is not the captured corner's (as rt_capture.hlsli RtHalfBits packs it) are not what was drawn (a
-      // wrong stride, offset, base vertex or format, or written since): the triangles stay as they are then.
+      // Each index's vertex. Bytes whose UV is not the captured corner's are not what was drawn (a wrong stride, offset, base vertex or
+      // format, or written since): the triangles stay as they are then.
       std::vector<dlaa_bridge::VertexContent> content;
       if (!vertices.empty()) {
         const auto read_floats = [](const uint8_t* from, bool half, std::span<float> to) {
@@ -2745,8 +2745,10 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
             }
           }
         };
+        // rt_capture.hlsli's RtHalfBits with RT_CAPTURE_UV_NEAREST, as the placed grass's captures have it, bit for bit. (Not
+        // XMConvertFloatToHalf: its ties go to even and its tiny values stay.)
         const auto half_bits = [](float value) {
-          const auto bits = std::bit_cast<uint32_t>(value);
+          const uint32_t bits = std::bit_cast<uint32_t>(value) + 0x1000u;
           const uint32_t sign = (bits >> 16) & 0x8000u;
           const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 112;
           if (exponent <= 0) return sign;

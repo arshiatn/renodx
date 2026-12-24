@@ -42,7 +42,10 @@
 //    v. a grass mesh's doubled triangles go (KeepTrianglesOnce, R-2797): Falcor 2's rule on made cases, and on recorded meshes where
 //    RENODX_TW_GRASS_MESHES names files of them (';' between; a number of meshes, then each one's corners, instances and float4 corners);
 //    w. the same through the game's own layout, index and vertex buffers, in both formats 28 bytes hold, and not where the bytes are not
-//    the drawn vertices, the layout is not known or the card may write the buffer; a write into the vertices makes the set again.
+//    the drawn vertices, the layout is not known or the card may write the buffer; a write into the vertices makes the set again. The UVs
+//    are no exact halves, the capture is rt_capture.hlsli as the game's grass captures include it; the same with UVs at every edge of the
+//    rounding, and with recorded draws' own bytes where RENODX_TW_GRASS_DRAWS names a file of them (a number of meshes, then each one's
+//    indices and vertices, as numbers, the 32-bit indices from its lowest vertex on, its vertices of 28 bytes).
 //    x. the mesh's still copy captured once more with the set's list, one time, in a frame with room for it, and anew after other grass was
 //    written into its vertices; y. in the frame it is captured in, the mesh's other draws are placed, none rests; z. the same where the grass
 //    does not sway (its row off, a helper without compact draws).
@@ -75,6 +78,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <map>
@@ -142,7 +146,8 @@ static size_t Lines(const char* text) {
 static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+  // Includes from this file's folder.
+  if (FAILED(D3DCompile(source, std::strlen(source), __FILE__, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
     std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler message");
     return {};
   }
@@ -1557,13 +1562,17 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   // w, x. Placed grass as the game draws it: 28 bytes a vertex in a buffer of more, a base vertex, a first index; every blade twice, front and
   // back, each with vertices of its own.
   {
-    // The capture packs the UV as rt_capture.hlsli's RtWorldUv does.
     const auto grass_code_blob = Compile("float4 main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0) : SV_Position { return p + uv.xyxy + c; }", "vs_5_0");
-    const auto grass_capture_blob = Compile(
-        "uint Half(float value) { const uint bits = asuint(value); const uint sign = (bits >> 16) & 0x8000; const int exponent = int((bits >> 23) & 0xFF) - 112;\n"
-        "  if (exponent <= 0) return sign; if (exponent >= 31) return sign | 0x7C00; return sign | (uint(exponent) << 10) | ((bits >> 13) & 0x3FF); }\n"
+    // The UV's rounding is the game's own captures': nearest while both of them say so.
+    const bool nearest = std::ranges::all_of(std::array{"rt_capture_grass_sm4.vs_4_0.hlsl", "rt_capture_grass_sm5.vs_5_0.hlsl"}, [](const char* name) {
+      std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila" / name);
+      return std::string(std::istreambuf_iterator<char>(file), {}).find("#define RT_CAPTURE_UV_NEAREST") != std::string::npos;
+    });
+    const std::string grass_capture = std::string(nearest ? "#define RT_CAPTURE_UV_NEAREST\n" : "") +
+        "#include \"../../src/games/twattila/rt_capture.hlsli\"\n"
         "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 w : TEXCOORD0) {\n"
-        "  o = 0.f; w = float4(p.xyz + float3(1000.f * i, 0.f, 0.f), asfloat(Half(uv.x) | (Half(uv.y) << 16))); }", "vs_5_0");
+        "  o = 0.f; w = RtWorldUv(p.xyz + float3(1000.f * i, 0.f, 0.f), uv); }";
+    const auto grass_capture_blob = Compile(grass_capture.c_str(), "vs_5_0");
     const auto grass_rows_blob = Compile(
         "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {\n"
         "  o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 1000.f * i); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = p; }", "vs_5_0");
@@ -1591,7 +1600,27 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       std::vector<std::array<float, 4>> corners;  // by vertex, as captured
       std::vector<uint8_t> bytes;                 // of `vertices`
     };
-    const auto grow = [&](bool half_place, bool half_uv, uint32_t seed, D3D11_USAGE usage = D3D11_USAGE_DEFAULT, UINT bind = D3D11_BIND_VERTEX_BUFFER) {
+    // A captured UV: the nearest half, a tie away from 0; what is still under 2^-14 is 0, from 65520 on it is infinite.
+    const auto captured_uv = [](const std::array<float, 2>& uv) {
+      std::array<uint32_t, 2> halves = {};
+      for (size_t axis = 0; axis < uv.size(); ++axis) {
+        const double size = std::abs(double{uv[axis]});
+        int code = 0;
+        if (size >= 65520.) {
+          code = 0x7C00;
+        } else if (size > 0.) {
+          const int exponent = std::ilogb(size);
+          code = ((exponent + 14) * 1024) + static_cast<int>(std::floor(std::ldexp(size, 10 - exponent) + 0.5));
+        }
+        halves[axis] = (std::signbit(uv[axis]) ? 0x8000u : 0u) | (code < 0x400 ? 0u : static_cast<uint32_t>(code));
+      }
+      return std::bit_cast<float>(halves[0] | (halves[1] << 16));
+    };
+    using DirectX::PackedVector::XMConvertFloatToHalf;
+    using DirectX::PackedVector::XMConvertHalfToFloat;
+    // `uv_bits`: floats its UVs are taken from, with both signs.
+    const auto grow = [&](bool half_place, bool half_uv, uint32_t seed, D3D11_USAGE usage = D3D11_USAGE_DEFAULT, UINT bind = D3D11_BIND_VERTEX_BUFFER,
+                          std::span<const uint32_t> uv_bits = {}) {
       Field field;
       const Indices fronts = shuffled(90, seed);
       field.content.assign(LOWEST, vertex_of(-9, -9, -9, 9, 9, 9));
@@ -1600,10 +1629,19 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         for (const bool back : {false, true}) {
           auto& triangle = triangles.emplace_back();
           for (size_t corner = 0; corner < 3; ++corner) {
-            const auto& [x, y, z, w] = points[fronts[at + (back ? 2 - corner : corner)]];
+            const uint32_t point = fronts[at + (back ? 2 - corner : corner)];
+            const auto& [x, y, z, w] = points[point];
+            std::array<float, 2> uv = {x / 61.f, -z / 61.f};
+            if (!uv_bits.empty()) {
+              const auto count = static_cast<uint32_t>(uv_bits.size());
+              uv = {std::bit_cast<float>(uv_bits[point % count] ^ ((point / count % 2) << 31)), std::bit_cast<float>(uv_bits[((point * 5) + 3) % count] ^ ((point % 2) << 31))};
+            }
+            if (half_uv) {
+              for (float& value : uv) value = XMConvertHalfToFloat(XMConvertFloatToHalf(value));
+            }
             triangle.push_back(static_cast<uint32_t>(field.content.size()));
             // The second pair's back sways another way: both stay.
-            field.content.push_back(vertex_of(x, y, z, x / 64.f, -z / 64.f, static_cast<uint32_t>(y * 100.f) + ((at == 3 && back) ? 1u : 0u)));
+            field.content.push_back(vertex_of(x, y, z, uv[0], uv[1], static_cast<uint32_t>(y * 100.f) + ((at == 3 && back) ? 1u : 0u)));
           }
         }
       }
@@ -1619,10 +1657,6 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       field.mesh.buffer = buffer(all.data(), all.size() * 4, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT);
       // The bytes: -0 for every second vertex's x of 0 (the capture above adds to x alone, so it comes out as 0).
       std::vector<uint8_t> bytes(BUFFER_OFFSET + ((BASE_VERTEX + field.content.size() + 1) * VERTEX_BYTES), 0xA5);
-      const auto half = [](float value) {
-        const auto bits = std::bit_cast<uint32_t>(value);
-        return static_cast<uint16_t>(((bits >> 16) & 0x8000u) | ((bits << 1) == 0 ? 0u : ((((bits >> 23) & 0xFFu) - 112u) << 10) | ((bits >> 13) & 0x3FFu)));
-      };
       for (size_t vertex = 0; vertex < field.content.size(); ++vertex) {
         const auto& content = field.content[vertex];
         std::vector<uint8_t> packed;
@@ -1634,7 +1668,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
           float value = (axis == 3 ? 1.f : std::bit_cast<float>(content[axis]));
           if (value == 0.f && axis == 0 && vertex % 2 != 0) value = -0.f;
           if (half_place) {
-            put(half(value));
+            put(XMConvertFloatToHalf(value));
           } else {
             put(value);
           }
@@ -1642,7 +1676,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         const std::array<float, 2> uv = {std::bit_cast<float>(content[3]), std::bit_cast<float>(content[4])};
         for (const float value : uv) {
           if (half_uv) {
-            put(half(value));
+            put(XMConvertFloatToHalf(value));
           } else {
             put(value);
           }
@@ -1650,8 +1684,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         for (const uint32_t other : {uint32_t(vertex * 77), uint32_t(vertex * 99)}) put(other);  // its normals, the front's not the back's
         put(uint32_t{(content[5] << 24) | static_cast<uint32_t>(vertex)});
         std::ranges::copy(packed, bytes.begin() + static_cast<ptrdiff_t>(BUFFER_OFFSET + ((BASE_VERTEX + vertex) * VERTEX_BYTES)));
-        field.corners.push_back({std::bit_cast<float>(content[0]), std::bit_cast<float>(content[1]), std::bit_cast<float>(content[2]),
-                                 std::bit_cast<float>(uint32_t{half(uv[0])} | (uint32_t{half(uv[1])} << 16))});
+        field.corners.push_back({std::bit_cast<float>(content[0]), std::bit_cast<float>(content[1]), std::bit_cast<float>(content[2]), captured_uv(uv)});
       }
       field.vertices = buffer(bytes.data(), bytes.size(), bind, usage);
       field.bytes = std::move(bytes);
@@ -1741,6 +1774,65 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       expect('w', halved && missed && heard && again,
              std::format("grass vertices with {}: {} triangles, {} in its set, {} asked for; a write beside its vertices heard {}, into them {}, the set made again {}",
                          half_place ? "half places and float UVs" : "float places and half UVs", pairs * 2, in_set, set.triangles, !missed, heard, again));
+    }
+    // The rounding's edges: 0, denormals, both sides of 2^-14 and of its ties, of 1's ties, of 2, of the largest half and of 65520, infinity.
+    constexpr std::array<uint32_t, 25> EDGES = {
+        0x00000000, 0x00000001, 0x007FFFFF, 0x33800000, 0x37FBA882, 0x387FEFFF, 0x387FF000, 0x387FFFFF, 0x38800000, 0x38800FFF, 0x38801000, 0x38803000, 0x3F800FFF,
+        0x3F801000, 0x3F801001, 0x3F803000, 0x3FFFEFFF, 0x3FFFF000, 0x3FFFFFFF, 0x477FE000, 0x477FEFFF, 0x477FF000, 0x4E6E6B28, 0x7F7FFFFF, 0x7F800000};
+    for (const bool half_uv : {false, true}) {
+      const Field field = grow(true, half_uv, 94, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, EDGES);
+      fresh();
+      settle(field);
+      const auto* entry = held(field.mesh);
+      const bool good = entry != nullptr && entry->once == ONCE_DONE && is_set(field.mesh, set_of(field, false));
+      expect('w', good, std::format("grass UVs at the edges of the rounding, as {}: each triangle once {}", half_uv ? "halves" : "floats", good));
+    }
+    std::array<char, 1024> draws = {};
+    if (GetEnvironmentVariableA("RENODX_TW_GRASS_DRAWS", draws.data(), static_cast<DWORD>(draws.size())) != 0) {
+      std::ifstream file(draws.data(), std::ios::binary);
+      const auto number = [&file] {
+        uint32_t value = 0;
+        file.read(reinterpret_cast<char*>(&value), 4);
+        return value;
+      };
+      const uint32_t meshes = number();
+      uint32_t done = 0;
+      uint64_t triangles = 0;
+      uint64_t gone = 0;
+      for (uint32_t mesh = 0; mesh < meshes; ++mesh) {
+        Field field = grow(true, false, 95);  // its layout
+        Indices all(FIRST_INDEX + size_t{number()}, 0u);
+        const uint32_t count = number();
+        file.read(reinterpret_cast<char*>(all.data() + FIRST_INDEX), static_cast<std::streamsize>((all.size() - FIRST_INDEX) * 4));
+        const size_t first_byte = BUFFER_OFFSET + (BASE_VERTEX * VERTEX_BYTES);
+        field.bytes.assign(first_byte + (size_t{count} * VERTEX_BYTES), 0xA5);
+        file.read(reinterpret_cast<char*>(field.bytes.data() + first_byte), std::streamsize{count} * VERTEX_BYTES);
+        if (!file.good()) break;
+        field.mesh.indices.assign(all.begin() + FIRST_INDEX, all.end());
+        field.mesh.buffer = buffer(all.data(), all.size() * 4, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT);
+        field.vertices = buffer(field.bytes.data(), field.bytes.size(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
+        field.content.clear();
+        field.corners.clear();
+        for (uint32_t vertex = 0; vertex < count; ++vertex) {
+          const uint8_t* const bytes = field.bytes.data() + first_byte + (size_t{vertex} * VERTEX_BYTES);
+          std::array<uint16_t, 3> place = {};
+          std::array<float, 2> uv = {};
+          std::memcpy(place.data(), bytes, sizeof(place));
+          std::memcpy(uv.data(), bytes + 8, sizeof(uv));
+          // (+ 0.f: -0 as 0, as the capture's sum and the rule have it.)
+          const std::array<float, 3> at = {XMConvertHalfToFloat(place[0]) + 0.f, XMConvertHalfToFloat(place[1]) + 0.f, XMConvertHalfToFloat(place[2]) + 0.f};
+          field.content.push_back(vertex_of(at[0], at[1], at[2], uv[0] + 0.f, uv[1] + 0.f, bytes[27]));
+          field.corners.push_back({at[0], at[1], at[2], captured_uv(uv)});
+        }
+        fresh();
+        settle(field);
+        const auto* entry = held(field.mesh);
+        triangles += field.mesh.indices.size() / 3;
+        gone += (entry != nullptr ? entry->gone : 0u);
+        done += (entry != nullptr && entry->once == ONCE_DONE && is_set(field.mesh, set_of(field, false)) ? 1u : 0u);
+      }
+      expect('w', meshes != 0 && done == meshes && gone != 0,
+             std::format("recorded grass draws: {} of {} meshes with each triangle once, {} of {} triangles went", done, meshes, gone, triangles));
     }
     enum Wrong : size_t { OTHER_BYTES, NO_LAYOUT, CARD_WRITES, WRONGS };
     constexpr std::array<GrassOnce, WRONGS> SAID = {ONCE_OTHER_BYTES, ONCE_NO_LAYOUT, ONCE_BUFFER_REFUSED};
