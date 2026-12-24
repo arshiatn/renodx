@@ -4329,6 +4329,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 // its depth and motion are the upscaler's; without the helper none), Reflex's (any AA mode, the game's own device).
 inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUse use, bool sdr_output) {
   const bool active = twattila::dlaa_bridge::HelperInstalled() && requested_mode.load() != AAMode::OFF;
+  // The caller asks for Ray Reconstruction whenever a ray-traced effect is on (addon.cpp).
+  const bool traced = use.ray_reconstruction != 0;
   const int chosen = ChosenUpscaler();
   const int reconstruction = std::clamp(ray_reconstruction.load(), 0, static_cast<int>(RAY_RECONSTRUCTION_PRESETS.size()) - 1);
   const bool reconstruct = active && use.ray_reconstruction != 0 && chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS)
@@ -4363,6 +4365,12 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   use.frame_format = twattila::frame_generation::Format();
   use.frame_backend = FRAME_BACKENDS[std::clamp(frame_method.load(), 0, static_cast<int>(FRAME_BACKENDS.size()) - 1)];
   upscaling::SetUse(use);
+  // No upscaler, no rays (they run without one too) and frame generation's window hidden: the shared textures and the helper's
+  // DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when one comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; !active && !traced && bridge.width != 0 && bridge.shared != nullptr
+      && bridge.shared->ready != 0 && use.frame_format == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // Graphics 1 of 2's Anti-Aliasing and Upscaling (the renodx page draws it; once the DLSS add-on's overlay, its own
