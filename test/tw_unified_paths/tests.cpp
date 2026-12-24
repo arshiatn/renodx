@@ -645,7 +645,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
   // The torches' look with the game's shadows: ReSTIR PT lights them all the same, ReSTIR GI does not.
-  constexpr std::array TORCH_LOOK = {"RayTracedLightSoftness", "RayTracedLightGlow", "RayTracedTorchLight", "RayTracedTorchBrightness"};
+  constexpr std::array TORCH_LOOK = {"RayTracedLightSoftness", "RayTracedLightGlow", "RayTracedTorchLight", "RayTracedTorchBrightness",
+                                     "RayTracedLightCount", "RayTracedLightRange"};
   const bool lights_installed = std::exchange(core::internal::point_lights_installed, true);
   const bool fog_installed = std::exchange(core::internal::fog_shadows_installed, true);
   tw_more_options_open = true;

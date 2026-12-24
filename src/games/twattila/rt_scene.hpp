@@ -3094,10 +3094,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .min = 0.f,
           .max = 500.f,
           .format = "%.0f m",
-          .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_count != 3.f
-                   && !internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range
-          },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_count != 3.f; },
           .is_visible = [] { return internal::point_lights_installed; },
       },
       new renodx::utils::settings::Setting{

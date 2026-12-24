@@ -547,7 +547,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   // frame_history::EffectSteps: the render scale's steps come off these rows' own.
-  const std::string finer_at_output = "\nBelow 100% render scale with Effects at Output Resolution on, a lower step can run as a higher one.";
+  const std::string finer_at_output = (b.has_scale_rows || b.upscaling_mode != nullptr)
+                                          ? "\nBelow 100% render scale with Effects at Output Resolution on, a lower step can run as a higher one."
+                                          : "";
   const auto reflections_are = [b](int method) { return [b, method] { return ReflectionMethodOf(b) == method; }; };
   // Fog Shadows only where a fog is hooked (the RT/PT preset can turn the row on where none is).
   const auto ray_traced = [b] {
@@ -1098,12 +1100,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .more_tooltip = not_with_torch_di, .enabled = own_torch_rays});
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
                .enabled = own_torch_rays});
-    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_lights,
+    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches,
                .more_tooltip = (b.torch_di ? "\nWith Path-Traced Torch Light and Torch and Fire Shadows from Path Tracing both on, about a fifth fewer\n"
                                              "torches keep ray-traced shadows.\n"
-                                             "All needs Path-Traced Torch Light or ReSTIR PT, else it is 128. Torch Light at Real: all of them."
-                                           : "")});
-    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_lights});
+                                             "All needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
+                                             "With real torches in use (Torch Light): all of them."
+                                           : ""),
+               .enabled = torches_work});
+    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches,
+               .more_tooltip = (b.torch_di ? "\nNot used with real torches in use (Torch Light)." : ""),
+               .enabled = [b, torches_work] {
+                 return torches_work() && b.rt->light_count != 3.f
+                        && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range
+               }});
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
@@ -1162,7 +1171,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."
-                     + std::string(b.torch_di ? "\nTorch Light at Real: always on." : "") + part_of_unified,
+                     + std::string(b.torch_di ? "\nWith real torches in use (Torch Light): always on." : "") + part_of_unified,
           .labels = {"Off", "On"},
           // Real torches light what a path meets whatever it says (rt_core.hpp RT_PATH_TORCH_LIGHT).
           .is_enabled = [not_unified] { return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed); },
@@ -1525,7 +1534,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
-               .more_tooltip = "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel."});
+               .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",

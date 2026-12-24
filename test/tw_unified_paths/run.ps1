@@ -178,9 +178,12 @@ $mutants = @(
   @{ N = 94; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches in the paths clickable at Real'
      Anchor = 'return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);'
      Edit = 'return not_unified() && (tw_unified_mutant == 94 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
-  @{ N = 95; Gate = 7; File = 'rt_scene.hpp'; What = 'the torches'' range clickable at Real'
-     Anchor = '!internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range'
-     Edit = '(tw_unified_mutant == 95 || !internal::torch_real_wanted.load(std::memory_order_relaxed));' },
+  @{ N = 95; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' range clickable at Real'
+     Anchor = '!rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range'
+     Edit = '(tw_unified_mutant == 95 || !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed));' },
+  @{ N = 97; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' range greyed in the mode without ray-traced shadows'
+     Anchor = 'return torches_work() && b.rt->light_count != 3.f'
+     Edit = 'return torches_work() && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f) && b.rt->light_count != 3.f' },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
      Anchor = '(temporal || dlaa_bridge::bridge.reconstructing)'; Edit = '(temporal || (dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96))' }
 )
