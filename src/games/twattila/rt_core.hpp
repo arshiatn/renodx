@@ -3697,7 +3697,8 @@ void Capture(Context& command, const SceneShader& shader) {
                                && seen.triangles * 3 != mesh->second.kept_count && seen.instances == instances && runtime.captures.size() < dlaa_bridge::RT_CAPTURES
                                && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + mesh->second.kept_count + row_texels
                                       <= MAX_VERTICES
-                               && kept_mask != nullptr && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0;
+                               && kept_mask != nullptr && runtime.objects.device != nullptr
+                               && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0;
       if (once_wanted) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
