@@ -1,15 +1,11 @@
 {
- "commit": "be93448c0b85cce09a870fa635b84a447f98ec2b",
- "epoch": 1798140213,
- "asked": 1798143512,
+ "commit": "2cb9febd823461756ee6ec18301dcbf041710233",
+ "epoch": 1798143717,
+ "asked": 1798143740,
  "jobs": [
   {
-   "target": "tests",
+   "target": "ruse",
    "arch": "x64"
-  },
-  {
-   "target": "tests",
-   "arch": "x86"
   }
  ],
  "plants": []
