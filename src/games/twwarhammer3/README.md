@@ -1,5 +1,18 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Fix round (2026-12-24; built only, not run in game)
+
+- Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved
+  for the rays no longer coarsens the game's own sun shadows (also with the game's anti-aliasing not on TAA, where no ray runs), and
+  8192 no longer takes 1.5 GB under the rays.
+- Fixed: **Reset, Recommended and SDR** on HDR & Effects also put Video Dithering back, and leave Reflection Quality, a row of the
+  Graphics page, alone. Reset puts the four particle rows back too.
+- Fixed: **below 100 % with DLSS Input after the tone mapper** the picture is no longer stretched while the helper warms up or opens:
+  the game's own upscale stays until it answers.
+- Fixed: **Particles at Half Resolution** no longer loses smoke where the game draws no half-size layer.
+- Fixed: another display size with the same render size takes the right texture sharpness; Ray Reconstruction's colour copies (66 MB
+  at 4K) go when the upscaler is turned off.
+
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 
 - Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;
