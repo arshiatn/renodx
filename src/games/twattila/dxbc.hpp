@@ -28,7 +28,7 @@ namespace twattila::dxbc {
 // The opcodes the shader patches use, by Microsoft's names (D3D12TokenizedProgramFormat.hpp: D3D10_SB_OPCODE_<name> and
 // D3D11_SB_OPCODE_<name>, checked by test/tw_dxbc_tokens). Own lists, unchecked, remain in screen_space_shadows.hpp,
 // water_effects.hpp, rt_core.hpp, twpharaohdynasties/fog_strength.hpp, twwarhammer/grass_height.hpp,
-// twwarhammer3/vfx_particles.hpp and the vfx_brightness.hpp of twtroy and divinityoriginalsinenhanced: each goes with that
+// twwarhammer3/vfx_particles.hpp and twtroy/vfx_brightness.hpp: each goes with that
 // file's next change.
 constexpr uint32_t OP_ADD = 0;
 constexpr uint32_t OP_AND = 1;

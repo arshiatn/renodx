@@ -26,17 +26,18 @@ its colour space and sets the swap chain's): HDR10 with Windows HDR on, its own 
 picture with it off. The add-on leaves that alone, so the page has no Output choice.
 Before, it set HDR10 again after every resize, over the SDR picture too.
 
-**Peak:** a first start with HDR on takes the display's own peak. Where Windows names
-none (HDR off, or a display that does not say) Peak starts at 400, and Reset gives
-1000. The row goes down to 100.
+**Peak:** follows the display's own peak until you move it; the row's own reset gives it
+back to the display (the Reset preset keeps Peak). Where Windows names none (HDR off,
+or a display that does not say) it stands at 400 until one is known. A Peak saved by
+an older version stays. The row goes down to 100.
 
 **Bloom:** multiplies the glow once, where it goes onto the scene. Before, each of
 the chain's five passes took it, so 0.44 left almost nothing of the widest glow:
 the same number now glows more.
 
-Page 1 starts with: the modded modes ignore the game's Brightness, Contrast and
-HDR sliders; keep the game's Gamma Correction at 1 (PPGammaCorrection is not
-drawn at 1; other values are still open).
+Page 1 starts with: the modded modes ignore the game's Brightness, Contrast,
+Gamma and HDR sliders (in HDR the game's Gamma Correction does nothing, tried at
+1.2).
 
 **Sun Shadow Softness (Experimental, Extra, default 1):** the game's own PCSS sun
 shadows (CascadedPCSS, every cascade / size variant and the orthographic camera's)
@@ -162,7 +163,7 @@ controls are shown, and switching modes retains all three sets of values.
 - Intermediate values blend the correction.
 
 When enabled, **Fire Hue: Red to Yellow** selects the target hue. Its default
-(0.65; Vanilla 0.75) is a warm yellow-orange direction; 0 is red and 1 is yellow. The adjustment
+(0.65; Tweaked ACES 0.60; Vanilla 0.75) is a warm yellow-orange direction; 0 is red and 1 is yellow. The adjustment
 preserves output luminance and keeps channels within the selected peak. It
 does not colour neutral white highlights.
 
@@ -201,8 +202,8 @@ ignored LUT alpha. Any additional, uncaptured LUT consumers still need to be
 checked in game.
 
 The user confirmed matching inventory appearance in the preceding version.
-This update preserves that version's SDR handling and t01 routing. UI
-composition and bloom shaders are unchanged. t01's FadeValue at c0.z remains
+This update preserves that version's SDR handling and t01 routing. t01's
+FadeValue at c0.z remains
 live; c0.w is still unused.
 
 **LUT addressing (2026-11-15, test/tw_psychov35 part 6):** t00 writes texel i
@@ -231,8 +232,8 @@ the game's. Not drawn in any traced frame yet (menu, city, inventory).
 game's back-buffer-shaped R11G11B10_FLOAT render targets (the scene through
 lighting, forward passes, bloom and PPApplyLUT's input) are created as RGBA16F
 with cloned views. It turns resource cloning on, so the back buffer also goes
-through the swap chain proxy. Not run in game yet: check alpha readers, copies
-and the inventory.
+through the swap chain proxy. Run in game once (city): every full-size draw went
+to RGBA16F. Still to check: water and refraction copies, an open sky.
 
 ## Graphics: DLSS, FSR, XeSS and ray tracing (Advanced)
 
@@ -252,6 +253,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   fine detail. Frame generation's HUD-less image is CombineUI_HDR's input.
   A camera that jumps (a portrait click, a fast travel) starts the upscaler's,
   frame generation's and the bounce's history again: no ghost of the old view.
+  The outline around a hovered character or item is drawn after the upscaler:
+  its mask (outlines03, 0xA26714D6) without the jitter, so it stands still.
+  Its edge stays hard (no SMAA over it). Not run in game yet.
 - **Texture LOD Bias** (Sharper by default, with an upscaler on): the materials'
   textures one level sharper, NVIDIA's advice at DLAA (DLSS Programming Guide 3.5:
   log2(render / display) - 1); XeSS as sharp as the game's, Intel's advice. Only
@@ -391,14 +395,14 @@ range).
    including the inventory model. Modded HDR should remain independent of
    game brightness/contrast; SDR inventory intentionally retains stock controls.
 4. Increase Vanilla Peak to 10000: highlights should expand again while the
-   gray reference remains stable. Compare Vanilla+ using its Neutral presets.
+   gray reference remains stable.
 5. Enable Fire Colour Correction and try its strength/hue on pink and orange
    fire, checking other bright red objects as well.
 
 Closer to Native (PsychoV30) is an artistic variation of PsychoV30 (contrast and
 cone response): press Reset before comparing defaults.
 
-## Tests (offline, WARP)
+## Tests (offline)
 
 - `test/tw_psychov35/part6_divinity2.ps1 -GameShaders <the game's cso folder>`:
   Off's t00 / t01 against the game's bytes on the traced constants, every

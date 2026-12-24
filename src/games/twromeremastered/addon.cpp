@@ -1514,7 +1514,7 @@ void ConfigureAddon() {
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbgi = true, .bend = true, .smaa = true, .cmaa2 = true, .sssr = true,
                                                .detours = true}) +
-                   "\nUncharted 2 extended: Musa and DabVeed.",
+                   "\nUC2 Extended by Musa and Jon.",
           .section = "About",
       },
       new renodx::utils::settings::Setting{
