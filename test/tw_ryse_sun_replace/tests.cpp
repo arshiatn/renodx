@@ -205,12 +205,15 @@ int main(int argument_count, char** arguments) {
   stencil_view_desc.Texture2DArray = {.MipSlice = 0, .FirstArraySlice = 0, .ArraySize = 1};
   CHECK(SUCCEEDED(device->CreateDepthStencilView(stencil_texture.Get(), &stencil_view_desc, stencil.GetAddressOf())));
 
-  // The scene: depth 0.5 below the sky rows; the rays' visibility random, fully lit on the left quarter.
+  // The scene: a flat depth below the sky rows, nearer than 0.4 of the far plane's distance, from where sss_bend fades its shadow out
+  // (its FarFade, gone at 0.6; `faded_depth`: half of it left); the rays' visibility random, fully lit on the left quarter.
   std::vector<float> depth(TEXELS);
+  std::vector<float> faded_depth(TEXELS);
   std::vector<float> visibility(TEXELS);
   std::vector<float> clouds(TEXELS);  // none in every other block of rows
   for (UINT texel = 0; texel < TEXELS; ++texel) {
-    depth[texel] = (texel / WIDTH < SKY_ROWS) ? 1.f : 0.5f;
+    depth[texel] = (texel / WIDTH < SKY_ROWS) ? 1.f : 0.25f;
+    faded_depth[texel] = (texel / WIDTH < SKY_ROWS) ? 1.f : 0.5f;
     visibility[texel] = (texel % WIDTH < WIDTH / 4) ? 1.f : static_cast<float>(Random() % 1001) / 1000.f;
     clouds[texel] = ((texel / WIDTH / 64) % 2 == 0) ? static_cast<float>(Random() % 1001) / 1000.f : 0.f;
   }
@@ -230,10 +233,11 @@ int main(int argument_count, char** arguments) {
     return srv;
   };
   const auto depth_srv = float_texture(depth);
+  const auto faded_depth_srv = float_texture(faded_depth);
   const auto visibility_srv = float_texture(visibility);
   const auto clouds_srv = float_texture(clouds);
   // PER_BATCH: a camera looking down +z, 48 degrees high. Contact Shadows need a real one: on the flat depth Bend's sum is fully dark
-  // from about 1/800 of the way to the sun's place on the screen, here 12 of the 9,600 pixels.
+  // from about 1/1,070 of the way to the sun's place on the screen, here 9 of the 9,600 pixels.
   const std::array<float, 32> batch = {-80.f, 45.f, 100.f, 0.f, -80.f, -45.f, 100.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.1f, 100.f, 0.f, 0.f,
                                        0.3f, 0.8f, 0.2f, 0.f, 1.f, 1.f, 1.f, 0.f, 80.f, 45.f, 100.f, 0.f, WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT};
   const auto constants = [&](const void* values, UINT bytes) {
@@ -329,12 +333,13 @@ int main(int argument_count, char** arguments) {
     size_t sun = 1;            // batch_buffers' and the G-buffer's
     uint32_t views = 0;        // which of the G-buffer's three are bound (bits)
     bool rays = true;
+    bool faded = false;  // on `faded_depth`
     contact_shadows::Settings settings = {};
     ID3D11Query* start = nullptr;  // timestamps around Apply
     ID3D11Query* end = nullptr;
   };
   const auto frame = [&](const Frame& how) {
-    const auto& [slice, channel, with_sun, replace, cleared, cloudy, kept, applied, sun, views, rays, settings, start, end] = how;
+    const auto& [slice, channel, with_sun, replace, cleared, cloudy, kept, applied, sun, views, rays, faded, settings, start, end] = how;
     std::array<Light, 4> lights = {};
     lights[0].light_type = 1;
     lights[1].light_type = with_sun ? 8u : 1u;
@@ -401,7 +406,8 @@ int main(int argument_count, char** arguments) {
     if (applied) {
       ComPtr<ID3D11ShaderResourceView> mask_srv;
       device->CreateShaderResourceView(mask.Get(), nullptr, mask_srv.GetAddressOf());
-      context->CSSetShaderResources(0, 1, depth_srv.GetAddressOf());
+      const auto& surface_depth = (faded ? faded_depth_srv : depth_srv);
+      context->CSSetShaderResources(0, 1, surface_depth.GetAddressOf());
       context->CSSetShaderResources(4, 1, mask_srv.GetAddressOf());
       context->CSSetShaderResources(32, 1, list_srv.GetAddressOf());
       context->CSSetConstantBuffers(0, 1, batch_buffers[sun].GetAddressOf());
@@ -624,6 +630,22 @@ int main(int argument_count, char** arguments) {
       CHECK(known);
     }
     if (sun_case.bits != cases[0].bits) continue;
+
+    // CONTROL of `darkened`: where sss_bend leaves half of its shadow, today's shaders darken too few pixels. And that shadow's own
+    // byte, into an empty mask, at both places (a report).
+    use(today);
+    const auto half_dark = frame({.channel = sun_case.channel, .cloudy = true, .sun = 1, .views = ALL_VIEWS, .rays = false, .faded = true});
+    for (const int kind : {1, 2}) {
+      std::printf("CONTROL Contact Shadows alone, faded:\n");
+      CHECK(!darkened(half_dark, 1, kind));
+    }
+    for (const bool faded : {false, true}) {
+      const auto alone = frame({.channel = sun_case.channel, .cleared = true, .sun = 1, .views = ALL_VIEWS, .rays = false, .faded = faded});
+      std::array<size_t, 256> bytes = {};
+      for (size_t texel = SKY_ROWS * WIDTH; texel < TEXELS; ++texel) ++bytes[(alone[texel] >> 8) & 0xFFu];
+      const auto most = std::ranges::max_element(bytes);
+      std::printf("Contact Shadows' own shadow%s: %zu / 255 on %zu of %u texels\n", faded ? ", faded" : "", static_cast<size_t>(most - bytes.begin()), *most, SUN_TEXELS);
+    }
 
     // Each planted fault fails its bar.
     struct Fault {
