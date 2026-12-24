@@ -54,7 +54,7 @@ foreach ($shader in @(@('3C19543E', 'upscale00_0x3C19543E.ps_5_0.hlsl'), @('F27A
 $web = [IO.File]::ReadAllText("$root\src\games\twwarhammer3\shaders\campaignweb00_0xB84E91DC.ps_5_0.hlsl")
 Build-Shader 'B84E91DC_ours' $web
 $webFaults = [ordered]@{
-  fault1_half_a_turn      = @('v3.y + v8.z + 0.5f', 'v3.y + v8.z')
+  fault1_half_a_turn      = @('mask_uv + float2(0.f, 0.5f)', 'mask_uv')
   fault2_ends_swapped     = @('v13.y * (material.sp_colour_END', 'v13.x * (material.sp_colour_END')
   fault3_material_offset  = @('v10.x + g_material_offset', 'v10.x')
   fault4_negatives_kept   = @('max(material.sp_Global_mask_ON * (global_mask * web - web) + web, 0.f);', 'abs(material.sp_Global_mask_ON * (global_mask * web - web) + web);')
