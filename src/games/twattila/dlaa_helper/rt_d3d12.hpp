@@ -1705,6 +1705,8 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = NEEAT_WRITTEN},
         // Late light (R-2409): the surfaces t25 and t26, its outputs and its denoisers' inputs u133-u143.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 25, .OffsetInDescriptorsFromTableStart = LATE_DEPTH},
+        // Far Water From Waves: t88.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 88, .OffsetInDescriptorsFromTableStart = WATER_LOBE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LATE_END - LATE_VISIBILITY, .BaseShaderRegister = 133,
          .OffsetInDescriptorsFromTableStart = LATE_VISIBILITY},
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -2777,6 +2779,10 @@ class RtScene12 {
         ResetLateTextures();
       }
     }
+    // Far Water From Waves (v79).
+    if (version >= dlaa_bridge::RT_WATER_LOBE_VERSION && shared.rt_water_lobe != 0 && open(shared.rt_water_lobe, &water_lobe_)) {
+      device_->CreateShaderResourceView(water_lobe_.Get(), &WATER_LOBE_VIEW, Descriptor(WATER_LOBE));
+    }
     // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
     if (shared.motion != 0) open(shared.motion, &motion_);
     // Paths (v8): last frame's scene colour (the DLAA input), the G-buffer guides and the reflections' outputs as the
@@ -2913,6 +2919,7 @@ class RtScene12 {
     vertices_.Reset();
     positions_.Reset();
     geo_normals_.Reset();
+    water_lobe_.Reset();
     sun_.Reset();
     visibility_.Reset();
     ambient_.Reset();
@@ -3516,6 +3523,7 @@ class RtScene12 {
     return std::array{
         UseName{"positions", POSITIONS, [](RtScene12* scene) { return std::addressof(scene->positions_); }},
         UseName{"geo_normal", GEO_NORMALS, [](RtScene12* scene) { return std::addressof(scene->geo_normals_); }},
+        UseName{"water_lobe", WATER_LOBE, [](RtScene12* scene) { return std::addressof(scene->water_lobe_); }},
         UseName{"sun", SUN, [](RtScene12* scene) { return std::addressof(scene->sun_); }},
         UseName{"records", RECORDS, [](RtScene12* scene) { return std::addressof(scene->records_); }},
         UseName{"uvs", UVS, [](RtScene12* scene) { return std::addressof(scene->uvs_); }},
@@ -7332,6 +7340,7 @@ class RtScene12 {
     // positions and guides have replaced the scene's, and last frame's colour is the upscaler's input: ATN's broken water).
     const bool fills_cache = !reflections && !path_traced && version >= 28 && (requested & dlaa_bridge::RT_PATH_CACHE_FILL) != 0;
     const bool uses_paths = path_traced || reflections || fills_cache;
+    const bool water_waves = reflections && water_lobe_ && (reflection_flags & dlaa_bridge::RT_REFLECTION_WATER_LOBE) != 0;
     // Ray Reconstruction denoises the frame (RAW): the reflections' hit distance for it. It is the one denoiser, given
     // independent samples [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-713, :756-757], for a host that says so
     // (RT_REFLECTION_WHOLE): no history (its textures not made), no Steadier Water clamp, no filter. A host without that bit
@@ -7693,6 +7702,7 @@ class RtScene12 {
           textures.emplace_back(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           textures.emplace_back(specular_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          if (water_lobe_) textures.emplace_back(water_lobe_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
       }
 #if defined(RENODX_NRD)
@@ -8444,7 +8454,8 @@ class RtScene12 {
                                 | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u)
                                 | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0)
                                        ? LIGHTS_LOBE_GUIDE
-                                       : 0u),
+                                       : 0u)
+                                | (water_waves ? LIGHTS_WATER_LOBE : 0u),
             // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].
@@ -10052,6 +10063,9 @@ class RtScene12 {
             request.inputs[6] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
             request.written[1] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
           }
+          if (water_waves) {
+            request.inputs[7] = {.resource = water_lobe_.Get(), .format = DXGI_FORMAT_R32G32_UINT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+          }
         } else {
           request.scale = std::max(shared.rt_bounce_scale, 1u);
           request.first_range = rrg_first_range;
@@ -11294,6 +11308,8 @@ class RtScene12 {
     // t25, t26: the late surfaces' depth and normal (rt_late_surface.hlsli; null without the addon's late light).
     LATE_DEPTH,
     LATE_SURFACE,
+    // t88: the rivers' waves (rt_camera.hlsli water_lobe; null without them).
+    WATER_LOBE,
     // t36-t39 (R-2735; null until a frame's paths ask them): which body of last frame's scene is which of this one's (rt_body_map.h),
     // the two sets of the TLAS's descs (placed_instances_), the add-on's answers.
     BODY_TABLE,
@@ -11359,7 +11375,7 @@ class RtScene12 {
   static_assert(PT_SMOOTHED - CACHE_KEYS + 10 == 107 && PT_SELECTION - CACHE_KEYS + 10 == 112 && RENDER_MOTION == PT_SELECTION + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1);
   static_assert(DI_SUN_ORIGIN - SUN_SHARE + 128 == 129 && SUN_PROBE - SUN_SHARE + 128 == 131 && SUN_SHARE_TINT - SUN_SHARE + 128 == 132);
-  static_assert(TORCH_LIST == LIGHT_PDF + 1 && GEO_NORMALS == TORCH_MAPS + 1 && LATE_DEPTH == RECORDS_LAST + 1 && BODY_TABLE == LATE_SURFACE + 1
+  static_assert(TORCH_LIST == LIGHT_PDF + 1 && GEO_NORMALS == TORCH_MAPS + 1 && LATE_DEPTH == RECORDS_LAST + 1 && BODY_TABLE == WATER_LOBE + 1
                 && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
   static constexpr UINT LightPdfWritten(UINT mip) {
@@ -11377,9 +11393,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 31;
+  static constexpr size_t TABLE_RANGES = 32;
 #else
-  static constexpr size_t TABLE_RANGES = 29;
+  static constexpr size_t TABLE_RANGES = 30;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -11472,6 +11488,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
+  static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's: NEE-AT picks the torches at the hits (LIGHTS_REGIR's builds without its cells), the torches
   // looked at and the rays there (NEEAT_PICKS).
@@ -13920,6 +13937,9 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LISTED_LIGHTS = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(dlaa_bridge::RtLight)}};
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC WATER_LOBE_VIEW = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                      .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC GEO_NORMALS_VIEW = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .Texture2D = {.MipLevels = 1}};
@@ -14083,6 +14103,7 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
     device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
+    device_->CreateShaderResourceView(nullptr, &WATER_LOBE_VIEW, Descriptor(WATER_LOBE));
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
     device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
     WriteBodyViews();
@@ -14750,6 +14771,8 @@ class RtScene12 {
       const D3D12_RESOURCE_STATES guide_state = call.guides ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON;
       add({.name = "positions", .source = positions_.Get(), .state = SHADER_READ, .descriptor = POSITIONS, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "geo_normal", .source = geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
+      add({.name = "water_lobe", .source = water_lobe_.Get(), .state = (call.kind == ReferenceKind::REFLECTIONS) ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON,
+           .descriptor = WATER_LOBE, .format = DXGI_FORMAT_R32G32_UINT, .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
       add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR, .format = DXGI_FORMAT_R16G16B16A16_FLOAT});
@@ -14804,6 +14827,7 @@ class RtScene12 {
         }
       }
       device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(DESCRIPTOR_COUNT + GEO_NORMALS));
+      device_->CreateShaderResourceView(nullptr, &WATER_LOBE_VIEW, Descriptor(DESCRIPTOR_COUNT + WATER_LOBE));
       device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(DESCRIPTOR_COUNT + PREVIOUS_GEO_NORMALS));
       // SIGMA's masks never change: the live ones (no frozen copy).
       device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(DESCRIPTOR_COUNT + SUN_BLUE_NOISE));
@@ -22899,7 +22923,7 @@ class RtScene12 {
     std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 28> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 29> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},
       {"positions", &dlaa_bridge::Shared::rt_positions},
       {"geo_normal", &dlaa_bridge::Shared::rt_geo_normal},
@@ -22928,6 +22952,7 @@ class RtScene12 {
       {"late_surface", &dlaa_bridge::Shared::rt_late_surface},
       {"late_visibility", &dlaa_bridge::Shared::rt_late_visibility},
       {"late_tint", &dlaa_bridge::Shared::rt_late_tint},
+      {"water_lobe", &dlaa_bridge::Shared::rt_water_lobe},
   }};
   // The two DI textures' names (format 2; Shared::rt_di_light's elements, which have no member pointer of their own).
   static constexpr std::array<const char*, 2> DI_LIGHT_NAMES = {"di_light_0", "di_light_1"};
@@ -24180,7 +24205,7 @@ class RtScene12 {
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"geo_normal", geo_normals_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
-               {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
+               {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}, {"water_lobe", water_lobe_.Get()}}) {
         // A live take's DI request: their hashes alone, to show that nothing wrote them since the trace (G5, R-807).
         if (input != nullptr && (request != 4 || !player_)) {
           const auto [rows, columns] = crop(input);
@@ -24747,6 +24772,7 @@ class RtScene12 {
   // The addon's.
   ComPtr<ID3D12Resource> vertices_;
   ComPtr<ID3D12Resource> positions_;
+  ComPtr<ID3D12Resource> water_lobe_;   // the addon's (Shared::rt_water_lobe)
   ComPtr<ID3D12Resource> geo_normals_;  // the drawn triangles' own (none from an add-on without them)
   ComPtr<ID3D12Resource> sun_;
   ComPtr<ID3D12Resource> visibility_;

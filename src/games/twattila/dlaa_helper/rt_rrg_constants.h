@@ -16,6 +16,7 @@
 //   pixels to where the pixel was last frame, no jitter);
 //   t45 / t46: TRACE sun_rays (lit share, blocker's distance) / the ambient; BOUNCE light (rgb) / its hit distance;
 //   REFLECT light x the share that met (a: its hit distance, -1 left out) / the specular occlusion; TORCHES diffuse / specular;
+//   t47 REFLECT the rivers' waves (../water_lobe.hlsli; null: none);
 //   u0 depth R32F, u1 motion RGBA16F, u2 normals, u3 specular albedo, u4 diffuse albedo (R10G10B10A2), u5 the first signal, u6
 //   the second.
 // Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t46

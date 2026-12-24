@@ -75,7 +75,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     return;
   }
   const float3 normal = tile_normal[center_texel];
-  const int radius = (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
+  const int radius = (int)round(saturate(TracedLobeRoughness(id.xy, guide_roughness[id.xy]) * 3.f) * 2.f);
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;
   float share = 0.f;

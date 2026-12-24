@@ -970,15 +970,16 @@ inline std::vector<uint32_t> ReadCensus(ID3D11DeviceContext* native, ID3D11Unord
   return read;
 }
 
+// Far Water From Waves (its host sets both, water_builds.hpp): this frame's lobe of the rivers (null: none), and it cleaned by the G-buffer.
+static ID3D11ShaderResourceView* (*water_lobe)() = nullptr;
+static void (*clean_water_lobe)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* colour, ID3D11ShaderResourceView* material) = nullptr;
+
 // The G-buffer guides (aa_rr_guides into the bridge's) from the main view's G-buffer channels 1-3 (`gbuffer`), the
 // compute bindings it changes put back. `water_motion` (RewriteGuides under WATER_GUIDE_FADED: the water's motion, its
 // t3; else null): Faded's fade, and on a traced frame the water's motion census (u4) into one trace line. `targets`
 // (G-1's scratch textures; null: the bridge's guides) in the bridge's guides' order and formats. `drawn_depth` (Apply under
 // Settings::late_guides: the frame's final depth): aa_rr_late_guides instead, over the render size. False: not
 // single-sampled 2D views (nothing written).
-// Far Water From Waves (its host sets both, water_builds.hpp): this frame's lobe of the rivers (null: none), and it cleaned by the G-buffer.
-static ID3D11ShaderResourceView* (*water_lobe)() = nullptr;
-static void (*clean_water_lobe)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* colour, ID3D11ShaderResourceView* material) = nullptr;
 inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer,
                         ID3D11ShaderResourceView* water_motion = nullptr,
                         const std::array<ID3D11UnorderedAccessView*, 4>* targets = nullptr,
