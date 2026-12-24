@@ -1984,10 +1984,8 @@
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
 - Read `docs/CXX_STYLE.md` before C++ edits (designated initializers, local lambdas, no single-use helpers).
-- Build: `cmake --build --preset clang-x64-release --target renodx-rysesonofrome.addon64` (HDR) /
-  `renodx-rysesonofrome_dlss.addon64` (DLSS). Bin64 holds symlinks to `build/Release` (`0renodx-rysesonofrome`,
-  `1renodx-rysesonofrome_dlss`, `2renodx-devkit`).
-- If the build can't write the addon (game or zombie `Ryse.exe` running), rename the old file aside and rebuild.
+- Ryse is one add-on (since 11-15): `cmake --build --preset clang-x64-release --target renodx-rysesonofrome.addon64`.
+  Installs are stamped copies made by `tw_install.py`, no links in Bin64.
 - Shell heredocs eat backslashes (`\0`, `\\`): write edit scripts with the Write tool, then run them with python.
 
 ## Ryse reverse-engineering facts
