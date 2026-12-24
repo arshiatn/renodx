@@ -27,6 +27,7 @@
 #include "./rt_camera.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
+#include "./rt_water_facet.hlsli"
 
 Texture2D<float3> light : register(t9);               // the prepared light (bounce texels; PATH_LIGHT_FINAL: the light buffer, render pixels)
 Texture2D<float4> previous_color : register(t10);     // last frame's scene colour (render pixels)
@@ -4464,6 +4465,11 @@ float LobeDensity(float3 receiver, float3 normal, float3 view, float alpha, floa
   return GgxReflectionDensity(max(dot(normal, view), BACK_FACING_COSINE), saturate(dot(normal, normalize(view + direction))), alpha);
 }
 
+// Whether a pixel's reflection rays leave from facets of its river's waves (WaterFacetRay), not from the guides' one lobe.
+bool FollowsWaves(uint2 pixel, float3 view) {
+  return WaterLobeWords(pixel).x != 0u && view.y > 0.f;
+}
+
 // The render pixel an Own ReSTIR texel stands for this frame: one of its 2 x 2, a different one each frame.
 uint2 ReservoirPixel(uint2 texel) {
   return min(texel * 2u + uint2(frame & 1u, (frame >> 1) & 1u), uint2(width, height) - 1u);
@@ -4485,7 +4491,8 @@ void ReflectReservoirTexel(uint2 id) {
   const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
   const float alpha = ReflectAlpha(roughness);
   float4 position = 0.f;
-  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT) position = positions[pixel];
+  // None for a river's waves: a GGX sample is not one of their rays (ReflectPixel).
+  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT && WaterLobeWords(pixel).x == 0u) position = positions[pixel];
   if (position.w <= 0.f) {
 #if RT_RESERVOIR_COMPACT
     reflect_samples[set][id] = 0u;
@@ -4598,11 +4605,19 @@ void ReflectPixel(uint2 id) {
   }
   fold = fold && all(beside);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = BounceOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]);
+  // A river's waves (Far Water From Waves): the rays leave the level water, each off a facet of its own (WaterFacetRay). `normal` and the GGX lobe
+  // are not theirs: no reuse asks that lobe's density for such a pixel, and `alpha` only says how long its history and how wide its filter is.
+  const bool waves = FollowsWaves(id, view);
+  float3 origin;
+  if (waves) {
+    origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);
+  } else {
+    origin = BounceOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]);
+  }
   const float roughness = GuideRoughness(saturate(raw_roughness));
-  const float alpha = ReflectAlpha(roughness);
-  const bool mirror = roughness < MIRROR_ROUGHNESS;
-  const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+  const float alpha = waves ? (raw_roughness * raw_roughness) : ReflectAlpha(roughness);
+  const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
+  const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (waves || roughness <= ROUGH_LIMIT);
   const bool occlusion = (path_flags & PATH_SPECULAR_OCCLUSION) != 0u && !traced;
 #if defined(REFLECT_ONE_SAMPLE)
   // Its build for a request of one sample a pixel (rt_reflect_one): the loop's sums and the lobe's basis are not kept across
@@ -4671,8 +4686,18 @@ void ReflectPixel(uint2 id) {
     // today's.
     draw = NrdLanePoint(NRD_SITE_REFLECT, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(width, height), sample, samples, DIM_GGX + sample * 2u, draw);
 #endif
-    float3 direction = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw, cap_k);
-    float n_dot_l = dot(normal, direction);
+    // Read again for each sample: nothing of it lives across PathRadiance (R-1629: registers).
+    const bool off_facet = FollowsWaves(id, view);
+    float facet_density = 0.f;
+    float3 direction;
+    float n_dot_l = 1.f;
+    [branch]
+    if (off_facet) {
+      direction = WaterFacetRay(UnpackWaterLobe(WaterLobeWords(id)), view, draw, facet_density);
+    } else {
+      direction = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw, cap_k);
+      n_dot_l = dot(normal, direction);
+    }
     draws += 1.f;
     // An older host's draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's
     // distribution there, so the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
@@ -4686,12 +4711,16 @@ void ReflectPixel(uint2 id) {
       draws += 1.f;
     }
     if (n_dot_l <= 0.f) continue;
-    const float weight = mirror ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
+    const float weight = (mirror || off_facet) ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
     lobe += weight;
 #if defined(SHARC) || defined(PATH_NEEAT)
     // Its density for the cache's read gate: a mirror's widens no cone, so its ray reads no voxel there (rt_sharc_path.hlsli).
-    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),
-                            mirror ? 0.f : sqrt(alpha));
+    if (off_facet) {
+      path_start = ScreenCone(position.w, facet_density, sqrt(alpha));
+    } else {
+      path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),
+                              mirror ? 0.f : sqrt(alpha));
+    }
 #endif
 #if defined(PATH_NEEAT)
     // The material's own share of the reflection (its Fresnel colour) is the composite's: this request does not know it.
@@ -4701,8 +4730,9 @@ void ReflectPixel(uint2 id) {
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
-    const bool folded = fold && dot(direction, surface_normal) < 0.f;
-    if (fold) {
+    // A river's facets have turned theirs up already.
+    const bool folded = fold && !off_facet && dot(direction, surface_normal) < 0.f;
+    if (fold && !off_facet) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }
     if (traced) {
@@ -4718,7 +4748,7 @@ void ReflectPixel(uint2 id) {
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && Luminance(sample_light) > 0.f) {
+            && Luminance(sample_light) > 0.f && !FollowsWaves(id, view)) {
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
@@ -4773,7 +4803,7 @@ void ReflectPixel(uint2 id) {
 #if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
     lobe = draws;
 #else
-    lobe = draws * ((mirror || nrd_occlusion) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
+    lobe = draws * ((mirror || nrd_occlusion || waves) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
 #endif
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
@@ -4813,7 +4843,7 @@ void ReflectPixel(uint2 id) {
   // light (the game's environment has the open share): out (Fable M5). Nor one below the folded surface: the folded
   // rays' integrand there is the fold's. MUTANT_REFLECT_REUSE_SKY (tests): a sky sample as a surface's (the sky bar's
   // must-fail).
-  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
+  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
     const uint set = REUSE_SET;
     const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
     const Reservoir bounce = LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], bounce_texel);
@@ -4898,7 +4928,7 @@ void ReflectPixel(uint2 id) {
   // lobes' ratios it was far noisier, near walls a pixel's shift moves a lobe's density at a sample far), if in view,
   // joins the rays' own by the samples each stands for (the share that met a surface stays the rays': the reservoirs
   // keep only those).
-  if ((path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
+  if ((path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA && !waves) {
     const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
     // A neighbour's reservoir is loaded again to be merged, not kept from its tests: five of them with their receivers did
     // not fit the registers (Nsight GPU Trace at 4K: spilled to local memory).

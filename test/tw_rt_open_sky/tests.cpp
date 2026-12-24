@@ -89,6 +89,10 @@
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
+// 17. Far Water From Waves (R-2824, rt_water_facet.hlsli): a river's rays by the mean and the spread of its waves, six eye heights from 0.3 to
+//    60 degrees, four azimuths, the waves' mean toward and away from the eye, in a white sky, over a bank and with towers behind it: against
+//    the plain sums over every facet, each weighed by the area it shows and none below .001 (NVIDIA WaveWorks' max(.001, V.NN), over Z.NN as
+//    the paper has it). Under a roof: no reservoir touches such a pixel. Each FAULT must miss.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -186,6 +190,49 @@ struct Stats {
 };
 
 }  // namespace
+
+struct Edit {
+  std::string from;
+  std::string to;
+};
+// dxc's own include handler with `edits` made in what it loads.
+class EditedIncludes : public IDxcIncludeHandler {
+ public:
+  EditedIncludes(IDxcUtils* utils, IDxcIncludeHandler* files, const std::vector<Edit>& edits) : utils_(utils), files_(files), edits_(edits), found_(edits.size()) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlob> loaded;
+    if (const HRESULT read = files_->LoadSource(name, &loaded); FAILED(read)) return read;
+    std::string text(static_cast<const char*>(loaded->GetBufferPointer()), loaded->GetBufferSize());
+    std::erase(text, '\r');
+    for (size_t index = 0; index < edits_.size(); ++index) {
+      const auto& [from, to] = edits_[index];
+      const size_t place = text.find(from);
+      if (place == std::string::npos) continue;
+      found_[index] = (text.find(from, place + 1) == std::string::npos) ? 1 : 2;
+      text.replace(place, from.size(), to);
+    }
+    ComPtr<IDxcBlobEncoding> blob;
+    const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &blob);
+    if (SUCCEEDED(made)) *source = blob.Detach();
+    return made;
+  }
+  [[nodiscard]] bool AllFound() const {
+    return std::ranges::all_of(found_, [](int count) { return count == 1; });
+  }
+  // On the stack of the one compile it serves.
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+
+ private:
+  IDxcUtils* utils_;
+  IDxcIncludeHandler* files_;
+  const std::vector<Edit>& edits_;
+  std::vector<int> found_;
+};
 
 int main(int argc, char** argv) {
   if (argc < 3) {
@@ -416,7 +463,8 @@ int main(int argc, char** argv) {
     std::map<std::string, ComPtr<ID3D12Resource>> constants;  // by cbuffer name, persistently mapped upload buffers
     std::map<std::string, uint8_t*> mapped;
   };
-  const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass) {
+  // `edits`: a planted fault, put into the helper's text as the compiler loads it; one that is not there once fails.
+  const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass, const std::vector<Edit>& edits = {}) {
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
@@ -424,7 +472,12 @@ int main(int argc, char** argv) {
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    EditedIncludes edited(utils.Get(), includes.Get(), edits);
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), edits.empty() ? includes.Get() : &edited, IID_PPV_ARGS(&result));
+    if (!edited.AllFound()) {
+      std::printf("a planted fault's text is not there once\n");
+      return false;
+    }
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -1440,6 +1493,388 @@ int main(int argc, char** argv) {
           std::printf("   its input's hit distance: %zu texel-frames OFF the mark (-1 untraced, >= 0 traced), one read %.1f\n", marks_wrong, mark_wrong_seen);
         }
         if (!passed) ++failures;
+      }
+
+      // 17. Far Water From Waves: a cell each eye height, azimuth, mean and spread of the waves; the river's two words in water_lobe.
+      {
+        struct Waves {
+          std::array<double, 2> mean;    // slopes
+          std::array<double, 3> spread;  // the words' three, as the shader unpacks them
+          Vec3 view;
+        };
+        // water_effects.hpp PatchWaterWidths' packing.
+        const auto pack = [](const std::array<double, 2>& mean, double sx, double sz, double turn) {
+          const double length = std::sqrt(1.0 + mean[0] * mean[0] + mean[1] * mean[1]);
+          const auto part = [](double n) { return static_cast<uint32_t>(std::floor(n * 32767.0 + 32768.5)); };
+          return std::array<uint32_t, 2>{part(mean[0] / length) | (part(mean[1] / length) << 16),
+                                         std::min(static_cast<uint32_t>(sx * 4094.0 + 0.5), 2047u)
+                                             | (std::min(static_cast<uint32_t>(std::max(turn * sz * 2046.0 + 1024.5, 0.0)), 2047u) << 11)
+                                             | (std::min(static_cast<uint32_t>(std::sqrt(1.0 - turn * turn) * sz * 2046.0 + 0.5), 1023u) << 22)};
+        };
+        const auto unpack = [](const std::array<uint32_t, 2>& words, Waves* waves) {
+          const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.0) / 32767.0;
+          const double z = (static_cast<double>(words[0] >> 16) - 32768.0) / 32767.0;
+          const double y = std::sqrt(1.0 - x * x - z * z);
+          waves->mean = {x / y, z / y};
+          waves->spread = {(words[1] & 0x7FFu) / 4094.0, (static_cast<double>((words[1] >> 11) & 0x7FFu) - 1024.0) / 2046.0, (words[1] >> 22) / 2046.0};
+        };
+        constexpr std::array<double, 6> EYES = {0.3, 0.8, 2.3, 6.0, 20.0, 60.0};
+        constexpr std::array<double, 4> AZIMUTHS = {0.0, 45.0, 90.0, 135.0};
+        constexpr std::array<std::array<double, 2>, 6> MEANS = {{{0.0, 0.0}, {0.03, 0.0}, {-0.03, 0.0}, {0.08, 0.0}, {-0.08, 0.0}, {0.0, 0.05}}};  // along the view, across
+        // Deviations along x and z and their correlation: a river with every wave lost in the pixel; a one-way tile, .06 and .19 turned by 30
+        // degrees; a strongly correlated one; the floor; then for means that look away from the eye.
+        const double one_way_xx = 0.75 * 0.0036 + 0.25 * 0.0361;
+        const double one_way_zz = 0.25 * 0.0036 + 0.75 * 0.0361;
+        const std::array<std::array<double, 3>, 6> SPREADS = {{{0.088, 0.081, 0.0},
+                                                              {std::sqrt(one_way_xx), std::sqrt(one_way_zz), 0.4330127 * (0.0036 - 0.0361) / std::sqrt(one_way_xx * one_way_zz)},
+                                                              {0.1, 0.1, 0.9},
+                                                              {0.0032, 0.0032, 0.0},
+                                                              {0.0032, 0.0032, 0.0},
+                                                              {0.03, 0.03, 0.0}}};
+        std::vector<Waves> views;
+        std::vector<std::array<uint32_t, 2>> view_words;
+        for (size_t spread = 0; spread < SPREADS.size(); ++spread) {
+          for (size_t mean = 0; mean < ((spread < 4) ? MEANS.size() : 1u); ++mean) {
+            for (const double azimuth : AZIMUTHS) {
+              for (const double eye : EYES) {
+                const std::array<double, 2> along = {std::cos(azimuth * PI / 180.0), std::sin(azimuth * PI / 180.0)};
+                const std::array<double, 2> slopes = (spread < 4) ? MEANS[mean] : std::array{-0.2, 0.0};
+                view_words.push_back(pack({slopes[0] * along[0] - slopes[1] * along[1], slopes[0] * along[1] + slopes[1] * along[0]}, SPREADS[spread][0],
+                                          SPREADS[spread][1], SPREADS[spread][2]));
+                Waves waves = {.view = {std::cos(eye * PI / 180.0) * along[0], std::sin(eye * PI / 180.0), std::cos(eye * PI / 180.0) * along[1]}};
+                unpack(view_words.back(), &waves);
+                views.push_back(waves);
+              }
+            }
+          }
+        }
+        constexpr uint32_t RIVER_COLUMNS = 32;
+        constexpr uint32_t RIVER_ROWS = 20;
+        CHECK(views.size() <= size_t{RIVER_COLUMNS} * RIVER_ROWS);
+        const auto view_of = [](uint32_t x, uint32_t y) { return size_t{y / (HEIGHT / RIVER_ROWS)} * RIVER_COLUMNS + x / (WIDTH / RIVER_COLUMNS); };
+
+        // The sky: red 1, green a bank of .2 up to 5 degrees, blue the bank with a black tower 6 degrees wide and 25 high in each mirrored
+        // azimuth. The card and the sums read the same texels.
+        constexpr uint32_t CUBE = 2048;
+        std::vector<std::array<uint8_t, 4>> cube_texels(size_t{CUBE} * CUBE * 6);
+        const auto face_direction = [](uint32_t face, double u, double v) {
+          const std::array<Vec3, 6> directions = {{{1, -v, -u}, {-1, -v, u}, {u, 1, v}, {u, -1, -v}, {u, -v, 1}, {-u, -v, -1}}};
+          return Normalize(directions[face]);
+        };
+        for (uint32_t face = 0; face < 6; ++face) {
+          for (uint32_t y = 0; y < CUBE; ++y) {
+            for (uint32_t x = 0; x < CUBE; ++x) {
+              const Vec3 d = face_direction(face, (x + 0.5) / CUBE * 2.0 - 1.0, (y + 0.5) / CUBE * 2.0 - 1.0);
+              const double height = std::asin(d.y) * 180.0 / PI;
+              const double azimuth = std::atan2(-d.z, -d.x) * 180.0 / PI;  // of the view it mirrors
+              const bool tower = height < 25.0 && std::ranges::any_of(AZIMUTHS, [&](double seen) { return std::abs(azimuth - seen) < 3.0; });
+              const uint8_t bank = (height < 5.0) ? 51 : 255;
+              cube_texels[(size_t{face} * CUBE + y) * CUBE + x] = {255, bank, tower ? uint8_t{0} : bank, 255};
+            }
+          }
+        }
+        const auto sky_at = [&](const Vec3& d) {
+          const std::array<double, 3> size = {std::abs(d.x), std::abs(d.y), std::abs(d.z)};
+          const size_t axis = (size[1] >= size[0] && size[1] >= size[2]) ? 1 : ((size[0] >= size[2]) ? 0 : 2);
+          const bool negative = (axis == 0 ? d.x : (axis == 1 ? d.y : d.z)) < 0.0;
+          const std::array<std::array<double, 2>, 6> places = {{{-d.z, -d.y}, {d.z, -d.y}, {d.x, d.z}, {d.x, -d.z}, {d.x, -d.y}, {-d.x, -d.y}}};
+          const size_t face = axis * 2 + (negative ? 1 : 0);
+          const double x = std::clamp((places[face][0] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
+          const double y = std::clamp((places[face][1] / size[axis] + 1.0) * 0.5 * CUBE - 0.5, 0.0, CUBE - 1.001);
+          const auto column = static_cast<size_t>(x);
+          const auto line = static_cast<size_t>(y);
+          std::array<double, 2> light = {};
+          for (size_t corner = 0; corner < 4; ++corner) {
+            const double weight = ((corner & 1) != 0 ? x - column : 1.0 - (x - column)) * ((corner & 2) != 0 ? y - line : 1.0 - (y - line));
+            const auto& texel = cube_texels[(face * CUBE + line + (corner >> 1)) * CUBE + column + (corner & 1)];
+            light[0] += weight * texel[1] / 255.0;
+            light[1] += weight * texel[2] / 255.0;
+          }
+          return light;
+        };
+        // The plain sums: every facet of the slopes' own distribution, weighed by the area it shows, none below .001, mirrored, turned up at the
+        // level water.
+        std::vector<std::array<double, 2>> river_expected(views.size());
+        {
+          tw_test::InParallel(views.size(), [&](size_t index) {
+            const Waves& waves = views[index];
+            constexpr int STEPS = 400;
+            constexpr double REACH = 5.0;
+            std::array<double, 2> light = {};
+            double shown = 0.0;
+            for (int i = 0; i < STEPS; ++i) {
+              const double t = ((i + 0.5) / STEPS * 2.0 - 1.0) * REACH;
+              for (int j = 0; j < STEPS; ++j) {
+                const double u = ((j + 0.5) / STEPS * 2.0 - 1.0) * REACH;
+                const Vec3 up = {waves.mean[0] + waves.spread[0] * t, 1.0, waves.mean[1] + waves.spread[1] * t + waves.spread[2] * u};
+                const double weight = std::exp(-0.5 * (t * t + u * u)) * std::max(Dot(waves.view, up), 0.001);
+                const Vec3 facet = Normalize(up);
+                const double cosine = 2.0 * Dot(waves.view, facet);
+                const auto sky = sky_at({cosine * facet.x - waves.view.x, std::abs(cosine * facet.y - waves.view.y), cosine * facet.z - waves.view.z});
+                light[0] += weight * sky[0];
+                light[1] += weight * sky[1];
+                shown += weight;
+              }
+            }
+            river_expected[index] = {light[0] / shown, light[1] / shown};
+          });
+        }
+
+        std::vector<std::array<float, 4>> river_positions(positions.size(), {0.f, 0.f, 0.f, 0.f});
+        std::vector<std::array<uint32_t, 2>> river_words(positions.size(), {0u, 0u});
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            const size_t index = size_t{y} * WIDTH + x;
+            const size_t view = view_of(x, y);
+            if (view >= views.size()) continue;
+            const Vec3& v = views[view].view;
+            river_positions[index] = {static_cast<float>(camera.x - 10.0 * v.x), static_cast<float>(camera.y - 10.0 * v.y), static_cast<float>(camera.z - 10.0 * v.z), 10.f};
+            river_words[index] = view_words[view];
+          }
+        }
+        ComPtr<ID3D12Resource> river_positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        ComPtr<ID3D12Resource> river_words_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
+        ComPtr<ID3D12Resource> river_roughness_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+        const std::vector<float> river_roughness(positions.size(), 0.352f);  // squared .124
+        fill(river_positions_texture.Get(), river_positions.data(), 16);
+        fill(river_words_texture.Get(), river_words.data(), 8);
+        fill(river_roughness_texture.Get(), river_roughness.data(), 4);
+        const D3D12_HEAP_PROPERTIES river_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+        const D3D12_RESOURCE_DESC river_cube_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = CUBE, .Height = CUBE, .DepthOrArraySize = 6, .MipLevels = 1,
+                                                     .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+        ComPtr<ID3D12Resource> river_cube;
+        CHECK(SUCCEEDED(device->CreateCommittedResource(&river_heap, D3D12_HEAP_FLAG_NONE, &river_cube_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&river_cube))));
+        for (UINT face = 0; face < 6; ++face) {
+          D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+          uint64_t total = 0;
+          device->GetCopyableFootprints(&river_cube_desc, face, 1, 0, &footprint, nullptr, nullptr, &total);
+          CHECK(footprint.Footprint.RowPitch == CUBE * 4);
+          staging.push_back(upload(cube_texels.data() + size_t{face} * CUBE * CUBE, total));
+          const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = river_cube.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
+          const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+          list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+        CHECK(execute());
+
+        constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;
+        struct RiverRun {
+          const char* fault;  // nullptr: the shipped pass
+          std::vector<Edit> edits;
+        };
+        const std::string RAY_CALL = "direction = WaterFacetRay(UnpackWaterLobe(WaterLobeWords(id)), view, draw, facet_density);";
+        const std::string STRETCH = "const float2 stretched = ROOT_2 * float2(spread.x * view.x + spread.y * view.z, spread.z * view.z);";
+        const std::vector<RiverRun> river_runs = {
+            {nullptr, {}},
+            {"P1 GGX's slopes",
+             {{"  const float2 turned = -float2(turn.x * slope.x - turn.y * slope.y, turn.y * slope.x + turn.x * slope.y);",
+               "  const float3 ggx_view = normalize(float3(stretched, max(seen_mean, 1e-3f)));\n"
+               "  const float ggx_z = (1.f - random.y) * (1.f + ggx_view.z) - ggx_view.z;\n"
+               "  const float ggx_side = sqrt(saturate(1.f - ggx_z * ggx_z));\n"
+               "  const float3 ggx = float3(ggx_side * cos(6.2831853f * random.x), ggx_side * sin(6.2831853f * random.x), ggx_z) + ggx_view;\n"
+               "  const float2 turned = ggx.xy / max(ggx.z, 1e-6f);"}}},
+            {"P2 the root of 2 left out", {{"static const float ROOT_2 = 1.41421356f;", "static const float ROOT_2 = 1.f;"}}},
+            {"P3 round the mean normal turned to the eye",
+             {{RAY_CALL,
+               "{\n      WaterLobe near_lobe = UnpackWaterLobe(WaterLobeWords(id));\n"
+               "      const float3x3 near_basis = Basis(ViewFacingNormal(near_lobe.normal, view));\n"
+               "      const float3 near_view = mul(near_basis, view);\n      near_lobe.normal = float3(0.f, 1.f, 0.f);\n"
+               "      const float3 near_ray = WaterFacetRay(near_lobe, near_view.xzy, draw, facet_density);\n"
+               "      direction = mul(near_ray.xzy, near_basis);\n      direction.y = abs(direction.y);\n    }"}}},
+            {"P5 the spread's triangle turned over",
+             {{STRETCH, "const float2 stretched = ROOT_2 * float2(spread.x * view.x, spread.y * view.x + spread.z * view.z);"},
+              {"float2(spread.x * turned.x, spread.y * turned.x + spread.z * turned.y)", "float2(spread.x * turned.x + spread.y * turned.y, spread.z * turned.y)"}}},
+            {"P6 no correlation", {{"const float3 spread = lobe.spread;\n  // The view", "const float3 spread = float3(lobe.spread.x, 0.f, lobe.spread.z);\n  // The view"}}},
+            {"P7 rays not turned up", {{"return float3(ray.x, abs(ray.y), ray.z);", "return ray;"}}},
+            {"P10 the view's x and z changed over",
+             {{STRETCH, "const float2 stretched = ROOT_2 * float2(spread.x * view.z + spread.y * view.x, spread.z * view.x);"}}},
+            {"P11 the least weight left out", {{"static const float LEAST_SEEN = 0.001f;", "static const float LEAST_SEEN = 1e-12f;"}}},
+            {"P12 the tangent without its sign", {{"const float tan_theta = across / seen_mean;", "const float tan_theta = across / max(seen_mean, 1e-6f);"}}},
+            {"P15 GGX's mean weight left on", {{"(mirror || nrd_occlusion || waves) ? 1.f", "(mirror || nrd_occlusion) ? 1.f"}}},
+            {"P15 GGX's weight left on", {{"(mirror || off_facet) ? 1.f", "mirror ? 1.f"}}},
+            {"P16 the mean's size alone",
+             {{"seen_mean = (seen_mean < 0.f) ? min(seen_mean, -1e-6f) : max(seen_mean, 1e-6f);", "seen_mean = max(abs(seen_mean), 1e-6f);"}}},
+        };
+        for (const RiverRun& run : river_runs) {
+          Pass river;
+          CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &river, run.edits));
+          bind_pass(&river, {{"scene", open_scene.tlas.Get()},
+                             {"position_pool", open_scene.vertices.Get()},
+                             {"positions", river_positions_texture.Get()},
+                             {"sun", sun_texture.Get()},
+                             {"guide_normals", normals_texture.Get()},
+                             {"guide_roughness", river_roughness_texture.Get()},
+                             {"water_lobe", river_words_texture.Get()},
+                             {"environment", river_cube.Get()},
+                             {"reflect_lobe_weight", table_texture.Get()},
+                             {"reflection", reflection_texture.Get()}});
+          set_uint(&river, "Settings", "width", WIDTH);
+          set_uint(&river, "Settings", "height", HEIGHT);
+          set_uint(&river, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE);
+          set_uint(&river, "Paths", "lights_in_bounce", LIGHTS_WATER_LOBE);
+          set_uint(&river, "Paths", "path_samples", 8);
+          set_float(&river, "Paths", "bounce_range", 10.f);
+          set_float(&river, "Paths", "reflection_range", 10.f);
+          std::vector<std::array<double, 4>> sums(views.size());
+          size_t broken = 0;
+          const uint32_t frames = (run.fault == nullptr) ? 10 : 2;
+          for (uint32_t frame = 1; frame <= frames; ++frame) {
+            set_uint(&river, "Settings", "frame", frame);
+            CHECK(dispatch(&river, WIDTH, HEIGHT));
+            const std::vector<uint8_t> light = read(reflection_texture.Get(), 8);
+            for (uint32_t y = 0; y < HEIGHT; ++y) {
+              for (uint32_t x = 0; x < WIDTH; ++x) {
+                const size_t view = view_of(x, y);
+                if (view >= views.size()) continue;
+                const size_t index = size_t{y} * WIDTH + x;
+                std::array<double, 3> seen;
+                for (size_t channel = 0; channel < 3; ++channel) seen[channel] = half_at(light, index * 4 + channel);
+                if (!std::isfinite(seen[0] + seen[1] + seen[2])) {
+                  ++broken;
+                  continue;
+                }
+                for (size_t channel = 0; channel < 3; ++channel) sums[view][channel] += seen[channel];
+                sums[view][3] += 1.0;
+              }
+            }
+          }
+          std::array<double, 3> worst = {};
+          std::array<size_t, 3> worst_view = {};
+          for (size_t view = 0; view < views.size(); ++view) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double off = std::abs(sums[view][channel] / sums[view][3] - ((channel == 0) ? 1.0 : river_expected[view][channel - 1]));
+              if (off > worst[channel]) {
+                worst[channel] = off;
+                worst_view[channel] = view;
+              }
+            }
+          }
+          const bool holds = broken == 0 && worst[0] <= 0.002 && worst[1] <= 0.01 && worst[2] <= 0.01;
+          const bool passed = holds == (run.fault == nullptr);
+          std::printf("%s 17 a river's waves, %zu views%s%s: worst off in a white sky %.4f (bar .002), over a bank %.4f, with towers %.4f (bar .01; views %zu, %zu, %zu), "
+                      "%zu broken values\n", passed ? "PASS" : "FAIL", views.size(), (run.fault != nullptr) ? ", FAULT " : "", (run.fault != nullptr) ? run.fault : "", worst[0],
+                      worst[1], worst[2], worst_view[0], worst_view[1], worst_view[2], broken);
+          if (!passed) ++failures;
+        }
+
+        // Rays that meet something: under the roof of light 1 the left half is the river, the right half ground of the same guide. The reuse of
+        // the bounce's reservoirs and the reflections' own must leave the river's light as it is, bit for bit, and must change the ground's.
+        std::vector<std::array<uint32_t, 2>> half_words(positions.size(), {0u, 0u});
+        for (size_t index = 0; index < half_words.size(); ++index) {
+          if (index % WIDTH < WIDTH / 2) half_words[index] = pack({0.0, 0.0}, 0.088, 0.081, 0.0);
+        }
+        ComPtr<ID3D12Resource> half_words_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
+        ComPtr<ID3D12Resource> no_words_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
+        ComPtr<ID3D12Resource> dim_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // light .5: a reservoir's sample shows
+        ComPtr<ID3D12Resource> own_samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        ComPtr<ID3D12Resource> own_data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+        const std::vector<std::array<uint32_t, 2>> no_words(positions.size(), {0u, 0u});
+        const std::vector<std::array<uint16_t, 4>> dim(positions.size(), {0x3800, 0x3800, 0x3800, 0x3C00});
+        fill(half_words_texture.Get(), half_words.data(), 8);
+        fill(no_words_texture.Get(), no_words.data(), 8);
+        fill(dim_texture.Get(), dim.data(), 8);
+        CHECK(execute());
+        constexpr uint32_t PATH_REFLECT_OWN = 8388608u;
+        const auto river_request = [&](Pass* pass, uint32_t extra, ID3D12Resource* words, ID3D12Resource* seen_light, bool reservoirs) {
+          std::map<std::string, ID3D12Resource*> bound = {{"scene", roofed_scene.tlas.Get()},
+                                                          {"position_pool", roofed_scene.vertices.Get()},
+                                                          {"positions", positions_texture.Get()},
+                                                          {"sun", sun_texture.Get()},
+                                                          {"guide_normals", normals_texture.Get()},
+                                                          {"guide_roughness", river_roughness_texture.Get()},
+                                                          {"previous_color", seen_light},
+                                                          {"previous_positions", seen_roof_texture.Get()},
+                                                          {"water_lobe", words},
+                                                          {"reflect_samples", own_samples_texture.Get()},
+                                                          {"reflect_data", own_data_texture.Get()}};
+          if (!reservoirs) {
+            bound.insert({{"surface_origins", origins_texture.Get()}, {"reuse_samples", samples_texture.Get()}, {"reuse_data", data_texture.Get()},
+                          {"specular_hit_distance", hit_distance_texture.Get()}, {"nrd_reflection", nrd_texture.Get()}});
+          }
+          bind_pass(pass, bound);
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", 1);
+          set_uint(pass, "Paths", "path_flags",
+                   PATH_GUIDES | PATH_REFLECTIONS | PATH_SQUARED_LOBE | PATH_HISTORY_VALID | (reservoirs ? 0u : (PATH_RAW | PATH_NRD)) | extra);
+          set_uint(pass, "Paths", "lights_in_bounce", LIGHTS_WATER_LOBE);
+          set_uint(pass, "Paths", "path_samples", 1);
+          set_uint(pass, "Paths", "bounce_width", WIDTH);
+          set_uint(pass, "Paths", "bounce_height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_scale", 1);
+          set_float(pass, "Paths", "bounce_range", 10.f);
+          set_float(pass, "Paths", "sky_range", 1.0e4f);
+          set_float(pass, "Paths", "reflection_range", 1.0e4f);
+          set_constant(pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
+          return dispatch(pass, WIDTH, HEIGHT);
+        };
+        // The pixels of the river (0) and the ground (1) where two reads differ in their first `bytes`.
+        const auto differ = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, size_t texel, std::array<size_t, 2>* count) {
+          for (size_t index = 0; index < positions.size(); ++index) {
+            if (std::memcmp(a.data() + index * texel, b.data() + index * texel, texel) != 0) ++(*count)[(index % WIDTH < WIDTH / 2) ? 0 : 1];
+          }
+        };
+        const std::string REUSE_JOIN = "  if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA";
+        const std::string OWN_JOIN = "  if ((path_flags & PATH_REFLECT_OWN) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA";
+        const std::vector<RiverRun> reuse_runs = {
+            {nullptr, {}},
+            {"P14 the rays' share an eighth", {{" && !FollowsWaves(id, view)) {", ") {"}}},
+            {"P14b the bounce's sample joins", {{REUSE_JOIN + " && !waves) {", REUSE_JOIN + ") {"}}},
+            {"P14c the own samples join", {{OWN_JOIN + " && !waves) {", OWN_JOIN + ") {"}}},
+        };
+        const std::vector<Edit> KEEPS_RIVERS = {{" && WaterLobeWords(pixel).x == 0u) position = positions[pixel];", " && WaterLobeWords(pixel).x != 1u) position = positions[pixel];"}};
+        for (const bool fault : {false, true}) {
+          Pass reservoirs;
+          CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT_RESERVOIR"}, &reservoirs, fault ? KEEPS_RIVERS : std::vector<Edit>{}));
+          CHECK(river_request(&reservoirs, 0u, half_words_texture.Get(), dim_texture.Get(), true));
+          const std::vector<uint8_t> kept = read(own_data_texture.Get(), 16);
+          std::array<size_t, 2> made = {};
+          for (uint32_t y = 0; y < HEIGHT / 2; ++y) {
+            for (uint32_t x = 0; x < WIDTH / 2; ++x) {
+              uint32_t word = 0;
+              std::memcpy(&word, kept.data() + (size_t{y} * WIDTH + x) * 16 + 4, 4);
+              if ((word >> 16) != 0) ++made[(x < WIDTH / 4) ? 0 : 1];
+            }
+          }
+          const bool passed = made[1] != 0 && (made[0] == 0) == !fault;
+          std::printf("%s 17 the reflections' own reservoirs%s: %zu of the river's texels hold a sample, %zu of the ground's\n", passed ? "PASS" : "FAIL",
+                      fault ? ", FAULT P14d made for the river too" : "", made[0], made[1]);
+          if (!passed) ++failures;
+          // For the runs below: reservoirs everywhere.
+          if (!fault) CHECK(river_request(&reservoirs, 0u, no_words_texture.Get(), dim_texture.Get(), true));
+          if (!fault) {
+            for (const RiverRun& run : reuse_runs) {
+              Pass river;
+              CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &river, run.edits));
+              CHECK(river_request(&river, 0u, half_words_texture.Get(), white_texture.Get(), false));
+              const std::vector<uint8_t> alone_light = read(nrd_texture.Get(), 16);
+              const std::vector<uint8_t> alone_distance = read(hit_distance_texture.Get(), 4);
+              double river_light = 0.0;
+              size_t river_pixels = 0;  // the views' cells leave the picture's last rows without a surface
+              for (size_t index = 0; index < positions.size(); ++index) {
+                if (index % WIDTH >= WIDTH / 2 || positions[index][3] <= 0.f) continue;
+                float red = 0.f;
+                std::memcpy(&red, alone_light.data() + index * 16, 4);
+                river_light += red;
+                ++river_pixels;
+              }
+              river_light /= static_cast<double>(river_pixels);
+              std::array<std::array<size_t, 2>, 2> changed = {};
+              for (const uint32_t extra : {PATH_REFLECT_REUSE, PATH_REFLECT_OWN}) {
+                CHECK(river_request(&river, extra, half_words_texture.Get(), white_texture.Get(), false));
+                auto& count = changed[(extra == PATH_REFLECT_REUSE) ? 0 : 1];
+                differ(alone_light, read(nrd_texture.Get(), 16), 16, &count);
+                differ(alone_distance, read(hit_distance_texture.Get(), 4), 4, &count);
+              }
+              const bool ground = changed[0][1] != 0 && changed[1][1] != 0;
+              const bool holds = changed[0][0] == 0 && changed[1][0] == 0 && std::abs(river_light - 1.0) < 1e-3;
+              const bool right = ground && holds == (run.fault == nullptr);
+              std::printf("%s 17 under a roof of light 1%s%s: the river's light %.4f; from ReSTIR GI %zu river and %zu ground values change, from the own samples "
+                          "%zu and %zu%s\n", right ? "PASS" : "FAIL", (run.fault != nullptr) ? ", FAULT " : "", (run.fault != nullptr) ? run.fault : "", river_light,
+                          changed[0][0], changed[0][1], changed[1][0], changed[1][1], ground ? "" : " (VOID: the ground's did not change)");
+              if (!right) ++failures;
+            }
+          }
+        }
       }
     }
   }

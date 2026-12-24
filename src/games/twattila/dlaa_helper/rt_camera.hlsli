@@ -105,6 +105,8 @@ static const uint LIGHTS_ALL = 32768u;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
 static const uint LIGHTS_LOBE_GUIDE = 16384u;
+// A reflections request's (every build): water_lobe holds this frame's rivers (dlaa_bridge.h RT_REFLECTION_WATER_LOBE).
+static const uint LIGHTS_WATER_LOBE = 1u << 26;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and
@@ -238,6 +240,18 @@ float ReflectAlpha(float roughness) {
 // MIRROR_ROUGHNESS and ROUGH_LIMIT take.
 float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
+}
+
+// Far Water From Waves: a river's waves in each pixel (../water_lobe.hlsli); null without them.
+Texture2D<uint2> water_lobe : register(t88);
+uint2 WaterLobeWords(uint2 pixel) {
+  return ((lights_in_bounce & LIGHTS_WATER_LOBE) != 0u) ? water_lobe[pixel] : 0u;
+}
+
+// The linear roughness of the lobe a pixel's reflection rays were drawn from, by its roughness guide: what the denoisers and the filter take.
+// A river's waves are in the guide as they are; ReflectAlpha stops at the 0.32 of the opaque surfaces' lobe.
+float TracedLobeRoughness(uint2 pixel, float guide) {
+  return (WaterLobeWords(pixel).x != 0u) ? guide : sqrt(ReflectAlpha(GuideRoughness(guide)));
 }
 
 // Whether a pixel shows a thin card of `instances` (grass, a tree's leaves): one of theirs crosses the camera's way within

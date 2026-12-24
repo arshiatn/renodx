@@ -107,8 +107,10 @@ RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
+#include "./water_lobe.hlsli"
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
+Texture2D<uint2> water_lobe : register(t12);  // Far Water From Waves (water_lobe.hlsli); unbound: 0
 #include "./material_id.hlsli"
 #endif
 cbuffer guides_camera : register(b0) {
@@ -199,13 +201,29 @@ void main(uint3 id : SV_DispatchThreadID)
   }
 #endif
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
-  const float water_roughness = max(0.0300061f, g_water_roughness);
+  float water_roughness = max(0.0300061f, g_water_roughness);
+  float3 guide_normal = world_normal;
+  float guide_n_dot_v = n_dot_v;
+#if defined(TW_RR_MODELS)
+  // A river's mean normal and its waves' whole spread in place of the pixel's one random wave: the half vector of the view and the mirrored ray
+  // folded up at the level water, the rule its own shader takes o0 by.
+  const uint2 lobe_words = water ? water_lobe[id.xy] : 0u;
+  const bool far_water = lobe_words.x != 0u;
+  if (far_water) {
+    const WaterLobe lobe = UnpackWaterLobe(lobe_words);
+    const float3 view = normalize(g_camera_position - on_ray.xyz / on_ray.w);
+    const float3 mirrored = reflect(-view, lobe.normal);
+    guide_normal = normalize(view + float3(mirrored.x, abs(mirrored.y), mirrored.z));
+    guide_n_dot_v = dot(guide_normal, view);
+    water_roughness = WaterGuideRoughness(lobe);
+  }
+#endif
   float3 water_specular = (float3)WATER_CONSTANT;
   if (water && g_water_guide != WATER_GUIDE_CONSTANT) {
 #ifdef TW_RR_LATE
-    water_specular = RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v);
+    water_specular = RrSpecularAlbedo(colour.a * material.rgb, water_roughness, guide_n_dot_v);
 #else
-    water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v);
+    water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, guide_n_dot_v);
 #endif
   }
   if (water && g_water_guide == WATER_GUIDE_FADED) {
@@ -262,21 +280,22 @@ void main(uint3 id : SV_DispatchThreadID)
   }
   diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
   specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  normals[id.xy] = float4(guide_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
-  if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
+  if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(max(0.0300061f, g_water_roughness));
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
 #if defined(TW_RR_MODELS)
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g));
+  normals[id.xy] = float4(guide_normal, MaterialId(game_stencil[id.xy].g));
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif
   const float given_roughness = sky ? 0.f : (water ? water_roughness : linear_roughness);
   roughness[id.xy] = given_roughness;
 #if defined(TW_RR_MODELS)
-  specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(given_roughness);
+  // Today's for such water: from 0.25 on 0 would stand for the sky.
+  specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(far_water ? max(0.0300061f, g_water_roughness) : given_roughness);
 #endif
 #endif
 }

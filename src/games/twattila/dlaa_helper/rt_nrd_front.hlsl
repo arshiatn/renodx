@@ -305,7 +305,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The traced lobe's linear roughness, sqrt(alpha), not the G-buffer's: REBLUR took the default lobe's reflections for 2-3
   // times rougher, blurred sharp ones and kept them longer. The lobe's own below MIRROR_ROUGHNESS too, where its ray is the
   // mirror's [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5, hands the material's roughness, no delta of its own].
-  const float roughness = sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))));
+  const float roughness = TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]));
 #if defined(NRD_FRONT_REFLECT)
   const float reflect_hit = REBLUR_FrontEnd_CompressHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true);

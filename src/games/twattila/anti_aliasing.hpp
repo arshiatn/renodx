@@ -168,6 +168,7 @@ struct Settings {
   bool torch_di = false;
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
+  bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 2> volume_cells = {};
@@ -969,6 +970,10 @@ inline std::vector<uint32_t> ReadCensus(ID3D11DeviceContext* native, ID3D11Unord
   return read;
 }
 
+// Far Water From Waves (its host sets both, water_builds.hpp): this frame's lobe of the rivers (null: none), and it cleaned by the G-buffer.
+static ID3D11ShaderResourceView* (*water_lobe)() = nullptr;
+static void (*clean_water_lobe)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* colour, ID3D11ShaderResourceView* material) = nullptr;
+
 // The G-buffer guides (aa_rr_guides into the bridge's) from the main view's G-buffer channels 1-3 (`gbuffer`), the
 // compute bindings it changes put back. `water_motion` (RewriteGuides under WATER_GUIDE_FADED: the water's motion, its
 // t3; else null): Faded's fade, and on a traced frame the water's motion census (u4) into one trace line. `targets`
@@ -996,6 +1001,11 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   native->CSGetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
   ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
   native->CSSetShaderResources(STENCIL_SLOT, 1, &stencil);
+  constexpr UINT LOBE_SLOT = 12;  // aa_rr_guides.cs water_lobe
+  ComPtr<ID3D11ShaderResourceView> game_lobe_slot;
+  native->CSGetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
+  auto* const lobe = (water_lobe != nullptr ? water_lobe() : nullptr);
+  native->CSSetShaderResources(LOBE_SLOT, 1, &lobe);
 #endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
@@ -1095,6 +1105,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   native->CSSetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+  native->CSSetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
 #endif
   return true;
 }
@@ -1948,6 +1959,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
+       .water_lobe = settings.water_lobe,
        .volume_cells = settings.volume_cells});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
@@ -3834,6 +3846,9 @@ inline void ArmGuidesCheck() {
 // water in it, rt_scene OnReflectionDraw's, and the object motion drawn so far: the ocean's in it) into the guides' own
 // target; the sun light draws' guides have no water, so they need none.
 inline void RewriteGuidesFrom(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer, ID3D11ShaderResourceView* depth_view) {
+  if (internal::clean_water_lobe != nullptr) {
+    internal::clean_water_lobe(native, gbuffer[1], gbuffer[2]);
+  }
   {
     const std::unique_lock lock(internal::runtime.mutex);
     auto& runtime = internal::runtime;

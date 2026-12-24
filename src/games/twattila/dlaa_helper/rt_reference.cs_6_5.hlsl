@@ -379,9 +379,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
-    const bool mirror = roughness < MIRROR_ROUGHNESS;
+    const bool waves = FollowsWaves(pixel, normalize(Camera() - surface));  // a river's facets, as the helper draws them (WaterFacetRay)
+    if (waves && variant == REF_SAME_START) {
+      origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);  // ReflectPixel's
+    }
+    const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
-    const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+    const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (waves || roughness <= ROUGH_LIMIT);
     const bool light = (ref_word & REF_REFLECT_LIGHT) != 0u;
     float3 tangent;
     float3 bitangent;
@@ -430,7 +434,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       // composes no light elsewhere), w the weight.
       float3 direction;
       float weight;
-      if (mirror) {
+      if (waves) {
+        float density;
+        direction = WaterFacetRay(UnpackWaterLobe(WaterLobeWords(pixel)), view, u, density);
+        weight = 1.f;
+      } else if (mirror) {
         direction = reflect(-view, normal);
         weight = 1.f;
       } else {
@@ -440,7 +448,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         weight = (RefBreak() == REF_BREAK_NO_G2G1) ? ((light_local.z > 0.f) ? 1.f : 0.f) : RefVisibleNormalWeight(view_local.z, light_local.z, alpha);
       }
       // [NV: RTXDI FullSample RAB_Surface.hlsli:310-317: no light between the shading normal's plane and the triangle's.]
-      const bool above = dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f);
+      const bool above = waves || (dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f));
       bool counted = false;
       if (above && traced) {
         float hit_distance;

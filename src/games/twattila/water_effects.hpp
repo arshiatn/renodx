@@ -20,6 +20,7 @@
 #include <format>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -293,34 +294,35 @@ inline D3D11_SAMPLER_DESC WaterSampler(float mip_bias) {
 constexpr UINT WADING_WAVES_SLOT = 53;
 constexpr float WADING_WINDOW = 307.2f;
 
-// A river's or a plane's shader with the wading units' waves (empty: not as expected). Behind the four instructions that make its waves' sum
-// a normal, there once and outside every branch:
+// Where a river's or a plane's shader makes its waves' sum a normal, four instructions that are there once and outside every branch:
 //   add rN.m, rN, l(0, 1, 0, 0) / dp3 r, rN, rN / rsq r, r / mul rN.m, r, rN
-// the wave normal W is mixed in as RTX Remix does it (translucent_surface_material_interaction.slangh:184): normalize(n + weight x (W - up)).
-// Where the picture has no slope or no weight, or none is bound, a movc keeps the game's n, its bits.
-inline std::vector<uint8_t> PatchWaterWaves(std::span<const uint8_t> code, const WaterShader& water) {
+struct WaveSum {
+  size_t temps_at = 0;                // dcl_temps
+  size_t behind = 0;                  // the mul's end
+  uint32_t normal = 0;                // rN
+  uint32_t normal_mask = 0;           // m
+  std::vector<size_t> samples;        // the normal map's samples
+  std::vector<uint32_t> extended;     // their extended tokens, none below shader model 5
+  std::set<uint32_t> samplers;        // the slots the shader declares
+  std::set<uint32_t> resources;
+};
+inline std::optional<WaveSum> FindWaveSum(const std::vector<uint32_t>& tokens, uint32_t normal_slot) {
   constexpr uint32_t UP = std::bit_cast<uint32_t>(1.f);
-  dxbc::Program program = dxbc::Read(code);
-  auto& tokens = program.tokens;
-  if (tokens.empty()) return {};
-  size_t temps_at = 0;
-  size_t behind = 0;                // the mul's end
-  uint32_t normal = 0;              // rN
-  uint32_t normal_mask = 0;         // m
-  std::vector<uint32_t> extended;   // the normal map's own sample's extended tokens, none below shader model 5
+  WaveSum sum;
   int nesting = 0;
   int anchors = 0;
   for (size_t at = 2; at < tokens.size();) {
     const uint32_t opcode = tokens[at] & 0x7FF;
     const size_t length = dxbc::Length(tokens, at);
-    if (length == 0) return {};
-    if (opcode == dxbc::OP_DCL_TEMPS) temps_at = at;
-    if (opcode == dxbc::OP_DCL_SAMPLER && tokens[at + 2] == WATER_SAMPLER_SLOT) return {};
-    if (opcode == dxbc::OP_DCL_RESOURCE && tokens[at + 2] == WADING_WAVES_SLOT) return {};
-    if (opcode == dxbc::OP_SAMPLE && extended.empty()) {
+    if (length == 0) return std::nullopt;
+    if (opcode == dxbc::OP_DCL_TEMPS) sum.temps_at = at;
+    if (opcode == dxbc::OP_DCL_SAMPLER) sum.samplers.insert(tokens[at + 2]);
+    if (opcode == dxbc::OP_DCL_RESOURCE) sum.resources.insert(tokens[at + 2]);
+    if (opcode == dxbc::OP_SAMPLE) {
       const size_t operands = dxbc::internal::FirstOperand(tokens, at);
-      if (operands + 8 <= at + length && (tokens[operands + 4] & 0x001FF000) == 0x00107000 && tokens[operands + 5] == water.normal_slot) {
-        extended.assign(tokens.begin() + static_cast<ptrdiff_t>(at + 1), tokens.begin() + static_cast<ptrdiff_t>(operands));
+      if (operands + 8 <= at + length && (tokens[operands + 4] & 0x001FF000) == 0x00107000 && tokens[operands + 5] == normal_slot) {
+        sum.samples.push_back(at);
+        sum.extended.assign(tokens.begin() + static_cast<ptrdiff_t>(at + 1), tokens.begin() + static_cast<ptrdiff_t>(operands));
       }
     }
     if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDLOOP || opcode == dxbc::OP_ENDSWITCH) --nesting;
@@ -350,15 +352,29 @@ inline std::vector<uint8_t> PatchWaterWaves(std::span<const uint8_t> code, const
             && add[2].values == std::array<uint32_t, 4>{0u, UP, 0u, 0u} && is_normal(dot[1]) && is_normal(dot[2]) && is_length(root[0]) && is_length(root[1])
             && is_normal(scaled[0]) && scaled[0].select == add[0].select && is_length(scaled[1]) && is_normal(scaled[2])) {
           ++anchors;
-          if (nesting == 0) behind = next;
-          normal = add[0].index[0];
-          normal_mask = add[0].select;
+          if (nesting == 0) sum.behind = next;
+          sum.normal = add[0].index[0];
+          sum.normal_mask = add[0].select;
         }
       }
     }
     at += length;
   }
-  if (temps_at == 0 || anchors != 1 || behind == 0) return {};
+  if (sum.temps_at == 0 || anchors != 1 || sum.behind == 0) return std::nullopt;
+  return sum;
+}
+
+// A river's or a plane's shader with the wading units' waves (empty: not as expected). Behind its waves' sum (FindWaveSum)
+// the wave normal W is mixed in as RTX Remix does it (translucent_surface_material_interaction.slangh:184): normalize(n + weight x (W - up)).
+// Where the picture has no slope or no weight, or none is bound, a movc keeps the game's n, its bits.
+inline std::vector<uint8_t> PatchWaterWaves(std::span<const uint8_t> code, const WaterShader& water) {
+  constexpr uint32_t UP = std::bit_cast<uint32_t>(1.f);
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  const std::optional<WaveSum> sum = FindWaveSum(tokens, water.normal_slot);
+  if (!sum || sum->samplers.contains(WATER_SAMPLER_SLOT) || sum->resources.contains(WADING_WAVES_SLOT)) return {};
+  const auto& [temps_at, behind, normal, normal_mask, samples, extended, samplers, resources] = *sum;
   // The normal's x, y and z in its register, and the wave's x, y and z in the lanes the normal has them.
   std::array<uint32_t, 3> lanes = {};
   uint32_t from_wave = 0;
@@ -409,6 +425,184 @@ inline std::vector<uint8_t> PatchWaterWaves(std::span<const uint8_t> code, const
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), DECLARATIONS.begin(), DECLARATIONS.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
+}
+
+// Far Water From Waves (R-2824, water_builds.hpp): the first two moments of the normal map's slopes, own mips of both
+// (water_moments.cs_5_0.hlsl), and the river's mean normal and the spread of its waves in a pixel, water_lobe.hlsli's two words.
+constexpr UINT WATER_SLOPES_SLOT = 61;
+constexpr UINT WATER_SQUARES_SLOT = 62;
+constexpr uint32_t WATER_LOBE_TARGET = 4;
+
+// A river's or a plane's shader that also writes the mean and the spread of its waves, as NVIDIA WaveWorks takes them (OceanSurfacePS.hlsl; empty: not
+// as expected). Its own targets are not touched. Before each of the normal map's three samples, at that sample's own coordinates (2E9F5935 writes the
+// result over them): the moments m and q there, faded to m x m where the map is magnified (:110-122, :227), summed with the shader's weights 1, 1, .3
+// (CombineMoments, :196-202). Behind the waves' sum (FindWaveSum): divided by the sum's up part, at least 1e-5 wide (:500-501, :614), and packed.
+// `waves`: a build PatchWaterWaves made; the wading units' waves bend the mean and bring no spread (:312, :321).
+inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, const WaterShader& water, bool waves) {
+  namespace parts = dxbc::internal;
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  const std::optional<WaveSum> sum = FindWaveSum(tokens, water.normal_slot);
+  constexpr std::array<float, 3> WEIGHTS = {1.f, 1.f, 0.3f};
+  if (!sum || sum->samples.size() != WEIGHTS.size() || sum->samples.back() >= sum->behind) return {};
+  if (sum->samplers.contains(WATER_SAMPLER_SLOT) != waves || sum->resources.contains(WADING_WAVES_SLOT) != waves) return {};
+  if (sum->resources.contains(WATER_SLOPES_SLOT) || sum->resources.contains(WATER_SQUARES_SLOT)) return {};
+  const size_t input_chunk = parts::FindChunk(code, program, "ISGN");
+  const size_t output_chunk = parts::FindChunk(code, program, "OSGN");
+  std::vector<parts::Element> inputs;
+  std::vector<parts::Element> outputs;
+  if (input_chunk == program.offsets.size() || output_chunk == program.offsets.size()) return {};
+  if (!parts::ReadElements(code, program, input_chunk, &inputs) || !parts::ReadElements(code, program, output_chunk, &outputs)) return {};
+  if (outputs.size() != WATER_LOBE_TARGET) return {};
+  for (uint32_t target = 0; target < WATER_LOBE_TARGET; ++target) {
+    if (!parts::Named(outputs[target], "sv_target") || outputs[target].reg != target) return {};
+  }
+  outputs.push_back({.name = outputs[0].name, .index = WATER_LOBE_TARGET, .system_value = outputs[0].system_value, .component_type = parts::TYPE_UINT,
+                     .reg = WATER_LOBE_TARGET, .mask = 0x3, .rw_mask = 0xC});
+
+  using Tokens = std::vector<uint32_t>;
+  constexpr uint32_t SATURATE = 1u << 13;
+  constexpr uint32_t OP_LOG = 47;
+  constexpr uint32_t OP_SQRT = 75;
+  const uint32_t mean = tokens[sum->temps_at + 1];  // the sum of the normals' x, z and up parts
+  const uint32_t spread = mean + 1;                 // of the slopes' variances x x, z z and x z
+  const uint32_t first = mean + 2;
+  const uint32_t second = mean + 3;
+  const uint32_t derivative = ((tokens[0] >> 4) & 0xF) >= 5 ? dxbc::OP_DERIV_RTX_COARSE : dxbc::OP_DERIV_RTX;
+  const uint32_t derivative_y = ((tokens[0] >> 4) & 0xF) >= 5 ? dxbc::OP_DERIV_RTY_COARSE : dxbc::OP_DERIV_RTY;
+  // A temporary's parts by name ("xyxx"), `negated` or not; a number for every lane.
+  const auto temp = [](uint32_t reg, std::string_view lanes, bool negated = false) -> Tokens {
+    uint32_t swizzle = 0;
+    for (size_t lane = 0; lane < 4; ++lane) swizzle |= (lanes[lane] == 'w' ? 3u : static_cast<uint32_t>(lanes[lane] - 'x')) << (2 * lane);
+    const uint32_t operand = 0x00100006 | (swizzle << 4);
+    return negated ? Tokens{operand | 0x80000000u, 0x00000041u, reg} : Tokens{operand, reg};
+  };
+  const auto number = [](float value) -> Tokens { return {dxbc::IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; };
+  const auto into = [](uint32_t reg, uint32_t mask) -> Tokens { return {parts::MaskedOperand(parts::OPERAND_TEMP, mask), reg}; };
+  constexpr uint32_t X = 0x1;
+  constexpr uint32_t Y = 0x2;
+  constexpr uint32_t Z = 0x4;
+  constexpr uint32_t W = 0x8;
+  Tokens added;
+  // `extended`: the normal map's own sample's tokens (a 2D texture of floats), as every read of a texture takes them in shader model 5.
+  const auto emit = [&added](uint32_t opcode, std::initializer_list<Tokens> operands, const Tokens& extended = {}) {
+    const size_t at = added.size();
+    added.push_back(opcode | (extended.empty() ? 0u : (1u << 31)));
+    added.insert(added.end(), extended.begin(), extended.end());
+    for (const Tokens& operand : operands) added.insert(added.end(), operand.begin(), operand.end());
+    added[at] |= static_cast<uint32_t>(added.size() - at) << 24;
+  };
+  const auto texture = [](uint32_t slot) -> Tokens { return {0x00107E46, slot}; };
+  const Tokens sampler = {0x00106000, WATER_SAMPLER_SLOT};
+  const Tokens& extended = sum->extended;
+
+  // Behind the sum first: what stands before it keeps its place.
+  emit(dxbc::OP_ADD, {into(mean, Z), temp(mean, "zzzz"), number(1.f)});
+  emit(dxbc::OP_DIV, {into(first, X | Y), temp(mean, "xyxx"), temp(mean, "zzzz")});  // the mean's tilt
+  emit(dxbc::OP_MUL, {into(mean, W), temp(mean, "zzzz"), temp(mean, "zzzz")});
+  emit(dxbc::OP_DIV, {into(spread, X | Y | Z), temp(spread, "xyzx"), temp(mean, "wwww")});
+  emit(dxbc::OP_MAX, {into(spread, X | Y), temp(spread, "xyxx"), number(0.f)});
+  emit(dxbc::OP_ADD, {into(spread, X | Y), temp(spread, "xyxx"), number(1e-5f)});
+  // mean = normalize(tilt.x, 1, tilt.y)
+  emit(dxbc::OP_DP2, {into(first, Z), temp(first, "xyxx"), temp(first, "xyxx")});
+  emit(dxbc::OP_ADD, {into(first, Z), temp(first, "zzzz"), number(1.f)});
+  emit(dxbc::OP_RSQ, {into(first, Z), temp(first, "zzzz")});
+  emit(dxbc::OP_MUL, {into(mean, X | Z), temp(first, "xxyx"), temp(first, "zzzz")});
+  emit(dxbc::OP_MOV, {into(mean, Y), temp(first, "zzzz")});
+  if (waves) {
+    // mean = normalize(mean + weight x (W - up)), W = normalize(-slope x, 1, -slope z), as PatchWaterWaves
+    emit(dxbc::OP_MUL, {into(first, X | Y), {0x00101086, water.world_input}, number(1.f / WADING_WINDOW)});
+    emit(dxbc::OP_SAMPLE, {into(first, X | Y | Z | W), temp(first, "xyxx"), texture(WADING_WAVES_SLOT), sampler}, extended);
+    emit(dxbc::OP_DP2, {into(second, W), temp(first, "xyxx"), temp(first, "xyxx")});
+    emit(dxbc::OP_ADD, {into(second, W), temp(second, "wwww"), number(1.f)});
+    emit(dxbc::OP_RSQ, {into(second, W), temp(second, "wwww")});
+    emit(dxbc::OP_MUL, {into(second, X | Z), temp(first, "xxyx", true), temp(second, "wwww")});
+    emit(dxbc::OP_ADD, {into(second, Y), temp(second, "wwww"), number(-1.f)});
+    emit(dxbc::OP_MAD, {into(mean, X | Y | Z), temp(first, "zzzz"), temp(second, "xyzx"), temp(mean, "xyzx")});
+    emit(dxbc::OP_DP3, {into(mean, W), temp(mean, "xyzx"), temp(mean, "xyzx")});
+    emit(dxbc::OP_RSQ, {into(mean, W), temp(mean, "wwww")});
+    emit(dxbc::OP_MUL, {into(mean, X | Y | Z), temp(mean, "wwww"), temp(mean, "xyzx")});
+  }
+  // spread = sx, sz, r = clamp(xz / max(sx sz, 1e-6), -.999, .999)
+  emit(OP_SQRT, {into(spread, X | Y), temp(spread, "xyxx")});
+  emit(dxbc::OP_MUL, {into(spread, W), temp(spread, "xxxx"), temp(spread, "yyyy")});
+  emit(dxbc::OP_MAX, {into(spread, W), temp(spread, "wwww"), number(1e-6f)});
+  emit(dxbc::OP_DIV, {into(spread, Z), temp(spread, "zzzz"), temp(spread, "wwww")});
+  emit(dxbc::OP_MAX, {into(spread, Z), temp(spread, "zzzz"), number(-0.999f)});
+  emit(dxbc::OP_MIN, {into(spread, Z), temp(spread, "zzzz"), number(0.999f)});
+  // o4.x = ftou(mean.x 32767 + 32768.5) | ftou(mean.z 32767 + 32768.5) << 16: never 0
+  const auto target = [](uint32_t mask) -> Tokens { return {parts::MaskedOperand(parts::OPERAND_OUTPUT, mask), WATER_LOBE_TARGET}; };
+  const auto shift = [](uint32_t bits) -> Tokens { return {dxbc::IMMEDIATE_SCALAR, bits}; };
+  emit(dxbc::OP_MAD, {into(mean, X | Z), temp(mean, "xxzx"), number(32767.f), number(32768.5f)});
+  emit(dxbc::OP_FTOU, {into(mean, X | Z), temp(mean, "xxzx")});
+  emit(dxbc::OP_ISHL, {into(mean, Z), temp(mean, "zzzz"), shift(16)});
+  emit(dxbc::OP_OR, {target(X), temp(mean, "xxxx"), temp(mean, "zzzz")});
+  // o4.y = sx in 11 bits, r sz in 11 bits, sqrt(1 - r r) sz in 10 bits, .5 at most
+  emit(dxbc::OP_MAD, {into(first, X), temp(spread, "xxxx"), number(4094.f), number(0.5f)});
+  emit(dxbc::OP_MIN, {into(first, X), temp(first, "xxxx"), number(2047.f)});
+  emit(dxbc::OP_MUL, {into(first, Y), temp(spread, "zzzz"), temp(spread, "yyyy")});
+  emit(dxbc::OP_MAD, {into(first, Y), temp(first, "yyyy"), number(2046.f), number(1024.5f)});
+  emit(dxbc::OP_MAX, {into(first, Y), temp(first, "yyyy"), number(0.f)});
+  emit(dxbc::OP_MIN, {into(first, Y), temp(first, "yyyy"), number(2047.f)});
+  emit(dxbc::OP_MAD, {into(first, Z), temp(spread, "zzzz", true), temp(spread, "zzzz"), number(1.f)});
+  emit(OP_SQRT, {into(first, Z), temp(first, "zzzz")});
+  emit(dxbc::OP_MUL, {into(first, Z), temp(first, "zzzz"), temp(spread, "yyyy")});
+  emit(dxbc::OP_MAD, {into(first, Z), temp(first, "zzzz"), number(2046.f), number(0.5f)});
+  emit(dxbc::OP_MIN, {into(first, Z), temp(first, "zzzz"), number(1023.f)});
+  emit(dxbc::OP_FTOU, {into(first, X | Y | Z), temp(first, "xyzx")});
+  emit(dxbc::OP_ISHL, {into(first, Y), temp(first, "yyyy"), shift(11)});
+  emit(dxbc::OP_ISHL, {into(first, Z), temp(first, "zzzz"), shift(22)});
+  emit(dxbc::OP_OR, {into(first, X), temp(first, "xxxx"), temp(first, "yyyy")});
+  emit(dxbc::OP_OR, {target(Y), temp(first, "xxxx"), temp(first, "zzzz")});
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->behind), added.begin(), added.end());
+
+  // The samples, the last one first.
+  for (size_t index = WEIGHTS.size(); index-- > 0;) {
+    const size_t at = sum->samples[index];
+    const size_t operands = parts::FirstOperand(tokens, at);
+    const Tokens place(tokens.begin() + static_cast<ptrdiff_t>(operands + 2), tokens.begin() + static_cast<ptrdiff_t>(operands + 4));
+    const float weight = WEIGHTS.at(index);
+    added.clear();
+    if (index == 0) {
+      emit(dxbc::OP_MOV, {into(mean, X | Y | Z), number(0.f)});
+      emit(dxbc::OP_MOV, {into(spread, X | Y | Z), number(0.f)});
+    }
+    // second.w = saturate(.25 x .5 x log2(the longer side of a pixel in texels, squared))
+    emit(dxbc::OP_RESINFO, {into(first, X | Y), number(0.f), texture(WATER_SLOPES_SLOT)}, extended);
+    emit(dxbc::OP_MUL, {into(first, X | Y), place, temp(first, "xyxx")});
+    emit(derivative, {into(second, X | Y), temp(first, "xyxx")});
+    emit(derivative_y, {into(second, Z | W), temp(first, "xxxy")});
+    emit(dxbc::OP_DP2, {into(second, X), temp(second, "xyxx"), temp(second, "xyxx")});
+    emit(dxbc::OP_DP2, {into(second, Y), temp(second, "zwzz"), temp(second, "zwzz")});
+    emit(dxbc::OP_MAX, {into(second, X), temp(second, "xxxx"), temp(second, "yyyy")});
+    emit(OP_LOG, {into(second, X), temp(second, "xxxx")});
+    emit(dxbc::OP_MUL | SATURATE, {into(second, W), temp(second, "xxxx"), number(0.125f)});
+    emit(dxbc::OP_SAMPLE, {into(first, X | Y | Z | W), place, texture(WATER_SLOPES_SLOT), sampler}, extended);
+    emit(dxbc::OP_SAMPLE, {into(second, X | Y | Z), place, texture(WATER_SQUARES_SLOT), sampler}, extended);
+    // mean += w (m, sqrt(1 - m m)); spread += w w fade (q - (m.x m.x, m.y m.y, m.x m.y))
+    emit(dxbc::OP_DP2, {into(first, Z), temp(first, "xyxx"), temp(first, "xyxx")});
+    emit(dxbc::OP_ADD | SATURATE, {into(first, Z), temp(first, "zzzz", true), number(1.f)});
+    emit(OP_SQRT, {into(first, Z), temp(first, "zzzz")});
+    emit(dxbc::OP_MAD, {into(mean, X | Y | Z), temp(first, "xyzx"), number(weight), temp(mean, "xyzx")});
+    emit(dxbc::OP_MUL, {into(first, X | Y | Z), temp(first, "xyxx"), temp(first, "xyyx")});
+    emit(dxbc::OP_ADD, {into(first, X | Y | Z), temp(second, "xyzx"), temp(first, "xyzx", true)});
+    emit(dxbc::OP_MUL, {into(first, X | Y | Z), temp(first, "xyzx"), temp(second, "wwww")});
+    emit(dxbc::OP_MAD, {into(spread, X | Y | Z), temp(first, "xyzx"), number(weight * weight), temp(spread, "xyzx")});
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(at), added.begin(), added.end());
+  }
+
+  // dcl_sampler s13, mode_default (a build with waves has it) / dcl_resource_texture2d (float,float,float,float) t61, t62 / dcl_output o4.xy
+  Tokens declarations;
+  if (!waves) declarations.insert(declarations.end(), {dxbc::OP_DCL_SAMPLER | (3u << 24), 0x00106000, WATER_SAMPLER_SLOT});
+  for (const uint32_t slot : {WATER_SLOPES_SLOT, WATER_SQUARES_SLOT}) {
+    declarations.insert(declarations.end(), {dxbc::OP_DCL_RESOURCE | (3u << 11) | (4u << 24), 0x00107000, slot, 0x5555});
+  }
+  declarations.insert(declarations.end(), {dxbc::OP_DCL_OUTPUT | (3u << 24), parts::MaskedOperand(parts::OPERAND_OUTPUT, X | Y), WATER_LOBE_TARGET});
+  tokens[sum->temps_at + 1] += 4;
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->temps_at), declarations.begin(), declarations.end());
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return parts::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
 }
 
 // Where a water shader (`bend`: RIVER or SEA) begins to bend the picture of the bed by its wave's normal, that normal there (a plain

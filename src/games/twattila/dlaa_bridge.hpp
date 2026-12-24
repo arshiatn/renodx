@@ -235,6 +235,7 @@ struct PrepareOptions {
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
+  bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
   // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
   // (VolumeCells; 0: none).
   std::array<uint32_t, 2> volume_cells = {};
@@ -412,6 +413,7 @@ struct Bridge {
   DrawnTexture rt_late_surface;
   Texture rt_late_visibility;
   Texture rt_late_tint;
+  DrawnTexture rt_water_lobe;  // PrepareOptions::water_lobe's (v79); empty where it could not be made
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
   uint32_t rr_extra = 0;
@@ -1093,6 +1095,7 @@ struct SharedSet {
   uint64_t rt_late_surface = 0;
   uint64_t rt_late_visibility = 0;
   uint64_t rt_late_tint = 0;
+  uint64_t rt_water_lobe = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
@@ -1164,6 +1167,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_late_surface = set.rt_late_surface;
   shared.rt_late_visibility = set.rt_late_visibility;
   shared.rt_late_tint = set.rt_late_tint;
+  shared.rt_water_lobe = set.rt_water_lobe;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;
@@ -1316,6 +1320,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_late_surface = {};
   bridge.rt_late_visibility = {};
   bridge.rt_late_tint = {};
+  bridge.rt_water_lobe = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
   bridge.fsr_masks = {};
@@ -1427,6 +1432,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
+  options.water_lobe = options.water_lobe && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
   }
@@ -1524,6 +1530,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_late_surface = {};
     bridge.rt_late_visibility = {};
     bridge.rt_late_tint = {};
+    bridge.rt_water_lobe = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
     bridge.fsr_masks = {};
@@ -1795,12 +1802,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     shared.rt_geo_normal = 0;
   }
   // Late light's, after all a set needs: without them the water keeps the game's light.
+  const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
+    return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)
+           && SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf()));
+  };
   if (options.late_light) {
     const size_t transferred_before = transferred_count;
-    const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
-      return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)
-             && SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf()));
-    };
     if (!make_drawn(DXGI_FORMAT_R32_FLOAT, &bridge.rt_late_depth, &shared.rt_late_depth)
         || !make_drawn(DXGI_FORMAT_R16G16B16A16_SNORM, &bridge.rt_late_surface, &shared.rt_late_surface)
         || !make(DXGI_FORMAT_R8_UNORM, &bridge.rt_late_visibility, &shared.rt_late_visibility)
@@ -1818,6 +1825,17 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       shared.rt_late_visibility = 0;
       shared.rt_late_tint = 0;
       renodx::utils::log::w("[Total War] DLAA: no memory for late light's textures: the water keeps the game's sun light.");
+    }
+  }
+  if (options.water_lobe) {
+    const size_t transferred_before = transferred_count;
+    if (!make_drawn(DXGI_FORMAT_R32G32_UINT, &bridge.rt_water_lobe, &shared.rt_water_lobe)) {
+      bridge.rt_water_lobe = {};
+      internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
+      transferred_count = transferred_before;
+      transfer_error = 0;
+      shared.rt_water_lobe = 0;
+      renodx::utils::log::w("[Total War] DLAA: no memory for the rivers' waves: far rivers keep today's look.");
     }
   }
   bridge.rt_light_tile_row = (ray_tracing ? height : 0u);
