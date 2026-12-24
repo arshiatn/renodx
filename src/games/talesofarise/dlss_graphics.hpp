@@ -3244,8 +3244,13 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
       setting->is_visible = [] { return false; };
     }
   }
-  // This game's own rows after the page's row `anchor` (its key, else its label), in its section, shown with it.
-  const auto insert_after = [settings](std::string_view anchor, Setting* row) {
+  // This game's own rows after the page's row `anchor` (its key, else its label), in its section, shown with it; their
+  // defaults for the page's presets, built before them (Ray Tracing in the Helper needs a restart: not touched).
+  std::vector<std::pair<std::string, float>> own_defaults;
+  const auto insert_after = [settings, &own_defaults](std::string_view anchor, Setting* row) {
+    if (row->binding != &helper_rays_row) {
+      own_defaults.emplace_back(row->key, row->default_value);
+    }
     const auto at = std::ranges::find_if(*settings, [anchor](const Setting* setting) {
       return setting->key == anchor || (setting->key.empty() && setting->label == anchor);
     });
@@ -3320,6 +3325,13 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                                 .tooltip = "Keeps the game's own Global Illumination where the sky is open (open ground, cliffs);\n"
                                                            "ours lights what nearby surfaces cover. Off: ours alone, darker in open areas.",
                                             });
+  for (Setting* setting : *settings) {
+    if (setting->group != "page-presets") continue;
+    setting->on_change = [apply = setting->on_change, own_defaults] {
+      apply();
+      renodx::utils::settings::UpdateSettings(own_defaults);
+    };
+  }
   renodx::utils::settings::section_tints.emplace_back(TOOLS_SECTION, twattila::graphics_page::TITLE_TINT);
 
   // Graphics 1 of 2's own section.
