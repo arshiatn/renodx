@@ -337,12 +337,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
   const float bounce_hit = ((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]
                                                         : REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
+#if defined(CONTROL_NRD_BELOW_0)
+  static const bool sanitize = false;  // tests only: ReSTCV's colour goes below 0 in places, and NRD's own guard cuts it there
+#else
+  static const bool sanitize = true;
+#endif
 #if defined(NRD_SH)
   float4 packed_direction;
-  signal[id.xy] = REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true);
+  signal[id.xy] = REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, sanitize);
   signal_direction[id.xy] = packed_direction;
 #else
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true);
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, sanitize);
 #endif
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's compressed
