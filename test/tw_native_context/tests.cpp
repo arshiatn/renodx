@@ -747,10 +747,12 @@ int main() {
     };
     const auto address = [](const void* pointer) { return uint64_t{reinterpret_cast<uintptr_t>(pointer)}; };
     const uint64_t index_word = (uint64_t{DXGI_FORMAT_R16_UINT} << 32) | INDEX_OFFSET;
-    // v166's: the shader and its key family (none here), the arguments, the first vertex buffer, its stride and offset, the index buffer, its format and offset.
+    // The shader and its key family (none here), the arguments, every vertex buffer with its stride and offset, the index buffer, its format and offset.
     const auto short_key = [&](uint32_t hash, ID3D11Buffer* first) {
       return fnv({hash, core::SceneShader{}.key_family, arguments.index_count, arguments.instance_count, arguments.first_index,
-                  static_cast<uint32_t>(arguments.vertex_offset), arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0], address(indices.Get()), index_word});
+                  static_cast<uint32_t>(arguments.vertex_offset), arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0],
+                  address(instances.Get()), (uint64_t{STRIDES[1]} << 32) | OFFSETS[1], address(extra.Get()), (uint64_t{STRIDES[2]} << 32) | OFFSETS[2],
+                  address(indices.Get()), index_word});
     };
     // v166's: the shader, the arguments (a placed draw's instances 0), VS b1-b4 and their first constants, VS t0-t3, the
     // identity's vertex buffers with their strides and offsets (a placed draw's slot 0 alone), the index buffer, the mask's view,

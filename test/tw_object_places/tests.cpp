@@ -2113,13 +2113,13 @@ void Materials(Game* game) {
 void Clipped(Game* game) {
   static constexpr std::array<core::PixelMask, 1> MASKS = {{{.pixel_shader = 0, .slot = 0}}};
   Begin(game, CRY_ONE);
-  core::cut_out_masks = MASKS;
+  core::internal::cut_out_masks = MASKS;
   game->masks_there = true;
   game->Add({.name = "a grille", .mesh = 1, .place = {4.f, 0.f, 0.f}, .clipped = true});
   const Worst worst = Stand(game, 6);
   const auto holed = std::ranges::count_if(core::internal::runtime.known, [](const auto& entry) { return entry.second.mask.word != 0; });
   Tell(game, "B26", "a grille first drawn without room for moving leaves keeps its holes", worst, worst.still == 1 && holed == 1);
-  core::cut_out_masks = {};
+  core::internal::cut_out_masks = {};
   game->masks_there = false;
 }
 
