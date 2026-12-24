@@ -90,6 +90,12 @@ struct Kept {
   uint64_t frame = UINT64_MAX;
 };
 
+// A lamp of Log Details' list (AddLamp): its rows and the frame, as last drawn.
+struct LoggedLamp {
+  LampRows rows = {};
+  uint64_t frame = 0;
+};
+
 struct State {
   std::mutex mutex;
   twattila::rt_scene::Settings settings;
@@ -101,7 +107,7 @@ struct State {
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
   uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
   std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
-  std::vector<std::array<float, 4>> lamps_logged;  // LocalLight::light of Log Details' lamp lines (OnLocalLight)
+  std::vector<LoggedLamp> lamps_logged;
   Kept ambient;
   Kept reflection;
   Kept specular;
@@ -112,6 +118,37 @@ struct State {
   ComPtr<ID3D11Buffer> guide_constants;
 };
 inline State state;
+
+// Log Details' list: whether the lamp of `rows`, drawn now, is new to it (then added; 64 at most). The same lamp as RTX Remix tells it
+// [NV: dxvk-remix rtx_light_manager.cpp:674 the one at the same place with the same axis; else :190-236, :553-596 the nearest with the same
+// cone among those the last frame drew and this one has not yet, as near as a light moves in one frame (uniqueObjectDistance, set per
+// game)]: a carried lamp stays one, two lamps of one lantern are two. Under the state's lock.
+inline bool AddLamp(const LampRows& rows) {
+  constexpr size_t MAX_LAMPS = 64;
+  constexpr float MOVED_CENTIMETRES = 100.f;
+  const auto axis = std::span(rows[2]).first<3>();  // its w is padding
+  LoggedLamp* same = nullptr;
+  float nearest = MOVED_CENTIMETRES;
+  for (auto& lamp : state.lamps_logged) {
+    if (lamp.rows[1][3] != rows[1][3] || lamp.rows[4][0] != rows[4][0] || lamp.rows[4][1] != rows[4][1]) continue;
+    if (lamp.rows[0] == rows[0] && std::ranges::equal(std::span(lamp.rows[2]).first<3>(), axis)) {
+      same = &lamp;
+      break;
+    }
+    const float moved = std::hypot(lamp.rows[0][0] - rows[0][0], lamp.rows[0][1] - rows[0][1], lamp.rows[0][2] - rows[0][2]);
+    if (lamp.frame + 1 == state.frame && moved < nearest) {
+      nearest = moved;
+      same = &lamp;
+    }
+  }
+  if (same != nullptr) {
+    *same = {.rows = rows, .frame = state.frame};
+    return false;
+  }
+  if (state.lamps_logged.size() >= MAX_LAMPS) return false;
+  state.lamps_logged.push_back({.rows = rows, .frame = state.frame});
+  return true;
+}
 
 // A depth prepass draw into the scene depth (no target, depth written): an opaque prepass vertex shader's, or a masked
 // one's by its pixel shader's coverage; false: not in the scene.
@@ -523,18 +560,12 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
         && rows[0][3] > 0.f) {
       const auto sent = LampForRays(rows);
       twattila::rt_scene::AddLocalLight(sent);
-      // Log Details: each lamp once (one that moves again after a metre), what the game's shader reads and what the rays got.
-      constexpr size_t MAX_LAMPS_LOGGED = 64;
+      // Log Details: each lamp once, what the game's shader reads and what the rays got.
       const std::unique_lock lock(internal::state.mutex);
-      auto& logged = internal::state.lamps_logged;
-      if (internal::state.settings.debug_log && internal::state.settings.local_lights && logged.size() < MAX_LAMPS_LOGGED
-          && std::ranges::none_of(logged, [&sent](const std::array<float, 4>& lamp) {
-               return lamp[3] == sent.light[3] && std::hypot(lamp[0] - sent.light[0], lamp[1] - sent.light[1], lamp[2] - sent.light[2]) < 1.f;
-             })) {
-        logged.push_back(sent.light);
+      if (internal::state.settings.debug_log && internal::state.settings.local_lights && internal::AddLamp(rows)) {
         renodx::utils::log::i(std::format("[Tales rays] Lamp {}: ps {:08X}, at {:.2f} {:.2f} {:.2f} m, reach {:.2f} m, colour {:.5g} {:.5g} {:.5g}, "
                                           "sent {:.5g} {:.5g} {:.5g}, falloff exponent {:.4g}, cone {:.4g} {:.4g}{}.",
-                                          logged.size(), LOCAL_LIGHT_SHADER, sent.light[0], sent.light[1], sent.light[2], sent.light[3],
+                                          internal::state.lamps_logged.size(), LOCAL_LIGHT_SHADER, sent.light[0], sent.light[1], sent.light[2], sent.light[3],
                                           rows[1][0], rows[1][1], rows[1][2], sent.colour[0], sent.colour[1], sent.colour[2], rows[1][3],
                                           rows[4][0], rows[4][1], (sent.shadows_only ? " (a spot: its shadow alone)" : "")));
       }

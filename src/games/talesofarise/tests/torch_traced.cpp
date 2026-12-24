@@ -294,6 +294,19 @@ int wmain(int argc, wchar_t** argv) {
     if (sent_right(rays::LampForRays(swapped))) throw std::runtime_error("CONTROL: 1 / reach from the exponent's place was not caught");
     std::cout << "PASS the lamp sent to the rays; CONTROL: the raw colour and a wrong 1 / reach fail\n";
 
+    // Log Details' list over 200 frames: a point and a spot lamp in one lantern, and one carried 20 m past them, are three lamps.
+    auto carried = point;
+    carried[0][0] -= 1000.f;
+    carried[0][1] += 5.f;
+    size_t added = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+      ++rays::internal::state.frame;
+      carried[0][0] += 10.f;
+      for (const auto& drawn : {point, spot, carried}) added += (rays::internal::AddLamp(drawn) ? 1u : 0u);
+    }
+    if (added != 3) throw std::runtime_error("Log Details' list: " + std::to_string(added) + " lamps, not 3");
+    std::cout << "PASS the lamps' list: a lantern's two and a carried one are three\n";
+
     // CONTROL: the shader with the rays' visibility dropped (traced pixels lit) is caught by the blocked case.
     std::string text = warp::Read(shader_file);
     const std::string traced = "r0.z = traced_visibility;";
