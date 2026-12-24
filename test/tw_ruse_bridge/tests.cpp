@@ -111,6 +111,8 @@
 //    control, 200 frames) x 1 and the bounce's own light; Path-Traced x 0 and the bounce's light with the game's ambient as light
 //    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on.
 //    Fault (run.ps1 -Fault replaced): the add-on never tells its pass so; the last light alone fails.
+// 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
+//    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
@@ -2331,6 +2333,8 @@ int main(int argc, char** argv) {
       double jitter_error_without = 1;
       double ahead_error = 0;  // the view depth of a point 50 m ahead, metres
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
+      std::function<void()> frame_start;  // 12e's draws: the frame's first, and the main pass's after the trace point
+      std::function<void()> main_pass;
       const auto play_frame = [&] {
         bridge::OnPresent(host);
         state.scene_depth = prepass_depth;  // as the scene draws set it (OnDraw): Evaluate makes the helper's set with the rays' textures
@@ -2342,6 +2346,7 @@ int main(int argc, char** argv) {
         }
         replay.recording = ruse::ray_tracing::SceneWanted();
         rays.sun_frame = state.frame;
+        if (frame_start) frame_start();
         // The pre-pass: the ground and the plateau into its target and depth (recorded as scene draws; jittered as
         // OnDraw jitters them: rows 0 and 1 += the offset x row 3), the camera pass, the mask's copy (the game's
         // shadow-map term: 0.5 everywhere).
@@ -2392,6 +2397,10 @@ int main(int argc, char** argv) {
           jitter_error = std::max({jitter_error, std::abs(held[0] + request->jitter_x - jitter[0]), std::abs(held[1] + request->jitter_y - jitter[1])});
           jitter_error_without = std::min({jitter_error_without, std::abs(held[0] - jitter[0]), std::abs(held[1] - jitter[1])});
         }
+        if (main_pass) {
+          main_pass();
+          ruse::ray_tracing::OnBloomStart(&command_list);
+        }
         host->SetDepthStencilSurface(nullptr);
         host->BeginScene();
         {
@@ -2399,6 +2408,7 @@ int main(int argc, char** argv) {
           bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
         }
         host->EndScene();
+        if (main_pass) ruse::ray_tracing::OnBloom(&command_list);
         return rays.visibility_frame == state.frame;
       };
       std::vector<Count> traced;
@@ -2632,6 +2642,209 @@ int main(int argc, char** argv) {
         CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
         CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
         CHECK(last.light_right * 100 >= last.ground * 99);
+      }
+
+      // 12e. A sprite under the paths (OnSpriteDraw with the real helper; sprites.cpp has its picture): the atlas's second
+      // layer drawn as each frame starts (one copy over the whole of it, one colour, one normal), a card of it before any
+      // terrain draw. Once the paths have taken the ambient's place, on 99 % of the card's pixels: the s14 texel's x 0, the
+      // helper's albedo and normal guides the card's (one 8-bit step; asin(sqrt(3) / 255) and the half float's).
+      {
+        rays = ruse::ray_tracing::State{};
+        rays.ground = true;
+        rays.bounce = true;
+        rays.traced_bounce = 2;
+        rays.guides = true;
+        state.guides = true;
+        rays.proxy_queue = &proxy_queue;
+        rays.toward_sun = {static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2])};
+        rays.ambient_colour = {0.2f, 0.17f, 0.14f};
+        rays.ambient_frame = state.frame;
+        GameList sprite_list;
+        sprite_list.owner = &host_device;
+        constexpr float ATLAS = 2048.f;
+        constexpr std::array<uint8_t, 3> ALBEDO = {102, 140, 64};
+        constexpr std::array<float, 3> NORMAL = {0.6f, 0.f, 0.8f};
+        const auto listed = [](std::span<const ruse::ray_tracing::PatchedShader> table, uint32_t hash) {
+          const auto found = std::ranges::find(table, hash, &ruse::ray_tracing::PatchedShader::hash);
+          REQUIRE(found != table.end());
+          return reinterpret_cast<const DWORD*>(found->code.data());
+        };
+        ComPtr<IDirect3DVertexShader9> copy_vs;
+        ComPtr<IDirect3DPixelShader9> copy_ps;
+        ComPtr<IDirect3DVertexShader9> card_vs;
+        ComPtr<IDirect3DPixelShader9> card_ps;
+        const std::vector<uint8_t> card_code = ReadFile(std::string(argv[1]) + R"(\0x3232ADF9.vs_3_0.cso)");
+        REQUIRE(!card_code.empty() && SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(card_code.data()), card_vs.GetAddressOf()))
+                && SUCCEEDED(host->CreateVertexShader(listed(ruse::ray_tracing::UNIT_NORMAL_SHADERS, 0xCFCD91F6), copy_vs.GetAddressOf()))
+                && SUCCEEDED(host->CreatePixelShader(listed(ruse::ray_tracing::SPRITE_ATLAS_SHADERS, 0xA5F4F8C5), copy_ps.GetAddressOf()))
+                && SUCCEEDED(host->CreatePixelShader(listed(ruse::ray_tracing::SPRITE_LIGHT_SHADERS, 0x160B4220), card_ps.GetAddressOf())));
+        // One vertex for both: position, normal (the card: its corner), the tile (the card: the atlas's place and size), the texel.
+        struct SpriteVertex {
+          std::array<float, 3> position;
+          std::array<float, 4> normal;
+          std::array<float, 4> tile;
+          std::array<float, 2> texel;
+        };
+        constexpr std::array<D3DVERTEXELEMENT9, 7> SPRITE_LAYOUT = {{
+            {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+            {0, 12, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+            {0, 12, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 1},
+            {0, 28, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1},
+            {0, 28, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
+            {0, 44, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
+            D3DDECL_END(),
+        }};
+        ComPtr<IDirect3DVertexDeclaration9> sprite_layout;
+        REQUIRE(SUCCEEDED(host->CreateVertexDeclaration(SPRITE_LAYOUT.data(), sprite_layout.GetAddressOf())));
+        ComPtr<IDirect3DSurface9> atlas_surface;
+        REQUIRE(SUCCEEDED(host->CreateRenderTarget(3840, 2160, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, atlas_surface.GetAddressOf(), nullptr)));
+        const ComPtr<IDirect3DTexture9> leaf = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, 1, 1);
+        const ComPtr<IDirect3DTexture9> sprites = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, static_cast<UINT>(ATLAS), static_cast<UINT>(ATLAS));
+        // The game's lit atlas: opaque, a bit over its ambient (its alpha 1 - coverage).
+        REQUIRE(leaf != nullptr && sprites != nullptr
+                && SUCCEEDED(host->ColorFill(Level(leaf.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, ALBEDO[0], ALBEDO[1], ALBEDO[2])))
+                && SUCCEEDED(host->ColorFill(Level(sprites.Get()).Get(), nullptr, D3DCOLOR_ARGB(0, 40, 45, 20))));
+        const auto bind_target = [&](IDirect3DSurface9* target, float width, float height) {
+          if (const auto handle = reinterpret_cast<uint64_t>(target); handle != state.render_target) {
+            ruse::ray_tracing::CloseSpriteLayers(host);
+            bridge::NoteTargets(handle, state.depth_stencil);
+          }
+          host->SetRenderTarget(0, target);
+          const D3DVIEWPORT9 viewport = {.X = 0, .Y = 0, .Width = static_cast<DWORD>(width), .Height = static_cast<DWORD>(height), .MinZ = 0.f, .MaxZ = 1.f};
+          host->SetViewport(&viewport);
+          bridge::NoteViewport(0.f, 0.f, width, height);
+        };
+        const auto draw_sprite = [&](std::span<const float> vertex_constants, const std::array<SpriteVertex, 4>& corners) {
+          host->SetVertexShaderConstantF(0, vertex_constants.data(), static_cast<UINT>(vertex_constants.size() / 4));
+          bridge::OnPushConstants(2, 0, static_cast<uint32_t>(vertex_constants.size()), vertex_constants.data());
+          constexpr std::array<float, 8> PIXEL_CONSTANTS = {1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+          host->SetPixelShaderConstantF(0, PIXEL_CONSTANTS.data(), 2);
+          const std::array<float, 4> texel_size = {1.f / WIDTH, 1.f / HEIGHT, 0.5f / WIDTH, 0.5f / HEIGHT};
+          host->SetPixelShaderConstantF(210, texel_size.data(), 1);
+          host->SetVertexDeclaration(sprite_layout.Get());
+          host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+          host->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+          host->BeginScene();
+          ruse::ray_tracing::BindUntraced(host);
+          ruse::ray_tracing::OnGuideDraw(&sprite_list);
+          ruse::ray_tracing::OnSpriteDraw(&sprite_list);
+          host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(SpriteVertex));
+          host->EndScene();
+        };
+        frame_start = [&] {
+          host->SetDepthStencilSurface(nullptr);
+          bind_target(atlas_surface.Get(), ATLAS, ATLAS);
+          host->SetVertexShader(copy_vs.Get());
+          host->SetPixelShader(copy_ps.Get());
+          sprite_list.Bind(0xCFCD91F6, 0xA5F4F8C5);
+          for (DWORD index = 0; index < 3; ++index) host->SetTexture(index, leaf.Get());
+          // The atlas's camera: the world's x right, y up, z toward the viewer; no turn, no sun view; the recorded ambient.
+          constexpr std::array<float, 19 * 4> CONSTANTS = {
+              2.f / ATLAS, 0, 0, -1.f, 0, 2.f / ATLAS, 0, -1.f, 0, 0, -0.1f, 0.5f, 0, 0, 0, 1,
+              1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+              1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              1, 1, 1, 1, 0.8365f, 0.2241f, -0.5f, 0, 0.1105f, -0.0349f, -0.9933f, 0,
+              0.2f, 0.17f, 0.14f, 1, 0.25f, 0.1975f, 0.1451f, 1, 0, 0.0667f, 0.1f, 1,
+          };
+          std::array<SpriteVertex, 4> corners = {};
+          for (size_t corner = 0; corner < 4; ++corner) {
+            corners[corner] = {
+                .position = {static_cast<float>(corner & 1) * ATLAS, static_cast<float>(corner >> 1) * ATLAS, 0.f},
+                .normal = {(0.5f * NORMAL[0]) + 0.5f, (0.5f * NORMAL[1]) + 0.5f, (0.5f * NORMAL[2]) + 0.5f, 0.f},
+                .tile = {0.f, 0.f, 1.f, 1.f},
+                .texel = {0.5f, 0.5f},
+            };
+          }
+          draw_sprite(CONSTANTS, corners);
+        };
+        // The card lies flat, 3 m over the ground's rim.
+        const float side_x = ground.box_max[0] - ground.box_min[0];
+        const float side_y = ground.box_max[1] - ground.box_min[1];
+        const Ground card = {
+            .box_min = {ground.box_min[0] + (0.04f * side_x), ground.box_min[1] + (0.3f * side_y), ground.box_min[2] + 300.f, 1.f},
+            .box_max = {ground.box_min[0] + (0.21f * side_x), ground.box_min[1] + (0.7f * side_y), ground.box_min[2] + 300.f, 1.f},
+            .height = ground.height + 300.0,
+        };
+        main_pass = [&] {
+          bind_target(Level(scene.Get()).Get(), static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
+          host->SetDepthStencilSurface(depth_surface.Get());
+          host->SetRenderState(D3DRS_ZENABLE, TRUE);
+          host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+          host->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+          host->SetVertexShader(card_vs.Get());
+          host->SetPixelShader(card_ps.Get());
+          sprite_list.Bind(0x3232ADF9, 0x160B4220);
+          state.pixel_texture_0 = reinterpret_cast<uint64_t>(sprites.Get());
+          for (DWORD index = 0; index < 3; ++index) {
+            host->SetTexture(index, sprites.Get());
+            host->SetSamplerState(index, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            host->SetSamplerState(index, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+          }
+          std::array<float, 12 * 4> constants = {};
+          std::ranges::copy(drawn, constants.begin());
+          constants[(7 * 4) + 3] = 1.f;
+          std::fill_n(constants.begin() + (8 * 4), 3, 1.f);
+          const Vector eye = Unproject(inverse, 0, 0, 0);
+          for (size_t axis = 0; axis < 3; ++axis) constants[(10 * 4) + axis] = static_cast<float>(eye[axis]);
+          constants[11 * 4] = 1.f;  // no haze
+          std::array<SpriteVertex, 4> corners = {};
+          for (size_t corner = 0; corner < 4; ++corner) {
+            const bool right = (corner & 1) != 0;
+            const bool down = corner > 1;
+            corners[corner] = {
+                .position = {(right ? card.box_max : card.box_min)[0], (down ? card.box_max : card.box_min)[1], card.box_min[2]},
+                .normal = {0.f, 0.f, (right ? 1.f : 0.f), (down ? 1.f : 0.f)},
+                .tile = {1.f / 512.f, 1.f / 512.f, 1.f, 1.f},
+            };
+          }
+          draw_sprite(constants, corners);
+          state.pixel_texture_0 = reinterpret_cast<uint64_t>(scene.Get());
+        };
+        const ULONGLONG began = GetTickCount64();
+        int after = 0;
+        while (after < 10 && GetTickCount64() - began < 120000) {
+          if (!play_frame() || rays.bounce_frame != state.frame) {
+            Sleep(1);
+          } else if (ruse::ray_tracing::PathsReplaceAmbient() && rays.gathered_frame == state.frame) {
+            ++after;
+          }
+        }
+        REQUIRE(after == 10);
+        const auto& helper = twattila::dlaa_bridge::bridge;
+        const std::vector<uint8_t> texels = ReadHost(host, rays.ground_light.host_surface.Get(), 8);
+        const std::vector<uint8_t> albedo = ReadProxy(devices, helper.diffuse_albedo.texture.Get(), 4);
+        const std::vector<uint8_t> normals = ReadProxy(devices, helper.normals.texture.Get(), 8);
+        D3D11_TEXTURE2D_DESC guide_desc = {};
+        helper.normals.texture->GetDesc(&guide_desc);
+        size_t pixels = 0;
+        size_t taken_out = 0;
+        size_t albedo_right = 0;
+        size_t normal_right = 0;
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
+            if (HitGround(inverse, card, x, y).inside < 0.05 || HitGround(inverse, plateau, x, y).inside > -0.02) continue;
+            ++pixels;
+            taken_out += (Half(texels, ((static_cast<size_t>(y) * WIDTH) + x) * 4) == 0.f) ? 1 : 0;
+            const size_t texel = ((static_cast<size_t>(y) * guide_desc.Width) + x) * 4;
+            bool right = true;
+            double along = 0;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              right = right && std::abs(albedo[texel + channel] - (255.0 * std::pow(ALBEDO[channel] / 255.0, 2.2))) <= 1.0;
+              along += static_cast<double>(Half(normals, texel + channel)) * NORMAL[channel];
+            }
+            albedo_right += right ? 1 : 0;
+            normal_right += (std::acos(std::clamp(along, -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3) ? 1 : 0;
+          }
+        }
+        std::printf("A sprite under the paths: %zu pixels, the ambient out of %zu, albedo right %zu, normal right %zu\n", pixels, taken_out, albedo_right, normal_right);
+        CHECK(pixels > 100 * SCENE_AREA && taken_out * 100 >= pixels * 99);
+        CHECK(albedo_right * 100 >= pixels * 99 && normal_right * 100 >= pixels * 99);
+        frame_start = {};
+        main_pass = {};
+        state.guides = false;
+        ruse::ray_tracing::CloseSpriteLayers(host);
+        ruse::ray_tracing::BindGuides(host, false);
       }
       rays = ruse::ray_tracing::State{};
       replay.enabled = false;

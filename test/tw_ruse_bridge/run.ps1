@@ -11,8 +11,10 @@
 # -RunOnly runs them as built (no build slot held while a run waits for the GPU). -V35: the V35 fit (v35_fit.cpp) alone.
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
-# with its planted faults, no helper: seconds under a shared ticket. -Fault: the test built over ray_tracing.hpp with one line
-# broken, it must fail (replaced, sky: with -AntiAliasing, tests.cpp 12d; binding, row, register: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
+# (sprites.cpp), likewise. -Fault: the test built over ray_tracing.hpp with one line
+# broken, it must fail (replaced, sky: with -AntiAliasing, tests.cpp 12d; binding, row, register: with -Light, h;
+# back, unlit, levels, gate: with -Sprites, s5, s7, s2, s8). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -29,7 +31,8 @@ param(
   [switch]$Pure,
   [switch]$Options,
   [switch]$Light,
-  [ValidateSet('', 'replaced', 'sky', 'binding', 'row', 'register')][string]$Fault = '',
+  [switch]$Sprites,
+  [ValidateSet('', 'replaced', 'sky', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -101,11 +104,16 @@ $tests = @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe')
 if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
 if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
+if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
 $suffix = ''
 $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
-  $tests = @(, $(if ($Fault -in 'replaced', 'sky') { @('tests.cpp', "ruse_bridge_$Fault.exe") } else { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }))
+  $tests = @(, $(switch ($Fault) {
+        { $_ -in 'replaced', 'sky' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
+        default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
+      }))
 }
 if ($RunOnly) { $tests = @() }
 if ($Fault -and -not $RunOnly) {
@@ -113,8 +121,12 @@ if ($Fault -and -not $RunOnly) {
   $from, $to = switch ($Fault) {
     'replaced' { '(replaced ? 1u : 0u)', '0u' }
     'sky' { '.path_kept_cube = state.traced_bounce == 2,', '.path_kept_cube = false,' }
-    'binding' { "  if (LightTexel()) {`n    bind(14", "  if (state.bounce) {`n    bind(14" }
+    'binding' { "  if (LightTexel()) {`n    BindTexel(host, 14", "  if (state.bounce) {`n    BindTexel(host, 14" }
     'row' { 'if (state.flat_light != 0.f) {', 'if (state.flat_light != 0.f && state.traced_bounce != 2) {' }
+    'back' { '  if (sprites.bound && !sprite) {', '  if (false) {' }
+    'unlit' { '(state.sprites.good && Listed(SPRITE_LIGHT_SHADERS, pixel_shader))', 'Listed(SPRITE_LIGHT_SHADERS, pixel_shader)' }
+    'levels' { 'const bool levels = sprites.good && (', 'const bool levels = false && (' }
+    'gate' { 'const bool layer = hands_normal && ', 'const bool layer = SceneWanted() && hands_normal && ' }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
   }
   $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\ruse\ray_tracing.hpp')).Replace("`r`n", "`n")
@@ -151,6 +163,21 @@ if ($Light) {
     & (Join-Path $testBuild "ruse_bounce_sum$suffix.exe") $Census $made
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. ground light test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   } -NeedVramGb 1.5 -NeedRamGb 1.5
+  return
+}
+
+if ($Sprites) {
+  # The planted faults' shaders from the generator, whose own proof must see each of them.
+  $made = Join-Path $testBuild 'sprites'
+  foreach ($planted in 'albedo', 'alpha', 'half', 'rows', 'side') {
+    & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
+        '--only=UNIT_NORMAL_SHADERS,SPRITE_ATLAS_SHADERS,SPRITE_LIGHT_SHADERS' "--fault=$planted"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $planted" }
+  }
+  Invoke-GpuJob 'tw_ruse_bridge sprites under the rays'' light' shared {
+    & (Join-Path $testBuild "ruse_sprites$suffix.exe") $Census $made
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. sprites test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 3 -NeedRamGb 2
   return
 }
 
