@@ -1,8 +1,12 @@
 {
- "commit": "a710f89f22f0dd87049992d970323ce73c0ed775",
- "epoch": 1798153724,
- "asked": 1798153750,
+ "commit": "db844718ad84cd29af68b8c8257d465bfe45ed9c",
+ "epoch": 1798153801,
+ "asked": 1798153917,
  "jobs": [
+  {
+   "target": "twattila",
+   "arch": "x64"
+  },
   {
    "target": "divinity2originalsindefinitive",
    "arch": "x64"
@@ -64,8 +68,12 @@
    "arch": "x64"
   },
   {
-   "target": "twattila",
-   "arch": "x64"
+   "target": "twrome2",
+   "arch": "x86"
+  },
+  {
+   "target": "twthronesofbritannia",
+   "arch": "x86"
   }
  ],
  "rows": [],
