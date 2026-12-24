@@ -126,14 +126,15 @@ NeeatPick NeeatPickLight(LightSampler light_sampler, Surface surface, inout RTXD
 #if defined(NEEAT_LIGHT_TREE)
   pick.set_count = 1.f;
   const uint all_candidates = NEEAT_LIGHT_TREE ? (NEEAT_CANDIDATES + 1u) : NEEAT_CANDIDATES;
-#else
-  const uint all_candidates = NEEAT_CANDIDATES;
+#define NEEAT_ALL_CANDIDATES all_candidates
+#else  // the constant itself: a variable gives the same code in another order
+#define NEEAT_ALL_CANDIDATES NEEAT_CANDIDATES
 #endif
   if (light_sampler.IsEmpty()) return pick;
   const uint tile_candidates = light_sampler.IsScreenSpaceCoherent ? NEEAT_TILE_CANDIDATES : 0u;
   float all_weights = 0.f;
   float kept_weight = 0.f;
-  for (uint candidate = 0u; candidate < all_candidates; ++candidate) {
+  for (uint candidate = 0u; candidate < NEEAT_ALL_CANDIDATES; ++candidate) {
     bool from_tile = candidate >= NEEAT_CANDIDATES - tile_candidates;
     uint light;
     float chance;
