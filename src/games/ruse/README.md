@@ -33,11 +33,11 @@ Settings Mode: Simple, Advanced, Graphics 1 of 2, Graphics 2 of 2 (About on ever
 - **Graphics 1 of 2** (Attila's sections; the features Experimental, off, for the next start): Ray Tracing (RT/PT and No RT/PT, the
   red full-download line without the helper, Readable Scene Depth and Scene Replay for tests), Anti-Aliasing and
   Upscaling, Shadows, Ambient Occlusion, Global Illumination, Reflections and Water.
-- **Graphics 2 of 2**: Shadow Map Size, Sprite Resolution, Sprite Anti-Aliasing and Detail Distance write the game's own
-  `Option.ini` ([advanced_video]: ShadowRTSize, ImposteurTextureSize, ImposteurRTAA / ImposteurShadowRTAA,
-  LevelBuild_*) above its menu, at each start (the game reads the file before its device and writes it only when its
-  options menu applies); Game's gives the game's value back (kept in ReShade.ini [RUSE Option.ini]). Before removing the
-  add-on: these rows, Upscaling Mode and Anti-Aliasing at Game's once, or the game keeps our values.
+- **Graphics 2 of 2**: Shadow Map Size, Sprite Resolution and Detail Distance write the game's own `Option.ini`
+  ([advanced_video]: ShadowRTSize, ImposteurTextureSize, LevelBuild_*) above its menu, at each start (the game reads the
+  file before its device and writes it only when its options menu applies); Game's gives the game's value back (kept in
+  ReShade.ini [RUSE Option.ini]). Before removing the add-on: these rows, Upscaling Mode and Anti-Aliasing at Game's once,
+  or the game keeps our values.
 - **Output** (Advanced): Output, Wait for Each Frame Copy (the proxy's two GPU idle waits, on as shipped), Frame Trace
   and Trace One Frame (`renodx_trace_now` next to the exe works too).
 

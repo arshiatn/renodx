@@ -2113,20 +2113,6 @@ void ConfigureAddon() {
            },
            std::pair{
                new renodx::utils::settings::Setting{
-                   .key = "GraphicsSpriteAntiAliasing",
-                   .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-                   .default_value = 0.f,
-                   .label = "Sprite Anti-Aliasing",
-                   .section = GRAPHICS_2_SECTION,
-                   .tooltip = "Smoother edges on distant objects drawn as sprites and their shadows,\n"
-                              "at the game's highest scene anti-aliasing (8.5).",
-                   .labels = {"Game's", "8.5"},
-                   .is_global = true,
-               },
-               GameOption{.option_keys = {"ImposteurRTAA", "ImposteurShadowRTAA"}, .values = {8.5f}},
-           },
-           std::pair{
-               new renodx::utils::settings::Setting{
                    .key = "GraphicsDetailDistance",
                    .value_type = renodx::utils::settings::SettingValueType::INTEGER,
                    .default_value = 0.f,
