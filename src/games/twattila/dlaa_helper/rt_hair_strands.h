@@ -48,7 +48,7 @@ RT_HAIR_FLOAT HAIR_STORED_RADIUS = 1.11072073f;
 struct HairCorner {
   RT_HAIR_VECTOR(3) place;
   RT_HAIR_VECTOR(2) texture_place;
-  RT_HAIR_VECTOR(3) normal;
+  RT_HAIR_VECTOR(3) normal;  // off the sheet, on the side it is seen from; where the game's lie along the sheet (crests): the triangle's own
 };
 
 // A triangle of the mesh as the walk needs it. One that may not grow or serves nothing has no share of the area and no neighbours.
