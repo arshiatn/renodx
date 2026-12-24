@@ -316,7 +316,11 @@
         if (stopped_at > 0.f) result.y = (result.y > 0.f) ? min(result.y, stopped_at) : stopped_at;
       }
       sum += result;
+#if defined(CONTROL_SMOKE_IS_A_BLOCKER)  // tests only: every dimmed ray counted, smoke's without a distance too
+      blocked += (result.x < 1.f) ? 1.f : 0.f;
+#else
       blocked += (result.y > 0.f) ? 1.f : 0.f;
+#endif
       tint_sum += result.x * sun_tint;
     }
     sun_visibility = sum.x / rays;

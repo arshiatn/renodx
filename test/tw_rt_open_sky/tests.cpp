@@ -1757,7 +1757,8 @@ int main(int argc, char** argv) {
   // leaf and a solid block. CONTROL: cloth built opaque.
   // SC2: cloth together with grass, a far tree's card or smoke on one ray (each met by a ray of its own): the shares multiply, the
   // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
-  // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before: each fails its own row alone.
+  // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
+  // by smoke alone counted with the blockers): each fails its own rows alone.
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -2229,6 +2230,7 @@ int main(int argc, char** argv) {
       struct Hung {
         Kind kind;
         double height;  // metres over the ground
+        bool whole = false;  // across the whole strip where the strip is `half`
       };
       struct Strip {
         const char* name;
@@ -2236,6 +2238,7 @@ int main(int argc, char** argv) {
         double light;            // what arrives, but for the smoke
         double blocker = 0.0;    // the height of the lowest thing met but smoke; 0: none
         bool half = false;       // over the left half alone, up to the middle of texel COLUMNS / 2
+        double past = 0.0;       // half: the blocker's height right of the edge; 0: none, the light there is 1 or the smoke's
       };
       const std::vector<Strip> strips = {
           {"smoke alone", {{PUFF, 1.0}}, 1.0},
@@ -2247,6 +2250,8 @@ int main(int argc, char** argv) {
           {"a sheet over smoke", {{PUFF, 1.0}, {SHEET, 2.0}}, THROUGH, 2.0},
           {"a sheet under smoke", {{SHEET, 1.0}, {PUFF, 2.0}}, THROUGH, 1.0},
           {"a solid's edge", {{SOLID, 1.0}}, 0.0, 1.0, true},
+          {"a solid's edge over smoke", {{PUFF, 0.5, true}, {SOLID, 1.0}}, 0.0, 1.0, true},
+          {"a solid's edge under a solid", {{SOLID, 1.0}, {SOLID, 2.0, true}}, 0.0, 1.0, true, 2.0},
       };
       const auto across = static_cast<uint32_t>(strips.size()) * COLUMNS;
       std::vector<std::array<float, 4>> strip_positions(size_t{across} * ROWS);
@@ -2264,8 +2269,8 @@ int main(int argc, char** argv) {
       for (size_t strip = 0; strip < strips.size(); ++strip) {
         const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
         const double left = middle - COLUMNS * 0.5 * STEP;
-        const double right = strips[strip].half ? middle + 0.5 * STEP : middle + COLUMNS * 0.5 * STEP;
-        for (const auto& [kind, height] : strips[strip].hung) {
+        for (const auto& [kind, height, whole] : strips[strip].hung) {
+          const double right = (strips[strip].half && !whole) ? middle + 0.5 * STEP : middle + COLUMNS * 0.5 * STEP;
           quad(&shapes[kind].triangles, {(left + right) * 0.5, height, 0.0}, {(right - left) * 0.5, 0.0, 0.0}, {0.0, 0.0, ROWS * STEP});
         }
       }
@@ -2325,7 +2330,7 @@ int main(int argc, char** argv) {
           return ray;
         };
         for (size_t strip = 0; strip < strips.size(); ++strip) {
-          const auto& [name, hung, light, blocker, half] = strips[strip];
+          const auto& [name, hung, light, blocker, half, past] = strips[strip];
           if (half && rays == 1) continue;
           const bool smoky = std::any_of(hung.begin(), hung.end(), [](const Hung& thing) { return thing.kind == PUFF; });
           std::array<float, 2> lowest = {1.0e9f, 1.0e9f};
@@ -2339,10 +2344,12 @@ int main(int argc, char** argv) {
                 highest[part] = std::max(highest[part], ray[part]);
               }
               bool light_right = false;
-              if (half && x == COLUMNS / 2) {
+              if (half && (x < COLUMNS / 2 || past > 0.0)) {
+                light_right = ray[0] == 0.f;
+              } else if (half && x == COLUMNS / 2) {
                 light_right = ray[0] > 0.f && ray[0] < 1.f;
               } else if (half) {
-                light_right = ray[0] == ((x > COLUMNS / 2) ? 1.f : 0.f);
+                light_right = smoky ? (ray[0] > 0.64 && ray[0] < 0.95) : ray[0] == 1.f;
               } else if (!smoky) {
                 light_right = std::abs(ray[0] - light) <= 1.0e-6;
               } else if (strip == 0 || rays > 1) {  // the disc's share within the strip's inner texels: 1 - 0.7 x a half at its centre
@@ -2350,8 +2357,11 @@ int main(int argc, char** argv) {
               } else {
                 light_right = std::abs(ray[0] - light * ray_at(0, x, y)[0]) <= 1.0e-4;
               }
-              const double expected = (half && x > COLUMNS / 2) ? 0.0 : blocker;
-              const bool distance_right = (expected == 0.0) ? ray[1] == 0.f : (ray[1] > expected - 0.1 && ray[1] <= expected);
+              const double expected = (half && x > COLUMNS / 2) ? past : blocker;
+              // On the edge between two solids: the mean of both, neither the nearer's nor the farther's (one ray of eight at least met each).
+              const bool distance_right = (past > 0.0 && x == COLUMNS / 2) ? (ray[1] > blocker + 0.05 && ray[1] < past - 0.12)
+                                          : (expected == 0.0)              ? ray[1] == 0.f
+                                                                           : (ray[1] > expected - 0.1 && ray[1] <= expected);
               if (!light_right || !distance_right) ++off;
             }
           }
@@ -2365,19 +2375,22 @@ int main(int argc, char** argv) {
       };
       const std::vector<std::string> none;
       const std::vector<std::string> grass_alone = {"a sheet under grass"};
-      const std::vector<std::string> edge_alone = {"a solid's edge"};
+      const std::vector<std::string> edges_alone = {"a solid's edge", "a solid's edge over smoke"};
+      const std::vector<std::string> smoke_edge_alone = {"a solid's edge over smoke"};
       const bool built_in = wrong_rows({}, 1, false, true) == none;
       const bool nearest = wrong_rows({L"NRD_AO_HIT_DISTANCE"}, 1, true, true) == none;
       const bool many = wrong_rows({}, MANY_RAYS, false, true) == none;
       const bool blade_seen = wrong_rows({L"CONTROL_BLADE_OVER_CLOTH"}, 1, false, false) == grass_alone
                               && wrong_rows({L"NRD_AO_HIT_DISTANCE", L"CONTROL_BLADE_OVER_CLOTH"}, 1, true, false) == grass_alone;
-      const bool share_seen = wrong_rows({L"CONTROL_BLOCKERS_OF_ALL_RAYS"}, MANY_RAYS, false, false) == edge_alone;
+      const bool share_seen = wrong_rows({L"CONTROL_BLOCKERS_OF_ALL_RAYS"}, MANY_RAYS, false, false) == edges_alone;
+      const bool smoke_seen = wrong_rows({L"CONTROL_SMOKE_IS_A_BLOCKER"}, MANY_RAYS, false, false) == smoke_edge_alone;
       const bool holds = built_in && nearest && many;
       std::printf("%s 5 SC2 cloth with grass, a card or smoke on one ray: one ray %s, SIGMA's %s, %u rays %s; CONTROL the blade's distance over the cloth's %s, "
-                  "CONTROL the blockers' distance over all rays %s\n",
-                  (holds && blade_seen && share_seen) ? "PASS" : "FAIL", built_in ? "holds" : "FAILS", nearest ? "holds" : "FAILS", MANY_RAYS, many ? "hold" : "FAIL",
-                  blade_seen ? "fails its row alone" : "is NOT seen as it must", share_seen ? "fails its row alone" : "is NOT seen as it must");
-      if (!holds || !blade_seen || !share_seen) ++failures;
+                  "CONTROL the blockers' distance over all rays %s, CONTROL smoke counted as a blocker %s\n",
+                  (holds && blade_seen && share_seen && smoke_seen) ? "PASS" : "FAIL", built_in ? "holds" : "FAILS", nearest ? "holds" : "FAILS", MANY_RAYS, many ? "hold" : "FAIL",
+                  blade_seen ? "fails its row alone" : "is NOT seen as it must", share_seen ? "fails its rows alone" : "is NOT seen as it must",
+                  smoke_seen ? "fails its row alone" : "is NOT seen as it must");
+      if (!holds || !blade_seen || !share_seen || !smoke_seen) ++failures;
     }
   }
 
