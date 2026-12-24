@@ -1917,6 +1917,7 @@
 - [x] 12-24 02:0x: R-2849: merge texts read by a fresh reader: 46 of 46 right; merges after the moving bodies Owner: coord.
 - [x] 12-24 02:0x: R-2509: step 7 final (N\grsr\final): two rounds, no own part; after the real materials' steps; default on only when no blade meets itself, then ATN's low-sun picture pair; the sun's grass shadows stay as today and get their own later row Owner: coord.
 - [x] 12-24 02:0x: R-2641: steps 3 + 4 final (N\pho3\final); step 3 needs Intel's denoiser zip (ATN's yes asked) Owner: coord.
+- [x] 12-24 02:0x: R-2955: both readers YES WITH CHANGES; about 35 of 235 hair meshes keep the game's own hair; final texts and a fair picture are being made Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
