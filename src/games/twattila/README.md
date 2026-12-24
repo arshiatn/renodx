@@ -33,8 +33,9 @@
   trees is darker. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit, Experimental): Light Bounce's **Denoiser** can be **NRD**, NVIDIA's own, for the light traced on the screen (not the
-  ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. Built-in stays the default. The 64-bit
-  add-on now holds NVIDIA's NRD, as the helper does (`NRD_LICENSE.txt`). (Not run in game.)
+  ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
+  DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does
+  (`NRD_LICENSE.txt`, `MATHLIB_LICENSE.txt`, `SHADERMAKE_LICENSE.txt`). (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.

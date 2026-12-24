@@ -41,8 +41,8 @@ static NrdFrameClock nrd11_clock;
 
 // One REBLUR denoiser of one signal on a D3D11 device of feature level 11_0 (at most 8 write views: REBLUR's diffuse + specular SH
 // needs more): the helper's Nrd12 (dlaa_helper/nrd_d3d12.hpp) in D3D11's terms, NRD's own cs_5_0 shaders [NV: NRD 8f54396
-// Integration/NRDIntegration.hpp:221], one of them with loads for its gathers (TEMPORAL_BY_LOADS). Every call on the render thread (Attila's device is single-threaded). On a lost device each
-// call fails or does nothing: nothing is mapped or read back.
+// Integration/NRDIntegration.hpp:221], one of them with loads for its gathers (TEMPORAL_BY_LOADS). Every call on the render thread
+// (Attila's device is single-threaded). On a lost device each call fails or does nothing: nothing is mapped or read back.
 class Nrd11 {
  public:
   template <typename T>
@@ -150,7 +150,8 @@ class Nrd11 {
     return true;
   }
 
-  // An input or output of the denoiser's (`drawn`: a pixel shader writes it); null: no memory. IN_MV is MOTION_FORMAT and nobody else's: NRD writes and clears it.
+  // An input or output of the denoiser's (`drawn`: a pixel shader writes it); null: no memory. IN_MV is MOTION_FORMAT and nobody
+  // else's: NRD writes and clears it.
   static constexpr DXGI_FORMAT MOTION_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
   const Texture* Add(nrd::ResourceType type, DXGI_FORMAT format, bool drawn = false) {
     assert(type != nrd::ResourceType::IN_MV || format == MOTION_FORMAT);
