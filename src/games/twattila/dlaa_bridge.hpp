@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <thread>
@@ -43,6 +44,7 @@
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
 #include "./frame_trace.hpp"
+#include "./module_version.hpp"
 
 // The addon's side of the DLAA bridge (dlaa_bridge.h): on first use the 64-bit helper (renodx-tw-dlaa64.exe next to
 // the addon) is started in a job that ends it with the game; the inputs (this frame linear, its depth and motion), the
@@ -718,10 +720,46 @@ inline bool Start(ID3D11Device* device) {
   // "warm_whole": a harness's (first_answer_ms) also waits for ray tracing's programs before its first answer.
   std::wstring command = L"\"" + path + L"\" " + std::to_wstring(GetCurrentProcessId()) + L" restarts "
                         + std::to_wstring(bridge.restarts) + (first_answer_ms != 0 ? L" warm_whole" : L"");
-  STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
-  if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-                      nullptr, &startup, &information)) {
-    return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+  // Windows' own libraries come from Windows' folder, whatever their names (Microsoft's PreferSystem32Images; it counts only
+  // from a process's creation on), and with them the Visual C++ runtime of the vendors' DLLs: only when Windows' is at least
+  // as new as one in the game's folder (Firefox's launcher compares the two likewise). Else, and on a Windows that refuses the
+  // policy, the helper's own list at its start (dlaa_helper/main.cpp) answers alone.
+  const auto runtime_version = [](const std::wstring& folder) {
+    std::optional<std::array<uint16_t, 4>> version;
+    if (const HMODULE file = LoadLibraryExW((folder + L"msvcp140.dll").c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE); file != nullptr) {
+      version = ModuleFileVersion(file);
+      FreeLibrary(file);
+    }
+    return version;
+  };
+  std::wstring windows(MAX_PATH, L'\0');
+  windows.resize(GetSystemWindowsDirectoryW(windows.data(), MAX_PATH));
+  // The 64-bit helper's System32, which a 32-bit game sees as Sysnative.
+  const auto windows_runtime = runtime_version(windows + ((sizeof(void*) == 4) ? L"\\Sysnative\\" : L"\\System32\\"));
+  bool started = false;
+  if (!windows_runtime.has_value() || runtime_version(path.substr(0, path.find_last_of(L"\\/") + 1)) <= windows_runtime) {
+    alignas(std::max_align_t) std::array<std::byte, 128> attribute_storage = {};
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
+    SIZE_T attribute_size = attribute_storage.size();
+    if (InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_size)) {
+      DWORD64 policy = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+      STARTUPINFOEXW startup = {.StartupInfo = {.cb = sizeof(STARTUPINFOEXW)}, .lpAttributeList = attributes};
+      started = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy), nullptr, nullptr)
+                && CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
+                                  CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                  &startup.StartupInfo, &information);
+      if (!started) {
+        renodx::utils::log::i("[Total War] DLAA: the helper starts without Windows' PreferSystem32Images policy (error ", GetLastError(), ").");
+      }
+      DeleteProcThreadAttributeList(attributes);
+    }
+  }
+  if (!started) {
+    STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
+    if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                        nullptr, &startup, &information)) {
+      return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+    }
   }
   bridge.process = information.hProcess;
   // Ended with the game (the job's last handle closes with it). Without a job it still ends: it waits on the game's
