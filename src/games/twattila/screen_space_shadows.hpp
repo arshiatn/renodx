@@ -1995,7 +1995,8 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     const std::unique_lock lock(runtime.mutex);
     if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
       if (const auto [twin, first] = runtime.whole_light_twins.try_emplace(hash); first) {
-        twin->second = Patch(code, true, sun_colour_register, true, true, true);
+        const auto reads = runtime.sun_reads.find(hash);
+        twin->second = Patch(code, true, sun_colour_register, true, true, true, 0u, (reads != runtime.sun_reads.end() ? reads->second : std::span<const SunRead>()));
       }
     }
     const bool forward = std::ranges::find(runtime.forward_hashes, hash) != runtime.forward_hashes.end();
@@ -2636,7 +2637,8 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
 }
 
 // The forward shaders `hashes` also built with the shadow on the whole of the sun's light (Patch's end_site and shadowless), beside
-// what the game gets (its own bytes for one that PatchForwardShadows does not patch): late_light.hpp's draw in full shadow.
+// what the game gets (its own bytes for one that PatchForwardShadows does not patch), under its rule of SetForwardSunReads where it
+// has one: late_light.hpp's draw in full shadow.
 inline void KeepWholeLight(std::span<const uint32_t> hashes) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.twin_hashes.insert(internal::runtime.twin_hashes.end(), hashes.begin(), hashes.end());
@@ -2648,7 +2650,8 @@ inline std::span<const uint8_t> WholeLight(uint32_t hash) {
   return twin != internal::runtime.whole_light_twins.end() ? std::span<const uint8_t>(twin->second) : std::span<const uint8_t>();
 }
 
-// Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light. `reads` stays the caller's.
+// Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light and for KeepWholeLight's builds. `reads`
+// stays the caller's.
 inline void SetForwardSunReads(std::span<const uint32_t> hashes, std::span<const SunRead> reads) {
   const std::unique_lock lock(internal::runtime.mutex);
   for (const uint32_t hash : hashes) internal::runtime.sun_reads.insert_or_assign(hash, reads);

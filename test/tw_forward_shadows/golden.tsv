@@ -50,10 +50,10 @@ twattila	sun	B8693711	0	empty
 twattila	sun	CE41C3F9	0	11452 BD6C2DC8A09B159B
 twattila	forward	C9FBACCB	0	25868 C235B7B8072F455C
 twattila	forward	2E9F5935	0	28564 AFB92CEB2E44EDAD
-twattila	forward	ACE33D5D	0	28568 65BB218BBE6AD03B
-twattila	forward	F5379F78	0	empty
 twattila	forward	05A111E1	0	31596 B7EDD4B6A6EF4810
 twattila	forward	450F6992	0	empty
+twattila	forward	ACE33D5D	0	28568 65BB218BBE6AD03B
+twattila	forward	F5379F78	0	empty
 twpharaohdynasties	sun	F883F5B2	0	67668 FF6EC448956E2ADB
 twpharaohdynasties	sun	FA856110	0	63884 2D5A0A3A75FB21D2
 twpharaohdynasties	sun	40BE26E9	0	empty
@@ -258,12 +258,17 @@ twwarhammer	sun	A1AF2AEC	0	34104 7F63E42EDCBABAE6
 twwarhammer	sun	B1AFBCF1	0	20800 FC39DA02F87EB904
 twwarhammer	sun	CAD9815A	0	20744 7371D7A9F7047816
 twwarhammer	forward	44B4A2F0	1	28764 41D049E30C41FF96
-twwarhammer	forward	0BF2DB7F	1	35144 62FEBF7FBD4A4104
-twwarhammer	forward	BCB9B1D6	1	35076 D29D5F31A6D9B1A8
-twwarhammer	forward	7865CDC9	1	36392 647FD62AED537384
-twwarhammer	forward	122F218C	1	25956 585AD3082C71C501
+twwarhammer	forward	5C9DF968	1	empty
+twwarhammer	forward	0A239262	1	empty
+twwarhammer	forward	58755B07	1	empty
 twwarhammer	forward	1A3FE75F	1	34248 6B55F137E86C276C
+twwarhammer	forward	7E0790C6	1	empty
+twwarhammer	forward	94FF8BC4	1	empty
+twwarhammer	forward	FA8ED5D5	1	empty
 twwarhammer	forward	0FDF70BF	1	33948 C99569FDAEDDE831
+twwarhammer	forward	39362879	1	empty
+twwarhammer	forward	235DDA71	1	empty
+twwarhammer	forward	391EA7FA	1	empty
 twwarhammer2	sun	1AB80044	0	43460 BB18545FDCCCEACC
 twwarhammer2	sun	2DCA8E30	0	33388 D745BA0883E89342
 twwarhammer2	sun	A03688A3	0	30812 08927B29871DCD98
@@ -295,6 +300,38 @@ twwarhammer2	sun	CBA032CA	0	23012 ADD81A30077E9101
 twwarhammer2	sun	CEEE8017	0	35376 A6C1C981C98C43C1
 twwarhammer2	sun	DEEF87D5	0	empty
 twwarhammer2	sun	DF071F9D	0	35432 BCFC27749133A78C
+twwarhammer2	forward	8686041E	1	43668 012595401EDC2689
+twwarhammer2	forward	094317D6	1	empty
+twwarhammer2	forward	24ED82AD	1	empty
+twwarhammer2	forward	FCECCA82	1	empty
+twwarhammer2	forward	DB511A83	1	40732 F3533B132A05E6CF
+twwarhammer2	forward	EAEECE81	1	empty
+twwarhammer2	forward	73F2961B	1	empty
+twwarhammer2	forward	B814FB8E	1	empty
+twwarhammer2	forward	EFE43500	1	34036 701E5B81C872DF76
+twwarhammer2	forward	98158B27	1	empty
+twwarhammer2	forward	219D206A	1	empty
+twwarhammer2	forward	3A864ECC	1	empty
+twwarhammer2	forward	4F6E96D0	1	38560 FCD03D3F894BA647
+twwarhammer2	forward	1BFC7B8F	1	empty
+twwarhammer2	forward	2CC52397	1	empty
+twwarhammer2	forward	326D33CC	1	empty
+twwarhammer2	forward	47339F81	1	44656 5EE4FB1BFD0CD86A
+twwarhammer2	forward	0F278955	1	empty
+twwarhammer2	forward	C0D36651	1	empty
+twwarhammer2	forward	EEC75DE8	1	empty
+twwarhammer2	forward	D6B772D2	1	44292 D87C0BA652FDA214
+twwarhammer2	forward	269974D7	1	empty
+twwarhammer2	forward	5C573301	1	empty
+twwarhammer2	forward	8CD8CFD4	1	empty
+twwarhammer2	forward	4E1FE5EF	1	34336 B642F25A67AA6DEE
+twwarhammer2	forward	7AFB781C	1	empty
+twwarhammer2	forward	2E4F1A5A	1	empty
+twwarhammer2	forward	72803BB0	1	empty
+twwarhammer2	forward	31AB3DFB	1	28988 679C9441F326F396
+twwarhammer2	forward	A7492A85	1	empty
+twwarhammer2	forward	9C450D15	1	empty
+twwarhammer2	forward	CAFB3EAD	1	empty
 twwarhammer3	sun	18A84893	0	68228 E2BEC5159A980E0F
 twwarhammer3	sun	24F97B7B	0	71224 D3EA21E8778D7EA0
 twwarhammer3	sun	76A707E5	0	empty

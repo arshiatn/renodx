@@ -20,6 +20,10 @@
   newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
+- New (64-bit): with ray-traced sun shadows, rivers, lakes and the sea in battles take the shadows that fall on the water itself: of
+  ships, bridges, trees, walls and smoke, at every Water Quality and with the game's Shadows off too. Before, a river showed the
+  shadow of the ground under it, and the sea and placed water stayed fully lit. The picture of your orders on the sea keeps its
+  brightness. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
 - Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's

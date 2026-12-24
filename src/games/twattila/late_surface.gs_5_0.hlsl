@@ -11,16 +11,21 @@
 // from the origin step by 0.12 mm, and 37.6 % of the pixels nearer than 15 m were over 0.1 degree off.
 // Its input is the head of the game's vertex shaders' output, in their registers:
 //   the river's (07E1944B, BD34B0B5): SV_Position, TEXCOORD0 (xyz the world position);
-//   LATE_PLANE, the plane's (AFFFF9EC, 50CBD3EA): SV_Position, TEXCOORD0, TEXCOORD1, TEXCOORD3 (xyz the world position).
+//   LATE_PLANE, the plane's (AFFFF9EC, 50CBD3EA): SV_Position, TEXCOORD0, TEXCOORD1, TEXCOORD3 (xyz the world position);
+//   LATE_SEA, the battle sea's (AB20418F, The Dawnless Days' F80C6EEE): SV_Position, COLOR0, TEXCOORD1 (xyz the world position).
 // CMake's shader rule takes no gs_ target: after a change run from the repository's root
 // bin\fxc.exe src\games\twattila\late_surface.gs_5_0.hlsl -T gs_5_0 -E main /O3 /Qstrip_reflect /nologo /Vn __late_surface_river_gs /Fh src\games\twattila\late_surface_river_gs.h
 // bin\fxc.exe src\games\twattila\late_surface.gs_5_0.hlsl -T gs_5_0 -E main /O3 /Qstrip_reflect /nologo /D LATE_PLANE=1 /Vn __late_surface_plane_gs /Fh src\games\twattila\late_surface_plane_gs.h
+// bin\fxc.exe src\games\twattila\late_surface.gs_5_0.hlsl -T gs_5_0 -E main /O3 /Qstrip_reflect /nologo /D LATE_SEA=1 /Vn __late_surface_sea_gs /Fh src\games\twattila\late_surface_sea_gs.h
 struct Drawn {
   float4 position : SV_Position;
 #if defined(LATE_PLANE)
   float4 wave_0 : TEXCOORD0;
   float4 wave_1 : TEXCOORD1;
   float4 world : TEXCOORD3;
+#elif defined(LATE_SEA)
+  float3 colour : COLOR0;
+  float4 world : TEXCOORD1;
 #else
   float4 world : TEXCOORD0;
 #endif
