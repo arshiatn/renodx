@@ -8,12 +8,16 @@
  * Bars: levels -1 (the game's: the quality chooses) and 3 -> 1, 0 (off) stays 0; quality 100 and 50 -> -100; both the game's
  * again without GT-VBAO; without it from the start nothing is written.
  * Planted fault: the rule before (the lesser of the level count and 1, the quality left alone) must miss -1 and the quality.
+ * Then: the passes left out under the rays' ambient occlusion are the game's 20 pixel shaders named
+ * FPostProcessAmbientOcclusion* in its shader library; and without Live Render Scale the volumetric fog's cell follows the
+ * size the game draws at.
  * Built and run by test/tw_expeditions_unit/run.ps1; -Tests ao_quality. Nothing is drawn.
  */
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -82,6 +86,16 @@ int main() {
     }
     std::cout << "planted fault, the rule before: caught in " << caught << " of 4\n";
     if (!passed || caught != 4) throw std::runtime_error("a bar is missed (above)");
+    // Setup 0 and 1; levels and final passes by their quality (the name's last digit; 3 and 4 share a level's shader).
+    constexpr std::array<uint32_t, 20> NAMED_AO_SHADERS = {
+        0xFB43A251, 0x73FDC01C, 0x79A13949, 0x0BE02F3E, 0xF812B167, 0x2491478D, 0x55663184, 0xF6987920, 0x9634A481, 0xA45907DE,
+        0x4A442C07, 0xDA1B49DC, 0xFA5B705F, 0xB8250076, 0xBD381E21, 0xEBACB737, 0xCA99DB5D, 0x98FFDD73, 0x0D066F00, 0x31A1C68C};
+    auto named = NAMED_AO_SHADERS;
+    auto left_out = expeditionsrome::dlss::ray_tracing::GAME_AO_SHADERS;
+    std::ranges::sort(named);
+    std::ranges::sort(left_out);
+    if (!std::ranges::equal(named, left_out)) throw std::runtime_error("the game's ambient occlusion passes are not the 20 named ones");
+    std::cout << "the game's 20 ambient occlusion passes: all in the list\n";
     std::cout << "PASS ao_quality\n";
     return 0;
   } catch (const std::exception& error) {
