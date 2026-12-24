@@ -1050,6 +1050,7 @@ static bool PathTorches(Scene* scene) {
       if (read) runtime.lights_drawn.assign(TORCHES.begin(), TORCHES.end());
       const auto fill = runtime.light_history.BeginFrame(runtime.frame, false);
       if (read && core::internal::all_lights_wanted.load()) runtime.light_history.TakeIn(TORCHES, fill);
+      core::internal::point_light_readback.frame = runtime.frame + 1;  // the ring has no draws here: its turn before the next trace would empty the list
     }
     tw_unified_mutant = before;
     return std::pair{shown.trace, shown.bounce};
