@@ -2595,14 +2595,10 @@ inline void CountSunMapDraw(reshade::api::command_list* cmd_list) {
   }
   auto* native = internal::NativeContext(cmd_list);
   if (native == nullptr) return;
-  UINT viewport_count = 1;
-  D3D11_VIEWPORT viewport = {};
-  native->RSGetViewports(&viewport_count, &viewport);
   const reshade::api::resource_desc map_desc =
       cmd_list->get_device()->get_resource_desc({internal::shadow_map.load(std::memory_order_relaxed)});
-  const bool right = viewport.TopLeftX * 2.f >= static_cast<float>(map_desc.texture.width);
-  const bool lower = viewport.TopLeftY * 2.f >= static_cast<float>(map_desc.texture.height);
-  internal::Count(static_cast<internal::Census>(internal::CENSUS_SUN_QUADRANT_0 + (right ? 1 : 0) + (lower ? 2 : 0)));
+  internal::Count(static_cast<internal::Census>(internal::CENSUS_SUN_QUADRANT_0
+                                                + internal::SunMapSquare(native, map_desc.texture.width, map_desc.texture.height) - 1));
 }
 
 // Under it, in the frame Update picks every 10 s: a draw whose pixel shader reads the sun's shadow map and is no patched

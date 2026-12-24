@@ -497,17 +497,24 @@ static double ShareOff(const std::vector<float>& reference, const std::vector<fl
   return static_cast<double>(off) / static_cast<double>(reference.size());
 }
 
-// A constant value everywhere as a 2D texture: t49's shadow (1: all of the sun's light gone), a baked map far away.
-static ComPtr<ID3D11ShaderResourceView> FlatTexture(float value) {
-  const std::vector<float> texels(RandomDraw::SIZE * RandomDraw::SIZE, value);
-  const D3D11_TEXTURE2D_DESC desc = {.Width = RandomDraw::SIZE, .Height = RandomDraw::SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+// A 2D texture of `side` x `side` texels with 1 or 4 `channels`, each `value`(x, y, channel).
+static ComPtr<ID3D11ShaderResourceView> MadeTexture(UINT side, UINT channels, auto&& value) {
+  std::vector<float> texels;
+  for (UINT index = 0; index < side * side * channels; ++index) texels.push_back(value(index / channels % side, index / channels / side, index % channels));
+  const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = 1, .ArraySize = 1,
+                                     .Format = (channels == 1) ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT,
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = RandomDraw::SIZE * 4};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = side * channels * 4};
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> view;
   device->CreateTexture2D(&desc, &initial, &texture);
   device->CreateShaderResourceView(texture.Get(), nullptr, &view);
   return view;
+}
+
+// A constant value everywhere as a 2D texture: t49's shadow (1: all of the sun's light gone), a baked map far away.
+static ComPtr<ID3D11ShaderResourceView> FlatTexture(float value) {
+  return MadeTexture(RandomDraw::SIZE, 1, [=](UINT, UINT, UINT) { return value; });
 }
 
 // 15: the sun shaders the game draws with Shadows Off (Pharaoh's, and Troy's from its own dump beside `game_folder`'s), as the
@@ -576,8 +583,9 @@ static void TestShadowsOff(const std::string& game_folder) {
   }
 }
 
-// 16: the sun shaders of in-game Shadows 1 (the kept baked map alone): under the rays an ALWAYS sampler at s1 (sun_replace_maps.hpp)
-// takes the baked shadow away, so the rays' is the only one. CONTROL: the game's sampler (the add-on before) shadows twice.
+// 16: the sun shaders of in-game Shadows 1 (the kept baked map alone) and Troy's 12 with the per-frame atlas (compared through s2, ALWAYS
+// before too): under the rays an ALWAYS sampler at s1 (sun_replace_maps.hpp) takes the baked shadow away, so the rays' is the only one.
+// CONTROL: the game's sampler (the add-on before) shadows twice.
 static void TestBakedOnly(const std::string& game_folder) {
   const D3D11_SAMPLER_DESC always_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -588,56 +596,112 @@ static void TestBakedOnly(const std::string& game_folder) {
   struct Build {
     const char* hash;
     bool troy = false;
+    bool atlas = false;
   };
-  for (const auto& [hash, troy] : {Build{"5FF8081D"}, Build{"6C317272"}, Build{"8213B16B"}, Build{"C69A7EEB"}, Build{"0F955270"}, Build{"64FD79C8"},
+  for (const auto& [hash, troy, atlas] : {Build{"5FF8081D"}, Build{"6C317272"}, Build{"8213B16B"}, Build{"C69A7EEB"}, Build{"0F955270"}, Build{"64FD79C8"},
                                    Build{"3120FEA6", true}, Build{"76E178F0", true}, Build{"32FC67C6", true}, Build{"3E215AAC", true}, Build{"A8D1CDD2", true},
-                                   Build{"E616A792", true}}) {
-    const auto game = ReadFile((troy ? troy_folder : game_folder) + "\\0x" + hash + ".ps_5_0.cso");
+                                   Build{"E616A792", true}, Build{"049C3CFB", true, true}, Build{"66D6229E", true, true}, Build{"5B17424A", true, true},
+                                   Build{"6D3D2B69", true, true}, Build{"E1707311", true, true}, Build{"5835F96C", true, true}, Build{"2599D799", true, true},
+                                   Build{"D38FA7E4", true, true}, Build{"EB98DED2", true, true}, Build{"707B069C", true, true}, Build{"089D1B5B", true, true},
+                                   Build{"E885C018", true, true}}) {
+    const std::string file = (troy ? troy_folder : game_folder) + "\\0x" + hash;
+    auto game = ReadFile(file + ".ps_5_0.cso");
+    if (game.empty()) game = ReadFile(file + ".ps_4_1.cso");
     CHECK(!game.empty(), "Shadows 1 %s: the game's cso", hash);
     if (game.empty()) continue;
     const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
     const auto patched = twattila::screen_space_shadows::internal::Patch(code, false, 3);
+    // PLANTED FAULT: the campaign's comparisons, the first 5, through s2 (the game's sampler there, everything through s1 ALWAYS).
+    const std::span<const uint8_t> whole = patched.empty() ? code : std::span<const uint8_t>(patched);
+    auto program = twattila::dxbc::Read(whole);
+    size_t moved = 0;
+    for (size_t at = 2; at < program.tokens.size() && moved < 5;) {
+      const uint32_t token = program.tokens[at];
+      const bool custom = (token & 0x7FFu) == twattila::dxbc::OP_CUSTOMDATA;
+      const size_t length = std::max(custom ? program.tokens[at + 1] : ((token >> 24) & 0x7Fu), 1u);
+      const std::span<uint32_t> instruction = std::span(program.tokens).subspan(at, std::min(length, program.tokens.size() - at));
+      at += length;
+      if ((token & 0x7FFu) != twattila::dxbc::OP_SAMPLE_C_LZ) continue;
+      constexpr std::array<uint32_t, 2> BAKED_SAMPLER = {0x00106000u, 1u};
+      const auto sampler = std::ranges::search(instruction, BAKED_SAMPLER);
+      if (sampler.empty()) continue;
+      sampler[1] = 2;
+      ++moved;
+    }
+    const auto faulty = twattila::dxbc::Write(whole, program);
     ComPtr<ID3D11PixelShader> shader;
-    if (!patched.empty()) device->CreatePixelShader(patched.data(), patched.size(), nullptr, &shader);
+    ComPtr<ID3D11PixelShader> faulty_shader;
+    CHECK(!patched.empty() || atlas, "Shadows 1 %s: not patched", hash);
+    device->CreatePixelShader(whole.data(), whole.size(), nullptr, &shader);
+    if (atlas) device->CreatePixelShader(faulty.data(), faulty.size(), nullptr, &faulty_shader);
+    CHECK(!atlas || (moved == 5 && faulty_shader != nullptr), "Shadows 1 %s: PLANTED FAULT not made (%zu comparisons moved)", hash, moved);
     RandomDraw draw;
     const bool ready = shader != nullptr && draw.Open(code);
     CHECK(ready, "Shadows 1 %s: the patched shader (%zu bytes)", hash, patched.size());
     if (!ready) continue;
     // The baked map: the one texture compared (not its directions, tBakedShadowDirs).
     UINT baked_slot = UINT_MAX;
+    UINT directions_slot = UINT_MAX;
+    UINT atlas_slot = UINT_MAX;
     D3D11_SHADER_DESC desc = {};
     draw.reflection->GetDesc(&desc);
     for (UINT index = 0; index < desc.BoundResources; ++index) {
       D3D11_SHADER_INPUT_BIND_DESC bind = {};
       draw.reflection->GetResourceBindingDesc(index, &bind);
       if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("tBakedShadowBuffer") != std::string_view::npos) baked_slot = bind.BindPoint;
+      if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("tBakedShadowDirs") != std::string_view::npos) directions_slot = bind.BindPoint;
+      if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("tShadowBuffer_SM50") != std::string_view::npos) atlas_slot = bind.BindPoint;
     }
+    CHECK(directions_slot != UINT_MAX && (atlas_slot != UINT_MAX) == atlas, "Shadows 1 %s: the directions' map at %u, the atlas at %u", hash, directions_slot, atlas_slot);
+    if (directions_slot == UINT_MAX || (atlas && atlas_slot == UINT_MAX)) continue;
     CHECK(baked_slot != UINT_MAX, "Shadows 1 %s: no baked map among its textures", hash);
     if (baked_slot == UINT_MAX) continue;
-    double off = 0.0;
-    double before = 0.0;  // in the seed that shows it most, as above
-    for (uint32_t seed = 1; seed <= 16; ++seed) {
-      // The baked map fades with the distance x g_vBakedShadowmapParams.x.
-      const std::array<std::pair<const char*, float>, 3> a_sun = {{{"sun_colour", 1e5f}, {"g_campaign_flat_map", 0.f}, {"g_vBakedShadowmapParams", 1e-4f}}};
-      draw.views.assign(64, nullptr);
-      draw.Fill(seed, nullptr, a_sun);
-      draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
-      const auto baked = draw.views[baked_slot];
-      const auto game_sampler = draw.samplers[1];
-      // Both maps flat, one in front of everything and one behind it: a shadow everywhere and none.
-      draw.views[baked_slot] = FlatTexture(FLT_MAX);
-      const auto unshadowed = draw.Draw(shader.Get(), 13, nullptr);
-      draw.views[baked_slot] = FlatTexture(-FLT_MAX);
-      const auto twice = draw.Draw(shader.Get(), 13, nullptr);
-      draw.samplers[1] = always;
-      off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
-      draw.views[baked_slot] = baked;
-      off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
-      draw.samplers[1] = game_sampler;
-      before = std::max(before, ShareOff(unshadowed, twice));
+    // The baked map fades with the distance x g_vBakedShadowmapParams.x's size; below 0 (the campaign map) its places come from the
+    // directions' map.
+    for (const float fade : {-1e-4f, 1e-4f}) {
+      double off = 0.0;
+      double before = 0.0;  // in the seed that shows it most, as above
+      double fault = 0.0;
+      for (uint32_t seed = 1; seed <= 16; ++seed) {
+        const std::array<std::pair<const char*, float>, 3> a_sun = {{{"sun_colour", 1e5f}, {"g_campaign_flat_map", 0.f}, {"g_vBakedShadowmapParams", fade}}};
+        draw.views.assign(64, nullptr);
+        draw.Fill(seed, nullptr, a_sun);
+        // Every cell its own offset and shear, as the campaign's.
+        draw.views[directions_slot] = MadeTexture(4, 4, [&](UINT x, UINT y, UINT channel) {
+          return 0.01f * std::sin(static_cast<float>((((((seed * 4) + y) * 4) + x) * 4) + channel) * 12.9898f);
+        });
+        const auto atlas_sampler = draw.samplers[2];
+        if (atlas) draw.samplers[2] = always;
+        draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
+        const auto baked = draw.views[baked_slot];
+        const auto game_sampler = draw.samplers[1];
+        // Both maps flat, one in front of everything and one behind it: a shadow everywhere and none.
+        draw.views[baked_slot] = FlatTexture(FLT_MAX);
+        const auto unshadowed = draw.Draw(shader.Get(), 13, nullptr);
+        draw.views[baked_slot] = FlatTexture(-FLT_MAX);
+        const auto twice = draw.Draw(shader.Get(), 13, nullptr);
+        draw.samplers[1] = always;
+        off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
+        draw.views[baked_slot] = baked;
+        off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
+        before = std::max(before, ShareOff(unshadowed, twice));
+        if (atlas && faulty_shader != nullptr) {
+          // The atlas unshadowed by its map now, so what the game's sampler at s2 shadows is the baked map's.
+          draw.views[baked_slot] = FlatTexture(-FLT_MAX);
+          draw.views[atlas_slot] = FlatTexture(FLT_MAX);
+          draw.samplers[2] = atlas_sampler;
+          fault = std::max(fault, ShareOff(unshadowed, draw.Draw(faulty_shader.Get(), 13, nullptr)));
+        }
+        draw.samplers[1] = game_sampler;
+        draw.samplers[2] = atlas_sampler;
+      }
+      const char* const map = (fade < 0.f) ? "campaign" : "battle";
+      CHECK(off <= 1e-3, "Shadows 1 %s, %s: %.4f of the values still shadowed by the baked map", hash, map, off);
+      CHECK(before > 0.005, "Shadows 1 %s, %s: CONTROL the baked map changes only %.4f of the values", hash, map, before);
+      CHECK(!atlas || ((fade < 0.f) ? (fault > 0.005) : (fault <= 1e-3)), "Shadows 1 %s, %s: PLANTED FAULT %.4f of the values", hash, map, fault);
+      std::printf("16 %s, %s%s: under the rays %.4f of the values off the picture without the baked shadow; CONTROL with the game's sampler %.3f; "
+                  "PLANTED FAULT (the campaign's comparisons at the game's) %.3f\n",
+                  hash, map, atlas ? " with the atlas" : "", off, before, fault);
     }
-    CHECK(off <= 1e-3, "Shadows 1 %s: %.4f of the values still shadowed by the baked map", hash, off);
-    CHECK(before > 0.005, "Shadows 1 %s: CONTROL the baked map changes only %.4f of the values", hash, before);
-    std::printf("16 %s: under the rays %.4f of the values off the picture without the baked shadow; CONTROL with the game's sampler %.3f\n", hash, off, before);
   }
 }

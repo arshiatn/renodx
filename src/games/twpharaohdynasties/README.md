@@ -29,6 +29,11 @@
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
 - Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Changed: **the game's far shadow map is back under ray-traced shadows where the rays do not hold all it shows**: in battles, and
+  on the campaign map unless **Far Tree Shadows**, **Shadow Casters Out of View** and **Hills Out of View** (Experimental, off
+  by default) are on at one of the two highest in-game Shadows settings with four shadow cascades. There ours stand alone; elsewhere
+  far ground (from about 100 to 200 m on) is darkened by both.
+- Changed: **Hills Out of View** takes the ground outside the picture once a frame, not up to four times: less work for the rays.
 - New: **feathered helmets, horse armour and chariots** cast ray-traced shadows, their feathers cut out; so do the **campaign's
   mountains** and the **dynamic standards** on poles.
 - Fixed: **campaign palms and trees, and standards on poles** no longer smear as they sway with DLSS, FSR, XeSS and frame
@@ -143,7 +148,7 @@ with DLSS: no smear.
   leave out the game's height pyramid (4 more passes). Off until its offline tests pass; nothing changes in game.
 - Changed (ATN): **the game's baked far shadow map is replaced by the rays too** with ray-traced sun shadows (before,
   it multiplied with them beyond the per-frame maps' range): one sun shadow method, far terrain and buildings
-  shadowed by the rays alone.
+  shadowed by the rays alone. (Since 2026-12-24 only where the rays hold all of it: see the top.)
 - In game: a battle with RT/PT, the camera turned: shadows from behind the camera stay. Ray-Traced AO in a battle
   with a building pool: corners and the pool as before, a little faster; RT/PT with
   Path-Traced AO: no darker double shade in corners.
@@ -155,8 +160,6 @@ with DLSS: no smear.
   light no longer fading at the view's left and top.
 - In game: Water Reflections: Time Each Pass as before (the early decision is off), ReShade.log's hooks line says
   "heights_part1 ... not hooked".
-- In game: far terrain and buildings past ~200 m with RT/PT: shadowed by the rays alone (the baked far map is gone):
-  shadows the rays miss out there are gone too.
 
 ### Shared round 2 (2026-11-17; built only, not run in game)
 
