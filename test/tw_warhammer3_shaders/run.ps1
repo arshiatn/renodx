@@ -7,18 +7,18 @@
 # (build\twwarhammer3.include\embed after a twwarhammer3 build). -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\.
 # -Older: a folder with an older build's 0x89AF6FF5.cso (reflection00 before its one-occlusion fix): part 6's control.
-# (Made from any later tree's reflection00 with commit b455152e2 undone.)
+# (Made from any later tree's reflection00 with commit b455152e2 undone and the line "if (rt_here) r0.x = 1.f;" out: part 13's control too.)
 # With rr_extra_inputs.cso before 1bddaccb6 part 10's control, with rt_capture_far_tree*.cso before the lean part 11's: the three together.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # screen_space_shadows.hpp's Patch and PatchAmbient are copied out of this tree, and out of -Before (the commit before the sun builds
 # without a shadow took the rays': a control), into the build folder's sun_patch.h (the add-on's header needs ReShade's).
-# -Part shadows: parts 4 and 8 to 12 alone. -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
+# -Part shadows: parts 4 and 8 to 12 alone; -Part reflections: 6, 7 and 13 alone (-Built needs 0x89AF6FF5.cso only). -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
 # amd64 only (Warhammer III is 64-bit).
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$Built = '',
       [string]$Lock = '', [string]$OutDir = '', [string]$Older = '', [string]$Before = '1bddaccb6',
-      [ValidateSet('', 'shadows')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
+      [ValidateSet('', 'shadows', 'reflections')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twwarhammer3.include\embed' }

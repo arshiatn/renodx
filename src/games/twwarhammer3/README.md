@@ -61,6 +61,8 @@
 
 ## Next release: notes draft
 
+- Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
+  stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

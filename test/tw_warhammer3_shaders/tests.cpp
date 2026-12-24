@@ -1,6 +1,6 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
-//   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone.
+//   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -34,6 +34,8 @@
 // 11. Far Tree Shadows' cards turned to the sun = the game's cards seen from there, leaning under a high sun (within 1 cm).
 //    CONTROL: the older build's stand upright.
 // 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
+// 13. Ray-Traced Reflections: the AO dims none of the rays' light in reflection00; the game's own reflections keep it.
+//    CONTROLS: the older build's rays take the AO, and so does the game's water without the rays.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -1179,6 +1181,12 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
 //    the rays everywhere (t47 bound, b10 x 1: the water's too, Pass::RAYS): other hits (t10, every level) and other light mips
 //    1-7 (t11) change 0 values, so the hits' mip chain after the march goes with it. CONTROLS: other rays' light changes values;
 //    t11 mip 0's alpha (the lit scene's sun shadow, 3AC630DF's copy: it stays) changes values; without the rays other hits do.
+// 13. Ray-Traced Reflections without the AO [NV: RTXPT DeferredLightingCombine.hlsl:87: the AO on the environment's part alone]: part
+//    7's scene, t46 unbound. The rays' light in a frame = out(rays) - out(the same rays, black). A: water rays on (b10 x 1), off water:
+//    with the random AO within 1e-5 of the white AO's; water the same but for its sun glint's rounding (under 1 % of the values over
+//    1e-3). B: the white AO's light within 1e-5 of the older build's. C: no rays: water within 1e-5 of the older build's under the
+//    random AO. D: rays bound, water's off (b10 unbound): water within 1e-5 of the older build's. CONTROLS: the older build's rays take the
+//    AO, and so does its water in C and D.
 static void TestReflectionResolve(const std::string& built, const std::string& older) {
   const std::vector<uint8_t> ours = ReadFile(built + "\\0x89AF6FF5.cso");
   const std::vector<uint8_t> before = older.empty() ? std::vector<uint8_t>() : ReadFile(older + "\\0x89AF6FF5.cso");
@@ -1387,7 +1395,8 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
   std::vector<float> shadowed_radiance = radiance;
   for (size_t i = 0; i < pixels; ++i) shadowed_radiance[i * 4 + 3] = 0.1f + 0.8f * unit(random);
   const auto shadowed_light = chain(LIGHT_LOW, LIGHT_HIGH, &shadowed_radiance);
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 2> rays = {PassTexture(noise(0.2f, 1.f)), PassTexture(noise(0.2f, 1.f))};
+  std::vector<float> ray_light = noise(0.2f, 1.f);
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 2> rays = {PassTexture(ray_light), PassTexture(noise(0.2f, 1.f))};
   constexpr std::array<uint32_t, 8> WATER_RAYS = {1u};
   const auto flags = ConstantBuffer(WATER_RAYS.data(), sizeof(WATER_RAYS));
   const auto skip_views = [&](ID3D11ShaderResourceView* hits, ID3D11ShaderResourceView* light, ID3D11ShaderResourceView* traced) {
@@ -1413,6 +1422,60 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
   CHECK(rays_apart > 0, "reflection skip: CONTROL the rays' light changes nothing");
   CHECK(alpha_apart > 0, "reflection skip: CONTROL the light's mip 0 alpha changes nothing");
   CHECK(march_apart > 0, "reflection skip: CONTROL without the rays the hits change nothing");
+
+  // 13.
+  for (size_t i = 0; i < pixels; ++i) std::fill_n(ray_light.begin() + static_cast<std::ptrdiff_t>(i * 4), 3, 0.f);
+  const auto black_rays = PassTexture(ray_light);
+  const auto ray_views = [&](ID3D11ShaderResourceView* ao, ID3D11ShaderResourceView* traced_light) {
+    Views views = views_with(ao, nullptr);
+    views[7] = mixed_material.Get();
+    views[47] = traced_light;
+    return views;
+  };
+  // The even pixels are water, the odd ones aren't (mixed_material): the other kind's values become 0.
+  const auto only = [&](std::vector<float> rgb, bool water) {
+    for (size_t i = (water ? 1 : 0); i < pixels; i += 2) std::fill_n(rgb.begin() + static_cast<std::ptrdiff_t>(i * 3), 3, 0.f);
+    return rgb;
+  };
+  const auto rays_shown = [&](const std::vector<uint8_t>& code, ID3D11ShaderResourceView* ao) {
+    std::vector<float> light = run(code, ray_views(ao, rays[0].Get()), flags.Get());
+    const std::vector<float> black = run(code, ray_views(ao, black_rays.Get()), flags.Get());
+    for (size_t i = 0; i < light.size(); ++i) light[i] -= black[i];
+    return light;
+  };
+  const auto rays_white = rays_shown(ours, white_ao.Get());
+  const auto rays_random = rays_shown(ours, random_ao.Get());
+  const auto land_white = only(rays_white, false);
+  const auto [land_largest, land_values] = apart(only(rays_random, false), land_white);
+  const auto [water_largest, water_values] = apart(only(rays_random, true), only(rays_white, true));
+  const int land_lit = lit(land_white);
+  const int water_lit = lit(only(rays_white, true));
+  std::printf("reflection rays: they light %d pixels off water and %d of water (of %zu); A the random AO against the white: off water largest "
+              "%.2g of the value (%d values over 1e-3), water %.2g (%d)\n",
+              land_lit, water_lit, pixels, land_largest, land_values, water_largest, water_values);
+  CHECK(land_lit > static_cast<int>(pixels) / 4 && water_lit > static_cast<int>(pixels) / 4, "reflection rays: they light %d and %d pixels",
+        land_lit, water_lit);
+  CHECK(land_largest < 1e-5f, "reflection rays: A the AO dims the rays' light off water");
+  CHECK(water_values < static_cast<int>(pixels * 3 / 2 / 100), "reflection rays: A the AO dims the rays' light on water");
+  if (before.empty()) return;
+  const auto [same_largest, same_values] = apart(land_white, only(rays_shown(before, white_ao.Get()), false));
+  const auto [dimmed_largest, dimmed_values] = apart(only(rays_shown(before, random_ao.Get()), false), land_white);
+  std::printf("reflection rays: B the white AO's light against the older build's largest %.2g of the value (%d values over 1e-3); CONTROL the "
+              "older build's under the random AO %.2g (%d values over 1e-3)\n",
+              same_largest, same_values, dimmed_largest, dimmed_values);
+  CHECK(same_largest < 1e-5f, "reflection rays: B the white AO's light is not the older build's");
+  CHECK(dimmed_values > 0, "reflection rays: CONTROL the older build's AO dims none of the rays' light");
+  for (const bool bound : {false, true}) {
+    ID3D11ShaderResourceView* traced_light = (bound ? rays[0].Get() : nullptr);
+    const auto game_water = only(run(before, ray_views(random_ao.Get(), traced_light)), true);
+    const auto [kept_largest, kept_values] = apart(only(run(ours, ray_views(random_ao.Get(), traced_light)), true), game_water);
+    const auto [ao_largest, ao_values] = apart(only(run(before, ray_views(white_ao.Get(), traced_light)), true), game_water);
+    std::printf("reflection rays: %s: water under the random AO against the older build's largest %.2g of the value (%d values over 1e-3); "
+                "CONTROL its white AO %.2g (%d values over 1e-3)\n",
+                bound ? "D rays bound, water's off" : "C no rays", kept_largest, kept_values, ao_largest, ao_values);
+    CHECK(kept_largest < 1e-5f, "reflection rays: %s: the game's water lost its AO", bound ? "D rays bound, water's off" : "C no rays");
+    CHECK(ao_values > 0, "reflection rays: CONTROL the AO dims no water");
+  }
 }
 
 // ------------------------------------------------------------------------------------- sun light builds without a shadow
@@ -2080,6 +2143,11 @@ int main(int argc, char** argv) {
   const std::string older = (argc > 4) ? argv[4] : "";
   std::array<char, 16> part = {};
   GetEnvironmentVariableA("WH3_SHADERS_PART", part.data(), static_cast<DWORD>(part.size()));
+  if (std::string_view(part.data()) == "reflections") {
+    TestReflectionResolve(argv[2], older);
+    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (std::string_view(part.data()) != "shadows") {
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
