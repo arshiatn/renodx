@@ -2492,19 +2492,22 @@ struct ComputeState {
 };
 
 // One dispatch with its views and constants (`constants`: up to 96 bytes). They stay bound after it: the caller keeps the
-// game's bindings round it (ComputeState).
-inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, std::array<ID3D11ShaderResourceView*, ComputeState::SLOTS> views,
-                     std::array<ID3D11UnorderedAccessView*, ComputeState::SLOTS> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
-                     UINT groups_y) {
-  constexpr std::array<ID3D11ShaderResourceView*, ComputeState::SLOTS> NO_VIEWS = {};
+// game's bindings round it (ComputeState). Only as many of the shader's views as are given are touched: a caller binds what it
+// reads behind them itself (rt_vertices' masks from t2 on, the Debug View's results).
+template <size_t VIEWS>
+void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, ID3D11ShaderResourceView* const (&views)[VIEWS],
+              std::array<ID3D11UnorderedAccessView*, ComputeState::SLOTS> uavs, const void* constants, UINT constant_bytes, UINT groups_x,
+              UINT groups_y) {
+  static_assert(VIEWS <= ComputeState::SLOTS);
+  constexpr std::array<ID3D11ShaderResourceView*, VIEWS> NO_VIEWS = {};
   constexpr std::array<UINT, ComputeState::SLOTS> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX};
   std::array<uint8_t, 96> padded = {};
   std::memcpy(padded.data(), constants, std::min<UINT>(constant_bytes, 96));
   native->UpdateSubresource(runtime.objects.constants.Get(), 0, nullptr, padded.data(), 0, 0);
   native->CSSetShader(shader, nullptr, 0);
-  native->CSSetShaderResources(0, ComputeState::SLOTS, NO_VIEWS.data());
+  native->CSSetShaderResources(0, VIEWS, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, ComputeState::SLOTS, uavs.data(), KEEP_COUNTS.data());
-  native->CSSetShaderResources(0, ComputeState::SLOTS, views.data());
+  native->CSSetShaderResources(0, VIEWS, views);
   native->CSSetConstantBuffers(0, 1, runtime.objects.constants.GetAddressOf());
   native->Dispatch(groups_x, groups_y, 1);
 }
