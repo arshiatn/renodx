@@ -277,15 +277,21 @@ bool UseFilmCurve(bool hdr_lut)
   return cb0[35].w != 0.f || (!hdr_lut && SI.sdr_curve != 0.f && cb0[36].x > 0.f);
 }
 
+// What UE's legacy tonemapper's curve works on, a channel at a time: graded AP1 through its color matrix and shadow tint.
+float3 LegacyCurveInput(float3 ap1)
+{
+  const float3 bt709 = renodx::color::bt709::from::AP1(ap1);
+  const float3 matrix_color = float3(dot(bt709, cb0[28].xyz), dot(bt709, cb0[29].xyz), dot(bt709, cb0[30].xyz));
+  return max(0.f, matrix_color * (cb0[35].xyz * rcp(1.f + dot(bt709, cb0[33].xyz)) + cb0[34].xyz));
+}
+
 // UE's legacy tonemapper (r.TonemapperFilm 0; FilmPostProcess: color matrix, shadow tint, then a darks / midtones /
 // highlights curve per channel), extended: its highlight segment (from Cm1, cb0[31].z) replaced by the midtone line
 // (slope Cm2, cb0[30].w) continued: identical to the game's SDR curve below Cm1, unbounded above. Graded AP1 in,
 // linear BT.709 out (as ToneCurve).
 float3 LegacyCurveExtended(float3 ap1)
 {
-  const float3 bt709 = renodx::color::bt709::from::AP1(ap1);
-  float3 matrix_color = float3(dot(bt709, cb0[28].xyz), dot(bt709, cb0[29].xyz), dot(bt709, cb0[30].xyz));
-  matrix_color = max(0.f, matrix_color * (cb0[35].xyz * rcp(1.f + dot(bt709, cb0[33].xyz)) + cb0[34].xyz));
+  const float3 matrix_color = LegacyCurveInput(ap1);
   const float3 darks_input = max(0.f, cb0[31].x - matrix_color);
   const float3 darks = cb0[28].w * darks_input * rcp(cb0[31].y + darks_input) + cb0[29].w;
   const float highlights_at_start = (cb0[31].z * cb0[32].x + cb0[32].y) * rcp(cb0[31].w + cb0[31].z);
@@ -360,6 +366,21 @@ ue_extended::FilmCurve GameFilmCurve()
 {
   if (!(cb0[36].x > 0.f)) return ue_extended::CreateFilmCurve(0.88f, 0.55f, 0.26f, 0.f, 0.04f);
   return ue_extended::CreateFilmCurve(cb0[36].x, cb0[36].y, cb0[36].z, 0.f, cb0[37].x);
+}
+
+// PsychoV35's input (graded AP1 in, linear BT.709 out, mid gray at GameMidGray), whatever the curve's constants (Warhammer
+// II's and III's form, a channel at a time): below mid gray the game's own curve, above it the larger of it and the straight
+// line through mid gray. UE's film path where the game picks it.
+float3 GameShadows(float3 ap1)
+{
+  if (cb0[35].w != 0.f) {
+    return FilmOutputBT709(ue_extended::ApplyFilmCurveShadows(
+        FilmWorkingAP1(ap1), ue_extended::CreateFilmCurve(cb0[36].x, cb0[36].y, cb0[36].z, cb0[36].w, cb0[37].x)));
+  }
+  const float3 curve_input = LegacyCurveInput(ap1);
+  const float3 mid_input = max(LegacyCurveInput(0.18f.xxx), 1e-6f);
+  const float3 game = max(ToneCurve(ap1, false), 0.f);
+  return (curve_input < mid_input) ? game : max(curve_input * (ToneCurve(0.18f.xxx, false) / mid_input), game);
 }
 
 // PsychoV31's target gamut: Gamut Compression Mode (default BT.2020); SDR output: BT.709 (the proxy clips per
@@ -597,19 +618,20 @@ float4 GenerateHDRLut(float3 untonemapped_ap1)
     int target_gamut;
     [branch]
     if (HDR >= 3.f) {
-      // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue the game's
-      // curve gives each channel, clipped (it replaces V31's highlight shifts).
-      float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
+      // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows); Hue Clip Emulation toward
+      // the hue the game's curve gives each channel, clipped (it replaces V31's highlight shifts).
+      float3 handoff = GameShadows(untonemapped_ap1);
       [branch]
       if (SI.hue_clip > 0.f) {
         // HueTransfer moves a sky colour (blue the largest, red the smallest magnitude) twice as far: half the strength at
         // most, so the sky stops at the game's own SDR hue (as Expeditions: Rome's lutbuilder.hlsli).
-        const float3 magnitude = abs(untonemapped_bt709);
+        const float3 magnitude = abs(handoff);
         const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
-        untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, saturate(ToneCurve(untonemapped_ap1)),
-                                                                   sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
+        handoff = renodx::tonemap::psychov::HueTransfer(handoff, saturate(ToneCurve(untonemapped_ap1)),
+                                                        sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
       }
-      tonemapped = ApplyPsychoV35(untonemapped_bt709, peak, TOA_SDR_OUTPUT, GameMidGray());
+      const float mid_gray = GameMidGray();
+      tonemapped = ApplyPsychoV35(handoff * (0.18f / mid_gray), peak, TOA_SDR_OUTPUT, mid_gray);
       gamut_compression = SI.v35_gamut_compression;
       target_gamut = (TOA_SDR_OUTPUT ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
                                      : renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT2020);

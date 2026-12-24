@@ -74,6 +74,8 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 - Fixed: the colour-grading shaders (lutbuilder + lut00-04) used -3.141593 where the game has -pi to the bit: now
   -3.14159274, the game's constant.
 - Changed: the fog-shadows row stays hidden (`has_fog_shadows = false`).
+- Overtaken on 2026-12-25: PsychoV35 sits behind the game's own curve below mid grey (`lutbuilder.hlsli` GameShadows); no fit is
+  needed. The fit as it was:
 - New: a WARP test (`tests/v35_fit.cpp`, level B: Unreal 4.23's default film settings, no trace has the game's) fits
   PsychoV35's Contrast / Shadows / Saturation / Highlight Contrast to the game's SDR (lut00). Unchanged: the defaults stay
   Musa's own. Musa's own vs the game's SDR: grey x5.43..x20.5 (0.05 - 1 nits), x1.43..x4.28 (1 - 15), x0.90..x1.29

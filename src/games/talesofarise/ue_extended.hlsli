@@ -80,6 +80,13 @@ float3 ApplyFilmCurve(float3 x, FilmCurve c) {
   return ((t * t) * (shoulder - toe)) * (3.f - (t * 2.f)) + toe;
 }
 
+// PsychoV35's input (Warhammer II's and III's form, a channel at a time): below mid gray the film curve itself (the game's
+// shadows), above it the larger of it and the straight line through mid gray: never under the game's.
+float3 ApplyFilmCurveShadows(float3 x, FilmCurve c) {
+  const float3 game = ApplyFilmCurve(x, c);
+  return (x < 0.18f) ? game : max(x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f), game);
+}
+
 // The film curve below mid gray; above it, its tangent at mid gray (output there taken as 0.18): no shoulder.
 float3 ApplyFilmCurveExtended(float3 x, float3 vanilla, FilmCurve c) {
   const float eps = 0.18f / 1024.f;

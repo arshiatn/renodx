@@ -434,6 +434,15 @@ float GameMidGray()
   return (mid_gray > 0.f) ? mid_gray : 0.18f;
 }
 
+// PsychoV35's input (graded AP1 in, linear BT.709 out, mid gray at GameMidGray): the game's film path with
+// ApplyFilmCurveShadows in place of its curve; with UE's legacy curve (not seen in this game) the scene on its mid gray.
+float3 GameShadows(float3 ap1)
+{
+  if (cb0[35].w == 0.f) return renodx::color::bt709::from::AP1(ap1) * (GameMidGray() / 0.18f);
+  return FilmOutputBT709(ue_extended::ApplyFilmCurveShadows(
+      FilmWorkingAP1(ap1), ue_extended::CreateFilmCurve(cb0[36].x, cb0[36].y, cb0[36].z, cb0[36].w, cb0[37].x)));
+}
+
 // HDR (PsychoV31), like Pharaoh: Dynasties: the artist's grading and PsychoV31 only, anchored on the
 // game curve's mid gray, with its own contrast, shadows and colors. Extended where V31 fails.
 float3 ApplyPsychoV31(float3 untonemapped_ap1, float peak)
@@ -619,19 +628,21 @@ float4 GenerateHDRLut(float3 untonemapped_ap1, float3 scene_ap1)
     float3 mid_gray = UEExtendedPostGrade(ApplySDRLuts(ue_extended::ToneMap(ApplyExtendedGrading(0.18f.xxx), curve)));
     color = renodx::color::correct::GammaSafe(ue_extended::DisplayMap(graded, mid_gray, peak));
   } else if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue of the game's SDR
-    // picture, its gamut expansion included (only the hue: the HDR colour itself stays without the expansion).
-    float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
+    // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows); Hue Clip Emulation toward
+    // the hue of the game's SDR picture, its gamut expansion included (only the hue: the HDR colour itself stays without the
+    // expansion).
+    float3 handoff = GameShadows(untonemapped_ap1);
     const float3 sdr_reference = saturate(ToneCurve(GradeAP1(scene_ap1, true)));
-    const float3 magnitude = abs(untonemapped_bt709);
+    const float3 magnitude = abs(handoff);
     const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
     [branch]
     if (SI.hue_clip > 0.f) {
       // One strength for every colour: HueTransfer doubles a sky colour's.
-      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, sdr_reference, sky ? 0.5f * SI.hue_clip : SI.hue_clip);
+      handoff = renodx::tonemap::psychov::HueTransfer(handoff, sdr_reference, sky ? 0.5f * SI.hue_clip : SI.hue_clip);
     }
+    const float mid_gray = GameMidGray();
     color = renodx::color::correct::GammaSafe(
-        PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(untonemapped_bt709, peak, EXR_SDR_OUTPUT, GameMidGray())), peak));
+        PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(handoff * (0.18f / mid_gray), peak, EXR_SDR_OUTPUT, mid_gray)), peak));
     [branch]
     if (SI.hue_clip > 0.f) {
       // HueTransfer works before the curve, which moves the hue again (a sky about 4 degrees past the game's, toward cyan):
