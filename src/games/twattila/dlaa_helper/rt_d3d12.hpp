@@ -10421,7 +10421,7 @@ class RtScene12 {
         }
       }
 #endif
-      if (!denoised) {
+      if (filtered && !denoised) {
         filtered = false;
         settings[6] = 0;  // sun_cone: hard shadows
       }
