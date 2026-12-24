@@ -81,6 +81,11 @@ static const uint LIGHTS_IN_PATHS = 128u;
 // A paths request's too (PATH_REGIR builds, rt_scene.hlsli): its ReGIR cells built (u76), and torch_irradiance (u75)
 // this frame's (rt_lights' twins write it).
 static const uint LIGHTS_REGIR = 512u;
+// With LIGHTS_REGIR, and no cells built then: NEE-AT picks the torches at the paths' hits (rt_neeat.hlsli; the PATH_NEEAT builds, every
+// one a request with it can run), from the lists this frame's trace made. The torches looked at for a ray, 3 bits, and the rays a surface, 2.
+static const uint LIGHTS_NEEAT = 1u << 21;
+static const uint LIGHTS_NEEAT_CANDIDATES_SHIFT = 16u;
+static const uint LIGHTS_NEEAT_RAYS_SHIFT = 19u;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
 // A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
 // RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).

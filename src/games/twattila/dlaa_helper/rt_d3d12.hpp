@@ -8088,9 +8088,21 @@ class RtScene12 {
         // gap or a remade reuse history (the game lit them: today's one-frame doubles). reuse_lights_mode_ keeps the asked
         // mode for the next trace. Mode 2 (a measurement) always carries.
         const uint32_t carried_mode = (lights_mode == 1u && lights_dark_frame_ != frame ? 0u : lights_mode);
+        // ReSTIR PT's paths meet the local lights at every hit, whatever Torch Light in Path-Traced GI says. The reflections' too
+        // where the add-on asks: with SHaRC (its voxels hold the torches' later light, the hit's own is theirs to make) and with real
+        // torches (rt_path.hlsli TORCH_LIGHT_IN_PATHS).
+        const bool torch_light = (path_traced || reflections) && torches && (pt_module || (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0);
+#if defined(RENODX_NEEAT)
+        // NEE-AT picks the torches at the hits too where this frame's trace made its lists (RecordNeeat; a request alone keeps the light
+        // grid), at the counts and with the firefly thresholds the first surfaces had [NV: RTXPT 303b408a Rtxpt/SampleUI.cpp:54-81 one
+        // pair of counts for a path's every vertex].
+        const bool neeat_paths = torch_light && !pt_module && listed_whole_ && neeat_frame_ == frame && neeat_.Holds(width, height);
+#else
+        constexpr bool neeat_paths = false;
+#endif
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
-        // one form) in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
+        // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
         const auto set_light_size = [&](float metres) {
           list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(std::clamp(metres, 0.f, 2.f)), 8);
         };
@@ -8098,7 +8110,7 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
         if (const auto sent = SentLights(shared, version); !sent.empty()) first_kind = sent[0].kind;
 #endif
-        const float carried_light_size = (((first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0 || (carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0))
+        const float carried_light_size = ((neeat_paths || (first_kind & dlaa_bridge::RT_LIGHT_REAL) != 0 || (carried_mode != 0 && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0))
                                               ? shared.rt_light_size : 0.f);
         set_light_size(carried_light_size);
         // Their ratio's history shorter while the camera moves (RT_PATH_RATIO_FOLLOW): its registers changed since the last
@@ -8216,12 +8228,8 @@ class RtScene12 {
         // diffuse_validate.rgen.hlsl:89-90]. Neither: today's.
         const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
         const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
-        // ReSTIR PT's paths meet the local lights at every hit, whatever Torch Light in Path-Traced GI says. The reflections' too
-        // where the add-on asks: with SHaRC (its voxels hold the torches' later light, the hit's own is theirs to make) and with real
-        // torches (rt_path.hlsli TORCH_LIGHT_IN_PATHS).
-        const bool torch_light = (path_traced || reflections) && torches && (pt_module || (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0);
 #if defined(RENODX_REGIR)
-        const bool regir = torch_light && listed_lights_ != 0 && EnsureTorchCells();
+        const bool regir = torch_light && listed_lights_ != 0 && (neeat_paths || EnsureTorchCells());
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
         // the same lights (without ReGIR TorchLight is LocalLights: the first 32).
         if (torch_light) {
@@ -8271,6 +8279,11 @@ class RtScene12 {
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
+#if defined(RENODX_NEEAT)
+                                | (neeat_paths ? (LIGHTS_NEEAT | (neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT)
+                                                  | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT))
+                                               : 0u)
+#endif
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
@@ -8644,6 +8657,12 @@ class RtScene12 {
           constexpr std::array<const char*, 3> GI_MODES = {"off", "on", "on, ray-traced bias correction"};
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), GI_MODES[gi_mode]);
         }
+#if defined(RENODX_NEEAT)
+        if (neeat_paths) {
+          constants.neeat_firefly_threshold = neeat_thresholds_[0];
+          constants.neeat_firefly_training = neeat_thresholds_[1];
+        }
+#endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -8708,7 +8727,7 @@ class RtScene12 {
         }
 #endif
 #if defined(RENODX_REGIR)
-        if (regir) {
+        if (regir && !neeat_paths) {
           BuildTorchCells(list, shared, frame, slot);
         }
         if (torch_traced) {
@@ -11260,6 +11279,11 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
+  // rt_camera.hlsli, a paths request's: NEE-AT picks the torches at the hits (LIGHTS_REGIR's builds without its cells), the torches
+  // looked at and the rays there (NEEAT_PICKS).
+  static constexpr uint32_t LIGHTS_NEEAT = 1u << 21;
+  static constexpr uint32_t LIGHTS_NEEAT_CANDIDATES_SHIFT = 16;
+  static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -12194,8 +12218,8 @@ class RtScene12 {
 #endif
     const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
-    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
-    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
+    neeat_thresholds_ = {lists.firefly_threshold, lists.firefly_training};
+    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), neeat_thresholds_.data(), sizeof(neeat_thresholds_));
     Mark(list, L"NEE-AT lists");
     ID3D12Resource* const motion = NamedMotion(shared);
     D3D12_RESOURCE_BARRIER motion_read = Transition(motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -12210,6 +12234,7 @@ class RtScene12 {
     neeat_.Record(list, lists, table, slot->neeat.Get());
     neeat_frame_ = frame;
     const NeeatPickCounts& picks = NEEAT_PICKS[view.dlss_mode];
+    neeat_picks_ = picks;
     // Once a size, a mode and with or without the filter.
     const std::array<uint32_t, 4> said = {shared.rt_width, shared.rt_height, view.dlss_mode, (lists.firefly_threshold > 0.f) ? 1u : 0u};
     if (std::exchange(neeat_said_, said) != said) {
@@ -24624,14 +24649,16 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
-  // ran them and the last that had their buffers for it (ExpireHistory), the fewest pixels there was none for (until Close), what
-  // the log last said.
+  // ran them with its counts and firefly thresholds (the picks', the training's; the frame's paths take them), the last that had
+  // their buffers for it (ExpireHistory), the fewest pixels there was none for (until Close), what the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
   uint64_t neeat_bytes_ = 0;
   uint32_t neeat_frame_ = UINT32_MAX;
   uint32_t neeat_wanted_frame_ = UINT32_MAX;
+  NeeatPickCounts neeat_picks_ = {};
+  std::array<float, 2> neeat_thresholds_ = {};
   uint64_t neeat_refused_pixels_ = UINT64_MAX;
   std::array<uint32_t, 4> neeat_said_ = {};
 #endif
@@ -25135,6 +25162,7 @@ class RtScene12 {
     listed_places_ = objects.listed_places;
 #if defined(RENODX_NEEAT)
     neeat_.state.Forget();
+    neeat_frame_ = UINT32_MAX;  // else a play's first paths could take the last play's lists for their own
 #endif
     regir_frame_ = shifted(objects.regir_frame);  // else a play's first frame could take the last play's cells for its own
     // The next trace reads the array the snapshot's last one shaded, whatever the shift [NV: RTXDI-Library

@@ -10,32 +10,6 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 
-// What the read gates know of a path.
-struct PathCone {
-  float width;      // metres, at the ray's start
-  float angle;      // the whole cone's, radians
-  float roughness;  // the sum over the surfaces it scattered at [NV: RXu:317-326]
-};
-static PathCone path_start;  // of the ray PathRadiance is asked for: its caller's (ScreenCone)
-
-// The cone after a scatter with `density` a unit of solid angle (a mirror's: 1e30) at a surface of `roughness` (its lobe's
-// alpha is the square) [NV: RTXPT PathTracerHelpers.hlsli:181-184, PathTracerHandleHit.hlsli:116].
-PathCone ScatteredCone(PathCone cone, float density, float roughness) {
-  cone.angle = min(cone.angle + 0.6f * acos(max(-1.f, 1.f - 1.f / (6.2831853f * density))), 6.2831853f);
-  cone.roughness += roughness;
-  return cone;
-}
-
-// The cone of a ray leaving a surface the camera sees `depth` metres away: a pixel's [NV: RTXPT PathTracerShared.h:138],
-// after that scatter.
-PathCone ScreenCone(float depth, float density, float roughness) {
-  PathCone cone;
-  cone.angle = atan(2.f / (length(view_projection[1].xyz) * height));
-  cone.width = depth * cone.angle;
-  cone.roughness = 0.f;
-  return ScatteredCone(cone, density, roughness);
-}
-
 // The light a voxel at a path's hit knows (false: none), `ray_length` the ray's, `cone` the path's there. The ray is longer
 // than the voxel's diagonal, and its footprint by the roughnesses met wider than a voxel [NV: RXu:251-262]; with sharc_cone_voxels
 // over 0 the cone wider than that many voxels instead [NV: RTXPT PathTracerSHaRC.hlsli:274-279, Rtxpt\Sharc\SharcIntegration.h:60].
@@ -104,7 +78,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
-    cone.width += cone.angle * ray_length;
+    ConeReaches(ray_length, cone);
+#if defined(PATH_NEEAT)
+    path_place.cone = cone;
+    path_place.throughput = throughput;
+#endif
     if (vertex == 0u) {
       first_distance = ray_length;
 #if defined(GI_RTXDI)
@@ -134,6 +112,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (roulette_ended) break;
     throughput *= roulette_boost;
     roulette_boost = 1.f;
+#if defined(PATH_NEEAT)
+    path_place.throughput = throughput;
+#endif
 #endif
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     radiance += throughput
@@ -160,7 +141,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
 #endif
-    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * (through ? transmittance : (1.f - transmittance)), 1.f);
+    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * (through ? transmittance : (1.f - transmittance)), 1.f,
+                         through ? transmittance : (1.f - transmittance));
 #if defined(PATH_ROULETTE)
     if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
