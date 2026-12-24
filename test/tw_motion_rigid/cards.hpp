@@ -391,7 +391,8 @@ static PixelVerdict JudgePixels(const Scene& scene, const std::array<Double3, 2>
     float value = 0.f;
     std::memcpy(&value, &depths[pixel * 4], sizeof(value));
     *stored = std::abs(double{value});
-    return (value == 0.f ? size_t{0} : (value < 0.f ? size_t{1} : size_t{2}));
+    // -2 or less: drawn, without a motion of its own (dxbc.hpp STANDING_WORD).
+    return ((value == 0.f || value <= -2.f) ? size_t{0} : (value < 0.f ? size_t{1} : size_t{2}));
   };
   for (const auto& draw : scene.draws) {
     const auto corners = scene.Corners(draw);
