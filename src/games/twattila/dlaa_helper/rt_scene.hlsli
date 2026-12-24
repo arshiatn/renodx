@@ -300,7 +300,9 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
 // no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
-static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+// A ray that shades [NV: the same, :84], and every ray toward a kept sample's surface: 0.001 is under the hit distance's own error on a
+// large triangle (rt_gi_bridge.hlsli GI_VISIBILITY_END).
+static const float SHADE_RAY_OFFSET = 0.01f;
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
