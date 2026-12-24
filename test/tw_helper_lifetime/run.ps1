@@ -69,6 +69,9 @@ try {
     # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
     Invoke-LifetimeTest $realRoot @('--real', 'old') 10
     if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    # The upscaler turned Off while the rays go on (IdleTest).
+    Invoke-LifetimeTest $realRoot @('--idle') 5
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper upscaler-off regression failed' }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },

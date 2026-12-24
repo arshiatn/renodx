@@ -1314,8 +1314,83 @@ int ShotTest() {
   return 0;
 }
 
+// The upscaler turned Off while the rays go on (OLD17 S1, 12-24), through the real helper with 2 s for its idle release: the traces of an
+// add-on that keeps its set (Ryse, Tales, Expeditions Rome, Shogun 2, Divinity 2) must not hold the upscaler's memory. Bars (before the
+// first run): with Ray Reconstruction still asked for, 5 s of traces let nothing of it go; after DropReconstruction it goes within 20 s.
+int IdleTest() {
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
+            && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+        "the game's D3D11 device on the GPU");
+  std::wstring log_path(MAX_PATH, L'\0');
+  log_path.resize(GetModuleFileNameW(nullptr, log_path.data(), MAX_PATH));
+  log_path = log_path.substr(0, log_path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  const auto lines = [&](const char* text) {
+    std::string log;
+    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER size = {};
+      DWORD got = 0;
+      GetFileSizeEx(file, &size);
+      log.resize(static_cast<size_t>(size.QuadPart));
+      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+      log.resize(got);
+      CloseHandle(file);
+    }
+    size_t count = 0;
+    for (size_t found = log.find(text); found != std::string::npos; found = log.find(text, found + 1)) ++count;
+    return count;
+  };
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", L"2");
+  bridge_api::first_answer_ms = END_LIMIT;
+  auto& bridge = bridge_api::bridge;
+  Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT, true, true, DXGI_FORMAT_UNKNOWN, true, bridge_api::UPSCALER_DLSS), "the set published");
+  const auto get_past = [&] {
+    game.QueueTail();
+    Check(game.TailReached(), "the game's GPU gets past the helper's work");
+  };
+  const auto evaluate = [&](const bridge_api::RayReconstruction* reconstruction) {
+    Check(Reached([&] {
+            const bool evaluated = bridge_api::Evaluate(game.context.Get(), WIDTH, HEIGHT, 0.f, 0.f, true, 0, reconstruction);
+            get_past();
+            return evaluated;
+          }, bridge.process),
+          "the upscaler evaluated");
+  };
+  // Traces alone, one every 50 ms, for `ms` or until the log has one more line with `text`.
+  const auto trace = [&](DWORD ms, const char* text) {
+    const size_t before = lines(text);
+    const ULONGLONG started = GetTickCount64();
+    while (GetTickCount64() - started < ms && lines(text) == before) {
+      bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = WIDTH, .height = HEIGHT});
+      get_past();
+      Sleep(50);
+    }
+    std::printf("  \"%s\": %s after %llu ms of traces\n", text, (lines(text) == before ? "nothing" : "let go"), GetTickCount64() - started);
+    return lines(text) != before;
+  };
+  constexpr const char* RECONSTRUCTION_GONE = "Ray Reconstruction off for 10 s";
+  constexpr bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                                            .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+  evaluate(&RECONSTRUCTION);
+  Check(!trace(5000, RECONSTRUCTION_GONE), "Ray Reconstruction stays while the last evaluation asked for it");
+  bridge_api::DropReconstruction();
+  Check(trace(20000, RECONSTRUCTION_GONE), "Ray Reconstruction let go although the rays go on");
+  evaluate(&RECONSTRUCTION);
+  bridge_api::Shutdown();
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", nullptr);
+  std::puts("PASS: the upscaler turned Off while the rays go on: its memory goes, and it comes back");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && std::strcmp(argv[1], "--idle") == 0) return IdleTest();
   if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,

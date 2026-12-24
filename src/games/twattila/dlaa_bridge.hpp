@@ -304,6 +304,9 @@ struct Bridge {
   bool reconstructing = false;
   // The last evaluation answered: `reconstructing` is known (else rt_core.hpp ReconstructionExpected goes by the chosen upscaler).
   bool reconstruction_answered = false;
+  // DropReconstruction since the last evaluation: the other requests ask for none either. The helper counts each request whose block still
+  // asks as a use, so the rays' would keep its memory for the session (main.cpp: rr_used).
+  bool reconstruction_dropped = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
   // read by the settings' thread too).
@@ -1976,6 +1979,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.value = bridge.value;
   shared.metres_per_unit = bridge.metres_per_unit;
   shared.render_sizes_request = 0;
+  if (bridge.reconstruction_dropped) {
+    shared.ray_reconstruction = 0;
+  }
   fill(&shared);
   if (traces) {
     if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
@@ -2430,6 +2436,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->jitter_y = jitter_y;
     shared->reset = (std::exchange(bridge.reset_next[EVALUATE], false) || reset) ? 1u : 0u;
     shared->preset = preset;
+    bridge.reconstruction_dropped = false;
     shared->ray_reconstruction = (ray_reconstruction != nullptr && bridge.guides) ? 1u : 0u;
     if (shared->ray_reconstruction != 0) {
       shared->ray_reconstruction_preset = ray_reconstruction->preset;
@@ -2645,6 +2652,7 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
 inline void DropReconstruction() {
   bridge.reconstructing = false;
   bridge.reconstruction_answered = false;
+  bridge.reconstruction_dropped = true;
 }
 
 // A D3D11 device of the game's process is going away (ReShade's proxy or not): the bridge's objects with it when it is
