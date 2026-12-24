@@ -1492,12 +1492,13 @@ float3 OpenSky(float3 normal) {
 // The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
-// sky then) the cube by the scale learned before it (light_kept[2]).
+// sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
+// PATH_KEEP_LIGHT alone.
 float3 SkyLight(float3 direction, float3 shade) {
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
-  if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
+  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
   return shade * AmbientCube(direction) / max(AmbientCubeMean(), 1.00006895e-4f);
 }
 
@@ -1508,7 +1509,7 @@ float3 SkyLight(float3 direction, float3 shade) {
 // for face a+ and (1 + n_a^2) / 8 - n_a / 4 for a- (16 fixed directions left open walls 1.6% dark under the harness's
 // cube, colours shifted up to 1.7%: reference suite I4, test/tw_rt_open_sky).
 float3 SkyCalibration(float3 normal) {
-  if ((path_flags & PATH_AMBIENT) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
+  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
