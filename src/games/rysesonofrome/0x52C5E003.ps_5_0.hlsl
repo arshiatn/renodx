@@ -11,22 +11,9 @@
 // visibility (t3 bound) goes into the second target, the tiled lighting's directional occlusion (t5), into its w (alpha
 // written only), which it reads as 1 - w x SSDOParams.z: added where ssdo00 left the game's SSDO amount out (the rays'
 // amount in its place, the terrain's large-scale one kept), else max-blended (the darker of the two).
-// Its constants are the tiled lighting's own (b0) and the addon's (b1).
-cbuffer PerBatch : register(b0) {
-  float4 frustum_top_left;     // the far plane's corners from the camera (world)
-  float4 frustum_bottom_left;
-  float4 camera_position;
-  float4 projection_parameters;
-  float4 toward_sun;
-  float4 ssdo_parameters;
-  float4 frustum_top_right;
-  float4 screen_size;          // width, height, 1 / width, 1 / height
-};
-
-cbuffer ContactShadows : register(b1) {
-  float strength;  // 0-1
-  float3 padding;
-};
+// Where a pixel's only sunlight is what the game lets through it from behind (sun_through.hlsli) its own shadow stays, as the
+// lamps' does (torch_shadows_apply): on skin, on leaves not under the rays (but under NRD's).
+#include "./sun_through.hlsli"
 
 Texture2D<float> depth_texture : register(t0);  // linear depth / far
 Buffer<uint> sun : register(t1);                // shadow mask slice, channels (0x52C5E001)
@@ -47,10 +34,12 @@ void main(float4 position : SV_Position, out float4 shadow_mask : SV_Target0, ou
   // Only slice 0's target is bound: a sun elsewhere (or none) gets nothing.
   if (sun[0] != 0u || channels == 0u) return;
   if (!(depth_texture.Load(int3(pixel, 0)) < 0.999f)) return;
-  float value = contact.Load(int3(pixel, 0)) * strength;
+  // Contact shadows and a thick thing's rays meet the pixel's own surface there; a leaf's rays do not.
+  const uint through = SunThrough(int2(pixel));
+  float value = ((through == 0u) ? (contact.Load(int3(pixel, 0)) * strength) : 0.f);
   uint traced_width, traced_height;
   traced_sun.GetDimensions(traced_width, traced_height);
-  if (traced_width != 0u) value = max(value, 1.f - traced_sun.Load(int3(pixel, 0)));
+  if (traced_width != 0u && !KeepsMap(through)) value = max(value, 1.f - traced_sun.Load(int3(pixel, 0)));
   const float4 cloud = clouds.Load(int3(pixel, 0));
   value = max(value, max(max(cloud.r, cloud.g), max(cloud.b, cloud.a)));
   shadow_mask = float4((channels & 1u) ? value : 0.f, (channels & 2u) ? value : 0.f, (channels & 4u) ? value : 0.f,

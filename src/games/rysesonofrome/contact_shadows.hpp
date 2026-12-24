@@ -36,7 +36,9 @@
 // channels by 0, the others by 1; the clouds' shadow, which the game draws into the same channel and no ray meets, is
 // drawn apart for it as the game draws it: KeepClouds); with its ambient visibility, the lighting's directional occlusion (t5) too: added
 // to its amount where ssdo00 left the game's SSDO amount out (the AO method's 2: the rays' in its place, beside the
-// terrain's large-scale term), else the darker. In the addon's own context state; the game's is put back after.
+// terrain's large-scale term), else the darker. Where the sun only shines through a surface from behind (ears, noses, leaves;
+// the G-buffer at t1-t3), the contact shadows stay out and the rays do on skin: the game's own shadow is kept there
+// (sun_through.hlsli). In the addon's own context state; the game's is put back after.
 namespace rysesonofrome::contact_shadows {
 
 using Microsoft::WRL::ComPtr;
@@ -46,6 +48,7 @@ struct Settings {
   float thickness = 0.005f;    // Bend's SurfaceThickness: a share of the depth left to the far plane
   float strength = 1.f;        // 0: off
   uint32_t output_width = 0u;  // the upscaler's output (0: the lighting's own size)
+  float keeps_maps = 1.f;      // under the rays the game's own shadow of light through a surface stays: 0 nowhere, 1 on skin, 2 on leaves too
 };
 
 namespace internal {
@@ -100,7 +103,7 @@ struct Objects {
   ComPtr<ID3D11RenderTargetView> clouds_target;
   ComPtr<ID3D11ShaderResourceView> clouds_srv;
   bool clouds_drawn = false;
-  std::array<float, 4> uploaded = {-1.f};  // `constants`: the strength
+  std::array<float, 4> uploaded = {-1.f};  // `constants`: the strength, where the game's shadow stays
   // Bend's: its depth, its shadow and their size, its list of dispatches.
   ComPtr<ID3D11ComputeShader> bend_depth_shader;
   ComPtr<ID3D11ComputeShader> bend_setup;
@@ -356,6 +359,12 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
   ComPtr<ID3D11ShaderResourceView> lights;
   ComPtr<ID3D11Buffer> camera;
   context->CSGetShaderResources(0, 1, depth.GetAddressOf());
+  // The G-buffer: normals (and how much light comes through), specular (its colour), colour (the skin mark). One missing: none.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> surface;
+  for (UINT index = 0; index < surface.size(); ++index) context->CSGetShaderResources(1 + index, 1, surface[index].GetAddressOf());
+  if (!surface[0] || !surface[1] || !surface[2]) {
+    surface = {};
+  }
   context->CSGetShaderResources(4, 1, mask_view.GetAddressOf());
   if (ambient_visibility != nullptr) context->CSGetShaderResources(5, 1, occlusion_view.GetAddressOf());
   context->CSGetShaderResources(32, 1, lights.GetAddressOf());
@@ -439,7 +448,7 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
     }
   }
   marches = marches && objects.contact_srv != nullptr;
-  const std::array<float, 4> constants_data = {(marches ? settings.strength : 0.f)};
+  const std::array<float, 4> constants_data = {(marches ? settings.strength : 0.f), settings.keeps_maps};
   if (constants_data != objects.uploaded) {
     context->UpdateSubresource(objects.constants.Get(), 0, nullptr, constants_data.data(), 0, 0);
     objects.uploaded = constants_data;
@@ -511,12 +520,12 @@ inline Applied Apply(ID3D11DeviceContext* context, const Settings& settings, ID3
   };
   ID3D11ShaderResourceView* inputs[] = {depth.Get(), objects.sun_srv.Get(), sun_visibility, occlusion ? ambient_visibility : nullptr,
                                         (clouds_drawn && sun_visibility != nullptr && replaces_sun) ? objects.clouds_srv.Get() : nullptr,
-                                        marches ? objects.contact_srv.Get() : nullptr};
+                                        marches ? objects.contact_srv.Get() : nullptr, surface[0].Get(), surface[1].Get(), surface[2].Get()};
   ID3D11Buffer* constants[] = {camera.Get(), objects.constants.Get()};
   ID3D11RenderTargetView* targets[] = {objects.mask_target.Get(), occlusion ? objects.occlusion_target.Get() : nullptr};
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(objects.vertex_shader.Get(), nullptr, 0);
-  context->PSSetShaderResources(0, 6, inputs);
+  context->PSSetShaderResources(0, 9, inputs);
   context->PSSetConstantBuffers(0, 2, constants);
   context->RSSetState(objects.no_cull.Get());
   context->RSSetViewports(1, &viewport);
