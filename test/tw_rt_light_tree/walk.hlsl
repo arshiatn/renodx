@@ -4,7 +4,7 @@
  */
 
 // tests.cpp proofs B and C: many walks through the light tree against every torch's light, no walls. TREE_FILE: rt_light_tree.hlsli
-// or a copy with a planted fault.
+// or a copy with a planted fault. ONE_COUNT: the planted fault that weighs every candidate over all of them.
 #ifndef TREE_FILE
 #define TREE_FILE "../../src/games/twattila/dlaa_helper/rt_light_tree.hlsli"
 #endif
@@ -36,10 +36,11 @@ StructuredBuffer<Point> points : register(t0);
 StructuredBuffer<Torch> torches : register(t1);
 RWStructuredBuffer<float> truths : register(u0);   // a point's light of all torches
 RWStructuredBuffer<float> sums : register(u1);     // a thread's 64 walks: light / chance
-RWStructuredBuffer<Pick> picks : register(u2);     // a thread's first walk
+RWStructuredBuffer<Pick> picks : register(u2);     // of a thread's first walk
 
 static const uint THREADS = 64u;  // a point's
 static const uint WALKS = 64u;    // a thread's
+static const uint NEW_THREADS = 16u;  // the last ones: they keep a pick from the newcomers' tree
 
 float LightOf(uint index, Point surface) {
   const Torch torch = torches[index];
@@ -61,22 +62,32 @@ void AllTorches(uint3 id : SV_DispatchThreadID) {
   truths[id.x] = light;
 }
 
-// A group a point.
+// A group a point. Each walk looks at three torches of the last cut and at one of those that came since (rt_neeat.hlsli NeeatPickLight).
 [numthreads(THREADS, 1, 1)]
 void Walks(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   const uint index = first_point + group.x;
   const Point surface = points[index];
   float sum = 0.f;
   for (uint walk = 0u; walk < WALKS; ++walk) {
-    const float random = (float(thread * WALKS + walk) + surface.random) / float(THREADS * WALKS);
-    float chance = 0.f;
-    const uint torch = LightTreePick(surface.place, surface.normal, random, chance);
-    if (torch != NO_TREE_LIGHT) sum += LightOf(torch, surface) / chance;
-    if (walk == 0u) {
-      Pick pick;
-      pick.torch = torch;
-      pick.chance = chance;
-      picks[index * THREADS + thread] = pick;
+    for (uint candidate = 0u; candidate < 4u; ++candidate) {
+      const bool of_newcomers = candidate == 3u;
+      const float set_count = of_newcomers ? 1.f : 3.f;
+      const float place = float(thread * WALKS + walk) + surface.random;
+      const float random = (of_newcomers ? place : (place + float(candidate * THREADS * WALKS)) / 3.f) / float(THREADS * WALKS);
+      float chance = 0.f;
+      const uint torch = LightTreePick(of_newcomers ? LIGHT_TREE_NEW_ROOT : 0u, surface.place, surface.normal, random, chance);
+#if defined(ONE_COUNT)
+      const float weight = 1.f / 4.f;
+#else
+      const float weight = 1.f / set_count;
+#endif
+      if (torch != NO_TREE_LIGHT) sum += LightOf(torch, surface) / chance * weight;
+      if (walk == 0u && candidate == (thread >= THREADS - NEW_THREADS ? 3u : thread % 3u)) {
+        Pick pick;
+        pick.torch = torch;
+        pick.chance = chance;
+        picks[index * THREADS + thread] = pick;
+      }
     }
   }
   sums[index * THREADS + thread] = sum;
