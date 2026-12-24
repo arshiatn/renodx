@@ -4,8 +4,10 @@
 // 1. The light shafts' last pass (0x47E69078) draws a light of 3 into an RGBA8 target, a second pass reads that: 3 in the HDR modes,
 //    1 in Rendering Mode SDR (the game's cut), 3 again back in HDR. The planted fault: what the HDR modes read held against SDR's
 //    rule must fail (before the fix SDR took their way).
-// 2. The lamps' pass (0xD39E39C8; a white wall 1 before a light of radius 10: .9) into a float target: Local Light Intensity 1, 2 and 0 times one light. The planted fault: the
-//    party's row (Player Light Intensity) must not move it.
+// 2. The lamps' pass (0xD39E39C8; a white wall 1 before a light of radius 10: .9) into a float target: Local Light Intensity 1, 2
+//    and 0 times one light. The planted fault: the party's row (Player Light Intensity) must not move it.
+//    The party's pass (0x2F56D195: the same light, unshadowed in a shadow cube that ends at 3): Player Light Intensity 2 is twice
+//    one light. The planted fault: the lamps' row must not move it.
 // 3. CombineUI (0x20163A55) over a black back buffer: white with UI Off (Screenshots) off, black with it on.
 #include <windows.h>
 #include <d3d11.h>
@@ -47,6 +49,7 @@ constexpr std::string_view READ_SHADER = "Texture2D t : register(t0); float4 mai
 struct Step {
   float shaft = -1.f;
   float lamp = -1.f;
+  float party = -1.f;
   float interface_white = -1.f;
 };
 
@@ -97,8 +100,9 @@ int main(int argc, char** argv) {
   };
   const auto shaft_shader = game_shader(0x47E69078);
   const auto lamp_shader = game_shader(0xD39E39C8);
+  const auto party_shader = game_shader(0x2F56D195);
   const auto interface_shader = game_shader(0x20163A55);
-  if (!vertex_shader || !read_shader || !shaft_shader || !lamp_shader || !interface_shader) {
+  if (!vertex_shader || !read_shader || !shaft_shader || !lamp_shader || !party_shader || !interface_shader) {
     std::printf("FAIL no shaders\n");
     return 1;
   }
@@ -139,6 +143,22 @@ int main(int argc, char** argv) {
   staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> staging;
   device->CreateTexture2D(&staging_desc, nullptr, &staging);
+  // The nearest thing to the light on every side (r: its distance, g: that squared) is 3 away, behind the wall.
+  const std::vector<float> cube_texel = {3.f, 9.f, 0.f, 0.f};
+  const D3D11_TEXTURE2D_DESC cube_desc = {.Width = 1,
+                                          .Height = 1,
+                                          .MipLevels = 1,
+                                          .ArraySize = 6,
+                                          .Format = FLOAT4,
+                                          .SampleDesc = {.Count = 1},
+                                          .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+  std::array<D3D11_SUBRESOURCE_DATA, 6> cube_data;
+  cube_data.fill({.pSysMem = cube_texel.data(), .SysMemPitch = 16});
+  ComPtr<ID3D11Texture2D> shadow_cube;
+  ComPtr<ID3D11ShaderResourceView> shadow_cube_view;
+  device->CreateTexture2D(&cube_desc, cube_data.data(), &shadow_cube);
+  device->CreateShaderResourceView(shadow_cube.Get(), nullptr, &shadow_cube_view);
   const auto constants = [&](const std::vector<float>& values) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size() * 4), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
@@ -148,6 +168,8 @@ int main(int argc, char** argv) {
   };
   // lightColor 1, lightInfo: radius 10, strength 1; global_ViewInfo (c13): the depth's scale 1.
   const auto light = constants({1.f, 1.f, 1.f, 0.f, 10.f, 1.f, 0.f, 0.f});
+  // The same after invViewMatrix (one float4 a row).
+  const auto party_light = constants({1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 0.f, 10.f, 1.f, 0.f, 0.f});
   const auto view = constants(std::vector<float>(14 * 4, 1.f));
   ComPtr<ID3D11SamplerState> sampler;
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
@@ -157,11 +179,11 @@ int main(int argc, char** argv) {
                                            .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&sampler_desc, &sampler);
 
-  const auto draw = [&](ID3D11PixelShader* shader, ID3D11RenderTargetView* target, std::array<ID3D11ShaderResourceView*, 4> pictures) {
-    constexpr std::array<ID3D11ShaderResourceView*, 4> NONE = {};
-    context->PSSetShaderResources(0, 4, NONE.data());
+  const auto draw = [&](ID3D11PixelShader* shader, ID3D11RenderTargetView* target, std::array<ID3D11ShaderResourceView*, 5> pictures) {
+    constexpr std::array<ID3D11ShaderResourceView*, 5> NONE = {};
+    context->PSSetShaderResources(0, 5, NONE.data());
     context->OMSetRenderTargets(1, &target, nullptr);
-    context->PSSetShaderResources(0, 4, pictures.data());
+    context->PSSetShaderResources(0, 5, pictures.data());
     context->PSSetShader(shader, nullptr, 0);
     context->Draw(3, 0);
   };
@@ -199,6 +221,10 @@ int main(int argc, char** argv) {
     now.shaft = read_result();
     draw(lamp_shader.Get(), result.target.Get(), {white.view.Get(), half.view.Get(), white.view.Get(), zero.view.Get()});
     now.lamp = read_result();
+    context->PSSetConstantBuffers(0, 1, party_light.GetAddressOf());
+    draw(party_shader.Get(), result.target.Get(), {white.view.Get(), half.view.Get(), white.view.Get(), zero.view.Get(), shadow_cube_view.Get()});
+    now.party = read_result();
+    context->PSSetConstantBuffers(0, 1, light.GetAddressOf());
     context->ClearRenderTargetView(back_buffer_target.Get(), BLACK.data());
     draw(interface_shader.Get(), back_buffer_target.Get(), {white.view.Get()});
     // The back buffer read as the game copies it (a save's picture): an RGBA8 texture of its own.
@@ -220,8 +246,8 @@ int main(int argc, char** argv) {
     if (part > 0.5f && part < 0.95f) steps[static_cast<size_t>(seconds) % steps.size()] = now;
   }
   for (size_t index = 0; index < steps.size(); ++index) {
-    const auto& [shaft, lamp, interface_white] = steps[index];
-    std::printf("second %zu: light shaft %.3f, lamp %.4f, interface %.3f\n", index, shaft, lamp, interface_white);
+    const auto& [shaft, lamp, party, interface_white] = steps[index];
+    std::printf("second %zu: light shaft %.3f, lamp %.4f, party %.4f, interface %.3f\n", index, shaft, lamp, party, interface_white);
   }
   const auto near = [](float value, float wanted) { return std::abs(value - wanted) < 0.004f; };
   const auto sdr_rule = [&](const Step& step) { return near(step.shaft, 1.f); };
@@ -234,6 +260,10 @@ int main(int argc, char** argv) {
   Check(near(steps[4].lamp, 2.f * lamp), "Local Light Intensity 2: twice");
   Check(near(steps[5].lamp, 0.f), "Local Light Intensity 0: none");
   Check(near(steps[6].lamp, 0.f), "planted fault, the party's row in its place: caught (it does not light the lamp)");
+  const float party = steps[1].party;
+  Check(near(party, 0.9f), "the party's light at 1: the game's");
+  Check(near(steps[6].party, 2.f * party), "Player Light Intensity 2: twice");
+  Check(near(steps[4].party, party) && near(steps[5].party, party), "planted fault, the lamps' row in its place: caught (it does not light the party)");
   Check(steps[1].interface_white > 0.9f && steps[6].interface_white > 0.9f, "the interface is there");
   Check(near(steps[7].interface_white, 0.f), "UI Off (Screenshots): it is gone");
   std::printf("%s\n", (failures == 0 ? "PASS" : "FAIL"));

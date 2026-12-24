@@ -30,8 +30,9 @@
 #include "./vfx_patch.hpp"
 #include "./vfx_rows.hpp"
 
-// VFX Brightness, Player and Local Light Intensity: the game's effects and lights drawn with vfx_patch.hpp's copy of their own shader. A draw whose row is at 1 and whose
-// shader has no opened clamp (SDR: none is open) keeps the game's shader object and pays the row's look-up alone.
+// VFX Brightness, Player and Local Light Intensity: the game's effects and lights drawn with vfx_patch.hpp's copy of their own
+// shader. A draw whose row is at 1 and whose shader has no opened clamp (SDR: none is open) keeps the game's shader object and pays
+// the row's look-up alone.
 namespace divinity::vfx_draws {
 
 using Microsoft::WRL::ComPtr;

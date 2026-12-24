@@ -31,7 +31,7 @@ float3 Hable(float3 scene) {
   return max(renodx::tonemap::ApplyCurve(scene, Params.x, Params.y, HABLE_C, Params.z, HABLE_E, HABLE_F), 0.f) * HableScale();
 }
 
-// UC2 Extended (Musa / Jon): the game's curve to its knee, its tangent from there. `hable`: Hable(scene).
+// UC2 Extended (Musa / Jon / DabVeed): the game's curve to its knee, its tangent from there. `hable`: Hable(scene).
 float3 ExtendedHable(float3 scene, float3 hable) {
   float coefficients[6] = {Params.x, Params.y, HABLE_C, Params.z, HABLE_E, HABLE_F};
   return max(Uncharted2::ApplyExtended(scene, hable, Uncharted2::Config::CreateUncharted2ExtendedConfig(coefficients, HableScale())), 0.f);

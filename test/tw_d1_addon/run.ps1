@@ -1,5 +1,5 @@
 # Divinity: Original Sin EE's built add-on (-Addon) under a real ReShade on the graphics card, with the game's own compiled
-# shaders (tests.cpp): the light shafts' cut in Rendering Mode SDR, Local Light Intensity, UI Off. -Census: the game's compiled
+# shaders (tests.cpp): the light shafts' cut in Rendering Mode SDR, Local and Player Light Intensity, UI Off. -Census: the game's compiled
 # shaders (not in the repo). -ReShade: a ReShade64.dll with add-on support. -OutDir: the build and run folder. -Build: only the
 # compile. -NoBuild: an earlier compile's exe. A hidden window, about 10 seconds under a shared ticket of tools/tw's GPU lock.
 param([Parameter(Mandatory = $true)][string]$Addon, [Parameter(Mandatory = $true)][string]$OutDir,

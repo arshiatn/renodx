@@ -160,13 +160,15 @@ constexpr std::array<VfxRow, divinity::vfx_rows::ROW_COUNT> VFX_ROWS = {{
      .row = divinity::vfx_rows::Row::PLAYER_LIGHT,
      .min = 0.f,
      .max = 2.f,
-     .tooltip = "The light around your party, and the few lamps that cast shadows. 1 = the game's own."},
+     .tooltip = "The light around your party, and the few lamps that cast shadows. 1 = the game's own.\n"
+                "Needs in-game Shadows and Light Shadows on: with one of them off, Local Light Intensity moves this light."},
     {.key = "local_light",
      .label = "Local Light Intensity",
      .row = divinity::vfx_rows::Row::LOCAL_LIGHT,
      .min = 0.f,
      .max = 2.f,
-     .tooltip = "The light that torches, lamps and spells cast around them. 1 = the game's own."},
+     .tooltip = "The light that torches, lamps and spells cast around them. 1 = the game's own.\n"
+                "With in-game Shadows or Light Shadows off, also the light around your party."},
 }};
 
 // Hides the interface (OnPictureDraw), for screenshots.
@@ -404,7 +406,9 @@ renodx::utils::settings::Settings settings = {
     },
     Button("Reset to default", "preset-line-1", "HDR (Extended), every image setting at its default.\nPeak, Paper White, UI and Output are kept.",
            &ApplyDefaultPreset),
-    Button("Recommended", "preset-line-1", "HDR (PsychoV35), Bloom at 0.25, every other image setting at its default.\nPeak, Paper White, UI and Output are kept.",
+    Button("Recommended", "preset-line-1",
+           "HDR (PsychoV35), Bloom at 0.25, every other image setting at its default.\n"
+           "Peak, Paper White, UI and Output are kept.",
            [] { ApplyLook(RENDERING_MODE_PSYCHO35, 0.25f); }),
     Button("SDR (monitors without HDR)", "preset-line-1",
            "The game's own picture. Output Auto already gives a monitor without HDR an SDR picture.\nPeak, Paper White, UI and Output are kept.",
@@ -697,7 +701,7 @@ void ConfigureAddon() {
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
-          .label = "UC2 Extended by Musa and Jon, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse.\n"
+          .label = "UC2 Extended by Musa, Jon and DabVeed, Hue Clip Emulation and Highlight Saturation Shift by ShortFuse.\n"
                    "Divinity: Original Sin Enhanced Edition by ATN.",
           .section = "About",
       },
@@ -846,7 +850,8 @@ void ConfigureAddon() {
                                              .default_value = 0.f,
                                              .label = "DLSS Square Root (Experimental)",
                                              .section = twattila::graphics_page::AA_SECTION,
-                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail.\n"
+                                                        "Off: NVIDIA's way.",
                                              .labels = {"Off", "On"},
                                              .is_visible = [] { return aa_sliders.method == 5.f; },
                                          });

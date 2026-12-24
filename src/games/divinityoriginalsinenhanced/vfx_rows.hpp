@@ -91,7 +91,8 @@ constexpr std::array<uint32_t, 17> MARKERS_SHADERS = {
 };
 
 // The light that lamps cast on what is around them, each added to the lit scene (cb0's lightColor is a plain factor of all of it).
-// DeferredPointLightShadow: the party's light, and the level's own point lights that cast shadows.
+// DeferredPointLightShadow: the party's light, and the level's own point lights that cast shadows, while in-game Shadows and Light
+// Shadows are on (else the game draws them all with DeferredPointLight, 0xD39E39C8: EoCApp.exe 0x833C20).
 constexpr std::array<uint32_t, 1> PLAYER_LIGHT_SHADERS = {0x2F56D195};
 // DeferredPointLight, DeferredSpotLight, DeferredSpotLightShadow.
 constexpr std::array<uint32_t, 3> LOCAL_LIGHT_SHADERS = {0xD39E39C8, 0x23B84721, 0x7CBAA94E};
