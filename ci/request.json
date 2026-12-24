@@ -1,7 +1,7 @@
 {
- "commit": "37ec113e2e4430d76920650d86a6eae4886ea3f5",
+ "commit": "caf4013704c1e5eec82c43293abc1d6b642d852e",
  "epoch": 1798117745,
- "asked": 1798146566,
+ "asked": 1798148192,
  "jobs": [
   {
    "target": "tests",
@@ -9,23 +9,7 @@
   }
  ],
  "rows": [
-  "campaign_ranges"
+  "campaign_screen"
  ],
- "plants": [
-  {
-   "file": "src/games/twattila/dlaa_helper/rt_compact.cs_6_5.hlsl",
-   "old": "f16tof32(sway_flags >> 16)",
-   "new": "f16tof32(sway_flags >> 15)"
-  },
-  {
-   "file": "src/games/twtroy/shared.h",
-   "old": "  float units_per_metre;",
-   "new": "  float added;\n  float units_per_metre;"
-  },
-  {
-   "file": "src/games/twattila/light_bounce.hpp",
-   "old": "return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);",
-   "new": "return runtime.denoise;"
-  }
- ]
+ "plants": []
 }
