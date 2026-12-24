@@ -674,9 +674,15 @@ inline size_t FirstOperand(const std::vector<uint32_t>& tokens, size_t at) {
   return next + 1;
 }
 
-// One operand at `at` moved for AddPreviousPosition's copy of the program: temporaries up by `temps`, outputs into the temporaries from
-// `outputs_at`, time_in_sec (cb0[35].x) to prev_time_in_sec (.y). Returns its length; 0: malformed, or it reads .y already.
-inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, uint32_t temps, uint32_t outputs_at) {
+// D3D11's constant buffer slots of a stage (D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT), and each one's place in a copy.
+constexpr uint32_t CONSTANT_SLOTS = 14;
+using ConstantSlots = std::array<uint32_t, CONSTANT_SLOTS>;
+
+// One operand at `at` moved for a copy of the program: temporaries up by `temps`, outputs into the temporaries from `outputs_at`;
+// `slots` (MotionProgram): each constant buffer to its slot there; none (AddPreviousPosition, WH3): time_in_sec (cb0[35].x) to
+// prev_time_in_sec (.y). Returns its length; 0: malformed, or (without `slots`) it reads .y already.
+inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, uint32_t temps, uint32_t outputs_at,
+                          const ConstantSlots* slots = nullptr) {
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t CONSTANT_BUFFER = 8;
@@ -701,7 +707,7 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
       next += 2;
     }
     if (representation >= 2) {
-      const size_t nested = MoveOperand(tokens, next, end, temps, outputs_at);
+      const size_t nested = MoveOperand(tokens, next, end, temps, outputs_at, slots);
       if (nested == 0) return 0;
       next += nested;
     }
@@ -714,6 +720,9 @@ inline size_t MoveOperand(std::vector<uint32_t>* tokens, size_t at, size_t end, 
     (*tokens)[at] = token & ~(0xFFu << 12);
   } else if (type == TEMP || type == OUTPUT) {
     return 0;
+  } else if (type == CONSTANT_BUFFER && slots != nullptr) {
+    if (dimensions != 2 || index_at[0] == 0 || (*tokens)[index_at[0]] >= CONSTANT_SLOTS) return 0;
+    (*tokens)[index_at[0]] = (*slots)[(*tokens)[index_at[0]]];
   } else if (type == CONSTANT_BUFFER && dimensions == 2 && index_at[0] != 0 && index_at[1] != 0
              && (*tokens)[index_at[0]] == 0 && (*tokens)[index_at[1]] == 35) {
     const uint32_t mode = (token >> 2) & 3;
@@ -1869,6 +1878,136 @@ inline std::vector<uint8_t> AddLastCameraTest(std::span<const uint8_t> code) {
                  swizzled(EVERY * static_cast<uint32_t>(std::countr_zero(w.select))), w.index[0]});
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return Write(code, program);
+}
+
+// A constant buffer of a MotionProgram: the game's slot, the free one its past takes, its registers as the program declares them.
+struct PastSlot {
+  uint32_t now = 0;
+  uint32_t before = 0;
+  uint32_t registers = 0;
+};
+
+// A game's vertex shader as the one that draws a thing's motion: its program twice, each time in temporaries of its own, the second
+// time with every constant buffer at a slot of its own (`slots`: last frame's); SV_Position and TEXCOORD0 the first one's clip
+// position, TEXCOORD1 the second one's [NV: Donut gbuffer_vs.hlsl:98-116, both places in one vertex shader]. The input signature stays
+// the game's in bytes, so its input layouts fit; textures, samplers and the vertex are the same for both. Empty: not made (malformed,
+// a second ret, calls, indexed temporaries or outputs, no whole SV_Position, a clip distance, more buffers than there are free slots).
+inline std::vector<uint8_t> MotionProgram(std::span<const uint8_t> code, std::vector<PastSlot>* slots) {
+  constexpr uint32_t OP_DCL_INDEX_RANGE = 91;
+  constexpr uint32_t OP_DCL_OUTPUT_SGV = 102;
+  constexpr uint32_t VALUE_CLIP_DISTANCE = 2;
+  constexpr uint32_t VALUE_CULL_DISTANCE = 3;
+  slots->clear();
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::VERTEX_PROGRAM, &shader)) return {};
+  const std::vector<uint32_t>& tokens = shader.program.tokens;
+  uint32_t output_registers = 0;
+  uint32_t position_register = 0;
+  bool positioned = false;
+  for (const internal::Element& output : shader.outputs) {
+    if (output.system_value == VALUE_CLIP_DISTANCE || output.system_value == VALUE_CULL_DISTANCE) return {};
+    output_registers = std::max(output_registers, output.reg + 1);
+    if (output.system_value == internal::VALUE_POSITION) {
+      position_register = output.reg;
+      positioned = output.mask == 0xF;
+    }
+  }
+  if (!positioned) return {};
+
+  internal::ConstantSlots now = {};
+  std::array<bool, internal::CONSTANT_SLOTS> taken = {};
+  std::vector<uint32_t> declarations;  // the game's, but its outputs' and temporaries'
+  for (size_t at = 2; at < shader.first_instruction; at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = Length(tokens, at);
+    if (opcode == OP_DCL_INDEXABLE_TEMP || opcode == OP_DCL_FUNCTION_BODY) return {};
+    if (opcode == OP_DCL_TEMPS || opcode == OP_DCL_OUTPUT || opcode == OP_DCL_OUTPUT_SGV || opcode == OP_DCL_OUTPUT_SIV) continue;
+    if (opcode == OP_DCL_INDEX_RANGE) {
+      Operand range;
+      if (ParseOperand(tokens, at + 1, at + length, &range) == 0 || range.type != internal::OPERAND_INPUT) return {};
+    }
+    if (opcode == OP_DCL_CONSTANT_BUFFER) {
+      if (length != 4 || tokens[at + 2] >= internal::CONSTANT_SLOTS || taken[tokens[at + 2]]) return {};
+      taken[tokens[at + 2]] = true;
+      slots->push_back({.now = tokens[at + 2], .registers = tokens[at + 3]});
+    }
+    declarations.insert(declarations.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + length));
+  }
+  for (uint32_t slot = 0; slot < now.size(); ++slot) now[slot] = slot;
+  internal::ConstantSlots before = now;
+  for (PastSlot& slot : *slots) {
+    const auto free = std::ranges::find(taken, false);
+    if (free == taken.end()) return {};
+    *free = true;
+    slot.before = static_cast<uint32_t>(free - taken.begin());
+    before[slot.now] = slot.before;
+  }
+  // Behind the program's own, each buffer's second declaration (its access pattern too).
+  for (size_t at = 2; at < shader.first_instruction; at += Length(tokens, at)) {
+    if ((tokens[at] & 0x7FF) != OP_DCL_CONSTANT_BUFFER) continue;
+    declarations.insert(declarations.end(), {tokens[at], tokens[at + 1], before[tokens[at + 2]], tokens[at + 3]});
+  }
+
+  // Exactly one ret, the last instruction.
+  size_t ret_at = 0;
+  for (size_t at = shader.first_instruction; at < tokens.size(); at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_RETC || opcode == OP_CALL || opcode == OP_CALLC || opcode == OP_LABEL || ret_at != 0) return {};
+    if (opcode == OP_RET) ret_at = at;
+  }
+  if (ret_at == 0) return {};
+  const uint32_t temps = (shader.temps_at != 0 ? tokens[shader.temps_at] : 0u);
+  std::vector<uint32_t> program = {tokens[0], 0u};
+  program.insert(program.end(), declarations.begin(), declarations.end());
+  program.insert(program.end(), {OP_DCL_OUTPUT_SIV | (4u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), 0u, internal::VALUE_POSITION,
+                                 OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), 1u,
+                                 OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), 2u,
+                                 OP_DCL_TEMPS | (2u << 24), 2 * (temps + output_registers)});
+  std::array<uint32_t, 2> positions = {};
+  for (uint32_t frame = 0; frame < 2; ++frame) {
+    const uint32_t outputs_at = (2 * temps) + (frame * output_registers);
+    positions[frame] = outputs_at + position_register;
+    std::vector<uint32_t> copy(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), tokens.begin() + static_cast<std::ptrdiff_t>(ret_at));
+    for (size_t at = 0; at < copy.size(); at += Length(copy, at)) {
+      if ((copy[at] & 0x7FF) == OP_CUSTOMDATA) continue;
+      const size_t end = at + Length(copy, at);
+      for (size_t next = internal::FirstOperand(copy, at); next < end;) {
+        const size_t moved = internal::MoveOperand(&copy, next, end, frame * temps, outputs_at, (frame == 0 ? &now : &before));
+        if (moved == 0) return {};
+        next += moved;
+      }
+    }
+    program.insert(program.end(), copy.begin(), copy.end());
+  }
+  constexpr uint32_t XYZW = 2u | (1u << 2) | (0xE4u << 4) | (1u << 20);  // r#.xyzw
+  for (const auto& [output, position] : std::array<std::array<uint32_t, 2>, 3>{{{0u, positions[0]}, {1u, positions[0]}, {2u, positions[1]}}}) {
+    program.insert(program.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), output, XYZW, position});
+  }
+  program.push_back(OP_RET | (1u << 24));
+  program[1] = static_cast<uint32_t>(program.size());
+
+  const std::vector<uint8_t> outputs = internal::WriteElements({
+      {.name = "SV_Position", .system_value = internal::VALUE_POSITION, .component_type = internal::TYPE_FLOAT, .reg = 0, .mask = 0xF},
+      {.name = "TEXCOORD", .index = 0, .component_type = internal::TYPE_FLOAT, .reg = 1, .mask = 0xF},
+      {.name = "TEXCOORD", .index = 1, .component_type = internal::TYPE_FLOAT, .reg = 2, .mask = 0xF},
+  });
+  // The rest of the container (reflection, statistics) tells of the game's program: left out, but what the program asks of the card.
+  std::vector<internal::Chunk> chunks;
+  for (size_t index = 0; index < shader.program.offsets.size(); ++index) {
+    const size_t offset = shader.program.offsets[index];
+    uint32_t size = 0;
+    std::memcpy(&size, code.data() + offset + 4, 4);
+    internal::Chunk chunk = {.tag = std::string_view(reinterpret_cast<const char*>(code.data() + offset), 4), .data = code.subspan(offset + 8, size)};
+    if (index == shader.output_chunk) {
+      chunk.data = outputs;
+    } else if (index == shader.program.chunk) {
+      chunk.data = {reinterpret_cast<const uint8_t*>(program.data()), program.size() * 4};
+    } else if (index != shader.input_chunk && chunk.tag != "SFI0") {
+      continue;
+    }
+    chunks.push_back(chunk);
+  }
+  return internal::WriteContainer(chunks);
 }
 
 // Where AddPreviousPosition's copy of the program finds last frame's rows and pose.

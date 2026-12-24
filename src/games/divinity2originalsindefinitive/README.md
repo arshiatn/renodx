@@ -244,8 +244,11 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   a Halton jitter written into the main camera's PerView upload (b12: a
   perspective projection, ViewInfo's size the back buffer's, view-projection =
   projection x view; the shadow cascades, the inventory portrait and the
-  orthographic camera are left alone), the camera's motion from the depth, the
-  helper on PPApplyLUT's input (the linear scene) with the result bound in its
+  orthographic camera are left alone), the camera's motion from the depth, over
+  it that of everything that moves on its own (Object Motion Vectors, on:
+  `divinityoriginalsinenhanced/object_motion.hpp`: characters, moving things,
+  trees, grass and cloth drawn again with the game's own vertex shaders, each
+  vertex at its place now and in the last frame), the helper on PPApplyLUT's input (the linear scene) with the result bound in its
   place. The game's SMAA weights are not drawn (its blend then copies) and
   FXAA is copied. Every upscaler and Ray Reconstruction get the scene's light as
   it is, NVIDIA's form before a tone mapper; DLSS Square Root (Experimental, off)

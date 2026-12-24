@@ -238,6 +238,7 @@ struct PrepareOptions {
   // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
   // (VolumeCells; 0: none).
   std::array<uint32_t, 2> volume_cells = {};
+  bool motion_target = false;  // `bridge.motion` can be drawn into (a render target): what moves on its own over the camera's motion
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -1646,7 +1647,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
   // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
-  bool motion_made = make(motion_share, &bridge.motion, &shared.motion);
+  const UINT motion_bind = (options.motion_target ? UINT{D3D11_BIND_RENDER_TARGET} : 0u);
+  bool motion_made = make(motion_share, &bridge.motion, &shared.motion, 0, 0, nullptr, 1, motion_bind);
   if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
     renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
                                       "R16G16_FLOAT on this device.",
@@ -1655,7 +1657,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.motion_share = DXGI_FORMAT_UNKNOWN;
     options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
     motion_share = DXGI_FORMAT_R16G16_FLOAT;
-    motion_made = make(motion_share, &bridge.motion, &shared.motion);
+    motion_made = make(motion_share, &bridge.motion, &shared.motion, 0, 0, nullptr, 1, motion_bind);
   }
   const bool made = motion_made && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
                     && make(options.depth_format, &bridge.depth, &shared.depth)

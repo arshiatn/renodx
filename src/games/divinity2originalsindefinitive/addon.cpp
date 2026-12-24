@@ -755,6 +755,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "The last two need an upscaler. Restart the game after turning them on.",
     .gi_tooltip_start = "Sunlit ground, walls and characters bounce their light and colour into nearby shadows.\n",
     .gi_tooltip_end = "\nGT-VBGI is Experimental here. Restart the game after turning the rays' or the paths' on.",
+    .object_motion_tooltip = divinity::object_motion::TOOLTIP,
     .reflections_tooltip = "Reflections on metal, water and polished floors.\n"
                            "Game's SSR: the original (its light probes, with in-game SSR its screen-space reflections). DXR: from\n"
                            "rays, also what is off screen or hidden, in their place. Needs an upscaler. Restart the game after turning it on.",
@@ -1162,6 +1163,7 @@ void ConfigureAddon() {
   // with its preset, Ray Reconstruction on the rays' guides, frame generation and Reflex; SMAA, CMAA2 and TAA stay
   // hidden), the rays' rows (rt_scene::AppendSettings), shown in Advanced (Settings Mode).
   twattila::feature_settings::AppendAa(&settings, &divinity2::dlaa::sliders, false, true, true);
+  divinity::object_motion::AppendRow(&settings, &divinity2::dlaa::sliders);
   // The reflections' rows: OnLighting blends them into the IBL specular (the game's reflection pass, as the TW games').
   twattila::rt_scene::AppendSettings(&settings, &divinity2::ray_tracing::sliders, &divinity2::dlaa::sliders, false, true);
   settings.push_back(new renodx::utils::settings::Setting{
@@ -1298,6 +1300,7 @@ void ConfigureAddon() {
                                              .texts = &PAGE_TEXTS,
                                              .aa_methods = AA_METHODS,
                                              .has_scale_rows = false,
+                                             .has_object_motion = true,
                                              .lod_bias_at_game_scale = true,
                                              .has_foliage_light = false,
                                              .rays_preset_as_attila = true,
