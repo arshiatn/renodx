@@ -6,7 +6,7 @@
 // The distance NRD is told of ReSTIR PT's light (R-2801, rt_pt_initial.hlsl PT_NRD): the pixel's own first ray's length, of its first
 // path whose first ray met something; where none did 65504 with the first ray's sky, else 0. In the corner of two walls on the ground, open to the sky on the other
 // side (picture.hpp HOUSE). Expected: the first rays by the library's own random numbers (picture.hlsl PICTURE_FIRST_RAYS), each cut
-// here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte.
+// here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
 
 #pragma once
 
@@ -80,23 +80,25 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     const double met_nothing_told = sky_first ? MET_NOTHING : 0.;
     PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = sky_first, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye};
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &frame);
-    PtConstants constants = MakePtConstants(frame);
-    constants.restirPT.initialSampling.numInitialSamples = paths;
+    const PtConstants constants = MakePtConstants(frame);
+    const std::string count = std::format("TEST_PT_PATHS={}", paths);
     const uint32_t slot = constants.restirPT.bufferIndices.initialPathTracerOutputBufferIndex;
     const auto run = [&](const std::string& file, const std::vector<std::string>& defines) { return picture.Run(file, defines, constants, camera, camera); };
     if (!run("", {"PICTURE_GBUFFER"}) || !run("", {"PICTURE_FIRST_RAYS"})) return Check(false, "N-1: the first rays");
     const std::vector<Row4> rays = picture.Rows(size_t{PICTURE_PIXELS} * 6);
     const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
-    if (!run("rt_pt_initial.hlsl", {})) return Check(false, "N-1: the plain pass");
+    if (!run("rt_pt_initial.hlsl", {count})) return Check(false, "N-1: the plain pass");
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
-    for (const std::string mutant : {"", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
-      const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD"} : std::vector<std::string>{"PT_NRD", mutant};
+    // PT_MATTE is no fault: the pass of the frames without the shine's code must tell the same.
+    for (const std::string mutant : {"", "PT_MATTE", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
+      const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};
       if (!run("rt_pt_initial.hlsl", defines)) return Check(false, "N-1: the pass for NRD");
       const std::vector<Stored> stored = picture.Reservoirs(slot);
       const std::vector<Row4> sky = picture.OwnSky();
       const bool same = std::memcmp(stored.data(), plain.data(), stored.size() * sizeof(Stored)) == 0 && std::memcmp(sky.data(), plain_sky.data(), sky.size() * sizeof(Row4)) == 0;
       const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 4);
+      const bool planted = !mutant.empty() && mutant != "PT_MATTE";
       size_t judged = 0;
       size_t off = 0;
       size_t skipped = 0;
@@ -127,17 +129,17 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         nothing += (expected == MET_NOTHING) ? 1 : 0;
         const bool right = (expected == MET_NOTHING) ? (read == met_nothing_told) : (read != MET_NOTHING && error <= std::max(1e-3, step));
         off += right ? 0 : 1;
-        if (!right && off <= 6 && mutant.empty()) {
+        if (!right && off <= 6 && !planted) {
           examples += std::format("\n    pixel {} {}: told {}, its ray's {:.5f}, its way {} {} {}, from {} {} {}", pixel % PICTURE_WIDTH, pixel / PICTURE_WIDTH, read, expected,
                                   row[2][0], row[2][1], row[2][2], row[1][0], row[1][1], row[1][2]);
         }
         if (right && expected != MET_NOTHING) worst = std::max(worst, error);
       }
-      const std::string text = std::format("{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
-                                           sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
-      if (mutant.empty()) {
+      const std::string text = std::format("{}{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
+                                           (mutant == "PT_MATTE") ? "without the shine's code, " : "", sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
+      if (!planted) {
         Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text + examples);
-        Check(same, std::format("N-2: {} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", paths, (paths == 1) ? "" : "s"));
+        Check(same, std::format("N-2: {}{} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", mutant.empty() ? "" : "without the shine's code, ", paths, (paths == 1) ? "" : "s"));
       } else if (paths != 1 || !sky_first) {
         Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
       }

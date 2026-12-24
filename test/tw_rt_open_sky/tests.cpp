@@ -1274,9 +1274,11 @@ int main(int argc, char** argv) {
       Pass reflect_no_mean;
       Pass reflect_mirror;
       Pass reflect_no_mark;
+      Pass reflect_far;  // 65504 where no ray left
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_no_mark));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_HIT_SKY", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_far));
       // The two-tone cube along a world direction: 2 where +y is its largest axis.
       const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
       // Its means: a lobe's (the whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws
@@ -1323,8 +1325,9 @@ int main(int argc, char** argv) {
         bool nrd;
         bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0 (`nrd`: roof_share)
         bool amd = false;  // `nrd` without NRD_AMBIENT
+        bool rays = false;  // `nrd` with the reflections traced: only its input's hit distance is judged, 0 exactly where no ray left
       };
-      const std::array<FurnaceRun, 13> furnace_runs = {{
+      const std::array<FurnaceRun, 15> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
@@ -1338,6 +1341,8 @@ int main(int argc, char** argv) {
           {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
           {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
           {true, 0, &reflect_no_mark, "MUTANT_REFLECT_NO_LEFT_OUT_MARK", true, false},
+          {true, 0, &reflect_whole, nullptr, true, false, false, true},
+          {true, 0, &reflect_far, "CONTROL_REFLECT_HIT_SKY", true, false, false, true},
       }};
       for (const FurnaceRun& furnace : furnace_runs) {
         const Scene& scene = furnace.roof ? roofed_scene : open_scene;
@@ -1363,8 +1368,8 @@ int main(int argc, char** argv) {
         constexpr uint32_t NRD_AMBIENT = 8388608u;  // rt_scene.hlsli
         set_uint(furnace.pass, "Settings", "flags", (furnace.nrd && !furnace.amd) ? NRD_AMBIENT : 0u);
         set_uint(furnace.pass, "Paths", "path_flags",
-                 PATH_GUIDES | (furnace.nrd ? 0u : PATH_REFLECTIONS) | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT
-                     | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
+                 PATH_GUIDES | ((furnace.nrd && !furnace.rays) ? 0u : PATH_REFLECTIONS) | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE
+                     | PATH_REFLECT_ENVIRONMENT | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
         set_uint(furnace.pass, "Paths", "path_samples", 1);
         set_constant(furnace.pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
@@ -1372,7 +1377,7 @@ int main(int argc, char** argv) {
         set_float(furnace.pass, "Paths", "reflection_range", (furnace.roof && !furnace.nrd) ? 1.0e4f : static_cast<float>(OCCLUSION_RANGE));
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced: the light, at every roughness; REBLUR's occlusion (no reflections asked): the open share.
-        const bool traced = !furnace.nrd;
+        const bool traced = !furnace.nrd || furnace.rays;
         std::array<std::array<Stats, 7>, 6> cells = {};
         // REBLUR's occlusion: its input's .w -1 exactly at the untraced cells, >= 0 at the traced (R-2322 Y14, d7hc S5).
         size_t marks_wrong = 0;
@@ -1414,7 +1419,7 @@ int main(int argc, char** argv) {
         size_t worst_row = 0;
         double worst_expected = 0.0;
         for (size_t column = 0; column < roughnesses.size(); ++column) {
-          if (furnace.nrd && roughnesses[column] <= 0.75) continue;  // REBLUR's occlusion: its closed forms are the rough lobes'
+          if (furnace.rays || (furnace.nrd && roughnesses[column] <= 0.75)) continue;  // REBLUR's occlusion: its closed forms are the rough lobes'
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             double expected = 1.0;
             if (furnace.nrd) {
@@ -1434,14 +1439,14 @@ int main(int argc, char** argv) {
             }
           }
         }
-        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.nrd || unsent != 0))
-                                                         : (!holds || (marks_wrong != 0 && unsent_wrong != 0));
+        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.rays || unsent != 0))
+                                                         : (!holds || marks_wrong != 0 || unsent_wrong != 0);
         std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
-                    furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
-                    (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
+                    furnace.roof ? ", under a roof of light 1" : "", furnace.rays ? ", REBLUR with the rays traced" : (furnace.nrd ? ", REBLUR's occlusion" : ""), (furnace.control != nullptr) ? " CONTROL " : "",
+                    (furnace.control != nullptr) ? furnace.control : "", furnace.rays ? "its hit distance alone" : (holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002"),
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
-        if (furnace.nrd) {
+        if (furnace.rays) {
           std::printf("   no ray left at %zu texel-frames; the hit distance 0 missing there or elsewhere at %zu\n", unsent, unsent_wrong);
         }
         if (furnace.nrd && marks_wrong == 0) {
@@ -1567,7 +1572,7 @@ int main(int argc, char** argv) {
             }
           }
           const bool passed = holds == (arm.control == nullptr);
-          std::printf("%s 15 normals tilted 30 degrees %s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f; %zu wrong texel-frames without shine)\n",
+          std::printf("%s 17 normals tilted 30 degrees %s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f; %zu wrong texel-frames without shine)\n",
                       passed ? "PASS" : "FAIL", sideways ? "across the view" : "away from the eye", (arm.control != nullptr) ? ", CONTROL " : "", (arm.control != nullptr) ? arm.control : "",
                       holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002", worst, roughnesses[at[0]], view_cosines[at[1]],
                       cells[at[0]][at[1]].Mean(), share[at[0]][at[1]], dull_wrong);
@@ -1612,7 +1617,7 @@ int main(int argc, char** argv) {
           }
           const bool holds = off[0] == 0 && off[1] == 0 && alpha_wrong == 0;
           const bool passed = holds == (pass == &normals_pass) && (sideways ? (turned[0] + turned[1] == 0) : (turned[0] > 1000 && turned[1] > 1000));
-          std::printf("%s 16 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
+          std::printf("%s 18 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
                       sideways ? "across the view" : "away from the eye",
                       (pass == nullptr) ? ", CONTROL the pass left out" : ((pass == &normals_shining) ? ", CONTROL CONTROL_REFLECT_NORMAL_SHINING" : ""), off[0], off[1], turned[0], turned[1], worst[0], worst[1], alpha_wrong);
           if (!passed) ++failures;

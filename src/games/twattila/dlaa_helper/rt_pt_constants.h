@@ -14,6 +14,7 @@
 
 #if defined(__cplusplus)
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include <Rtxdi/PT/ReSTIRPTParameters.h>
@@ -48,6 +49,20 @@ RT_PT_BIT PT_SKY_FIRST = 1024u;
 // asked in last frame's scene. Without it neither half.
 // src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/ReSTIRPathTracing.cpp:128-129 temporalUpdateForDynamicScene.
 RT_PT_BIT PT_LAST_SCENE = 8192u;
+// PT_LOBES: the guides hold the surface's F0 (specular_f0, t35), so a pixel's paths carry its shine too. Without it every lobe is matte.
+RT_PT_BIT PT_LOBES = 128u;
+// PT_SHINE_WHOLE: the shine leaves with its Fresnel, as NVIDIA's material (dlaa_bridge.h RT_REFLECTION_MATERIAL). Without it the game
+// multiplies its own strength on, so the lobe's part of it is taken out.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:43-74.
+RT_PT_BIT PT_SHINE_WHOLE = 4096u;
+
+// The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
+// so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.
+#if defined(TEST_PT_PATHS)  // tests only
+RT_PT_BIT PT_INITIAL_SAMPLES = TEST_PT_PATHS;
+#else
+RT_PT_BIT PT_INITIAL_SAMPLES = 1u;
+#endif
 
 struct PtConstants {
   // The library's per-pass parameters. The name is NVIDIA's sample's: the library's neighbour choice reads
@@ -65,9 +80,15 @@ struct PtConstants {
   // RTXDI_MAX_FLOAT32, unless the player's row shortens them.
   float reach;
   uint32_t flags;  // PT_*
+  // How many bounces a perfect mirror's paths may have more. Only the first draw can be a mirror's (the paths' own surfaces are matte),
+  // so one is used. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:372, :390, :408.
+  uint32_t extra_mirror_bounces;
 };
 
 #if defined(__cplusplus)
+static_assert(offsetof(PtConstants, extra_mirror_bounces) == offsetof(PtConstants, flags) + sizeof(uint32_t)
+                  && sizeof(PtConstants) == offsetof(PtConstants, extra_mirror_bounces) + sizeof(uint32_t),
+              "the shaders' block (rt_pt_common.hlsli g_Const) ends with the same word");
 }  // namespace twattila::dlaa_helper
 #endif
 

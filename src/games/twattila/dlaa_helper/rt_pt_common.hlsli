@@ -19,6 +19,8 @@
 // NVIDIA's sample's name: the library's neighbour choice reads its count through it (rt_pt_constants.h PtConstants).
 ConstantBuffer<PtConstants> g_Const : register(b6);
 
+// The G-buffer's specular F0 (dlaa_bridge.h Shared::specular_f0): rgb gamma 2.2, a 1 where water was drawn over it, 0 on the sky.
+Texture2D<unorm float4> specular_f0 : register(t35);
 Texture2D<float2> render_motion : register(t16);     // pixels to where each pixel was last frame, without the jitter
 Buffer<float2> pt_neighbour_offsets : register(t27);  // ReSTIR PT's own, rt_pt_host.hpp PT_NEIGHBOUR_OFFSETS
 // Three slices of the library's reservoirs: the reuse passes' two slots and the preserved initial samples
@@ -55,6 +57,23 @@ RWByteAddressBuffer pt_selection : register(u112);
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
 #define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
+#if defined(PT_MATTE)
+// The kernels of the frames without PT_LOBES: none of the shine's code, whose room every pixel would pay for (5.6 ms at 4K).
+// src: spec:rtxpt@303b408:Rtxpt/AdvancedSample.cpp:54, Rtxpt/Materials/MaterialsBaker.cpp:1315 (a feature is a build of its own).
+#define PT_SHINE_ON false
+#else
+#define PT_SHINE_ON ((g_Const.flags & PT_LOBES) != 0u)
+#endif
+#define PT_GUIDE_F0(pixel) specular_f0[pixel].rgb
+#define PT_MIRROR_BOUNCES g_Const.extra_mirror_bounces
+#endif
+// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
+#define PT_DIRECT_SKY false
+// F0 is linear in the maths, gamma 2.2 in the guide and in last frame's copy of it.
+#if defined(MUTANT_F0_NO_GAMMA)
+#define PtLinearF0(coded) (coded)  // tests only
+#else
+#define PtLinearF0(coded) pow(coded, 2.2f)
 #endif
 
 // The three eyes the library's footprint rule takes, into a pass's runtime parameters.
@@ -105,7 +124,7 @@ float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
 }
 
 // A surface's material as NVIDIA's sample's G-buffer has it (RtxdiApplicationBridge\RAB_Material.hlsli:26-33).
-// [OURS] 37: the primary's specular F0 is 0 until the add-on sends it (R-1945); the test below then passes on it.
+// Its F0 is linear; 0 where the frame has none (PT_LOBES).
 struct RAB_Material {
   float3 diffuse_albedo;
   float3 specular_f0;
@@ -128,14 +147,14 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
 // copy of them are the same numbers.
 uint2 PtPackMaterial(RAB_Material material) {
   const uint3 albedo = uint3(saturate(material.diffuse_albedo) * 255.f + 0.5f);
-  const uint4 specular = uint4(saturate(float4(material.specular_f0, material.roughness)) * 255.f + 0.5f);
+  const uint4 specular = uint4(float4(pow(saturate(material.specular_f0), 1.f / 2.2f), saturate(material.roughness)) * 255.f + 0.5f);
   return uint2(albedo.r | (albedo.g << 8) | (albedo.b << 16), specular.r | (specular.g << 8) | (specular.b << 16) | (specular.a << 24));
 }
 
 RAB_Material PtUnpackMaterial(uint2 packed) {
   RAB_Material material;
   material.diffuse_albedo = float3((packed.xxx >> uint3(0u, 8u, 16u)) & 0xFFu) / 255.f;
-  material.specular_f0 = float3((packed.yyy >> uint3(0u, 8u, 16u)) & 0xFFu) / 255.f;
+  material.specular_f0 = PtLinearF0(float3((packed.yyy >> uint3(0u, 8u, 16u)) & 0xFFu) / 255.f);
   material.roughness = float(packed.y >> 24) / 255.f;
   return material;
 }
@@ -156,7 +175,7 @@ float3 PtBaseColour(float3 diffuse_albedo) {
 }
 
 // The light a pixel shows (its sample's weight x target function) without its base colour: the diffuse half of NVIDIA's
-// split, whose other half has no lobe yet (step P-1), with its guard against what is no light. 0 without a base colour.
+// split (rt_pt_final.hlsl), with its guard against what is no light. 0 without a base colour.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:43-50, :71-80.
 float3 PtDemodulate(float3 reflected, float3 base_colour) {
 #if defined(MUTANT_NO_DEMODULATE)

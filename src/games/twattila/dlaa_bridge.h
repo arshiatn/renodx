@@ -44,7 +44,8 @@ namespace twattila::dlaa_bridge {
 // nothing for an older add-on, and says so.
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
-constexpr uint32_t VERSION = 75;
+// v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
+constexpr uint32_t VERSION = 76;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -570,7 +571,10 @@ constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
 constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // The unified mode's reflections stream (helpers from U1 on; helpers read it behind v33), and that stream alone back to the
-// hybrid. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
+// hybrid. In a bounce request RT_REFLECTION_UNIFIED asks ReSTIR PT for the surfaces' shine too (v76; with `specular_f0` and the
+// environment's fields filled): it goes into `rt_reflection`, and its reflections request then draws the water alone. Its roughness guide
+// must be the traced lobe's (RT_REFLECTION_LOBE_GUIDE's unit): the paths take its square as the lobe's width.
+// 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
@@ -592,6 +596,9 @@ constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // radiance cache, while the paths fill it (without them the picture stays: nothing else is there). A game that passes no light
 // buffer never sets it.
 constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
+// The shine is NVIDIA's material whole: its light comes with the Fresnel in it (`rt_reflection`'s alpha 2), so the game's reflection
+// pass multiplies no strength of its own on. Without it the light is the game's to multiply.
+constexpr uint32_t RT_REFLECTION_MATERIAL = 4096;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
 // counted other particles then).
@@ -1158,6 +1165,9 @@ struct Shared {
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
   uint32_t rt_volume_fill = 0;
+  // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
+  // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
+  uint64_t specular_f0 = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1169,7 +1179,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 75) return sizeof(Shared);
+  if (version >= 76) return sizeof(Shared);
+  if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
   if (version >= 72) return offsetof(Shared, rt_bodies_texture);
@@ -1249,7 +1260,9 @@ static_assert(SharedBytes(73) == offsetof(Shared, rt_bodies_end) + sizeof(uint32
               "v74 starts right after v73's block in both builds");
 static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
               "v75 starts right after v74's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+              "v76 starts right after v75's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

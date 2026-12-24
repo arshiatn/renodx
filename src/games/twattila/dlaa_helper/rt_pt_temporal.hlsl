@@ -52,6 +52,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       g_Const.restirPT.temporalResampling, parameters, g_Const.restirPT.hybridShift, g_Const.restirPT.reconnection, g_Const.runtime,
       g_Const.restirPT.reservoirBuffer, RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_TEMPORAL_RESAMPLING_RANDOM_SEED),
       g_Const.restirPT.bufferIndices, kept_previous, user_data);
+#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+  if (PT_SHINE_ON && kept_previous) specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
+#endif
   if (g_Const.restirPT.boilingFilter.enableBoilingFilter) {
     RTXDI_PTBoilingFilter(local_index, g_Const.restirPT.boilingFilter.boilingFilterStrength, reservoir);
   }
