@@ -21,13 +21,15 @@
 //              one frame fewer. The bar: as above.
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
 //              twice and given back once, the late rays given back once and no denoiser of the ropes, and its pipelines were never made again
-//              (the sun's first denoiser makes them; its second and both of the water take them); the shadow after it as above.
+//              (the sun's one denoiser makes them, both of the water take them); the shadow after it as above. A frame number that jumps
+//              ahead by more than 120 counts as so many frames without the sun's denoiser: it goes too, and is made again.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
 // fault=turn (bed=1 route=nrd): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
+// fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
 #define main LifetimeMain
@@ -99,6 +101,7 @@ int main(int argc, char** argv) {
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
+  const uint32_t idle_end = (HasWord(argc, argv, "fault=idle") ? 500 : 3 * 256);
   const bool losing = HasWord(argc, argv, "fault=lost");
   const bool turned = HasWord(argc, argv, "fault=turn");
   const bool truth_first = bed || apart_start || idle;
@@ -334,7 +337,7 @@ int main(int argc, char** argv) {
   settle(ground_y, true);
   if (idle) {
     // More than the 600 it is kept, then the truth's frame numbers once more.
-    for (uint32_t unused = settling + 1; unused < 3 * 256; ++unused) Check(trace(), "a frame traced without a late request");
+    for (uint32_t unused = settling + 1; unused < idle_end; ++unused) Check(trace(), "a frame traced without a late request");
     frame = truth_frame - (settling + 1);
     settle(ground_y, true);
   }
@@ -435,12 +438,12 @@ int main(int argc, char** argv) {
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
       return count;
     };
-    const std::array<size_t, 5> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
+    const std::array<size_t, 6> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
                                          times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): "),
-                                         times(" ms (its pipelines kept)")};
-    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu; %zu made with kept pipelines\n", lines[0], lines[1], lines[2],
-                lines[3], lines[4]);
-    Check(lines == std::array<size_t, 5>{2, 1, 1, 0, 3}, "the late light's memory goes 600 frames after its last request and comes back with the next");
+                                         times("NRD SIGMA: "), times(" ms (its pipelines kept)")};
+    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu, the sun's %zu; %zu made with kept pipelines\n", lines[0], lines[1],
+                lines[2], lines[3], lines[4], lines[5]);
+    Check(lines == std::array<size_t, 6>{2, 1, 1, 0, 1, 2}, "the late light's memory goes 600 frames after its last request and comes back with the next");
   }
   std::printf("PASS\n");
   return 0;
