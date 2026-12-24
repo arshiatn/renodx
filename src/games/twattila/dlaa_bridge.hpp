@@ -2618,6 +2618,8 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
     const bool read = std::atomic_ref(shared->shot_read).load(std::memory_order_acquire) == shared->shot_serial;
     if (!read && GetTickCount64() < shot.handed_ms + 30000) return;
     if (!read) {
+      // Taken back first: Windows gives a closed number out again, so the helper must not open or close this one later.
+      std::atomic_ref(shared->shot_read).store(shared->shot_serial, std::memory_order_release);
       internal::CloseInHelper(std::span(&shot.in_helper, 1));
       renodx::utils::log::w("[Total War] HDR screenshot: the helper did not take it (an older helper?).");
     }

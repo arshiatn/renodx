@@ -1514,6 +1514,35 @@ int main(int argc, char** argv) {
   CloseHandle(test_job);
   std::puts("PASS: mapping/event collisions and resume/watcher failures rejected; a helper without a job runs and ends with the unload");
 
+  // An HDR screenshot the helper does not take in 30 s (the fake one never does): taken back, so that it never opens or closes the number
+  // of a handle that is closed there by then.
+  StartReady(game, "start for a screenshot not taken");
+  {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 16, .Height = 16, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> frame;
+    Check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, frame.GetAddressOf())), "the screenshot's frame");
+    DWORD helper_before = 0;
+    DWORD helper_after = 0;
+    Check(GetProcessHandleCount(bridge.process, &helper_before), "helper handles before the screenshot");
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), true);
+    game.context->Flush();
+    Check(Reached([&] {
+            bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+            return bridge.shot.in_helper != 0;
+          }, bridge.process),
+          "the screenshot handed over");
+    Check(bridge.shared->shot_read != bridge.shared->shot_serial, "the screenshot waits for the helper");
+    bridge.shot.handed_ms -= 30000;
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+    Check(GetProcessHandleCount(bridge.process, &helper_after), "helper handles after the screenshot");
+    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial && helper_before == helper_after,
+          "a screenshot not taken is taken back and closed in the helper");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: a screenshot the helper did not take is taken back");
+
   StartReady(game, "start for failed acknowledgement");
   bridge.pending = true;
   bridge.value = 1;
