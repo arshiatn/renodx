@@ -1,12 +1,61 @@
 {
- "commit": "2cb9febd823461756ee6ec18301dcbf041710233",
- "epoch": 1798143717,
- "asked": 1798143740,
+ "commit": "8fa635107c55d6f69fc52943c7f59a6ea20d370e",
+ "epoch": 1798142295,
+ "asked": 1798143847,
  "jobs": [
+  {
+   "target": "divinity2originalsindefinitive",
+   "arch": "x64"
+  },
+  {
+   "target": "divinityoriginalsinenhanced",
+   "arch": "x64"
+  },
   {
    "target": "ruse",
    "arch": "x64"
+  },
+  {
+   "target": "rysesonofrome",
+   "arch": "x64"
+  },
+  {
+   "target": "twpharaohdynasties",
+   "arch": "x64"
+  },
+  {
+   "target": "twrome2",
+   "arch": "x64"
+  },
+  {
+   "target": "twromeremastered",
+   "arch": "x64"
+  },
+  {
+   "target": "twshogun2completeedition",
+   "arch": "x64"
+  },
+  {
+   "target": "twthronesofbritannia",
+   "arch": "x64"
+  },
+  {
+   "target": "twtroy",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer2",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer3",
+   "arch": "x64"
   }
  ],
+ "rows": [],
  "plants": []
 }
