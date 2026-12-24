@@ -1330,6 +1330,9 @@ inline void OnPresent() {
       .light_bounce_range = BOUNCE_RANGE,
       .path_tracing = state.traced_bounce == 2,
       .path_ambient = state.traced_bounce == 2,
+      // The paths' sky: the game's ambient as it is (ShadeGround's cube). Without this the helper scales it by the light in shade
+      // it learned from the picture until then and keeps that for the battle: black after a dark start.
+      .path_kept_cube = state.traced_bounce == 2,
       .reflections = state.traced_reflections,
       .units_range = state.units_range,
       // [OURS] Lean and Near ReSTIR Reuse with path tracing: faster, the same look in tests (Lean on by default: ATN 11-16; Near
