@@ -27,7 +27,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   RtxdiPackTexel(id.xy);
 }
 #else
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+#if defined(UNSEEN_IN_GROUP) && !defined(MUTANT_D2_SLOT_UNSET)
+  group_slot = index;
+#endif
 #if defined(REFLECT)
   ReflectPixel(id.xy);
 #elif defined(REFLECT_RESERVOIR)

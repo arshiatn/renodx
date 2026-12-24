@@ -402,7 +402,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_REFLECT_REUSE_DISTANCE (ReflectPixel: the reservoir's
 // distance joins the rays' nearest), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
-// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
+// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_SLOT_UNSET (rt_path.cs_6_5.hlsl: all 64 threads share slot 0), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
 // CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
 // rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
 // CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
@@ -1477,8 +1477,9 @@ static float3 first_position;  // the first surface PathRadiance met: its exact 
 // A path's first surface the screen never saw, for its radiance cache add when the path ends (PathRadiance). The
 // reflections of one sample a pixel keep it in group memory, not in registers across every bounce (Nsight GPU Trace at 4K:
 // 29 -> 36% occupancy), and since D-2 the paths' compute builds of one ray a texel too (at 128 registers they gained
-// nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot by its pixel (`seed` is
-// ReflectPixel's or PathTraceTexel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl): its own slot, no barrier. [OURS: +3 KB
+// nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot is its place in the group
+// (`group_slot`, rt_path.cs_6_5.hlsl's main), never its pixel's: a checkerboard's group covers 16 x 8 pixels, and pixels
+// 8 apart would share one. Its own slot, no barrier. [OURS: +3 KB
 // a group (64 x 48 B) beside the driver's ~5 KB; NVIDIA's caution that group memory "can also set limits to the
 // occupancy" stands, D-2's Nsight gate D2-N decides.]
 struct UnseenSurface {
@@ -1488,6 +1489,7 @@ struct UnseenSurface {
   float3 radiance_before;
 };
 groupshared UnseenSurface unseen_surfaces[64];
+static uint group_slot;  // SV_GroupIndex: every entry of a build with UNSEEN_IN_GROUP sets it first
 #endif
 
 #if defined(PATH_PROBE)
@@ -1811,7 +1813,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left (its sky's SkyCalibration)
   bool unseen = false;
 #if defined(UNSEEN_IN_GROUP)
-  const uint unseen_slot = (seed.y & 7u) * 8u + (seed.x & 7u);
+  const uint unseen_slot = group_slot;
 #else
   float3 unseen_position = 0.f;
   float3 unseen_normal = 0.f;
