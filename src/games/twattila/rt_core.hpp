@@ -1696,7 +1696,7 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
-  uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused, or `uncounted_frame`
+  uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
   bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
   uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
@@ -5301,6 +5301,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     NotTraced(dlaa_bridge::bridge.ray_tracing ? "its objects were not made" : "DLAA's bridge has no ray tracing textures");
     return false;
   }
+  // While the helper opens, its late request has yet to read the vertices and positions of its own frame: nothing goes over them, and
+  // after its answer the game's GPU waits for those reads first (dlaa_bridge.hpp PollOpening).
+  if (!dlaa_bridge::PollOpening()) {
+    NotTraced("the helper is still opening");
+    runtime.refused_frame = runtime.frame;
+    return false;
+  }
+  dlaa_bridge::BeforeSharedWrites(native);
   if (depth != nullptr) {
     D3D11_SHADER_RESOURCE_VIEW_DESC depth_desc = {};
     depth->GetDesc(&depth_desc);
