@@ -14,6 +14,9 @@
 
 #include "./shared.h"
 #include "../twattila/psycho_test31.hlsli"
+// PsychoV35 meets Peak where the game's 32^3 colour table ends (scene 43.705; more light lands in its last cell), in place of
+// Musa's 100; never under Peak itself. In ApplyPsychoV35's names.
+#define TW_V35_CLIP_POINT max(43.705f * mid_gray / 0.18f, peak)
 #include "../twattila/psycho35.hlsli"
 #include "./ue_extended.hlsli"
 

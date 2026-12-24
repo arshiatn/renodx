@@ -13,6 +13,10 @@
 #ifndef TW_V35_HIGHLIGHT_CONTRAST
 #define TW_V35_HIGHLIGHT_CONTRAST SI.v35_highlight_contrast
 #endif
+// PsychoV35's clip_point: the finite input it brings to Peak (Musa's 100).
+#ifndef TW_V35_CLIP_POINT
+#define TW_V35_CLIP_POINT 100.f
+#endif
 #ifndef TW_V35_SHADOW_CONTRAST
 #define TW_V35_SHADOW_CONTRAST SI.v35_shadow_contrast
 #endif
@@ -81,7 +85,8 @@ float3 ApplyPsychoV35(float3 color, float peak, bool sdr_output, float mid_gray 
   const float3 mapped = renodx::tonemap::psychov::custom_psychotm_test35(
       color, peak, SI.v35_exposure, SI.v35_highlights, SI.v35_shadows, max(SI.v35_contrast, 0.01f) * contrast_scale,
       SI.v35_flare, TW_V35_HIGHLIGHT_CONTRAST, TW_V35_SHADOW_CONTRAST, SI.v35_saturation, SI.v35_highlight_saturation,
-      SI.v35_dechroma, 0.18f, mid_gray, 0.f, SI.v35_gamut_compression, sdr_output ? 0 : 1, 1.f + 0.5f * SI.v35_roll_off);
+      SI.v35_dechroma, 0.18f, mid_gray, 0.f, SI.v35_gamut_compression, sdr_output ? 0 : 1, 1.f + 0.5f * SI.v35_roll_off,
+      TW_V35_CLIP_POINT);
   // A NaN left (a low Shadows' darkest pixels): black. Not ZeroNaN: fxc drops it in a game whose isnan() is the built-in.
   // SM3 (RUSE's DX9 shaders) has no bit casts.
 #if __SHADER_TARGET_MAJOR >= 4
