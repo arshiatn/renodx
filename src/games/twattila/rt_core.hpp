@@ -1565,7 +1565,8 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
-  uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused
+  uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused, or `uncounted_frame`
+  uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
@@ -2747,7 +2748,7 @@ void Capture(Context& command, const SceneShader& shader) {
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
   // thread too).
-  if (runtime.traced_frame == runtime.frame) return;
+  if (runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) return;
   // The Debug View's scene test: a part of the scene alone.
   const uint32_t test = runtime.settings.scene_test;
   if ((test == 1 && !shader.terrain) || (test == 3 && shader.foliage)) return;
@@ -4681,7 +4682,7 @@ void CaptureIndirect(Context& command, const void*) {
   if (arguments.command != reshade::api::indirect_command::draw_indexed) return;
   if (command.template GetCallbackData<SceneShader>().grass && !GrassMet()) return;
   auto* native = NativeContext(command.cmd_list);
-  if (native == nullptr || runtime.traced_frame == runtime.frame) return;
+  if (native == nullptr || runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) return;
   auto* buffer = reinterpret_cast<ID3D11Buffer*>(arguments.buffer.handle);
   std::array<uint32_t, 5> numbers = {};
   {
@@ -5405,12 +5406,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
+  // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay].
+  const bool counts = traced && !hit_textures::pages.MasksOnTheirWay();
   if (traced) {
-    camera_cut::untold_cut.store(false, std::memory_order_relaxed);
+    camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);
   }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
-  runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
-  runtime.unified_ask_frame = ((traced && unified_ask) ? runtime.frame : UINT64_MAX);
+  runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
+  runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
   // this frame and the last both asked: a trace without torches in view clears the bit.
   if (di_ask && di_asked_before) {
@@ -5436,9 +5440,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     timing.frame = runtime.frame;
     ++objects.timing_next;
   }
-  if (!traced) {
+  if (!counts) {
     runtime.refused_frame = runtime.frame;
-    NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
+    NotTraced(traced ? "the cut-outs' masks are on their way to the helper" : "the helper did not trace: " + dlaa_bridge::TraceStatus());
   }
   // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
   // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
@@ -5451,7 +5455,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     std::swap(runtime.lights_last, runtime.lights_ranked);
   }
-  runtime.lights_traced = traced && lights;
+  runtime.lights_traced = counts && lights;
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
@@ -5475,8 +5479,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (size_t copy = 0; copy < left_copies; ++copy) runtime.known.erase(runtime.leaving_copies[copy].key);
     runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
-    runtime.traced_frame = runtime.frame;
-    objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
+    if (counts) {
+      runtime.traced_frame = runtime.frame;
+    } else {
+      runtime.uncounted_frame = runtime.frame;
+    }
+    objects.traced_ambient = ((counts && runtime.settings.ambient_occlusion) ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
@@ -5503,7 +5511,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.compact_cutoffs.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
-  return traced;
+  return counts;
 }
 
 // The same with the camera in `camera_buffer` (host.camera); false: not the main view's.
@@ -6378,7 +6386,7 @@ inline void Update(const Settings& settings) {
     runtime.light_history.Clear();
   }
   const uint64_t tick = GetTickCount64();
-  if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
+  if (runtime.traced_frame == runtime.frame || runtime.uncounted_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
   if (frame_trace::Tracing()) {
     using namespace internal;
@@ -6450,6 +6458,7 @@ inline void Update(const Settings& settings) {
     runtime.path_ambient_on = false;
     runtime.known.clear();
     runtime.short_keys.clear();
+    hit_textures::pages.NewScene();
     for (auto& [set_key, mesh] : runtime.cluster_meshes) mesh.sent = false;
     if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
 #if defined(_WIN64)
@@ -6869,7 +6878,8 @@ inline void Update(const Settings& settings) {
   // frame they were last drawn in before it (not the last traced one: one that came into view only now was unseen for longer), or a
   // cut by age between the two would leave one known here that the helper let go. With the row off too: it may be switched on later
   // (scene_release: Attila's; Warhammer III's meshes age as before).
-  if (internal::host.scene_release && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame) {
+  if (internal::host.scene_release && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame
+      && runtime.uncounted_frame + 1 != runtime.frame) {
     for (auto& seen : std::views::values(runtime.known)) {
       if (seen.frame == runtime.scene_frame) {
         seen.frame = seen.before;
@@ -7037,12 +7047,18 @@ inline std::string Status() {
 }
 
 // This frame's trace from the main view's `depth` (null: the addon wrote the bridge's positions) and `camera` at a pass
-// of the game's (the addons' own hooks); false: not traced (off, already traced this frame).
+// of the game's (the addons' own hooks); false: not traced (off, already traced this frame), or MasksOnTheirWay.
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::active.load(std::memory_order_relaxed)) return false;
   internal::Trace(native, depth, camera);
   return internal::runtime.traced_frame == internal::runtime.frame;
+}
+
+// This frame's trace went out and its picture is not used yet: the next frame's is to go out too (a host that asks less often after a miss).
+inline bool MasksOnTheirWay() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.uncounted_frame == internal::runtime.frame;
 }
 
 // Batched Unit Capture: before the game writes the bones its unit draws read again (Host::flushes_unit_captures: Attila's

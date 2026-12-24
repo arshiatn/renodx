@@ -240,6 +240,9 @@ class PageWriter {
       if (device_) ResetUnlocked();
       device_ = device;
     }
+    if (session_ == 0) {
+      ++lists_without_masks_;
+    }
     if (block_ == nullptr && !OpenBlock()) return;
     if (session_ == 0) {
       // The helper opens the block within a request; this empty list is what it finds there.
@@ -355,6 +358,24 @@ class PageWriter {
     ResetUnlocked();
   }
 
+  // The helper's scene went and its textures with it: the masks are on their way again (MasksOnTheirWay), also before its next
+  // answer says so (ReadAnswer).
+  void NewScene() {
+    const std::unique_lock lock(mutex_);
+    MasksWanted();
+  }
+
+  // Whether the rays may still meet a cut-out without its mask: the helper's textures are new and it has not taken a list yet that
+  // left no mask behind. The pages are opened and probed over requests that trace, so the caller shows none of their pictures
+  // [NV: donut ApplicationBase.cpp:54-68 has no RenderScene before every texture is finalized; RTXPT MaterialsBaker.cpp:1079
+  // finishes the open loads before each trace]. A load that failed is not waited for [NV: RTXPT MaterialsBaker.cpp:1012-1013:
+  // without its texture a surface is solid]: no route (no mask has an id then), or no block or memory for them in PROBE_LISTS lists
+  // [OURS: the probes' count; NVIDIA's loads are on the CPU and say when they fail].
+  [[nodiscard]] bool MasksOnTheirWay() const {
+    const std::shared_lock lock(mutex_);
+    return !masks_there_ && !by_resource_.empty() && lists_without_masks_ < PROBE_LISTS;
+  }
+
   [[nodiscard]] uint32_t Route() const {
     const std::shared_lock lock(mutex_);
     return route_known_ ? route_ : ROUTE_NONE;
@@ -428,6 +449,7 @@ class PageWriter {
     std::vector<uint32_t> releases;
     std::vector<Relation> relations;
     bool probes = false;
+    bool every_mask = false;    // none it could have brought waits for a later one
     uint32_t pages_serial = 0;  // of the pages there when it went out
   };
   struct Shelf {
@@ -793,12 +815,14 @@ class PageWriter {
     waiting.erase(repeated.begin(), repeated.end());
     std::ranges::stable_partition(waiting, [&](uint32_t id) { return textures_[id].state == State::NEW || textures_[id].end == textures_[id].define.mips; });
     uint32_t first_textures = 0;
+    list_.every_mask = true;
     for (const uint32_t id : waiting) {
       Texture& texture = textures_[id];
       if (texture.state == State::NEW) {
         const bool counted = !texture.held && (texture.define.flags & DEFINE_KEEP_TOP) == 0;
         if (list_.defines.size() == MAX_DEFINES || list_.runs.size() == MAX_RUNS || (counted && first_textures == MAX_FIRST_TEXTURES)) {
           changed_.push_back(id);
+          list_.every_mask = list_.every_mask && (texture.define.flags & DEFINE_KEEP_TOP) == 0;
           continue;
         }
         list_.defines.push_back(texture.define);
@@ -822,6 +846,7 @@ class PageWriter {
       }
       if (texture.state == State::LIVE && texture.sending && !SendRuns(&texture)) {
         changed_.push_back(id);
+        list_.every_mask = list_.every_mask && ((texture.define.flags & DEFINE_KEEP_TOP) == 0 || texture.end != texture.define.mips);
       }
     }
     Hash();  // room left: the content keys, those begun first
@@ -1073,6 +1098,7 @@ class PageWriter {
       releases_.clear();
       changed_.clear();
       new_relations_.clear();  // each goes again as its two textures do
+      MasksWanted();
       for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
         Texture& texture = textures_[id];
         if (texture.state == State::RELEASED) {
@@ -1088,6 +1114,7 @@ class PageWriter {
     }
     const List sent = std::exchange(sent_, {});
     if (output.serial != serial_) {
+      ++lists_without_masks_;
       Again(sent);
       return;
     }
@@ -1107,6 +1134,7 @@ class PageWriter {
         const auto wants = std::span(output.wants).first(std::min(output.want_count, MAX_WANTS));
         if (std::ranges::any_of(wants, [](const Want& want) { return want.id < FIRST_ID; })) {
           probes_sent_ = false;  // no memory for one of them yet, which says nothing of the route: they go again
+          ++lists_without_masks_;
           if (++probe_waits_ == PROBE_LISTS) {
             renodx::utils::log::w(std::format("[Total War] Hit materials: not started yet, the helper had no video memory for the first pages in {} lists; it goes on asking.", PROBE_LISTS));
           }
@@ -1128,6 +1156,7 @@ class PageWriter {
       }
       return;
     }
+    bool every_mask = sent.every_mask;
     for (const Want& want : std::span(output.wants).first(std::min(output.want_count, MAX_WANTS))) {
       if (want.id >= textures_.size() || !textures_[want.id].held) continue;
       Texture& texture = textures_[want.id];
@@ -1139,6 +1168,7 @@ class PageWriter {
         }
         continue;
       }
+      every_mask = every_mask && ((texture.define.flags & DEFINE_KEEP_TOP) == 0 || want.held_first != mips);  // no memory for its bytes: again
       const bool whole = texture.sending && texture.end == mips;  // its bytes changed: they go whole, at the new size
       if (whole && texture.target == want.first_mip && want.held_first != mips) continue;
       const uint32_t end = (whole ? mips : want.held_first);
@@ -1147,6 +1177,11 @@ class PageWriter {
       } else {
         texture.sending = false;
       }
+    }
+    if (every_mask) {
+      masks_there_ = true;
+    } else {
+      ++lists_without_masks_;
     }
     for (const uint32_t id : std::span(output.forgotten).first(std::min(output.forgotten_count, MAX_FORGOTTEN))) {
       if (id < textures_.size() && textures_[id].state == State::RELEASED) {
@@ -1159,6 +1194,12 @@ class PageWriter {
         changed_.push_back(id);
       }
     }
+  }
+
+  void MasksWanted() {
+    masks_there_ = false;
+    lists_without_masks_ = 0;
+    sent_.every_mask = false;
   }
 
   uint64_t GameBytes() {
@@ -1208,6 +1249,7 @@ class PageWriter {
     route_known_ = false;
     route_ = ROUTE_NONE;
     session_ = 0;
+    MasksWanted();
   }
 
   struct Page {
@@ -1266,6 +1308,8 @@ class PageWriter {
   List list_;
   List sent_;
   bool list_ready_ = false;
+  bool masks_there_ = false;          // MasksOnTheirWay
+  uint32_t lists_without_masks_ = 0;  // since they were wanted: those without a block or memory, not taken, or that left one behind
   bool held_back_ = false;  // list_ is whole and did not go: the last one may not be read yet
   uint64_t budget_bytes_ = 0;
   uint64_t used_bytes_ = 0;
