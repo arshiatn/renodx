@@ -109,6 +109,28 @@ int main() {
   start(std::nullopt);
   ini.erase({page::global_name, twattila::display_peak::OWNER_KEY});
   Check(start(1500.f) == 400.f, "planted fault, the old rule (no key): caught (it stays at 400)");
+  // Each preset has its own Peak and its own owner. The planted fault: one owner for all (display_peak.hpp before) fails both.
+  const auto choose = [](int index) {
+    page::preset_index = index;
+    page::LoadSettings(page::GetCurrentPresetName());
+    twattila::display_peak::OnPresetChanged();
+  };
+  ini.clear();
+  ini[{page::global_name + "-preset2", "peak_white_nits"}] = "2500";
+  start(1000.f);
+  choose(2);
+  twattila::display_peak::Follow(1500.f);
+  Check(peak->GetValue() == 2500.f, "a Peak saved in preset 2 stays at a new swap chain");
+  choose(1);
+  Check(peak->GetValue() == 1500.f, "preset 1 follows the display again");
+  ini.clear();
+  start(1000.f);
+  player_sets(2500.f);
+  choose(2);
+  peak->on_change_value(peak->GetValue(), peak->default_value);
+  choose(1);
+  twattila::display_peak::Follow(1500.f);
+  Check(peak->GetValue() == 2500.f, "Reset in preset 2 leaves preset 1's 2500");
 
 #if DIVINITY == 1
   const auto kept = [&](page::Setting* button) {
