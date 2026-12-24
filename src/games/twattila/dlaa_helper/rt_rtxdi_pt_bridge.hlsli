@@ -24,6 +24,8 @@
 //    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
+//  - until R-2383's environment map a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for
+//    the shine (PtSkies, OpenUSD's light multipliers per lobe);
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
 //  - [OURS] 41 the lights are points: the sun a direction without a disk, b4's local lights; NEE's weight is 1 (no ray
