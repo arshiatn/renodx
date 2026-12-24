@@ -38,4 +38,5 @@ foreach ($cell in $cells) {
   "ROW $(if ($right) { 'PASS' } else { 'FAIL' }) $($cell[0]) $($cell[2][0]) $(if (-not $cell[1]) { '(planted fault: must fail)' })"
   if (-not $right) { $bad++ }
 }
-if ($bad -eq 0) { 'ALL PASSED' } else { "$bad ROWS FAILED"; exit 1 }
+# With its own code: without one a caller's $LASTEXITCODE is the last program's, a planted fault that failed as it must.
+if ($bad -eq 0) { 'ALL PASSED'; exit 0 } else { "$bad ROWS FAILED"; exit 1 }

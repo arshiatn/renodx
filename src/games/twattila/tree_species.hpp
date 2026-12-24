@@ -38,6 +38,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -74,12 +75,14 @@ class Packs {
   };
   struct Pack {
     std::filesystem::path path;
+    bool on = true;
     std::unordered_map<std::string, Entry> files;  // by lower-case path
   };
 
   // `folder`: the game's. Its data packs, then those of the launcher's list, later ones over earlier ones. A mod's pack that lies in
-  // data and is not in the list is not loaded: it comes first, so that it only answers for what nobody else has.
-  static std::vector<std::filesystem::path> Find(const std::filesystem::path& folder) {
+  // data and is not in the list is switched off (or another launcher loads it): the first `off` of the answer, which only stand in for what
+  // no loaded pack has (Index).
+  static std::vector<std::filesystem::path> Find(const std::filesystem::path& folder, size_t* off) {
     const auto data = folder / "data";
     std::vector<std::filesystem::path> folders = {data};
     std::vector<std::filesystem::path> mods;
@@ -89,7 +92,12 @@ class Packs {
       const size_t close = line.rfind('"');
       if (open == std::string::npos || close <= open) continue;
       const auto quoted = line.substr(open + 1, close - open - 1);
-      const std::filesystem::path named(std::u8string(quoted.begin(), quoted.end()));
+      std::filesystem::path named;
+      try {
+        named = std::u8string(quoted.begin(), quoted.end());
+      } catch (const std::system_error&) {
+        named = quoted;  // a foreign letter in the PC's own code page
+      }
       if (line.starts_with("add_working_directory")) {
         folders.insert(folders.end() - 1, named);
       } else if (line.starts_with("mod")) {
@@ -114,13 +122,14 @@ class Packs {
       ranked.emplace_back((kind == 3 ? 0u : kind + 1), file.path());
     }
     std::ranges::sort(ranked);
+    *off = static_cast<size_t>(std::ranges::count(ranked | std::views::keys, 0u));
     std::vector<std::filesystem::path> paths;
     std::ranges::copy(ranked | std::views::values, std::back_inserter(paths));
     std::ranges::copy(mods, std::back_inserter(paths));
     return paths;
   }
 
-  void Add(const std::filesystem::path& path) {
+  void Add(const std::filesystem::path& path, bool on) {
     std::ifstream stream(path, std::ios::binary);
     std::array<uint8_t, 0x1C> head = {};
     if (!stream.read(reinterpret_cast<char*>(head.data()), head.size())) return;
@@ -136,7 +145,7 @@ class Packs {
     Bytes names(Read<uint32_t>(head, 20));
     stream.seekg(static_cast<std::streamoff>(names_at));
     if (!stream.read(reinterpret_cast<char*>(names.data()), static_cast<std::streamsize>(names.size()))) return;
-    Pack pack = {.path = path};
+    Pack pack = {.path = path, .on = on};
     uint64_t offset = names_at + names.size();
     size_t at = 0;
     for (uint32_t file = 0; file < count; ++file) {
@@ -160,10 +169,12 @@ class Packs {
     std::ranges::transform(*path, path->begin(), [](char letter) { return letter == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(letter))); });
   }
 
-  // A picture a model file of `pack` names: from the same pack, else from the last one that has it.
+  // A picture a model file of `pack` names: from the same pack, else from the last one that has it. A loaded pack's never comes from one that
+  // is switched off: the weather mod, lying in data unused, gave 28 of the game's trees its own autumn leaves.
   [[nodiscard]] const Entry* Search(const std::string& path, size_t pack) const {
     if (const auto found = packs[pack].files.find(path); found != packs[pack].files.end()) return &found->second;
     for (const auto& other : packs | std::views::reverse) {
+      if (packs[pack].on && !other.on) continue;
       if (const auto found = other.files.find(path); found != other.files.end()) return &found->second;
     }
     return nullptr;
@@ -337,12 +348,14 @@ struct Tree {
   std::string leaf_picture;
   std::vector<std::string> bark_pictures;
   uint32_t doubled = 0;  // leaf triangles left out: they stood twice
+  uint32_t broken = 0;   // triangles left out: a corner of theirs is not finite
 };
 
 // NVIDIA's packing of a direction [NV: ommlod_omm_bake.hlsl:295-330 compressUnitVecBits, 16 bits each], our writing of the formula: the
 // octahedron's lower half folded outward, both values rounded and moved to be positive, the all-ones word kept for "none".
 inline uint32_t PackDirection(const std::array<float, 3>& direction) {
   constexpr int32_t MOST = 32767;
+  if (!std::isfinite(direction[0] + direction[1] + direction[2])) return UINT32_MAX;
   if (direction[0] == 0.f && direction[1] == 0.f && direction[2] == 0.f) return PackDirection({0.f, 1.f, 0.f});
   const float scale = static_cast<float>(MOST) / (std::abs(direction[0]) + std::abs(direction[1]) + std::abs(direction[2]));
   auto x = static_cast<int32_t>(std::nearbyint(direction[0] * scale));
@@ -370,6 +383,8 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
   };
   std::array<Corner, MAX_BARKS + 1> densities = {};
   std::vector<float> crowns;       // a corner's
+  std::vector<std::array<float, 2>> uvs;
+  std::vector<bool> finite;
   std::vector<float> leaf_crowns;  // a leaf triangle's mean
   std::vector<double> leaf_areas;
   std::vector<double> bark_areas;
@@ -400,12 +415,13 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
         for (size_t axis = 0; axis < place.size(); ++axis) place[axis] = ((v[axis] * sloped) + (v[4 + axis] * upright)) / (sloped + upright);
 #endif
         const std::array<float, 3> normal = {v[8], v[9], v[10]};
-        const Attributes attributes = {.uv = {v[20], v[21]}, .normal = PackDirection(normal)};
+        const Attributes attributes = {.normal = PackDirection(normal), .uv = Read<uint32_t>(file, part.corners_at + (size_t{corner} * TREE_STRIDE) + (20 * 2))};
         const float sum = place[0] + place[1] + place[2] + normal[0] + normal[1] + normal[2] + v[20] + v[21] + v[29];
-        if (!std::isfinite(sum)) throw std::runtime_error("a number that is not finite");
         tree.places.push_back(place);
         tree.attributes.push_back(attributes);
         crowns.push_back(v[29]);
+        uvs.push_back({v[20], v[21]});
+        finite.push_back(std::isfinite(sum));
       }
       const size_t bark = tree.bark_pictures.size();
       for (uint32_t index = 0; index + 2 < part.indices; index += 3) {
@@ -414,6 +430,13 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
           const auto value = Read<uint16_t>(file, part.indices_at + ((size_t{index} + corner) * 2));
           if (value >= part.corners) throw std::runtime_error("an index outside its corners");
           corners[corner] = first + value;
+        }
+        // The triangle goes, not the tree [NV: forest_loader.cpp:712-714 leaves such a triangle out, plant_lod_omm_proxy.cpp:600-611 asks the box
+        // alone]. The game does not draw it either: its wind takes the corner to infinity (rt_capture_leaf_sm3: v7.w * v7.w). One corner of all
+        // 505 files: the weather mod's Atlantic shrubb_c, a sway weight of minus infinity.
+        if (!std::ranges::all_of(corners, [&](uint32_t corner) -> bool { return finite[corner]; })) {
+          ++tree.broken;
+          continue;
         }
         if (leaves) {
           std::array<std::array<int64_t, 3>, 3> key;
@@ -436,9 +459,9 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
         const auto b = edge(2);
         const double twice_area = std::hypot((a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0]));
         // [NV: forest_loader.cpp:700-740: the area-weighted mean of the density's logarithm, triangles without an area left out]
-        const auto& uv = tree.attributes[corners[0]].uv;
-        const auto& uv1 = tree.attributes[corners[1]].uv;
-        const auto& uv2 = tree.attributes[corners[2]].uv;
+        const auto& uv = uvs[corners[0]];
+        const auto& uv1 = uvs[corners[1]];
+        const auto& uv2 = uvs[corners[2]];
         const double uv_area = std::abs((double{uv1[0] - uv[0]} * (uv2[1] - uv[1])) - (double{uv1[1] - uv[1]} * (uv2[0] - uv[0])));
         if (twice_area > 1e-10 && uv_area > 1e-20) {
           auto& density = densities[leaves ? MAX_BARKS : bark];
@@ -536,12 +559,13 @@ struct Index {
   uint32_t pictures = 0;
   uint32_t milliseconds = 0;
 
-  explicit Index(const std::vector<std::filesystem::path>& paths, const std::function<bool()>& stopped = [] { return false; }) {
+  // `off`: so many of the first packs are switched off (Packs::Find).
+  explicit Index(const std::vector<std::filesystem::path>& paths, const std::function<bool()>& stopped = [] { return false; }, size_t off = 0) {
     const auto began = GetTickCount64();
-    for (const auto& path : paths) {
+    for (size_t number = 0; number < paths.size(); ++number) {
       if (stopped()) return;
       try {
-        packs.Add(path);
+        packs.Add(paths[number], number >= off);
       } catch (const std::exception&) {
         ++packs.skipped_packs;
       }
@@ -608,7 +632,11 @@ struct Index {
         }
       }
     }
+    const auto switched_off = [this](const Candidate& candidate) { return !packs.packs[files[candidate.file].entry.pack].on; };
     for (auto& candidates : cards | std::views::values) {
+      if (!std::ranges::all_of(candidates, switched_off)) {
+        std::erase_if(candidates, switched_off);
+      }
       if (candidates.size() < 2) continue;
       std::ranges::sort(candidates, {}, [this](const Candidate& candidate) { return files[candidate.file].name; });
       for (const Candidate& candidate : candidates) {
@@ -655,7 +683,7 @@ class Species {
   struct Textures {
     std::function<uint32_t(const BoundContent&)> find;
     std::function<uint32_t(ID3D11ShaderResourceView*)> use;
-    std::function<bool(uint32_t)> keep;
+    std::function<bool(uint32_t, const BoundContent&)> keep;  // false: the id is nobody's any more, or another picture's by now
   };
 
   Species() = default;
@@ -680,41 +708,53 @@ class Species {
     place[2] = 0;
 #endif
     Geometry& geometry = geometries_[place];
-    if (geometry.state == Geometry::NEW) {
+    // A map's first frame shows some hundred cards: a few read-backs a frame, as the plants' facts (rt_core.hpp MAX_PLANT_READS).
+    if (geometry.state == Geometry::NEW && reads_ < MAX_READS) {
+      ++reads_;
       ReadCorners(native, draw, index_bytes, &geometry);
-    } else if (geometry.state == Geometry::COPIED && frame_ >= geometry.frame + 2) {
+    } else if (geometry.state == Geometry::COPIED && frame_ >= geometry.frame + 2 && reads_ < MAX_READS) {
+      ++reads_;
       TakeCorners(native, index_bytes, &geometry);
     }
-    if (geometry.state != Geometry::KNOWN || !draw.content) return 0;
+    if (geometry.state != Geometry::KNOWN) return 0;
     const auto [entry, added] = answers_.try_emplace({&geometry, draw.picture});
     Answer& answer = entry->second;
-    if (!answer.settled) {
-      if (!index_) {
-        Start();
-        return 0;
+    if (!answer.settled && draw.content) {
+      Start();
+      if (index_) {
+        Settle(geometry, *draw.content, &answer);
       }
-      Settle(geometry, *draw.content, &answer);
+      if (answer.settled) {
+        geometry.species = answer.species;
+      }
     }
-    if (answer.species != 0) {
-      species_[answer.species - 1].last_drawn = frame_;
+    // A card out of view for long comes back with a new id, whose content takes some frames: the same corners showed this tree.
+    const uint32_t species = (answer.settled ? answer.species : geometry.species);
+    if (species != 0) {
+      species_[species - 1].last_drawn = frame_;
     }
-    return answer.species;
+    return species;
   }
 
   // Once a frame, before the request the helper reads the block with: the worker's answer, a tree whose turn it is.
   void Send(ID3D11Device* device) {
     ++frame_;
+    reads_ = 0;
     if (block_ == nullptr) return;
     if (job_ && job_->done.load(std::memory_order_acquire)) {
       Finish(device);
     }
     if (frame_ % 64 == 0) {
-      // Bound by nobody else, a tree's own pictures would be let go of (PageWriter::Keep, asked again within its 128 frames).
-      for (Kind& kind : species_) {
-        if (!Drawn(kind)) continue;
-        for (const uint32_t id : kind.pictures) {
-          if (id != 0 && !textures.keep(id)) {
-            kind.pictures_gone = true;
+      // A baked card's pictures are read at every hit, and it stays baked while nobody sees it: they are held as long as the helper has the
+      // tree, as NVIDIA's are (all leaves and barks of the game's packs: 27 MB, the weather mod's: 38 MB). Bound by nobody else they would be
+      // let go of (PageWriter::Keep, asked again within its 128 frames). Gone all the same (no trace for longer): the tree goes again.
+      for (uint32_t number = 1; number <= species_.size(); ++number) {
+        Kind& kind = species_[number - 1];
+        const State state = StateOf(number);
+        if (!kind.sent || state == STATE_REFUSED || (state == STATE_NONE && !Drawn(kind))) continue;
+        for (const auto& [id, content] : kind.pictures) {
+          if (id != 0 && !textures.keep(id, content)) {
+            kind.sent = false;
           }
         }
       }
@@ -724,24 +764,31 @@ class Species {
     for (uint32_t looked = 0; looked < species_.size(); ++looked) {
       next_ = (next_ + 1 < species_.size() ? next_ + 1 : 0);
       if (!Drawn(species_[next_]) || species_[next_].refused || StateOf(next_ + 1) != STATE_NONE) continue;
-      Submit([this_index = index_, file = species_[next_].file, season = species_[next_].season, species = next_ + 1](Job* job) { Load(*this_index, file, season, species, job); });
+      Submit(next_ + 1, [this_index = index_, file = species_[next_].file, season = species_[next_].season](Job* job) { Load(*this_index, file, season, job); });
       return;
     }
   }
 
-  // The helper's word on a species as it is now.
+  // The helper's word on a species as it is now: none before the tree was sent, and while the last one sent is not taken (what stands there
+  // is about an older tree under this number).
   [[nodiscard]] State StateOf(uint32_t species) const {
-    if (block_ == nullptr || species == 0 || species > MAX_SPECIES) return STATE_NONE;
+    if (block_ == nullptr || species == 0 || species > species_.size() || !species_[species - 1].sent) return STATE_NONE;
+    if (block_->head.species == species && std::atomic_ref(block_->taken).load(std::memory_order_acquire) != block_->sent) return STATE_NONE;
     return static_cast<State>(std::atomic_ref(block_->states[species - 1]).load(std::memory_order_acquire));
   }
 
-  // A new scene: the game's buffers and textures get other addresses and ids. The trees and their numbers stay.
+  // A new scene: the game's buffers and textures get other addresses and ids, the trees' pictures are let go of (PageWriter::ReleaseAll) and
+  // the helper lets its cards go: numbers from 1 again, so that a session of many maps does not run out of them. The packs' index stays.
   void Forget() {
     answers_.clear();
     geometries_.clear();
-    first_draw_frame_ = 0;
+    species_.clear();
+    numbers_.clear();
     seasons_ = {};
-    for (Kind& kind : species_) kind.last_drawn = 0;
+    first_draw_frame_ = 0;
+    if (job_ && job_->species != 0) {
+      job_.reset();  // its tree has no number any more
+    }
   }
 
   // The device or the add-on is going. A worker still reading finds nobody waiting and ends by itself.
@@ -753,8 +800,6 @@ class Species {
     }
     if (block_ != nullptr) UnmapViewOfFile(std::exchange(block_, nullptr));
     if (mapping_ != nullptr) CloseHandle(std::exchange(mapping_, nullptr));
-    species_.clear();
-    numbers_.clear();
     started_ = false;
   }
 
@@ -766,6 +811,7 @@ class Species {
 
  private:
   static constexpr uint32_t DRAWN_FRAMES = 300;   // as the page writer's RECENT_FRAMES
+  static constexpr uint32_t MAX_READS = 16;       // a frame
   static constexpr uint32_t SETTLE_FRAMES = 64;   // for a card several trees share: until the map has bound their leaves
   static constexpr uint32_t WINDOW_CORNERS = 64;  // the corners read back from a draw's first one on
 
@@ -776,6 +822,7 @@ class Species {
     Microsoft::WRL::ComPtr<ID3D11Buffer> staging;
     uint32_t window = 0;  // bytes of corners in it
     uint32_t frame = 0;
+    uint32_t species = 0;  // as last settled
     CardCorners corners = {};
   };
   struct Answer {
@@ -787,15 +834,15 @@ class Species {
     uint32_t season = 0;
     uint32_t last_drawn = 0;
     bool refused = false;  // its file could not be read
-    bool pictures_gone = false;
-    std::vector<uint32_t> pictures;
+    bool sent = false;     // and its pictures still have their ids
+    std::vector<std::pair<uint32_t, BoundContent>> pictures;  // the leaves', then the barks'; id 0: none
   };
   struct Job {
     std::function<void(Job*)> work;
     std::atomic_bool stopped = false;
     std::atomic_bool done = false;
     std::shared_ptr<const Index> index;
-    uint32_t species = 0;
+    uint32_t species = 0;  // 0: the index
     std::optional<Tree> tree;
     std::vector<std::optional<Picture>> pictures;  // the leaves', then the barks'
     std::vector<uint64_t> hashes;                  // of their finest mips
@@ -804,8 +851,9 @@ class Species {
 
   [[nodiscard]] bool Drawn(const Kind& kind) const { return kind.last_drawn != 0 && frame_ - kind.last_drawn <= DRAWN_FRAMES; }
 
-  void Submit(std::function<void(Job*)> work) {
+  void Submit(uint32_t species, std::function<void(Job*)> work) {
     job_ = std::make_shared<Job>();
+    job_->species = species;
     job_->work = std::move(work);
     HMODULE library = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&PackDirection), &library);
@@ -849,14 +897,17 @@ class Species {
     // It may exist: this process's of before a Reset, still open in the helper, with other trees under these numbers.
     block_->trees = {};
     block_->version = BLOCK_VERSION;
+    if (index_) return;  // read before a Reset
     auto game = folder;
     if (game.empty()) {
       std::wstring path(32768, L'\0');
       path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
       game = std::filesystem::path(path).parent_path();
     }
-    Submit([game, named = packs](Job* job) {
-      job->index = std::make_shared<const Index>((named.empty() ? Packs::Find(game) : named), [job] { return job->stopped.load(std::memory_order_relaxed); });
+    Submit(0, [game, named = packs](Job* job) {
+      size_t off = 0;
+      const auto paths = (named.empty() ? Packs::Find(game, &off) : named);
+      job->index = std::make_shared<const Index>(paths, [job] { return job->stopped.load(std::memory_order_relaxed); }, off);
     });
   }
 
@@ -976,8 +1027,7 @@ class Species {
     answer->species = number->second;
   }
 
-  static void Load(const Index& index, uint32_t file, uint32_t season, uint32_t species, Job* job) {
-    job->species = species;
+  static void Load(const Index& index, uint32_t file, uint32_t season, Job* job) {
     const Index::File& source = index.files[file];
     const Bytes bytes = index.packs.ReadFile(source.entry);
     Tree tree = ReadTree(bytes, ReadModel(bytes));
@@ -1017,37 +1067,41 @@ class Species {
     Tree& tree = *job->tree;
     kind.pictures.clear();
     // The id the game's own draws of the tree already have, else that of a texture made from the same file: one content, so the game's
-    // own copy lands on the same id later (PageWriter::Merge).
-    const auto id_of = [&](const Picture& picture, uint64_t hash) -> uint32_t {
-      for (const DXGI_FORMAT format : {picture.format, static_cast<DXGI_FORMAT>(picture.format + 1)}) {
-        const uint32_t id = textures.find({.hash = hash, .view_format = format, .size = picture.Size(0), .mips = picture.mips});
-        if (id != 0 && textures.keep(id)) return id;
+    // own copy lands on the same id later (PageWriter::Merge). The content is the bytes AND the way they are read: the game reads its
+    // plants' colours as sRGB (all 246 leaf and trunk draws of a recorded frame), so does the helper at a hit (Define::view_format).
+    // A picture of numbers (a normal, gloss) is to be made in its plain format.
+    const auto id_of = [&](const Picture& picture, uint64_t hash) -> std::pair<uint32_t, BoundContent> {
+      const auto colours = static_cast<DXGI_FORMAT>(picture.format + 1);  // BCn_UNORM_SRGB
+      for (const DXGI_FORMAT format : {colours, picture.format}) {
+        const BoundContent content = {.hash = hash, .view_format = format, .size = picture.Size(0), .mips = picture.mips};
+        const uint32_t id = textures.find(content);
+        if (id != 0 && textures.keep(id, content)) return {id, content};
       }
       std::vector<D3D11_SUBRESOURCE_DATA> data(picture.mips);
       for (uint32_t mip = 0; mip < picture.mips; ++mip) {
         const auto units = hit_textures::MipUnits(picture.width, picture.height, mip, 4);
         data[mip] = {.pSysMem = picture.Mip(mip).data(), .SysMemPitch = units.width * picture.block_bytes};
       }
-      const D3D11_TEXTURE2D_DESC desc = {.Width = picture.width, .Height = picture.height, .MipLevels = picture.mips, .ArraySize = 1, .Format = picture.format,
+      const D3D11_TEXTURE2D_DESC desc = {.Width = picture.width, .Height = picture.height, .MipLevels = picture.mips, .ArraySize = 1, .Format = colours,
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
       Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
-      if (FAILED(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf())) || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()))) return 0;
+      if (FAILED(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf())) || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()))) return {};
+      const BoundContent content = {.hash = hash, .view_format = colours, .size = picture.Size(0), .mips = picture.mips};
       const uint32_t id = textures.use(view.Get());
-      return (id != 0 && textures.keep(id)) ? id : 0u;
+      return {((id != 0 && textures.keep(id, content)) ? id : 0u), content};
     };
     for (size_t picture = 0; picture < job->pictures.size(); ++picture) {
-      kind.pictures.push_back(job->pictures[picture] ? id_of(*job->pictures[picture], job->hashes[picture]) : 0u);
+      kind.pictures.push_back(job->pictures[picture] ? id_of(*job->pictures[picture], job->hashes[picture]) : std::pair<uint32_t, BoundContent>());
     }
-    if (!tree.leaf_picture.empty() && kind.pictures.front() == 0) {
+    if (!tree.leaf_picture.empty() && kind.pictures.front().first == 0) {
       kind.refused = true;  // without its holes every crown would be a closed wall
       renodx::utils::log::i(std::format("[Total War] Far trees: {}: its leaves' picture can not reach the helper: today's sun card.", index_->files[kind.file].name));
       return;
     }
-    kind.pictures_gone = false;
     tree.head.species = job->species;
-    tree.head.leaf_texture = kind.pictures.front();
-    std::copy(kind.pictures.begin() + 1, kind.pictures.end(), tree.head.bark_textures.begin());
+    tree.head.leaf_texture = kind.pictures.front().first;
+    std::ranges::copy(kind.pictures | std::views::drop(1) | std::views::keys, tree.head.bark_textures.begin());
     if (leaf_cutoff != 0.f) {
       tree.head.leaf_cutoff = leaf_cutoff;
     }
@@ -1064,6 +1118,7 @@ class Species {
     put(tree.materials);
     block_->trees[job->species - 1] = tree.head.tree;
     std::atomic_ref(block_->sent).store(block_->sent + 1, std::memory_order_release);
+    kind.sent = true;
   }
 
   std::map<std::array<uint64_t, 4>, Geometry> geometries_;  // its values keep their places: `answers_` names them
@@ -1078,6 +1133,7 @@ class Species {
   uint32_t frame_ = 1;
   uint32_t first_draw_frame_ = 0;
   uint32_t next_ = 0;
+  uint32_t reads_ = 0;
   uint32_t not_found_ = 0;
   bool started_ = false;
 };

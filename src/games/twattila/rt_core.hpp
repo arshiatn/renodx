@@ -6521,6 +6521,7 @@ inline void Update(const Settings& settings) {
   } else if (runtime.objects.device && tick > runtime.wanted_tick + 15000) {
     runtime.objects = {};
     runtime.limit_reads.clear();
+    runtime.trees.Forget();  // the far cards' buffers are held (some 27 MB of the game's), and with the rays off no loading screen lets them go
   }
   // Its full set pool dropped sets (v16): each sent again as it is drawn.
   if (const uint32_t state = dlaa_bridge::CompactState(); state != runtime.compact_state) {
@@ -7395,7 +7396,12 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
         return hit_textures::pages.Find({content.hash, static_cast<uint32_t>(content.view_format), content.size, content.mips});
       },
       .use = [](ID3D11ShaderResourceView* view) { return hit_textures::pages.Use(view, hit_textures::DEFINE_KEEP_TOP); },
-      .keep = [](uint32_t id) { return hit_textures::pages.Keep(id); },
+      .keep = [](uint32_t id, const tree_species::BoundContent& content) {
+        // An id comes back for another picture some time after its own went; a picture's hash takes a few frames.
+        if (!hit_textures::pages.Keep(id)) return false;
+        const auto shown = hit_textures::pages.ContentOf(id);
+        return !shown || *shown == hit_textures::PageWriter::Content(content.hash, static_cast<uint32_t>(content.view_format), content.size, content.mips);
+      },
   };
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);

@@ -8,8 +8,8 @@
 //   small    a game folder made here (two trees with one card picture and other corners; a season twin; leaves that stand twice; a trunk
 //            that mixes both places; a broken file; a mod's pack outside the folder over the game's): every key, mesh and refusal exact.
 //   hash     the page writer's own shader on the card gives the key the processor gives: a BC1 and a BC3 picture, bit for bit.
-//   packs    the player's packs: 505 files with a card, each found under its own picture and corners; every tree is read but one, whose
-//            file holds a sway weight of minus infinity (the rule: a number that is not finite refuses the file).
+//   packs    the player's packs: 505 files with a card, each found under its own picture and corners; every tree is read, one of them without the
+//            one triangle whose corner holds a sway weight of minus infinity.
 //   facts    each of those trees against the game's own vertex shaders' text run on the file's bytes on the card (rt_plant_facts_*): every
 //            corner's place within half a step of a half-float of its size, the crown value within half of a 4095th, the normal within 1e-4.
 //   dump     every far card's draw of an every-draw dump (export.py) through Species with the dump's own buffers: every tree of the frame is
@@ -228,9 +228,19 @@ void Small(const std::filesystem::path& folder) {
              {"vegetation\\tex\\leaf_diffuse.dds", MakePicture(64, 64, 3)},
              {"vegetation\\tex\\bark_diffuse.dds", MakePicture(64, 64, 4)}});
   // Mods: one beside the game's packs that is not on, one in the shop's folder that is: tree one with a trunk alone.
-  WritePack(folder / "game/data/zz_off.pack", 3, {{"battleterrain\\vegetation\\one.rigid_model_v2", MakeModel({leaves}, "vegetation\\tex\\card_diffuse.dds", one)}});
+  // The one that is off also has tree two's card under a name before it, a tree of its own, and a spring twin of the leaves the game has not.
+  const auto own = CardOf(8.f, 8.f);
+  WritePack(folder / "game/data/zz_off.pack", 3,
+            {{"battleterrain\\vegetation\\one.rigid_model_v2", MakeModel({leaves}, "vegetation\\tex\\card_diffuse.dds", one)},
+             {"battleterrain\\vegetation\\a_two.rigid_model_v2", MakeModel({leaves}, "vegetation\\tex\\card_diffuse.dds", two)},
+             {"battleterrain\\vegetation\\own.rigid_model_v2", MakeModel({leaves}, "vegetation\\tex\\card_diffuse.dds", own)},
+             {"vegetation\\tex\\leaf_sp_diffuse.dds", MakePicture(64, 64, 5)}});
   WritePack(folder / "shop/on.pack", 3, {{"battleterrain\\vegetation\\one.rigid_model_v2", MakeModel({trunk}, "vegetation\\tex\\card_diffuse.dds", one)}});
-  const auto index_of = [&] { return trees::Index(trees::Packs::Find(folder / "game")); };
+  const auto index_of = [&] {
+    size_t off = 0;
+    const auto paths = trees::Packs::Find(folder / "game", &off);
+    return trees::Index(paths, [] { return false; }, off);
+  };
   const auto picture = trees::Picture::Parse(card);
   const auto twin = trees::Picture::Parse(spring);
   Check(picture && twin && picture->mips == 9 && picture->Size(1) == (128u | (64u << 16u)), "a picture's sizes");
@@ -256,6 +266,12 @@ void Small(const std::filesystem::path& folder) {
     const auto in_spring = find(index, *twin, 0, two);
     Check(in_spring.size() == 1 && in_spring[0].seasons == 4u, "the spring twin's bytes name tree two in spring");
     Check(find(index, *twin, 0, CardOf(7.f, 7.f)).empty(), "corners nobody has: no tree");
+    const auto of_off = find(index, *picture, 0, own);
+    Check(of_off.size() == 1 && index.files[of_off[0].file].name == "battleterrain\\vegetation\\own.rigid_model_v2", "a card only the mod that is off has: its tree");
+    const size_t game_pack = index.files[find(index, *picture, 0, two)[0].file].entry.pack;
+    Check(index.packs.Search("vegetation\\tex\\leaf_sp_diffuse.dds", game_pack) == nullptr
+              && index.packs.Search("vegetation\\tex\\leaf_sp_diffuse.dds", index.files[of_off[0].file].entry.pack) != nullptr,
+          "the game's tree does not take a leaf of the mod that is off, the mod's own does");
   }
   std::ofstream(folder / "game/used_mods.txt") << "add_working_directory \"" << (folder / "shop").generic_string() << "\";\nmod \"on.pack\";\n";
   const trees::Index index = index_of();
@@ -345,7 +361,8 @@ void Packs(const trees::Index& index) {
   uint32_t named = 0;
   uint32_t shared = 0;
   uint32_t unread = 0;
-  std::string unread_as;
+  uint32_t broken = 0;
+  std::string broken_in;
   for (uint32_t number = 0; number < index.files.size(); ++number) {
     const auto& file = index.files[number];
     const auto bytes = index.packs.ReadFile(file.entry);
@@ -364,18 +381,22 @@ void Packs(const trees::Index& index) {
     shared += static_cast<uint32_t>(found->second.size() > 1);
     try {
       const auto tree = trees::ReadTree(bytes, model);
+      broken += tree.broken;
+      if (tree.broken != 0) {
+        broken_in = file.name.substr(file.name.rfind('\\') + 1);
+      }
       if (file.name.ends_with("\\beech_a.rigid_model_v2")) {
         const uint32_t leaves = (tree.head.indices / 3) - tree.head.trunk_triangles;
         Check(leaves == 833 && tree.doubled == 119, std::format("{}: {} leaf triangles kept of {}", file.name, leaves, leaves + tree.doubled));
       }
     } catch (const std::exception& exception) {
       ++unread;
-      unread_as = file.name.substr(file.name.rfind('\\') + 1) + ": " + exception.what();
+      std::printf("    not read: %s: %s\n", file.name.c_str(), exception.what());
     }
   }
   Check(index.files.size() == 505 && named == 505 && index.refused == 0,
         std::format("{} files with a card, {} named by it, {} refused; {} share their key with another; {} trees could not be read", index.files.size(), named, index.refused, shared, unread));
-  Check(unread == 1 && unread_as == "shrubb_c.rigid_model_v2: a number that is not finite", "every tree is read but the one with a broken number (" + unread_as + ")");
+  Check(unread == 0 && broken == 1 && broken_in == "shrubb_c.rigid_model_v2", std::format("every tree is read, {} triangle of them left out for a broken number ({})", broken, broken_in));
   std::printf("  the index: %u ms, %u pictures, %zu keys\n", index.milliseconds, index.pictures, index.cards.size());
 }
 
@@ -485,7 +506,11 @@ void Facts(const trees::Index& index) {
           if (file_length > 0.0) {
             worst_normal = std::max({worst_normal, std::abs((x / length) - (half(8) / file_length)), std::abs((y / length) - (half(9) / file_length)), std::abs((z / length) - (half(10) / file_length))});
           }
-          if (double{tree.attributes[first + corner].uv[0]} != half(20) || double{tree.attributes[first + corner].uv[1]} != half(21)) tree_worst = 1e9;
+          // Read as NVIDIA's bake reads it: f16tof32 of the low half, then of the high one.
+          const uint32_t uv = tree.attributes[first + corner].uv;
+          if (double{XMConvertHalfToFloat(static_cast<uint16_t>(uv & 0xFFFFu))} != half(20) || double{XMConvertHalfToFloat(static_cast<uint16_t>(uv >> 16u))} != half(21)) {
+            tree_worst = 1e9;
+          }
         }
         context->Unmap(read.Get(), 0);
         first += part.corners;
@@ -566,11 +591,18 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
   trees::Species species;
   species.packs = packs;
   std::map<uint32_t, uint32_t> kept;
+  std::set<uint32_t> lost;  // ids the page writer has given up
   uint32_t next_id = 1000;
+  uint32_t plain_views = 0;  // of colours, not read as sRGB: too bright at a hit, and never one with the game's own
   species.textures = {
       .find = [&](const trees::BoundContent& content) { return bound.contains({content.hash, content.size}) ? 77u : 0u; },
-      .use = [&](ID3D11ShaderResourceView* view) { return view == nullptr ? 0u : ++next_id; },
-      .keep = [&](uint32_t id) { return ++kept[id] != 0; },
+      .use = [&](ID3D11ShaderResourceView* view) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+        view->GetDesc(&desc);
+        plain_views += (twattila::hit_textures::IsSrgb(desc.Format) ? 0u : 1u);
+        return ++next_id;
+      },
+      .keep = [&](uint32_t id, const trees::BoundContent&) { return ++kept[id] != 0 && !lost.contains(id); },
   };
   std::map<uint32_t, uint32_t> arrived;
   uint32_t bad_blocks = 0;
@@ -578,7 +610,8 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
   LARGE_INTEGER ticks = {};
   QueryPerformanceFrequency(&ticks);
   const double tick_ms = 1000.0 / static_cast<double>(ticks.QuadPart);
-  const auto frame = [&] {
+  // `new_ids`: every card's picture under an id nobody has seen, its content not back yet.
+  const auto frame = [&](bool new_ids = false) {
     std::vector<uint32_t> answers;
     LARGE_INTEGER from = {};
     LARGE_INTEGER to = {};
@@ -587,7 +620,8 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
       const int picture = (slot_0 ? line.slot_0 : line.slot_1);
       answers.push_back(species.OnDraw(context.Get(), {.vertices = buffers[line.vertices].Get(), .stride = line.stride, .vertex_offset = line.offset, .indices = buffers[line.indices].Get(),
                                                        .index_format = static_cast<DXGI_FORMAT>(line.format), .index_offset = line.index_offset, .first_index = line.first_index,
-                                                       .base_vertex = line.base_vertex, .picture = static_cast<uint32_t>(picture), .content = contents.at(picture)}));
+                                                       .base_vertex = line.base_vertex, .picture = static_cast<uint32_t>(picture) + (new_ids ? 1000000u : 0u),
+                                                       .content = (new_ids ? std::nullopt : std::optional(contents.at(picture)))}));
     }
     species.Send(device.Get());
     QueryPerformanceCounter(&to);
@@ -597,7 +631,7 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
       const trees::Head& head = block->head;
       ++arrived[head.species];
       const uint8_t* materials = block->data.data() + trees::DataBytes(head.vertices, head.indices) - (head.indices / 3);
-      const auto* indices = reinterpret_cast<const uint32_t*>(block->data.data() + (size_t{head.vertices} * 24));
+      const auto* indices = reinterpret_cast<const uint32_t*>(block->data.data() + (size_t{head.vertices} * (12 + sizeof(trees::Attributes))));
       bool right = head.vertices != 0 && head.indices != 0 && head.barks + head.bands <= 16 && (head.bands == 0) == (head.leaf_texture == 0) && block->trees[head.species - 1] == head.tree;
       for (uint32_t index = 0; index < head.indices; ++index) right = right && indices[index] < head.vertices;
       for (uint32_t triangle = 0; triangle < head.indices / 3; ++triangle) {
@@ -657,11 +691,34 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
   std::printf("  trees by the season of their picture:%s\n", text.c_str());
   Check(bad_blocks == 0 && !drawn.empty() && std::ranges::all_of(drawn, [&](uint32_t number) { return arrived[number] == 1; }) && arrived.size() == drawn.size(),
         std::format("{} trees reached the block, once each, whole ({} not)", arrived.size(), bad_blocks));
+  Check(plain_views == 0, std::format("{} pictures made here, {} of them not read as the game reads them", next_id - 1000, plain_views));
   if (!drawn.empty() && !slot_0) {
     const uint32_t gone = *drawn.begin();
     std::atomic_ref(species.Shared()->states[gone - 1]).store(trees::STATE_NONE);
     for (uint32_t more = 0; more < 200; ++more) frame();
     Check(arrived[gone] == 2, std::format("a tree the helper let go of comes once more ({})", arrived[gone]));
+    Check(frame(true) == answers, "cards that come back under new ids are the trees they were, from the first frame on");
+    if (next_id > 1000) {
+      lost.insert(next_id);
+      arrived.clear();
+      for (uint32_t more = 0; more < 200; ++more) frame();
+      Check(arrived.size() == 1 && arrived.begin()->second == 1, std::format("the tree whose picture was let go of comes once more ({} trees)", arrived.size()));
+    }
+    // The helper's words of before still stand in both cases: it holds the block, and this one never takes a word back.
+    const HANDLE helpers = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, trees::BlockName(GetCurrentProcessId()).c_str());
+    for (const bool device_again : {false, true}) {
+      if (device_again) {
+        species.Reset();
+      } else {
+        species.Forget();
+      }
+      arrived.clear();
+      const auto from = GetTickCount64();
+      while (arrived.size() < drawn.size() && GetTickCount64() - from < 20000) frame();
+      Check(arrived.size() == drawn.size() && species.Known() == &index,
+            std::format("{}: {} of {} trees come again, the packs read once", (device_again ? "the device made again" : "a new scene"), arrived.size(), drawn.size()));
+    }
+    CloseHandle(helpers);
   }
   std::ranges::sort(times);
   std::printf("  the calls of a frame (%zu draws, each a read-back and a list first): %.3f ms in the middle, %.3f at 95 %%, %.3f at most, %u frames (no quiet PC)\n", lines.size(), times[times.size() / 2],
