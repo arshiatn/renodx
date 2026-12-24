@@ -4009,9 +4009,9 @@ class Glow {
   ComPtr<ID3D11Texture2D> Chain(const GlowPass& pass, ID3D11ShaderResourceView* scene, ID3D11Buffer* injection, float bloom_amount = 0.1f,
                                 float ghost_amount = 0.03f) const {
     const auto bright = Bright(pass, scene, injection);
-    const auto small = Draw(downsample_.Get(), {Srv(bright.Get()).Get()}, {camera_.Get(), Taps(WIDTH / 2, HEIGHT / 2).Get()}, nullptr, WIDTH / 4,
-                            HEIGHT / 4)[0];
-    const auto down = Blur(pass.blur_down.Get(), Srv(small.Get()).Get(), injection);
+    const auto quarter = Draw(downsample_.Get(), {Srv(bright.Get()).Get()}, {camera_.Get(), Taps(WIDTH / 2, HEIGHT / 2).Get()}, nullptr, WIDTH / 4,
+                              HEIGHT / 4)[0];
+    const auto down = Blur(pass.blur_down.Get(), Srv(quarter.Get()).Get(), injection);
     const auto across = Blur(pass.blur_across.Get(), Srv(down.Get()).Get(), injection);
     return Flare(pass, Srv(across.Get()).Get(), injection, bloom_amount, ghost_amount);
   }
