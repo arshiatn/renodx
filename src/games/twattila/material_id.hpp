@@ -53,12 +53,14 @@ static State state;
 constexpr UINT MARK_STRAND = 0x10;  // grass, leaves, branches, far trees, cloth: NRD's strandMaterialID
 constexpr UINT MARK_UNIT = 0x20;    // soldiers and animals
 constexpr UINT TAKES_DECALS = 0x80;
-// Draws are marked (SetMarks): only NRD reads them.
-static std::atomic_bool marks_wanted = false;
+// Who asks for the marks (SetMarks), a bit each: only NRD reads them, the helper's for the rays and the add-on's for the Light Bounce.
+constexpr uint32_t MARKS_RAYS = 1;
+constexpr uint32_t MARKS_LIGHT_BOUNCE = 2;
+static std::atomic_uint32_t marks_wanted = 0;
 
 // A plant's, sheet's or soldier's draw writes its mark (MarkedShader) beside the game's reference, which is put back after it.
 constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!marks_wanted.load(std::memory_order_relaxed)) return {};
+  if (marks_wanted.load(std::memory_order_relaxed) == 0) return {};
   static constexpr auto NATIVE = [](const Context& context) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(context.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -105,7 +107,13 @@ inline void InstallMarks(std::span<const MarkedShader> shaders) {
   }
 }
 
-inline void SetMarks(bool wanted) { marks_wanted.store(wanted, std::memory_order_relaxed); }
+inline void SetMarks(uint32_t asker, bool wanted) {
+  if (wanted) {
+    marks_wanted.fetch_or(asker, std::memory_order_relaxed);
+  } else {
+    marks_wanted.fetch_and(~asker, std::memory_order_relaxed);
+  }
+}
 
 // The stencil of the depth-stencil texture behind `depth` (a sun draw's depth channel), its byte in g. Null: none to read (the
 // game's MSAA). D3D11 binds it only while that texture is no target, read-only in its depth alone (Attila's sun draws): OutputsOff.

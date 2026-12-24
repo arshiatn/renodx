@@ -1822,6 +1822,8 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     r0.yzw = r12.xyz * r0.yzw;
     r0.x = -1 + r0.x;
     r0.x = r2.y * r0.x + 1;
+    // RenoDX: the rays saw what stands close themselves: no ambient occlusion on their light [NV: RTXPT DeferredLightingCombine.hlsl:87].
+    if (rt_here) r0.x = 1.f;
     r1.xyz = r0.yzw * r0.xxx;
     r1.w = 16.666666 * r8.y;
     r8.x = saturate(r8.x);

@@ -1674,11 +1674,15 @@ int wmain(int argc, wchar_t** argv) {
   const std::string ini_path = std::string(exe_dir) + "\\ReShade.ini";
   DeleteFileA(ini_path.c_str());
   // `key-0`: the add-on's value key ParallelNodeClears=0 (plugin_block.h INI_PARALLEL_NODE_CLEARS): the row is in and
-  // checked, its one line comes at init, and no start makes a pool.
+  // checked, its one line comes at init, and no start makes a pool. The soldier pack, on without a key, would make the
+  // same pool for itself (pack_rows_test.cpp has its cases): off where this row stays off.
   constexpr const char* KEY_0_LINE = "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
   const std::wstring wide_ini_path(ini_path.begin(), ini_path.end());
   if (variant == L"key-0") {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0", wide_ini_path.c_str());
+  }
+  if (!with_pool) {
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PACK_ROWS, L"0", wide_ini_path.c_str());
   }
   // The particle sum row has no key here, as at a player's first start: on, for its thread's start (`ahead_is`, below).
   WriteTweakObjects();

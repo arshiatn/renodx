@@ -2555,7 +2555,7 @@ int main(int argc, char** argv) {
   {
     auto& objects = bounce::internal::runtime.objects;
     D3D11_TEXTURE2D_DESC light = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const auto prepare = [&](bool directional) { return bounce::internal::Prepare(immediate.Get(), device.Get(), light, light.Format, 2, directional); };
+    const auto prepare = [&](bool directional) { return bounce::internal::Prepare(immediate.Get(), device.Get(), light, light.Format, 2, directional, {}); };
     const auto passes = [&] {
       return std::array<ComPtr<ID3D11PixelShader>, 8>{objects.prepare, objects.prepare_msaa, objects.trace,      objects.resolve,
                                                       objects.denoise, objects.apply,        objects.apply_msaa, objects.apply_msaa_pixel};

@@ -1,5 +1,12 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
+
+- Fixed: **the guide holds the blur alone.** The game's first depth of field pass also moves the picture by the heat haze over fires;
+  the guide compared the blurred picture with the one from before that move, so it told Ray Reconstruction of blur where only the
+  haze had moved something. NVIDIA asks for two aligned pictures and 0 without blur (DLSS-RR Integration Guide 3.4.13).
+  `test/tw_wh3_before_tm`, part `guide`.
+
 ### Depth of field without noise (2026-12-23; built only, not run in game)
 
 - Fixed: **the game's depth of field no longer flickers with grain.** The game blurs each pixel with 29 or 30 random taps in a disc,
@@ -61,6 +68,8 @@
 
 ## Next release: notes draft
 
+- Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
+  stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

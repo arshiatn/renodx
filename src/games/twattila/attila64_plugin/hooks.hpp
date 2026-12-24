@@ -403,7 +403,7 @@ static std::atomic_bool grass_draw_code_read = false;
 // The soldier draw's per-soldier record (r13 at the sprite site), and the display tables it points at: four sprite
 // distances by the soldier's size (0-3; a size past 3 takes 0's), their fade widths 0x10 after them.
 inline constexpr size_t SOLDIER_DISPLAY = 0xc8;
-inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
+inline constexpr size_t SOLDIER_FLAGS = soldier_id::RECORD_FLAGS;  // a byte
 // Bit 0 clear = dead, from one reader in the game's code: the function at 0xa56720 takes this record (rdx, kept in
 // rbx) and, only with the bit clear (0xa56786), divides the record's float at +0x118 by a game constant (0x4e8861c)
 // (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. Nothing
@@ -959,7 +959,7 @@ static ATTILA64_GAME_CALL void CountedSubmit(void* mesh, void* context, void* vi
                                              uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
                                              uint32_t skip_draw) {
   if (count != 0) {
-    count = soldier_runs::ExpandRuns(mesh, count);
+    count = soldier_runs::ExpandRuns(mesh, count, start);
   }
   [[clang::musttail]] return reinterpret_cast<MeshSubmitFn>(soldier_runs::MESH_SUBMIT)(
       mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
@@ -2381,11 +2381,11 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
 
 // ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
 // memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
-// this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and its sprite's key are kept.
-// The thread's outer submit is put back, not cleared [OURS: a submit run inside another leaves the outer one's later
-// adds its own]. An instance of another task the thread ran inside a submit would be keyed as the soldier's: no
-// direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait (where a
-// waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
+// this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and, where it was drawn as a
+// card, its card's key are kept. The thread's outer submit is put back, not cleared: a submit run inside another leaves
+// the outer one's later adds its own. An instance of another task the thread ran inside a submit would be keyed as the
+// soldier's: no direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait
+// (where a waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) {
@@ -2428,7 +2428,8 @@ inline constexpr auto RIGID_PART_ADDS = std::to_array<uint64_t>(
 // Where the final rows stand in the rigid model add's frame, from the game's rsp at both sites.
 inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
 
-// ROW_SOLDIER_ID: a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
+// ROW_SOLDIER_ID with its test arm INI_SOLDIER_ID_RIGID (without it both sites keep the game's bytes: nobody reads the
+// rigid parts' keys): a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
 // for that mesh (the model's, by the part's override or the mesh's pivot); both sites stand right before those two
 // calls: the mesh in rdi, its class's add in rax, the 12 final row floats at the game's rsp + RIGID_PART_ROWS (the call
 // hands them over in rdx). Called only inside a soldier's submit on this thread (its gate, MID_SITE_GATES), so they are

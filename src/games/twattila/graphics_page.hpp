@@ -1666,7 +1666,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_directions", .section = section, .shown = more_search});
     // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
-    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified(more_on)});
+    // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
+    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, reconstructing, gi_traced, b] {
+                 return more_on() && !(light_bounce::NRD_BUILT && (reconstructing() || (gi_traced() && b.rt->denoiser != 0.f)));
+               })});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
                .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_PATHS && upscaling()); }});

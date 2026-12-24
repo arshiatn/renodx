@@ -162,6 +162,9 @@ inline void OnPresent(Choice choice) {
   }
 }
 
+// Whether this frame's casters were left out of a map of the sun: the game's shadow mask is lit there whatever stands in it.
+inline bool Skips() { return internal::any_skipped.load(std::memory_order_relaxed); }
+
 // Whether `map` is one of the sun's maps the game draws every frame (the cascades and the characters' own, as the mask
 // passes read them the frame before; not the far map it keeps): ray_tracing.hpp's casters out of view.
 inline bool SunMap(uint64_t map) {

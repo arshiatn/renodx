@@ -39,6 +39,10 @@
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
+- New (64-bit, Experimental): Light Bounce's **Denoiser** can be **NRD**, NVIDIA's own, for the light traced on the screen (not the
+  ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
+  DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does
+  (`NRD_LICENSE.txt`, `MATHLIB_LICENSE.txt`, `SHADERMAKE_LICENSE.txt`). (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
   in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,
@@ -236,12 +240,14 @@
 
 ## Dev, CPU page (2026-12-24; 64-bit; run in our test battles, not released)
 
+- In our biggest test battle (4K, DLAA, every soldier as a 3D model) the processor settings give 27 to 45 % more fps, and
+  the battle itself runs about 70 % faster (on our PC, against all of them off).
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: built to save a little CPU time in
   battles, same results. No sure gain of their own in our test battles. Each needs Faster Game CPU Code and a restart.
 - New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. The drawing thread has less
   to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
-- New: **Soldier Pack on Several Cores (Experimental)**, off until more pictures are compared: soldier animations are
-  prepared on several cores. Needs a restart.
+- New: **Soldier Pack on Several Cores**, on: soldier animations are prepared on several cores, same picture. The main
+  thread has less to do in big battles. Needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
   game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
 - New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
@@ -249,7 +255,8 @@
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
 - New, on, same picture and battle results: **Load Soldiers Ahead** (less waiting for memory in big battles) and
   **Battle Step First** (a battle step ends sooner; a few frames a second can take slightly longer). Each needs a restart.
-- New, off for now: **Early Soldier Sort** and **Faster Soldier Part Copy**. Each needs a restart.
+- New, on, same picture: **Early Soldier Sort** (the main thread waits less in big battles) and **Faster Soldier Part
+  Copy** (a small gain; needs AVX2 Game Code). Each needs a restart.
 
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
 
