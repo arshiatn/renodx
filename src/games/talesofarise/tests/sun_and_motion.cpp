@@ -11,8 +11,9 @@
  *          own: the square's inside it, none outside. CONTROL: the square's silhouette widened by the former two texels
  *          is a different picture.
  *  sparks  The same preparation at Tales' 1080p Balanced: a view of 1114 x 627 in buffers of 1116 x 628, one bright particle
- *          texel, the particle textures at the buffer's size and at half of it: its mask and its own motion at its own pixels,
- *          nowhere else. CONTROL (N, not here): their share taken of the view puts them two columns to the left.
+ *          texel, the particle textures at the buffer's size and at half of it (put on the scene through the game's linear
+ *          filter): its mask and its own motion on every pixel it lights, nowhere else. CONTROL (N, not here): their share taken
+ *          of the view puts them two columns to the left. The hooks before it: spark_passes.cpp.
  * With a second argument (a folder with the former sunshadow00.hlsl and prepare.hlsl): the mask without the switch is byte for
  * byte the former one's, and the former preparation fails the motion check.
  * Run by test/tw_tales_unit (after the talesofarise target); its argument is the add-on's source folder.
@@ -276,7 +277,12 @@ int main(int argc, char** argv) {
       constexpr std::array<UINT, 2> SPARK = {1100, 600};
       constexpr float ADDED = 10.f;
       constexpr float SCENE = 0.1f;
-      constexpr std::array<float, 4> MOTION = {5.f, 0.f, 0.f, 1.f};
+      constexpr float MOTION = 5.f;  // pixels
+      const D3D11_SAMPLER_DESC linear_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                              .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+      ComPtr<ID3D11SamplerState> linear;
+      Check(device->CreateSamplerState(&linear_desc, linear.GetAddressOf()));
+      context->CSSetSamplers(0, 1, linear.GetAddressOf());
       const auto file = source / "0x7A1E0D01.cs_5_0.hlsl";
       const auto prepare = shader(warp::Read(file), file);
       struct {
@@ -294,19 +300,26 @@ int main(int argc, char** argv) {
       const auto velocity_view = texture(DXGI_FORMAT_R32G32_FLOAT, 8, velocity.data(), BUFFER[0], BUFFER[1]);
       for (const UINT divisor : {1u, 2u}) {
         const std::array<UINT, 2> size = {BUFFER[0] / divisor, BUFFER[1] / divisor};
-        const auto lit = [&](UINT x, UINT y) { return x / divisor == SPARK[0] / divisor && y / divisor == SPARK[1] / divisor; };
-        Picture scene(PIXELS, {SCENE, SCENE, SCENE, 1.f});
+        // The texel's share of a pixel under the filter; at the buffer's size its own pixel alone.
+        const auto share = [&](UINT x, UINT y) {
+          const auto side = [&](UINT place, UINT spark) {
+            const float distance = ((static_cast<float>(place) + 0.5f) / static_cast<float>(divisor)) - (static_cast<float>(spark / divisor) + 0.5f);
+            return std::max(1.f - std::abs(distance), 0.f);
+          };
+          return side(x, SPARK[0]) * side(y, SPARK[1]);
+        };
+        Picture scene(PIXELS);
         for (UINT y = 0; y < BUFFER[1]; ++y) {
           for (UINT x = 0; x < BUFFER[0]; ++x) {
-            if (!lit(x, y)) continue;
-            scene[(static_cast<size_t>(y) * BUFFER[0]) + x] = {SCENE + ADDED, SCENE + ADDED, SCENE + ADDED, 1.f};
+            const float light = SCENE + (ADDED * share(x, y));
+            scene[(static_cast<size_t>(y) * BUFFER[0]) + x] = {light, light, light, 1.f};
           }
         }
         Picture particles(static_cast<size_t>(size[0]) * size[1], {0.f, 0.f, 0.f, 1.f});
         Picture particle_motion(particles.size(), {0.f, 0.f, 0.f, 0.f});
         const size_t texel = (static_cast<size_t>(SPARK[1] / divisor) * size[0]) + (SPARK[0] / divisor);
         particles[texel] = {ADDED, ADDED, ADDED, 0.f};
-        particle_motion[texel] = MOTION;
+        particle_motion[texel] = {MOTION / (static_cast<float>(VIEW[0]) * 0.5f), 0.f, 0.f, 1.f};
         const auto scene_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, scene.data(), BUFFER[0], BUFFER[1]);
         const auto particles_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, particles.data(), size[0], size[1]);
         const auto motion_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, particle_motion.data(), size[0], size[1]);
@@ -318,13 +331,14 @@ int main(int argc, char** argv) {
         for (UINT y = 0; y < VIEW[1]; ++y) {
           for (UINT x = 0; x < VIEW[0]; ++x) {
             const size_t index = (static_cast<size_t>(y) * VIEW[0]) + x;
-            const bool spark = lit(x, y);
+            const bool spark = share(x, y) > 0.f;
             const auto& moved = prepared[1][index];
             marked += (prepared[3][index][0] > 0.25f) ? 1 : 0;
-            wrong += ((prepared[3][index][0] > 0.25f) != spark || std::abs(moved[0] - (spark ? MOTION[0] : 0.f)) > 1e-3f || std::abs(moved[1]) > 1e-3f) ? 1 : 0;
+            wrong += ((prepared[3][index][0] > 0.25f) != spark || std::abs(moved[0] - (spark ? MOTION : 0.f)) > 1e-3f || std::abs(moved[1]) > 1e-3f) ? 1 : 0;
           }
         }
-        expect(marked == divisor * divisor && wrong == 0, "sparks, particle textures at 1/" + std::to_string(divisor) + ": " + std::to_string(marked)
+        // At half the size the filter spreads the texel over 4 x 4 pixels.
+        expect(marked == (divisor == 1 ? 1u : 16u) && wrong == 0, "sparks, particle textures at 1/" + std::to_string(divisor) + ": " + std::to_string(marked)
                                                               + " pixels marked, " + std::to_string(wrong) + " with a wrong mask or motion");
       }
     }

@@ -12,9 +12,10 @@ Texture2D<float4> SceneColor : register(t2);
 // background's share) and last frame's particle mask.
 Texture2D<float4> Translucency : register(t3);
 Texture2D<float> PreviousParticleMask : register(t4);
-// Spark motion: the sprites' own motion this frame (render pixels to last frame; alpha 1 where a sprite was drawn), at
+// Spark motion: the sprites' own motion this frame (last minus this frame, NDC; alpha 1 where a sprite was drawn), at
 // the separate translucency's size.
 Texture2D<float4> ParticleMotion : register(t5);
+SamplerState LinearSampler : register(s0);
 RWTexture2D<float> OutputDepth : register(u0);
 RWTexture2D<float2> OutputMotion : register(u1);
 RWTexture2D<float4> OutputColor : register(u2);
@@ -85,9 +86,15 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Its share of the scene's buffer, padding included (Unreal scales the whole buffer), not of the view.
     uint2 buffer_size;
     SceneColor.GetDimensions(buffer_size.x, buffer_size.y);
-    const uint2 translucency_pixel = min(uint2((float2(pixel) + 0.5f) * float2(translucency_size) / float2(buffer_size)),
-                                         translucency_size - 1u);
-    const float3 added = max(Translucency.Load(int3(translucency_pixel, 0)).rgb, 0.f);
+    const float2 translucency_place = (float2(pixel) + 0.5f) * float2(translucency_size) / float2(buffer_size);
+    const uint2 translucency_pixel = min(uint2(translucency_place), translucency_size - 1u);
+    // At 100% the effects are drawn at half the size and put on the scene through a linear filter (ps 0xC7A2979E): read the same way,
+    // so that a spark's outer pixels count too.
+    const bool scaled = any(translucency_size != buffer_size);
+    const float3 added = max((scaled ? Translucency.SampleLevel(LinearSampler, (float2(pixel) + 0.5f) / float2(buffer_size), 0.f)
+                                     : Translucency.Load(int3(translucency_pixel, 0)))
+                                 .rgb,
+                             0.f);
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     const float particle = dot(added, luma);
     const float background = dot(max(SceneColor.Load(int3(pixel, 0)).rgb - added, 0.f), luma);
@@ -101,11 +108,26 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Spark motion: where a sprite is this frame and has its own motion, DLSS follows it (the spark stays sharp); where
     // one only was, and for other particle kinds, no history as before.
     float4 particle_motion = 0.f;
-    if (ParticleMotionValid != 0) {
+    if (ParticleMotionValid != 0 && !scaled) {
       particle_motion = ParticleMotion.Load(int3(translucency_pixel, 0));
+    } else if (ParticleMotionValid != 0) {
+      // The nearest of the filter's four texels that holds a sprite [OURS OP-377: a linear filter would mix its motion with the empty
+      // texels' 0; GPU Gems 3 chapter 23 filters the colour alone].
+      const int2 corner = int2(floor(translucency_place - 0.5f));
+      float nearest = 1e9f;
+      [unroll]
+      for (uint index = 0; index < 4; ++index) {
+        const int2 texel = clamp(corner + int2(index & 1, index >> 1), int2(0, 0), int2(translucency_size) - 1);
+        const float2 offset = float2(texel) + 0.5f - translucency_place;
+        const float4 texel_motion = ParticleMotion.Load(int3(texel, 0));
+        if (texel_motion.w > 0.f && dot(offset, offset) < nearest) {
+          nearest = dot(offset, offset);
+          particle_motion = texel_motion;
+        }
+      }
     }
     if (current_mask > 0.25f && particle_motion.w > 0.f && all(isfinite(particle_motion.xy))) {
-      motion_pixels = particle_motion.xy;
+      motion_pixels = particle_motion.xy * ndc_to_pixels;
     } else if (mask > 0.25f) {
       motion_pixels = 4.f * float2(Extent);
     }

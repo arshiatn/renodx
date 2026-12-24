@@ -275,8 +275,9 @@ struct State {
   // The widest monitor mode (physical pixels): the game may grow its window to it after settings were written for a
   // smaller one (startup: 1280x720, then the screen size).
   uint32_t widest_display = 0;
-  // UE's separate translucency composited before the TAA this frame (Spark trails fix).
+  // UE's separate translucency composited before the TAA this frame (Spark trails fix), and the scene it was put on (compared only).
   ComPtr<ID3D11ShaderResourceView> translucency;
+  const ID3D11Resource* translucency_scene = nullptr;
   uint64_t translucency_frame = UINT64_MAX;
 } state;
 
@@ -293,7 +294,7 @@ constexpr std::array<std::pair<uint32_t, std::span<const uint8_t>>, 8> SPRITE_SH
     {0xF885F191u, __0x7A1E0D27},
 }};
 
-// The sprites' own motion this frame (RGBA16F at the separate translucency's size: render pixels to last frame, alpha
+// The sprites' own motion this frame (RGBA16F at the separate translucency's size: last minus this frame in NDC, alpha
 // 1 where a sprite was drawn), cleared by the frame's first sprite.
 struct SparkMotion {
   std::shared_mutex mutex;
@@ -1327,14 +1328,15 @@ bool Evaluate(Frame* frame, bool replace) {
                                                  (translucency ? current_mask.uav.Get() : nullptr)};
     context->CSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, buffers);
-    context->CSSetShaderResources(0, 6, prep_inputs);
+    context->CSSetShaderResources(0, static_cast<UINT>(std::size(prep_inputs)), prep_inputs);
+    context->CSSetSamplers(0, 1, runtime.linear_sampler.GetAddressOf());
     context->CSSetUnorderedAccessViews(0, 4, prep_outputs, nullptr);
     context->Dispatch((frame->render_width + 7) / 8, (frame->render_height + 7) / 8, 1);
     runtime.performance.Mark(context);
     // The helper reads these outputs next (cheaper than ClearState).
-    constexpr std::array<ID3D11ShaderResourceView*, 6> NO_INPUTS = {};
+    constexpr std::array<ID3D11ShaderResourceView*, std::size(prep_inputs)> NO_INPUTS = {};
     constexpr std::array<ID3D11UnorderedAccessView*, 4> NO_OUTPUTS = {};
-    context->CSSetShaderResources(0, 6, NO_INPUTS.data());
+    context->CSSetShaderResources(0, static_cast<UINT>(NO_INPUTS.size()), NO_INPUTS.data());
     context->CSSetUnorderedAccessViews(0, 4, NO_OUTPUTS.data(), nullptr);
     // The mask written this frame is the next frame's last one.
     runtime.particle_mask_valid = static_cast<bool>(translucency);
@@ -1938,18 +1940,27 @@ constexpr auto OnPostPass = []<DrawCommand Command>(Command& command) -> renodx:
   return {.post_callback = DrawAtOutputSize<Command>};
 };
 
-// UE's separate translucency composite before the TAA (ps 0x00438BF1; its t0 the particles' own buffer): kept for this
-// frame's input preparation (Spark trails fix).
+// UE's separate translucency composite before the TAA, its particles' own buffer kept for this frame's input preparation (Spark
+// trails fix): below 100% ps 0x00438BF1, that buffer at the render size in t0; at 100% Bandai's ps 0xC7A2979E, it at half the size in t1
+// (t0: which pixels are edges; it leaves those out, and the same particles are drawn once more at the full size into the scene there).
 constexpr uint32_t TRANSLUCENCY_COMPOSITE_SHADER = 0x00438BF1u;
+constexpr uint32_t HALF_TRANSLUCENCY_COMPOSITE_SHADER = 0xC7A2979Eu;
 constexpr auto OnTranslucencyComposite = []<DrawCommand Command>(Command& command) -> renodx::utils::command_action::CallbackResult<Command> {
   if (!spark_fix.load() || requested_mode.load() == AAMode::OFF) return {};
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&context);
   if (context == nullptr) return {};
   ComPtr<ID3D11ShaderResourceView> translucency;
-  context->PSGetShaderResources(0, 1, translucency.GetAddressOf());
+  context->PSGetShaderResources((command.matched_shader_hash == HALF_TRANSLUCENCY_COMPOSITE_SHADER ? 1 : 0), 1, translucency.GetAddressOf());
+  ComPtr<ID3D11RenderTargetView> scene_view;
+  context->OMGetRenderTargets(1, scene_view.GetAddressOf(), nullptr);
+  ComPtr<ID3D11Resource> scene;
+  if (scene_view) {
+    scene_view->GetResource(scene.GetAddressOf());
+  }
   const std::unique_lock lock(state.mutex);
   state.translucency = std::move(translucency);
+  state.translucency_scene = scene.Get();
   state.translucency_frame = state.frame;
   return {};
 };
@@ -2148,7 +2159,13 @@ void DrawSparkMotion(Command& command, const void*) {
   if (FAILED(target_resource.As(&target_texture))) return;
   D3D11_TEXTURE2D_DESC target_desc = {};
   target_texture->GetDesc(&target_desc);
-  const uint64_t frame = CurrentFrame();
+  uint64_t frame = 0;
+  {
+    const std::shared_lock lock(state.mutex);
+    frame = state.frame;
+    // The edges' second draw at the full size: their motion is in the half-size picture already.
+    if (state.translucency_frame == frame && state.translucency_scene == target_resource.Get()) return;
+  }
 
   const std::unique_lock lock(spark_motion.mutex);
   ComPtr<ID3D11Device> device;
@@ -3904,10 +3921,12 @@ inline bool Install(HMODULE module) {
                                                          .shader_hash = UPSCALE_SHADER,
                                                          .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                      });
-  renodx::utils::command_action::Register(OnTranslucencyComposite, {
-                                                                       .shader_hash = TRANSLUCENCY_COMPOSITE_SHADER,
-                                                                       .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
-                                                                   });
+  for (const uint32_t hash : {TRANSLUCENCY_COMPOSITE_SHADER, HALF_TRANSLUCENCY_COMPOSITE_SHADER}) {
+    renodx::utils::command_action::Register(OnTranslucencyComposite, {
+                                                                         .shader_hash = hash,
+                                                                         .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
+                                                                     });
+  }
   for (const auto& shaders : {std::span<const uint32_t>(LIGHTING_SHADERS), std::span<const uint32_t>(TOON_SHADERS)}) {
     for (const uint32_t lighting_shader : shaders) {
       renodx::utils::command_action::Register(OnLightingDraw, {

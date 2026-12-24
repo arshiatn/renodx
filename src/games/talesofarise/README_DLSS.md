@@ -893,3 +893,7 @@ size; then:
 - 2026-12-24 (untested in game): with the rays in the helper every mesh of the depth prepass is in the scene by its vertex
   shader's shape (unreal_meshes.hpp), not by a list of twelve shaders: people, trees and cloth of maps no trace shows too.
   Particle cards, beams and trails stay out; a single mesh the time moves is captured each frame.
+- 2026-12-24 (untested in game): **Spark Trails Fix at 100%** (DLAA, or a mode that draws at the full size): Bandai draws the see-through effects
+  at half the size there and puts them on the scene with another shader (ps 0xC7A2979E, its t1; below 100%: 0x00438BF1, t0), so the fix did
+  nothing. Both are read now; a spark's motion is kept in NDC and taken from the half-size picture's nearest texel that holds one.
+  By hand: a campfire at DLAA, camera turning: no trails behind the sparks, none cut off at their edges; Bandai's effects as before.
