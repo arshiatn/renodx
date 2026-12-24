@@ -25,6 +25,8 @@
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
 //    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
 //    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else twice the R8 `ambient`.
+//    SUN.tinted.normal and BOUNCE.compressed.normal: with the drawn triangles' own normals (geo_normals), which stand before the depth's;
+//    the depth's where there is none or a card's mark. The other rows run without them, as from a host that has none.
 // 7. The torches and the paths in one denoiser (R-2412, NRD_FRONT_PAIR and rt_nrd_finish.hlsl NRD_FINISH_PAIR), every texel, rows
 //    PAIR.* and PAIR_FINISH.*. The front: torches, paths, both or none of them, Strength 0.5 to 4, a distance 0 on one side or
 //    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
@@ -404,8 +406,8 @@ int main(int argc, char** argv) {
         device->CreateConstantBufferView(&view, handle);
         continue;
       }
-      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0.
-      if (std::string_view(bind.Name) == "geo_normals") {
+      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0. A caller may give them.
+      if (std::string_view(bind.Name) == "geo_normals" && !all.contains("geo_normals")) {
         const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
         device->CreateShaderResourceView(nullptr, &none, handle);
@@ -480,6 +482,11 @@ int main(int argc, char** argv) {
   std::vector<float> lane_hit(WIDTH * HEIGHT);
   std::vector<uint8_t> lane_ambient(WIDTH * HEIGHT);
   std::vector<uint16_t> lane_trace_signal(WIDTH * HEIGHT);  // the trace's own R16_FLOAT one, 0 to 2: another value than `ambient`'s
+  // The drawn triangle's normal: one of its own a 16 x 16 block, packed as the add-on's draws pack it [NV: Donut (MIT)
+  // include/donut/shaders/utils.hlsli:55-78, ndirToOctUnorm32]; by blocks of 64 x 16 none, a far tree's mark, a flat soldier's, the
+  // campaign sea's (rt_positions.cs_5_0.hlsl FACE_UP) and the last texel below the marks. lane_face: 0 where the depth's has to stand.
+  std::vector<uint32_t> lane_face_texel(WIDTH * HEIGHT);
+  std::vector<Vec3> lane_face(WIDTH * HEIGHT);
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
       const size_t index = (size_t{y} * WIDTH) + x;
@@ -497,6 +504,22 @@ int main(int argc, char** argv) {
       lane_light[index] = {static_cast<float>(index % 7u) * 0.5f, static_cast<float>(index % 5u) * 0.75f, static_cast<float>(index % 11u) * 0.25f, lane_hit[index]};
       lane_ambient[index] = static_cast<uint8_t>((index * 7919u) % 256u);
       lane_trace_signal[index] = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((index * 104729u) % 65536u) / 32767.5f);
+      constexpr std::array<uint32_t, 5> FIXED_TEXELS = {0u, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFE7FFFu, 0xFFFEFFFEu};
+      constexpr std::array<Vec3, 5> FIXED_FACES = {{{}, {}, {}, {0.f, 1.f, 0.f}, {0.f, 0.f, -1.f}}};
+      if (const uint32_t kind = ((x / 64) + (y / 16)) % 8; kind < FIXED_TEXELS.size()) {
+        lane_face_texel[index] = FIXED_TEXELS[kind];
+        lane_face[index] = FIXED_FACES[kind];
+      } else {
+        const auto turn = static_cast<float>(((x / 16) * 7u) + ((y / 16) * 13u));
+        const Vec3 face = Normalize({std::sin(turn * 2.1f) * 0.8f, std::cos(turn * 1.3f) * 0.9f, std::sin((turn * 0.7f) + 1.f) + 0.05f});
+        const float sum = std::abs(face.x) + std::abs(face.y) + std::abs(face.z);
+        const std::array<float, 2> upper = {face.x / sum, face.y / sum};
+        const std::array<float, 2> lower = {(1.f - std::abs(upper[1])) * (upper[0] >= 0.f ? 1.f : -1.f), (1.f - std::abs(upper[0])) * (upper[1] >= 0.f ? 1.f : -1.f)};
+        const auto& octahedron = (face.z < 0.f ? lower : upper);
+        const auto half = [&](size_t axis) { return static_cast<uint32_t>(std::clamp((octahedron[axis] * 0.5f) + 0.5f, 0.f, 1.f) * 65534.f); };
+        lane_face_texel[index] = half(0) | (half(1) << 16);
+        lane_face[index] = face;
+      }
     }
   }
   const auto filled = [&](DXGI_FORMAT format, void* texels, uint32_t texel_size) {
@@ -511,6 +534,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
   const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
+  const ComPtr<ID3D12Resource> lane_face_texture = filled(DXGI_FORMAT_R32_UINT, lane_face_texel.data(), 4);
   const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
@@ -540,16 +564,18 @@ int main(int argc, char** argv) {
     return count;
   };
   // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
-  // where the depth's normal is noise.
-  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned) {
+  // where the depth's normal is noise. `faces`: the pass had the drawn triangles' own normals.
+  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned, bool faces = false) {
     expect(row, [&](size_t index) {
       if (positions[index][3] <= 0.f || view_z[index] > far_z) return false;
       const std::array<float, 4> found = decoded(packed[index]);
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
-      Vec3 expected = plane_normal;
+      const Vec3 own = (faces && Dot(lane_face[index], lane_face[index]) > 0.f) ? lane_face[index] : plane_normal;
+      Vec3 expected = own;
       const float to_camera = Dot(guide, Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})));
       if (guides && turned && std::abs(to_camera) < 1e-4f) return false;  // edge-on to the camera: either way
-      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
+      if (guides && turned && std::abs(Dot(guide, own) + 0.5f) < 1e-3f) return false;  // at GUIDE_BEHIND itself (rt_nrd_normal.hlsli)
+      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, own) < -0.5f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
     // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3]; the sky's 0.
@@ -652,7 +678,11 @@ int main(int argc, char** argv) {
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
     expect_normal(with + "SUN.normal", sun_alone.normal_roughness, guides, true);
     CHECK(expect_sun(with + "SUN", false));
-    CHECK(run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT).ran);
+    inputs["geo_normals"] = lane_face_texture.Get();
+    const Result sun_tinted = run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags | PATH_TINT);
+    inputs.erase("geo_normals");
+    CHECK(sun_tinted.ran);
+    expect_normal(with + "SUN.tinted.normal", sun_tinted.normal_roughness, guides, true, true);
     CHECK(expect_sun(with + "SUN.tinted", true));
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
@@ -674,10 +704,12 @@ int main(int argc, char** argv) {
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
     // The rays' own compressed distance as it is; its bit alone holds no guides.
     bounce_bits = 2u;
+    bounce_lane["geo_normals"] = lane_face_texture.Get();
     const Result bounce_compressed = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    bounce_lane.erase("geo_normals");
     bounce_bits = 0u;
     CHECK(bounce_compressed.ran);
-    expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false);
+    expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false, true);
     expect_radiance(with + "BOUNCE.compressed", bounce_compressed, -1.f, [](size_t) { return 1.f; });
     // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
     // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
