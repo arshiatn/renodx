@@ -391,7 +391,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
-// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
+// (X05, HistoryDepthMatches' callers for a reservoir), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
@@ -4274,7 +4274,11 @@ void ReuseTexel(uint2 id) {
     float4 kept = 0.f;
     uint2 previous_pixel;
     if ((lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
-      kept = light_ratio[1u - written][min(previous_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
+      // That texel's own surface, its middle pixel's (TexelSurface): SeenLastFrame asked the reprojected pixel, which may lie across an edge.
+      const uint2 previous_texel = min(previous_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {
+        kept = light_ratio[1u - written][previous_texel];
+      }
     }
     const float most_frames = ((lights_in_bounce & LIGHTS_RATIO_FOLLOW) != 0u) ? RATIO_FRAMES_MOVING / (float)min(bounce_scale, 2u) : RATIO_FRAMES;
     const float frames = min(kept.z + 1.f, most_frames);
