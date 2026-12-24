@@ -9,7 +9,8 @@
 //    reaches the processor's own refit (Truth); each cut the one Falcor's rule picks (worked out again by its definition); lists
 //    that move, shuffle, lose and gain torches while the next tree is cut.
 // B: many walks through both trees give the light of all torches, for both weights, both looks, surfaces and the fog.
-// C: the chance of each pick is the one its weight's formula gives, in double and by another way.
+// C: the chance of each pick is the one its weight's formula gives, in double and by another way: within 0.1 %, and beyond that by
+//    what the rounding of the shader's 32-bit numbers can move that formula there (ChanceRange), no pick excepted.
 // N: how noisy the light beside torches that came since the cut is, against a tree cut from this frame's list.
 // Every planted fault must be caught. LIGHT_TREE_HPP: rt_light_tree.hpp or a copy with a planted fault (run.ps1), whose program is
 // started with the word "faulty" and has to end red.
@@ -844,6 +845,28 @@ double LeftChance(const LightTreeNode& left_node, const LightTreeNode& right_nod
   return (by_nearest + by_farthest) / 2.;
 }
 
+// The least and the most LeftChance gives when its numbers carry a shader's rounding. A place's coordinates have an error of up to eight
+// roundings (2^-24 of the largest one: the products and sums from it to a distance or a cosine), the same as a surface moved that far; the
+// share itself one of four. A cosine beside 0, or a light at the end of its reach, moves by far more than its last digit then.
+std::array<double, 2> ChanceRange(const LightTreeNode& left_node, const LightTreeNode& right_node, const Vector& surface, const Vector& normal, bool falcor) {
+  double largest = 0.;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    largest = std::max(largest, std::abs(surface[axis]));
+    for (const LightTreeNode* node : {&left_node, &right_node}) {
+      if (NodePower(*node) > 0.) largest = std::max({largest, std::abs(double{node->low[axis]}), std::abs(double{node->high[axis]})});
+    }
+  }
+  std::array<double, 2> range = {1., 0.};
+  for (uint32_t corner = 0; corner < 9; ++corner) {
+    Vector moved = surface;
+    for (size_t axis = 0; axis < 3 && corner < 8; ++axis) moved[axis] += (((corner >> axis) & 1) != 0 ? 1. : -1.) * largest * std::ldexp(8., -24);
+    const double chance = LeftChance(left_node, right_node, moved, normal, falcor);
+    if (chance < 0.) continue;  // neither gives light there
+    range = {std::min(range[0], chance), std::max(range[1], chance)};
+  }
+  return {std::max(range[0] - std::ldexp(4., -24), 0.), std::min(range[1] + std::ldexp(4., -24), 1.)};
+}
+
 // The chance of every torch below `root` for one surface, by the formulas in double.
 std::vector<double> Chances(std::span<const LightTreeNode> nodes, uint32_t root, size_t torches, const Vector& surface, const Vector& normal, bool falcor) {
   std::vector<double> chances(torches);
@@ -1045,12 +1068,12 @@ void Newcomers(Card* card, const std::string& kept) {
     cells = {};
     for (int run = 0; run < 4; ++run) {
       const RtLight middle = old[random() % old.size()];
-      std::vector<uint32_t> near = Counting(old.size());
-      std::ranges::partial_sort(near, near.begin() + 300, {}, [&](uint32_t number) {
+      std::vector<uint32_t> closest = Counting(old.size());
+      std::ranges::partial_sort(closest, closest.begin() + 300, {}, [&](uint32_t number) {
         return std::hypot(old[number].place[0] - middle.place[0], old[number].place[1] - middle.place[1], old[number].place[2] - middle.place[2]);
       });
       std::vector<uint32_t> now_of(old.size());
-      for (size_t gone = 0; gone < 300; ++gone) now_of[near[gone]] = NO_MATCHING_LIGHT;
+      for (size_t gone = 0; gone < 300; ++gone) now_of[closest[gone]] = NO_MATCHING_LIGHT;
       Lights lights;
       for (uint32_t number = 0; number < old.size(); ++number) {
         if (now_of[number] == NO_MATCHING_LIGHT) continue;
@@ -1059,14 +1082,16 @@ void Newcomers(Card* card, const std::string& kept) {
       }
       const size_t stay = lights.size();
       for (size_t gone = 0; gone < 300; ++gone) {
-        const RtLight& before = old[near[gone]];
+        const RtLight& before = old[closest[gone]];
         lights.push_back(like_at({}, before.place[0] + between(-3.f, 3.f), before.place[1] + between(-.3f, .3f), before.place[2] + between(-3.f, 3.f)));
       }
       play_one(lights, now_of, stay, 30, &cells);
     }
     report("N5 300 go, 300 come in their places", cells);
 
-    // Newcomers beside the old torches: with powers on one scale the old tree's nodes are the same bytes, so every chance is.
+    // Newcomers beside the old torches: with powers on one scale the old tree's nodes are the same bytes, so every chance is. Why not 0.1 %
+    // between the two frames' own scales: the powers' sum changes, so each node's half is rounded up anew, by up to 2^-10 at every level
+    // below it, and a chance is a product over a dozen of them.
     {
       Lights lights = old;
       for (int arrow = 0; arrow < 1000; ++arrow) lights.push_back(like_at(wide, old[9].place[0] + between(-30.f, 30.f), old[9].place[1], old[9].place[2] + between(-30.f, 30.f)));
@@ -1279,7 +1304,8 @@ class Walker {
     size_t taken = 0;
     size_t none = 0;
     size_t close = 0;
-    size_t near_enough = 0;
+    size_t rounded = 0;  // further off, within the rounding
+    size_t wrong = 0;
     size_t steps = 0;
     size_t longest = 0;
     bool in_list = true;
@@ -1296,31 +1322,39 @@ class Walker {
       const Vector surface = {point.place[0], point.place[1], point.place[2]};
       const Vector normal = {point.normal[0], point.normal[1], point.normal[2]};
       double chance = 1.;
+      std::array<double, 2> range = {1., 1.};
       size_t way = 0;
       uint32_t node = leaves[pick.torch];
       for (; node != 0 && node != LIGHT_TREE_NEW_ROOT; node = parents[node], ++way) {
         const uint32_t pair = nodes[parents[node]].link;
         const double left = LeftChance(nodes[pair], nodes[pair + 1], surface, normal, falcor);
         chance *= (node == pair) ? left : 1. - left;
+        const std::array<double, 2> lefts = ChanceRange(nodes[pair], nodes[pair + 1], surface, normal, falcor);
+        range[0] *= (node == pair) ? lefts[0] : 1. - lefts[1];
+        range[1] *= (node == pair) ? lefts[1] : 1. - lefts[0];
       }
       in_list = in_list && node == root;
       const double off = std::abs((pick.chance / chance) - 1.);
-      farthest = std::max(farthest, off);
-      close += off <= 1e-3 ? 1 : 0;
-      near_enough += off <= 0.05 ? 1 : 0;
+      if (off <= 1e-3) {
+        ++close;
+      } else if (pick.chance >= range[0] * (1. - 1e-3) && pick.chance <= range[1] * (1. + 1e-3)) {
+        ++rounded;
+        farthest = std::max(farthest, off);
+      } else {
+        ++wrong;
+      }
       steps += way;
       longest = std::max(longest, way);
       ++taken;
     }
     const double close_share = static_cast<double>(close) / static_cast<double>(std::max<size_t>(taken, 1));
-    const double near_share = static_cast<double>(near_enough) / static_cast<double>(std::max<size_t>(taken, 1));
-    const bool chances_right = in_list && taken != 0 && close_share >= 0.98 && near_share >= 0.999;
+    const bool chances_right = in_list && taken != 0 && close_share >= 0.98 && wrong == 0;
 
     const std::string name = std::format("{}, {}, {}", falcor ? "Falcor's weight" : "the paper's weight", real ? "Real" : "Game's Look", fog ? "fog" : "surfaces");
     if (fault.name.empty()) {
       Report(mean_right, std::format("B {}: the walks' light is {:.5f} of all torches'", name, mean));
-      Report(chances_right, std::format("C {}: {:.3f} % of the chances within 0.1 %, {:.3f} % within 5 %, the farthest {:.2f} %; a walk {:.1f} steps, the longest {}; {:.2f} % end without a torch", name, close_share * 100., near_share * 100.,
-                                        farthest * 100., static_cast<double>(steps) / static_cast<double>(std::max<size_t>(taken, 1)), longest, 100. * static_cast<double>(none) / static_cast<double>(none + taken)));
+      Report(chances_right, std::format("C {}: of {} chances {:.3f} % within 0.1 %, {} further off within the rounding of 32-bit numbers (the farthest {:.2f} %), {} wrong; a walk {:.1f} steps, the longest {}; {:.2f} % end without a torch", name, taken,
+                                        close_share * 100., rounded, farthest * 100., wrong, static_cast<double>(steps) / static_cast<double>(std::max<size_t>(taken, 1)), longest, 100. * static_cast<double>(none) / static_cast<double>(none + taken)));
     } else {
       Report(by_mean ? !mean_right : !chances_right, std::format("{} fault {} ({}): the walks' light {:.5f}, {:.3f} % of the chances within 0.1 %", by_mean ? "B" : "C", fault.name, name, mean, close_share * 100.));
     }
