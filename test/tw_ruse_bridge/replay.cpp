@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
   command_list.owner = &game;
   auto& state = replay::state;
   state.enabled = true;
+  state.stream_out = true;
   state.log_next = true;
 
   // Each buffer's bytes stay alive until the replay's unmap copied them (the game's Lock pointer).

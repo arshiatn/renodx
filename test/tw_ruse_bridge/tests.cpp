@@ -11,10 +11,10 @@
 // 3. 10-bit round trip: every code of the resolved scene (A2R10G10B10 and A2B10G10R10, those that render) through
 //    prepare (pow(code x HDRParam, 2.2) in RGBA16F, relative 2e-3) and writeback (output = colour) back exactly, HDRParam
 //    1 / 2 / 4.
-// 4. Motion: prepare's camera motion from that depth (the inverse view-projection and a previous one with the camera
+// 4. Motion: prepare's camera motion from that depth (the drawn rows and a previous view-projection with the camera
 //    moved, composed into c0-c3 by the add-on's ClipToPreviousClip) against the CPU's reprojection of the same depth
-//    through both matrices in doubles (worst 0.05 px, or 0.3%); with the game's velocity
-//    (s2 .yz, c9.w 1): an object's patch takes its own, the rest the camera's.
+//    through both matrices in doubles (worst 0.02 px and one step of the half it is stored as). motion.cpp has the camera
+//    that stands and the units' own motion.
 // 5. Jitter: OnDraw on a scene draw (its INTZ depth registered as ReShade's init_resource_view reports it: the bound
 //    level-0 surface, not the texture) writes rows 0 / 1 of c0-c3 + offset x row 3 (read back from the device), the census
 //    VS drawn with them moves clip.xy by offset x clip.w (worst 1% of the offset: 256 x 144's offset in parts of the frame,
@@ -210,16 +210,6 @@ int main(int argc, char** argv) {
   DrawGround(host, ground_draw, flat_ps.Get(), ground, &VIEW_PROJECTION, VIEW_PROJECTION);
   host->SetDepthStencilSurface(nullptr);
 
-  const ComPtr<IDirect3DTexture9> velocity = MakeTarget(host, D3DFMT_A8R8G8B8);
-  {
-    // The far plane's value everywhere (still: 128 = 0.502), an object's own velocity (+40, -24 codes) in a patch.
-    std::vector<uint32_t> pixels(static_cast<size_t>(WIDTH) * HEIGHT, 0xFF808080u);
-    for (UINT y = 40 * SCENE_SCALE; y < 60 * SCENE_SCALE; ++y) {
-      for (UINT x = 100 * SCENE_SCALE; x < 140 * SCENE_SCALE; ++x) pixels[(y * WIDTH) + x] = 0xFF00A868u;  // G 168, B 104
-    }
-    Fill(host, velocity.Get(), D3DFMT_A8R8G8B8, pixels);
-  }
-
   // The camera moved 60 units along x and 20 along y since the last frame: the previous view-projection of a translated world.
   const Matrix moved = Multiply(view_projection, {1, 0, 0, 60, 0, 1, 0, 20, 0, 0, 1, 0, 0, 0, 0, 1});
   const std::array<float, 16> previous_float = ToFloat(moved);
@@ -229,6 +219,8 @@ int main(int argc, char** argv) {
   std::ranges::copy(previous_float, camera_registers.begin());
   std::ranges::copy(inverse_float, camera_registers.begin() + 16);
   camera_registers[32] = RENDER_DT;
+  state.scene_rows = VIEW_PROJECTION;
+  state.scene_rows_frame = state.frame;
 
   for (const D3DFORMAT format : {D3DFMT_A2R10G10B10, D3DFMT_A2B10G10R10}) {
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, format);
@@ -244,11 +236,10 @@ int main(int argc, char** argv) {
     }
     for (const float hdr_param : {1.f, 2.f, 4.f}) {
       Fill(host, scene.Get(), format, pattern);
-      const bool game_velocity = (hdr_param == 2.f);
       const std::array<float, 44> constants =
-          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity, {.Width = WIDTH, .Height = HEIGHT});
+          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, {.Width = WIDTH, .Height = HEIGHT});
       const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
-      const std::array<IDirect3DBaseTexture9*, 3> sources = {scene.Get(), depth_texture.Get(), velocity.Get()};
+      const std::array<IDirect3DBaseTexture9*, 2> sources = {scene.Get(), depth_texture.Get()};
       host->BeginScene();
       bridge::DrawQuad(host, inputs, state.prepare.Get(), sources, constants);
       host->EndScene();
@@ -293,44 +284,28 @@ int main(int argc, char** argv) {
         CHECK(off_wrong == 0);
       }
 
-      if (format == D3DFMT_A2R10G10B10 && hdr_param <= 2.f) {
+      if (format == D3DFMT_A2R10G10B10 && hdr_param == 1.f) {
         // 4. The motion against the CPU's reprojection of the same depth (pixel centres as the shader's uv).
         const std::vector<uint8_t> depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
         const std::vector<uint8_t> motion = ReadProxy(devices, state.motion.proxy.Get(), 4);
+        const Matrix drawn_inverse = Inverse(view_projection);
         double worst_camera = 0;
-        double worst_object = 0;
-        double worst_camera_pixels = 0;
         for (UINT y = 0; y < HEIGHT; ++y) {
           for (UINT x = 0; x < WIDTH; ++x) {
             const size_t index = (y * WIDTH) + x;
             const double ndc_x = (2.0 * (x + 0.5) / WIDTH) - 1.0;
             const double ndc_y = 1.0 - (2.0 * (y + 0.5) / HEIGHT);
-            const Vector world = Unproject(inverse, ndc_x, ndc_y, Float(depth, index));
-            const Vector last = Transform(previous, world);
-            std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
-            const bool object = game_velocity && x >= 100 * SCENE_SCALE && x < 140 * SCENE_SCALE && y >= 40 * SCENE_SCALE
-                                && y < 60 * SCENE_SCALE;
-            if (object) {
-              const double to_velocity = 0.05 / RENDER_DT;
-              expected = {-((168 / 255.0) - 0.5019608) / to_velocity * 0.5 * WIDTH, ((104 / 255.0) - 0.5019608) / to_velocity * 0.5 * HEIGHT};
-            }
+            const Vector last = Transform(previous, Unproject(drawn_inverse, ndc_x, ndc_y, Float(depth, index)));
+            const std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
             for (int axis = 0; axis < 2; ++axis) {
-              const double error = std::abs(Half(motion, (index * 2) + axis) - expected[axis]);
-              // 0.05 px: the add-on composes clip to last frame's clip in doubles (ClipToPreviousClip), so the shader's
-              // float math never holds a world position (2e6 units here: that round trip was ~0.16 px off at 3840).
-              const double allowed = std::max(0.05, 1e-3 * std::abs(expected[axis]));
-              double& worst = object ? worst_object : worst_camera;
-              worst = std::max(worst, error / allowed);
-              if (!object) {
-                worst_camera_pixels = std::max(worst_camera_pixels, error);
-              }
+              // A half's step at that length: 2^-10 of its power of two.
+              const double step = std::exp2(std::floor(std::log2(std::max(std::abs(expected[axis]), 6.2e-5))) - 10.0);
+              worst_camera = std::max(worst_camera, std::abs(Half(motion, (index * 2) + axis) - expected[axis]) - step);
             }
           }
         }
-        std::printf("motion (game velocity %d): camera worst %.2f of allowed (%.4f px), object %.2f\n",
-                    game_velocity ? 1 : 0, worst_camera, worst_camera_pixels, worst_object);
-        CHECK(worst_camera <= 1.0);
-        CHECK(worst_object <= 1.0);
+        std::printf("motion: camera worst %.4f px beyond a half's step\n", worst_camera);
+        CHECK(worst_camera <= 0.02);
       }
 
       // 1 + 3. Output = colour on D3D11, written back into the scene by D3D9: every code as it was.
