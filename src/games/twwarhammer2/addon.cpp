@@ -321,6 +321,7 @@ template <uint32_t HASH, UINT SLOT>
 struct RaysShader {
   static constexpr uint32_t SHADER = HASH;
   static inline std::span<const uint8_t> code;
+  static inline Microsoft::WRL::ComPtr<ID3D11Device> made_on;  // ours' and strength_buffer's device
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> ours;
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;
   static inline const float* strength = nullptr;
@@ -342,17 +343,20 @@ struct RaysShader {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rays;
     native->PSGetShaderResources(SLOT, 1, rays.GetAddressOf());
     if (!rays && (strength == nullptr || *strength == 1.f)) return {};
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    if (made_on != device) {
+      made_on = device;
+      ours.Reset();
+      strength_buffer.Reset();
+    }
     if (!ours) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
       if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, ours.GetAddressOf()))) return {};
       renodx::utils::log::i(std::format("[Total War] First run: {:08X} drawn with the rays (t{}) or its strength.", HASH, SLOT));
     }
     if (strength != nullptr) {
       const std::array<float, 4> above_one = {*strength - 1.f, 0.f, 0.f, 0.f};
       if (!strength_buffer) {
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
-        native->GetDevice(device.GetAddressOf());
         const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(above_one), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
         const D3D11_SUBRESOURCE_DATA data = {.pSysMem = above_one.data()};
         if (FAILED(device->CreateBuffer(&desc, &data, strength_buffer.GetAddressOf()))) return {};
@@ -378,6 +382,7 @@ struct RaysShader {
   };
 
   static void OnDestroyDevice(reshade::api::device*) {
+    made_on.Reset();
     ours.Reset();
     game_shader.Reset();
     strength_buffer.Reset();
