@@ -398,6 +398,9 @@ inline std::array<ComPtr<ID3D11ShaderResourceView>, 2> Reflections(ID3D11DeviceC
     const std::unique_lock lock(state.mutex);
     if (state.lit_frame == state.frame) return {internal::ThisFrame(state.reflection, state.frame), internal::ThisFrame(state.specular, state.frame)};
     state.lit_frame = state.frame;
+    // No trace this frame (no sun shadow mask, or neither its shadows nor the AO asked): no ray reads the guides, and nothing has waited for
+    // the helper's reads of the shared textures they go into (Trace's BeforeSharedWrites).
+    if (state.traced_frame != state.frame) return {};
     settings = state.settings;
     frame = state.frame;
   }
