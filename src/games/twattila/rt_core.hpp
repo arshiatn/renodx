@@ -3674,7 +3674,14 @@ void Capture(Context& command, const SceneShader& shader) {
   const rt_material::Surfaces::Streamed* corner_values = nullptr;
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    if (known == runtime.known.end() || !known->second.held.corners) {
+    bool corners = known != runtime.known.end() && known->second.held.corners;
+    // Captured for the next trace already: that capture's count, not the mesh's before it.
+    if (runtime.captured_keys.contains(key)) {
+      const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
+      const auto& capture_values = rt_material::surfaces.capture_values;
+      corners = index < capture_values.size() && capture_values[index] != dlaa_bridge::RT_NO_CORNERS;
+    }
+    if (!corners) {
       values = nullptr;
     }
   } else if (values != nullptr) {
@@ -4451,7 +4458,8 @@ void Capture(Context& command, const SceneShader& shader) {
       known->second.Drawn(runtime.frame);
       known->second.placed += instances;
 #ifdef TWATTILA_HIT_MATERIALS
-      if (surface.number != 0 && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
+      // A gone one was captured again this frame: Trace holds the material in its new record.
+      if (surface.number != 0 && !known->second.gone && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
         known->second.gone = true;
         known->second.captured_again = false;
       }
@@ -5113,19 +5121,27 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // foot), and which cards did changed with the frame's draw order (ATN's debug9: far tree shadows flicker).
     if (const auto sun_only = [](const dlaa_bridge::RtCapture& capture) { return (capture.flags & dlaa_bridge::RT_SUN_ONLY) != 0u; };
         !std::ranges::is_partitioned(runtime.captures, std::not_fn(sun_only))) {
-      std::vector<dlaa_bridge::RtCapture> ordered;
-      std::vector<Mask> ordered_masks;
-      ordered.reserve(runtime.captures.size());
-      ordered_masks.reserve(runtime.masks.size());
-      for (const bool last : {false, true}) {
-        for (size_t index = 0; index < runtime.captures.size(); ++index) {
-          if (sun_only(runtime.captures[index]) != last) continue;
-          ordered.push_back(runtime.captures[index]);
-          ordered_masks.push_back(runtime.masks[index]);
+      const auto order = [&](auto* of_captures) {
+        std::remove_pointer_t<decltype(of_captures)> ordered;
+        ordered.reserve(of_captures->size());
+        for (const bool last : {false, true}) {
+          for (size_t index = 0; index < runtime.captures.size(); ++index) {
+            if (sun_only(runtime.captures[index]) == last) {
+              ordered.push_back((*of_captures)[index]);
+            }
+          }
         }
-      }
-      runtime.captures = std::move(ordered);
-      runtime.masks = std::move(ordered_masks);
+        *of_captures = std::move(ordered);
+      };
+      order(&runtime.masks);
+#ifdef TWATTILA_HIT_MATERIALS
+      // A new mesh's surface and corner values go with its capture. The lists end with the last capture that has some.
+      rt_material::surfaces.capture_surfaces.resize(runtime.captures.size(), 0u);
+      rt_material::surfaces.capture_values.resize(runtime.captures.size(), dlaa_bridge::RT_NO_CORNERS);
+      order(&rt_material::surfaces.capture_surfaces);
+      order(&rt_material::surfaces.capture_values);
+#endif
+      order(&runtime.captures);  // last: the others go by it
     }
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
     // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
@@ -5569,7 +5585,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
-        seen.held = {.corners = index < rt_material::surfaces.capture_values.size() && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
+        // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
+        seen.held = {.corners = !request.materials.surfaces.empty() && index < rt_material::surfaces.capture_values.size()
+                                && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {
           seen.gone = true;
@@ -5578,6 +5596,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 #endif
       }
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // The materials of the other draws of a mesh in the frame it was captured.
+    for (const auto& placement : runtime.placements) {
+      if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;
+      if (const auto known = runtime.known.find(placement.key);
+          known != runtime.known.end() && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))) {
+        known->second.gone = true;
+        known->second.captured_again = false;
+      }
+    }
+#endif
     for (size_t copy = 0; copy < left_copies; ++copy) runtime.known.erase(runtime.leaving_copies[copy].key);
     runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;

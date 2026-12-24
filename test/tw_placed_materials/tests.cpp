@@ -17,8 +17,22 @@
 //          first, their colour map's texel too. The processor's instances go 5, 40, 5: a tile's and a soldier's hit never has a surface.
 //          Faults: ring (the surface by its number of the first frame), half.
 //   grow   the houses, then a draw of 420,000 instances: the placed room grows, the houses stay.
+//   Each cell ends with its scene let go of: no placed mesh is left, and no tile may find an entry of before at its index.
 //   debug  draws' scene for 300 frames under D3D12's debug layer: not one error of it in the helper's log.
+//   refused         draws' scene, from REFUSED_FROM on no memory for the materials' pools: every frame is traced, every hit right before that
+//                   frame and without a surface from it on, the same scene. Fault: late (the helper refuses a frame later than the test
+//                   expects, as a refused trace whose hits still find entries).
+//   refused_first   the same under the debug layer from the first request with materials on: its list writes to tiles never mapped.
+//   refused_rays    all of draws' in each frame, from REFUSED_FROM on no memory for the rays' own pools while the materials hold some: one new
+//                   scene, without materials, and it goes on.
+//   refused_reset   all of draws' in each frame, ray tracing's device removed at the REMOVED_AT-th trace (RENODX_TW_TEST_REMOVAL): one new scene
+//                   on a new device, without materials for good, and it goes on.
+//   refused_growth  grow's under the debug layer, no memory for the materials' pools in the request before the grown room goes in.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1.
+
+// As addon.cpp: without it the bridge makes no mapping for the materials.
+#define TWATTILA_HIT_MATERIALS
+
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -67,11 +81,16 @@ constexpr uint32_t HEIGHT = 360;
 constexpr uint32_t RIGID_WRITER = 0x05EB66BA;
 constexpr uint32_t BLEND_WRITER = 0x14F490DA;
 constexpr uint32_t VALUES_SHADER = 1;  // the name of ours in the table's list
-constexpr uint32_t TEXTURES = 48;
+constexpr uint32_t SHARED_TEXTURES = 48;
+constexpr uint32_t OWN_TEXTURES = 12;  // the houses' alone, while their draws' seeds are under OWN_SEEDS: only the walk holds them
+constexpr uint32_t TEXTURES = SHARED_TEXTURES + OWN_TEXTURES;
+constexpr uint32_t OWN_SEEDS = 4;
 constexpr uint32_t CONSTANT_SETS = 64;
 constexpr uint32_t CONSTANT_WORDS = 1024;
 constexpr uint32_t CORNERS = 24;  // a mesh: 2 x 2 squares of two triangles
 constexpr uint32_t TILES = 40;
+constexpr uint32_t REFUSED_FROM = 1300;  // past the frames until the helper traces
+constexpr uint32_t REMOVED_AT = 60;      // the helper counts its traces from the first one it could run
 constexpr uint32_t TEXELS_BY = 60;  // frames until every texture must be there
 
 [[noreturn]] void End(const std::string& what, HRESULT result = S_OK) {
@@ -104,6 +123,7 @@ struct Mesh {
   bool blend = false;
   uint32_t seed = 0;
   bool captured = false;
+  material::Surfaces::Held held;
   std::array<std::array<uint32_t, 8>, CORNERS> words = {};  // as the stream output gave them
 };
 struct Copy {
@@ -143,6 +163,7 @@ class Scene {
   ComPtr<ID3D11DeviceContext> context;
   material::Surfaces surfaces;
   uint32_t frame = 1000;
+  uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
   uint32_t failures = 0;
 
   void Open(const std::filesystem::path& shaders) {
@@ -190,7 +211,11 @@ class Scene {
     MakeTextures();
     for (uint32_t set = 0; set < CONSTANT_SETS; ++set) {
       auto& words = constant_words_.emplace_back(CONSTANT_WORDS);
-      for (uint32_t word = 0; word < CONSTANT_WORDS; ++word) words[word] = std::bit_cast<uint32_t>(static_cast<float>(Noise((set * CONSTANT_WORDS) + word + 77u) & 1023u) / 256.f);
+      // One in four is 0: the three switches are on and off, each by itself.
+      for (uint32_t word = 0; word < CONSTANT_WORDS; ++word) {
+        const uint32_t noise = Noise((set * CONSTANT_WORDS) + word + 77u);
+        words[word] = ((noise >> 10) & 3u) == 0u ? 0u : std::bit_cast<uint32_t>(static_cast<float>(noise & 1023u) / 256.f);
+      }
       constants_.push_back(MakeBuffer(words.data(), CONSTANT_WORDS * 4, D3D11_BIND_CONSTANT_BUFFER, 0));
     }
     constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 4> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER};
@@ -206,6 +231,15 @@ class Scene {
     for (const ULONGLONG until = GetTickCount64() + 90000; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
       if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 90 s");
     }
+    if (!UseSet()) End("the bridge's set");
+  }
+
+  // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
+  bool UseSet() {
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) return false;
+    auto& bridge = bridge_api::bridge;
+    if (filled_ == bridge.rt_positions.texture) return true;
+    filled_ = bridge.rt_positions.texture;
     // The ground under the camera at the world's middle, which looks down on it: what is hundreds of metres off is out of its view.
     std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
     for (uint32_t y = 0; y < HEIGHT; ++y) {
@@ -215,10 +249,12 @@ class Scene {
     context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, nullptr, positions.data(), WIDTH * 16, 0);
     const D3D11_BOX sun_box = {0, 0, 0, 2, 1, 1};
     context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &sun_box, sun.data(), 32, 0);
+    return true;
   }
 
   // One traced frame: `draws` placed (their meshes captured with their first draw), `tiles` tiles of ground, a soldier. False: not traced.
   bool Trace(std::span<const Draw> draws, uint32_t tiles) {
+    if (!UseSet()) return false;
     bool fresh = false;
     if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
@@ -258,7 +294,7 @@ class Scene {
       if (taken.number == 0) End("a draw got no surface");
       taken.first_instance = first_instance;
       first_instance += static_cast<uint32_t>(draw.copies.size());
-      if (!surfaces.KeepAll(taken.material)) End("a texture is gone");
+      if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
       expected.ring = taken.number;
       expected.surface = true;
       surfaces.WriteConstants(context.Get(), taken);
@@ -330,7 +366,7 @@ class Scene {
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
     const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED,
-                                                               .kept_frames = twattila::kept_casters::KEPT_FOREVER,
+                                                               .kept_frames = kept_frames,
                                                                .frame = frame,
                                                                .width = WIDTH,
                                                                .height = HEIGHT,
@@ -347,6 +383,9 @@ class Scene {
     return traced;
   }
 
+  // A new scene in the helper has no mesh.
+  void CaptureTilesAgain() { tiles_captured_ = false; }
+
   // The last Trace's draws.
   [[nodiscard]] const std::vector<Expected>& Drawn() const { return expected_; }
 
@@ -362,6 +401,15 @@ class Scene {
       if (GetTickCount64() > until) End(std::format("no answer to frame {}'s rays: {}", frame, bridge_api::bridge.shared->rt_status));
     }
     return {read_->answers.data(), count};
+  }
+  // Whether the last Trace was recorded (its answer to the bridge may still be the one before's).
+  [[nodiscard]] bool Answered() const {
+    const ULONGLONG until = GetTickCount64() + 2000;
+    while (std::atomic_ref(read_->answered_frame).load(std::memory_order_acquire) != frame) {
+      if (GetTickCount64() > until) return false;
+      Sleep(0);
+    }
+    return true;
   }
   [[nodiscard]] uint32_t RingFirst() const { return read_->ring_first; }
 
@@ -391,6 +439,7 @@ class Scene {
     differ(got.record.form == want.record.form, "form");
     differ(std::memcmp(got.record.textures, want.record.textures, sizeof(want.record.textures)) == 0, "texture words");
     differ(got.flags == want.flags, "switches");
+    differ(got.layout == static_cast<uint32_t>(want.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID), "mesh's layout");
     differ(got.constants == want.constants, "constants");
     differ(got.instance == want.copy.words, "instance's words");
     differ(std::memcmp(got.rows.data(), want.copy.rows.data(), sizeof(want.copy.rows)) == 0, "rows");
@@ -421,6 +470,7 @@ class Scene {
   }
 
  private:
+  ComPtr<ID3D11Texture2D> filled_;  // the set's positions that UseSet filled last, held: a new one never has its address
   static constexpr float PIXEL = 1.f / 64.f;  // metres
   static constexpr float EYE_HEIGHT = 5.f;
   static constexpr float NEAR_PLANE = 0.1f;
@@ -477,7 +527,8 @@ class Scene {
     for (uint32_t map = 0; map < MATERIAL_MAP_MIDDLE_COLOUR; ++map) {
       const uint8_t slot = program.map.textures[map];
       if (slot == material::NO_SLOT) continue;
-      const uint32_t index = Noise((draw.textures * 64u) + map + 5u) % TEXTURES;
+      const uint32_t noise = Noise((draw.textures * 64u) + map + 5u);
+      const uint32_t index = draw.textures < OWN_SEEDS ? SHARED_TEXTURES + (noise % OWN_TEXTURES) : noise % SHARED_TEXTURES;
       views[slot] = textures_[index].Get();
       if (map == MATERIAL_MAP_DIFFUSE) {
         expected.texel = colours_[index];
@@ -643,11 +694,26 @@ struct Bars {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 4> CELLS = {"draws", "kept", "grow", "debug"};
-  constexpr std::array<std::string_view, 4> FAULTS = {"", "record", "half", "ring"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug [record | half | ring]");
-  if (cell == "debug") {
+  constexpr std::array<std::string_view, 9> CELLS = {"draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 6> FAULTS = {"", "record", "half", "ring", "gone", "late"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [record | half | ring | gone | late]");
+  const bool grows = cell == "grow" || cell == "refused_growth";
+  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
+  const bool refuses = cell.starts_with("refused");
+  const bool restarts = cell == "refused_rays" || cell == "refused_reset";
+  constexpr uint32_t REFUSED_AFTER = 40;  // frames of the loop
+  const uint32_t refused_from = REFUSED_FROM - (cell == "refused_first" ? REFUSED_AFTER : 0u);
+  if (debugs) {
     SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", L"1");
+  }
+  if (cell == "refused" || cell == "refused_first") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(refused_from + (fault == "late" ? 1u : 0u)).c_str());
+  } else if (cell == "refused_rays") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", (std::to_wstring(REFUSED_FROM) + L",1").c_str());
+  } else if (cell == "refused_reset") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", std::to_wstring(REMOVED_AT).c_str());
+  } else if (cell == "refused_growth") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
   static Scene scene;
   scene.Open(arguments[1]);
@@ -658,6 +724,9 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
+  if (refuses && !grows) {
+    scene.frame = REFUSED_FROM - REFUSED_AFTER;
+  }
 
   Mesh house = {.key = 100, .seed = 1};
   Mesh barn = {.key = 101, .blend = true, .seed = 2};
@@ -672,19 +741,30 @@ int main(int argc, char** arguments) {
   }
   Standing standing;
   Bars bars;
+  bool without = false;  // the materials are gone: a hit has no surface
+  uint32_t without_from = UINT32_MAX;  // the first such frame of the loop
+  const uint32_t first_device = bridge_api::RayTracingDevice();
   uint32_t planted_half = helper::HIT_READ_HALF_EVEN;
   const uint32_t frames = (cell == "kept") ? 2000 : (cell == "debug" ? 300 : 120);
   for (uint32_t index = 0; index < frames; ++index, ++scene.frame) {
     // A frame of the game without a trace: the halves do not turn.
     const bool skipped = index == frames / 2;
     if (skipped) ++scene.frame;
+    // As rt_core.hpp KeepMasks' walk: what stands holds its textures, drawn or not. The fault: nobody does.
+    if (index % 64 == 0 && fault != "gone") {
+      for (const Mesh* mesh : {&house, &barn}) {
+        for (const uint32_t held : mesh->held.materials) {
+          if (!scene.surfaces.KeepAll(held)) End("a held texture is gone");
+        }
+      }
+    }
     std::vector<Draw> draws;
     uint32_t tiles = (index >= frames / 4 && index < frames * 3 / 4) ? TILES : 5;
-    if (cell == "kept" || cell == "grow") {
+    if (cell == "kept" || grows) {
       if (index == 0) draws = houses;
       for (uint32_t other = 0; other < others.size(); ++other) others[other].constants = (index * 7) + other;
       draws.insert(draws.end(), others.begin(), others.end());
-      if (cell == "grow" && index >= 40) {
+      if (grows && index >= 40) {
         static const std::vector<Copy> CROWD = [] {
           std::vector<Copy> crowd(420000);
           for (uint32_t copy = 0; copy < crowd.size(); ++copy) crowd[copy] = MakeCopy(-300.f - (3.f * static_cast<float>(copy % 700)), 200.f + (3.f * static_cast<float>(copy / 700)), 5000 + copy);
@@ -695,7 +775,7 @@ int main(int argc, char** arguments) {
     } else {
       // Both of the house's, one, the other, none, and again with other textures and constants.
       for (uint32_t draw = 0; draw < houses.size(); ++draw) {
-        const bool drawn = index == 0 || (draw == 2 ? index % 5 == 1 : ((index % 4) != 3 && (index % 4 == 0 || index % 4 == draw + 1)));
+        const bool drawn = index == 0 || restarts || (draw == 2 ? index % 5 == 1 : ((index % 4) != 3 && (index % 4 == 0 || index % 4 == draw + 1)));
         if (!drawn) continue;
         draws.push_back(houses[draw]);
         draws.back().textures += index * 3;
@@ -745,7 +825,18 @@ int main(int argc, char** arguments) {
       rays.push_back({.origin = {900.5f, 1.f, 1.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
       scene.Ask(rays, fault == "half" ? planted_half : 0u);
     }
-    if (!scene.Trace(draws, tiles)) End(std::format("frame {} was not traced: {}", index, bridge_api::bridge.status));
+    bool traced = scene.Trace(draws, tiles);
+    // The helper's new scene is captured again (rt_core.hpp at a new Shared::rt_device), with the same rays.
+    for (const ULONGLONG until = GetTickCount64() + 90000; restarts && index != 0 && (cell == "refused_reset" || scene.frame >= REFUSED_FROM) && !(traced && scene.Answered()) && GetTickCount64() < until;) {
+      Sleep(20);
+      ++scene.frame;
+      scene.CaptureTilesAgain();
+      house.captured = false;
+      barn.captured = false;
+      scene.Ask(rays, 0u);
+      traced = scene.Trace(draws, tiles);
+    }
+    if (!traced) End(std::format("frame {} was not traced: {}", index, bridge_api::bridge.status));
     const std::span<const helper::HitReadAnswer> answers = asks ? scene.Answers(rays.size()) : std::span<const helper::HitReadAnswer>();
     // The copies by their places, each as its last draw left it; the crowd's and the common ones only where a ray asks.
     std::map<std::pair<uint64_t, std::pair<float, float>>, Expected> now;
@@ -772,6 +863,12 @@ int main(int argc, char** arguments) {
     if (!asks) continue;
 
     ++bars.frames;
+    if (refuses && !without) {
+      without = (cell == "refused_growth"  ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
+                 : cell == "refused_reset" ? (bridge_api::RayTracingDevice() != first_device)
+                                           : (scene.frame >= refused_from));
+      without_from = (without ? index : UINT32_MAX);
+    }
     uint32_t wrong = 0;
     for (size_t ray = 0; ray < placed_rays; ++ray) {
       const auto here = now.find(asked[ray]);
@@ -786,7 +883,12 @@ int main(int argc, char** arguments) {
         got.flags = first->flags;
         got.constants = first->constants;
       }
-      const std::string differs = scene.Differs(want, got, index >= TEXELS_BY, !draws.empty());
+      std::string differs;
+      if (without) {
+        differs = (got.hit[0] == 1 && got.entry_surface == 0) ? "" : std::format("met {}, surface 0x{:08X} without materials", got.hit[0], got.entry_surface);
+      } else {
+        differs = scene.Differs(want, got, index >= TEXELS_BY, !draws.empty());
+      }
       ++bars.hits;
       if (differs.empty()) continue;
       ++wrong;
@@ -805,10 +907,29 @@ int main(int argc, char** arguments) {
     }
     bars.wrong += wrong;
     bars.most_wrong = std::max(bars.most_wrong, wrong);
-    if (fault == "half" && index + 1 == frames / 2) std::printf("  the half by the frame's number: %u hits wrong before the frame without a trace\n", bars.wrong);
+    // Wrong before that frame: something else is, and the fault proves nothing.
+    if (fault == "half" && index + 1 == frames / 2 && bars.wrong != 0) End(std::format("the half by the frame's number: {} hits wrong before the frame without a trace", bars.wrong));
     if (index == 0) {
       std::printf("  the first frame: %u of %zu placed hits wrong\n", wrong, placed_rays);
       scene.Report();
+    }
+  }
+
+  // The scene let go of (a new battle): rt_place does not run, its last entries still stand in both halves.
+  scene.kept_frames = 1;
+  uint32_t left = 0;
+  constexpr uint32_t EMPTY_FRAMES = 8;
+  for (uint32_t index = 0; index < EMPTY_FRAMES; ++index, ++scene.frame) {
+    std::vector<helper::HitReadRay> rays;
+    for (uint32_t tile = 0; tile < TILES; ++tile) rays.push_back({.origin = {1000.5f + (3.f * static_cast<float>(tile)), 1.f, 1.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+    const bool last = index + 1 == EMPTY_FRAMES;
+    if (last) {
+      scene.Ask(rays, 0u);
+    }
+    if (!scene.Trace({}, TILES)) End("the empty scene was not traced");
+    if (!last) continue;
+    for (const helper::HitReadAnswer& answer : scene.Answers(rays.size())) {
+      left += (answer.hit[0] != 1 || answer.entry_surface != 0 || (!refuses && answer.entries_first != UINT32_MAX)) ? 1u : 0u;
     }
   }
 
@@ -821,21 +942,30 @@ int main(int argc, char** arguments) {
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);
   bar("every placed hit reads its own draw's material, words, rows and corners", bars.wrong == 0 && bars.hits >= frames / 4);
   bar("a tile and a soldier have no surface", bars.strange == 0);
+  bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
   std::array<wchar_t, MAX_PATH> own = {};
   GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
   std::ifstream log(std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log");
   uint32_t layer_errors = 0;
-  bool made = false;
-  bool refused = false;
+  uint32_t made = 0;
+  uint32_t refused = 0;
+  uint32_t restarted = 0;
+  uint32_t restarted_without = 0;
+  uint32_t reset = 0;
+  bool off = false;
   bool grown = false;
-  bool layer = true;
+  bool layer = false;
   uint32_t said = 0;
   for (std::string line; std::getline(log, line);) {
-    made = made || line.find("Hit materials: made") != std::string::npos;
-    refused = refused || (line.find("Hit materials: ") != std::string::npos && line.find("the rays go on without") != std::string::npos);
+    made += line.find("Hit materials: made") != std::string::npos ? 1u : 0u;
+    refused += (line.find("Hit materials: ") != std::string::npos && line.find("the rays go on without") != std::string::npos) ? 1u : 0u;
+    restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
+    restarted_without += line.find("without the hits' materials") != std::string::npos ? 1u : 0u;
+    reset += line.find("and Hit Materials paused until") != std::string::npos ? 1u : 0u;
+    off = off || line.find("Off until the game restarts") != std::string::npos;
     grown = grown || line.find("placed instances now") != std::string::npos;
-    layer = layer && line.find("no D3D12 debug layer") == std::string::npos;
+    layer = layer || line.find("(D3D12 debug layer on") != std::string::npos;
     const bool error = line.find("D3D12: ERROR") != std::string::npos || line.find("D3D12: CORRUPTION") != std::string::npos;
     layer_errors += error ? 1u : 0u;
     if ((error || line.find("Hit materials") != std::string::npos || line.find("debug layer") != std::string::npos || line.find("Blends of textures") != std::string::npos || line.find("room") != std::string::npos)
@@ -843,9 +973,22 @@ int main(int argc, char** arguments) {
       std::printf("  helper: %s\n", line.substr(0, 400).c_str());
     }
   }
-  bar("the helper made its materials and kept them", made && !refused);
-  if (cell == "grow") bar("the placed room grew", grown);
-  if (cell == "debug") {
+  if (refuses) {
+    const bool rays = cell == "refused_rays";
+    const bool removed = cell == "refused_reset";
+    std::printf("  without materials from frame %u of the loop; made %u times, let go %u, new scenes %u (%u without materials)\n", without_from, made, refused, restarted, restarted_without);
+    bar("the materials were made once, and are gone from that frame on",
+        made == 1 && without_from >= (cell == "refused_first" ? 0u : removed ? 1u : REFUSED_AFTER) && without_from < frames - 20);
+    bar(removed ? "one new device, the materials paused" : rays ? "one new scene, without materials" : "the same scene, the materials let go of once",
+        removed ? (reset == 1 && restarted == 0 && refused == 0)
+        : rays  ? (reset == 0 && restarted == 1 && restarted_without == 1 && refused == 0)
+                : (reset == 0 && restarted == 0 && refused == 1));
+    bar("ray tracing never off", !off);
+  } else {
+    bar("the helper made its materials and kept them", made != 0 && refused == 0);
+  }
+  if (grows) bar("the placed room grew", grown);
+  if (debugs) {
     bar("D3D12's debug layer ran", layer);
     bar("not one error of it", layer_errors == 0);
   }

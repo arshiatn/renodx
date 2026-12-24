@@ -797,6 +797,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
+  // A request failed in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release (a later
+  // battle). The rays' own memory comes first, and that failure is none of the four.
+  bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
@@ -805,6 +808,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto new_scene = [&] {
     auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
     made->SetGameProcess(game_id);
+    if (hit_materials_left_out) {
+      made->LeaveOutHitMaterials();
+    }
     return made;
   };
   auto scene = new_scene();
@@ -1295,6 +1301,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
+    const bool held_materials = !removed && !stalled && scene->HeldHitMaterials();
+    hit_materials_left_out = hit_materials_left_out || held_materials;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
 #endif
@@ -1334,6 +1342,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       return;
     }
+    if (held_materials) {
+      ReShadeLogMessage(nullptr, 0, std::format("[TW ray tracing] Started again after a failed request ({}), without the hits' materials.", why).c_str());
+      return;
+    }
     if (!removed) {
       ++scene_failures;
       if (scene_off()) {
@@ -1345,8 +1357,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
-                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache and ReSTIR PT paused until "
-                                        "the game restarts."
+                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache, ReSTIR PT and Hit "
+                                        "Materials paused until the game restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
   // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
@@ -1828,6 +1840,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
+      hit_materials_left_out = false;
       scene = new_scene();
       scene_tried = false;
       scene_open = false;
@@ -2536,6 +2549,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 32) {
           shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
           shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+        }
+        if (version >= twattila::dlaa_bridge::MATERIALS_VERSION) {
+          shared->rt_surface_count = 0;
         }
       }
       if (kind(*shared) == 0) {

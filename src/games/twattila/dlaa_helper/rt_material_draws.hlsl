@@ -51,6 +51,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint kind = hit_materials[job.material].form & MATERIAL_KIND;
   HitSurface surface = (HitSurface)0;
   surface.material = job.material;
+  surface.layout = job.layout;
   uint i;
   if (kind != MATERIAL_KIND_FLOOR) {
     // Floats in the game's buffer.

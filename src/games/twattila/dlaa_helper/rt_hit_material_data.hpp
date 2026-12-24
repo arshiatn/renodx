@@ -124,8 +124,8 @@ class HitMaterialData {
   }
   [[nodiscard]] bool Made() const { return static_cast<bool>(frame_); }
 
-  // Made's opposite, with no list on the card that reads them.
-  void Reset() {
+  // Made's opposite, with no list on the card that reads them. The room comes back: a list still being recorded may have filled it.
+  Room Reset() {
     if (first_.ptr != 0) {
       for (UINT view = 0; view < VIEWS_READ; ++view) Read(view, nullptr, 16, 1);
       for (UINT view = 0; view < VIEWS_WRITTEN; ++view) Written(view, nullptr, 16, 1);
@@ -136,7 +136,6 @@ class HitMaterialData {
     materials_.Reset();
     places_.Reset();
     frame_.Reset();
-    room_ = {};
     capacity_ = 0;
     uploads_ = {};
     shared_ = {};
@@ -146,6 +145,7 @@ class HitMaterialData {
     blend_places_.clear();
     free_blends_.clear();
     blends_end_ = 0;
+    return std::exchange(room_, {});
   }
 
   // The add-on's stream-output buffers by their legacy handles [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:84, :91].
@@ -192,6 +192,7 @@ class HitMaterialData {
     uint8_t* const data = uploads_[slot].data;
     surface_count_ = static_cast<uint32_t>(tables.surfaces.size());
     if (surface_count_ == 0) return;
+    ++requests_;
     if (ring_next_ + surface_count_ > RING_SURFACES) {
       ring_next_ = 1;
     }
@@ -225,7 +226,7 @@ class HitMaterialData {
     if (number == 0 || number > surface_count_) return 0;
     dlaa_bridge::RtSurface& job = jobs_[number - 1];
     if (const uint32_t material = job.material; material < material_count_ && (materials_sent_[material].form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {
-      const auto [place, added] = blend_places_.try_emplace((uint64_t{record} << 32) | material, 0);
+      const auto [place, added] = blend_places_.try_emplace((uint64_t{record} << 32) | material, BlendPlace{.request = requests_});
       if (added && free_blends_.empty() && blends_end_ == BLENDS) {
         blend_places_.erase(place);
         *no_blend = true;
@@ -233,14 +234,15 @@ class HitMaterialData {
       }
       if (added) {
         if (free_blends_.empty()) {
-          place->second = blends_end_++;
+          place->second.place = blends_end_++;
         } else {
-          place->second = free_blends_.back();
+          place->second.place = free_blends_.back();
           free_blends_.pop_back();
         }
       }
-      job.padding[JOB_BLEND] = place->second + 1;
-      job.padding[JOB_BLEND_NEW] = added ? 1u : 0u;
+      job.padding[JOB_BLEND] = place->second.place + 1;
+      // For every draw of the request that made the place: what stands there is still another pair's.
+      job.padding[JOB_BLEND_NEW] = place->second.request == requests_ ? 1u : 0u;
     }
     return ring_first_ + number - 1;
   }
@@ -248,9 +250,9 @@ class HitMaterialData {
   // The mesh of `record` is gone and no list on the card reads it any more.
   void Forget(uint32_t record) {
     std::erase_if(blend_places_, [&](const auto& entry) {
-      const auto& [pair, place] = entry;
+      const auto& [pair, blend] = entry;
       if (static_cast<uint32_t>(pair >> 32) != record) return false;
-      free_blends_.push_back(place);
+      free_blends_.push_back(blend.place);
       return true;
     });
   }
@@ -293,6 +295,11 @@ class HitMaterialData {
     }
     Barriers(list, std::array{frame_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
     surface_count_ = 0;
+  }
+  // After WriteFrame, before `slot`'s list runs: this trace's hits find no entry.
+  void NoEntries(size_t slot) const {
+    constexpr uint32_t NONE = UINT32_MAX;
+    std::memcpy(uploads_[slot].data + offsetof(Frame, entries_first), &NONE, sizeof(NONE));
   }
 
  private:
@@ -361,9 +368,14 @@ class HitMaterialData {
   uint32_t surface_count_ = 0;
   uint32_t ring_first_ = 1;
   uint32_t ring_next_ = 1;
-  std::unordered_map<uint64_t, uint32_t> blend_places_;  // by a mesh's record and a material's number
+  struct BlendPlace {
+    uint32_t place = 0;    // among the blends' constants
+    uint32_t request = 0;  // the one that made it
+  };
+  std::unordered_map<uint64_t, BlendPlace> blend_places_;  // by a mesh's record and a material's number
   std::vector<uint32_t> free_blends_;
   uint32_t blends_end_ = 0;
+  uint32_t requests_ = 0;  // with materials, so far
 };
 
 }  // namespace twattila::dlaa_helper

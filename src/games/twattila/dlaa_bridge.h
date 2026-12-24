@@ -260,7 +260,7 @@ constexpr uint32_t RT_CONSTANT_ROWS = 1024;
 constexpr uint32_t RT_CONSTANT_ROW_BYTES = 48;
 constexpr uint32_t RT_SURFACE_REGISTERS = 32;
 // The shared stream-output buffers: a corner's 8 words, an instance's 16, a surface's registers and behind the last surface's the
-// frame's own values (RT_FRAME_*, each the game's float or its first).
+// frame's own values (RT_FRAME_*, each the game's bits: a float or its first, the weather an int).
 constexpr uint32_t RT_VERTEX_VALUE_BYTES = 32;
 constexpr uint32_t RT_VERTEX_VALUES = 64u * 1024u * 1024u / RT_VERTEX_VALUE_BYTES;
 constexpr uint32_t RT_INSTANCE_VALUE_BYTES = 64;
@@ -271,7 +271,7 @@ constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = (RT_SURFACES + 1) * RT_SURFACE_C
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;
-constexpr uint32_t RT_FRAME_WEATHER = 4;  // 1: rain
+constexpr uint32_t RT_FRAME_WEATHER = 4;  // an int, 1: rain
 constexpr uint32_t RT_FRAME_RAIN_GLOSS = 5;
 constexpr uint32_t RT_FRAME_RAIN_SPECULAR = 6;
 constexpr uint32_t RT_FRAME_VALUES = 7;
@@ -1065,7 +1065,7 @@ struct Shared {
   uint32_t rt_material_count = 0;
   uint32_t rt_surface_count = 0;
   uint32_t rt_place_row_count = 0;
-  uint32_t rt_values_flags = 0;
+  uint32_t rt_values_padding = 0;
   // As rt_captures: a new placed mesh's own draw as RtPlacement::surface, and its first corner in the vertex values (RT_NO_CORNERS).
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};

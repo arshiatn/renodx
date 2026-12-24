@@ -39,7 +39,8 @@ struct HitReadAnswer {
   uint32_t material = 0;  // the surface's
   uint32_t blend = 0;
   uint32_t flags = 0;
-  std::array<uint32_t, 5> surface_padding = {};
+  uint32_t layout = 0;
+  std::array<uint32_t, 4> surface_padding = {};
   std::array<uint32_t, 24> constants = {};
   dlaa_bridge::RtMaterial record;
   std::array<std::array<uint32_t, 8>, 3> corners = {};

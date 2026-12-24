@@ -3034,6 +3034,12 @@ class RtScene12 {
   void UseLightList(std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> list) { light_list_ = std::move(list); }
   // The placed draws' materials of the next trace request (v71; no surfaces: none).
   void UseMaterials(MaterialTables tables) { material_tables_ = std::move(tables); }
+  // Whether the hits' materials hold some of the pools' memory: also once they are refused, the heaps mapped for them stay the scene's.
+  [[nodiscard]] bool HeldHitMaterials() const {
+    return hit_materials_.Made() || pool_regions_[POOL_STATIC_CORNERS].mapped != 0 || pool_regions_[POOL_BLENDS].mapped != 0;
+  }
+  // Before its first request: the rays without the hits' materials.
+  void LeaveOutHitMaterials() { hit_materials_refused_ = true; }
 
 #if defined(RENODX_RECORDER)
   // The bridge recorder (tests: the recorder build's RENODX_TW_RECORD and "play" command, main.cpp; rt_recording.h;
@@ -10069,9 +10075,9 @@ class RtScene12 {
       {D3D12_AUTO_BREADCRUMB_OP_EXECUTEEXTENSIONCOMMAND, "ExtensionCommand"},
   }};
   static constexpr size_t SLOTS = 3;
+  static_assert(SLOTS == HitMaterialData::SLOTS);
 #if defined(RENODX_RRG)
   static_assert(SLOTS <= RrgContext::SLOTS);
-  static_assert(SLOTS == HitMaterialData::SLOTS);
 #endif
   // A slot's GPU timestamps: a trace's start, scene, TLAS, end, its clusters' start and end (a paths request's start and
   // end at 4, 5), then the profile's (RT_PROFILE) parts' ends: a trace's sun, AO, local lights (fog after); a paths
@@ -12171,6 +12177,25 @@ class RtScene12 {
     return true;
   }
 
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_MATERIAL_POOLS=<frame>[,<which>] (GPU harness): no memory from that trace's frame on, for the hits' materials' pools (0, as
+  // unset), for the rays' own while the materials hold some (1), for the materials' in the request before a grown placed room goes in (2).
+  struct TestMaterialPoolsValues {
+    uint32_t from = UINT32_MAX;
+    uint32_t which = 0;
+  };
+  static TestMaterialPoolsValues TestMaterialPools() {
+    static const TestMaterialPoolsValues values = [] {
+      std::array<wchar_t, 32> value = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", value.data(), static_cast<DWORD>(value.size())) == 0) return TestMaterialPoolsValues{};
+      wchar_t* rest = nullptr;
+      const auto from = static_cast<uint32_t>(std::wcstoul(value.data(), &rest, 10));
+      return TestMaterialPoolsValues{.from = from, .which = (*rest == L',' ? static_cast<uint32_t>(std::wcstoul(rest + 1, nullptr, 10)) : 0u)};
+    }();
+    return values;
+  }
+#endif
+
   // RENODX_TW_TEST_BUFFERS (GPU harness): each report counts the buffers Buffer made since the last (warm: none a frame).
   static bool TestBuffers() {
     static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_BUFFERS", nullptr, 0) != 0;
@@ -12281,8 +12306,11 @@ class RtScene12 {
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     made->tlas_scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_COMMON);
-    return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && made->tlas_scratch
-           && (!with_materials || MakeMaterialRoom(capacity, &made->materials));
+    // Without memory for the materials' the rays' own room stands: the request that puts it in asks once more, then lets the materials go.
+    if (with_materials && !MakeMaterialRoom(capacity, &made->materials)) {
+      made->materials = {};
+    }
+    return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && made->tlas_scratch;
   }
 
   bool MakeMaterialRoom(uint32_t capacity, HitMaterialData::Room* made) const {
@@ -12293,10 +12321,13 @@ class RtScene12 {
   void RefuseHitMaterials(std::string_view why) {
     slow_report_ += std::format("{}[TW ray tracing] Hit materials: {}: the rays go on without them.", slow_report_.empty() ? "" : "\n", why);
     hit_materials_refused_ = true;
+    pool_regions_[POOL_STATIC_CORNERS].buffer = nullptr;
+    pool_regions_[POOL_BLENDS].buffer = nullptr;
     if (WaitFor(own_value_)) {
-      hit_materials_.Reset();
-      pool_regions_[POOL_STATIC_CORNERS].buffer = nullptr;
-      pool_regions_[POOL_BLENDS].buffer = nullptr;
+      // This request's list may have filled the room already (UseRoom).
+      HitMaterialData::Room room = hit_materials_.Reset();
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.entries)});
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.surfaces)});
     }
   }
 
@@ -12305,22 +12336,22 @@ class RtScene12 {
   bool OpenHitMaterials(ID3D12GraphicsCommandList* list, const dlaa_bridge::Shared& shared) {
     if (hit_materials_refused_) return false;
     if (!hit_materials_.Made()) {
+      bool made = MakePso(RT_MATERIAL_DRAWS, sizeof(RT_MATERIAL_DRAWS), &material_draws_pipeline_)
+                  && MakePso(RT_PLACE_MATERIALS, sizeof(RT_PLACE_MATERIALS), &place_materials_pipeline_);
 #if defined(RENODX_RECORDER)
-      const std::span<const unsigned char> draws_code = RT_MATERIAL_DRAWS_CHECK;
+      // In the first one's place its build that counts the blends that change under their mesh and material.
+      material_draws_pipeline_.Reset();
       blend_changes_ = Buffer(sizeof(uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       blend_changes_readback_ = Buffer(SLOTS * sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-      const bool counts = blend_changes_ && blend_changes_readback_ && SUCCEEDED(blend_changes_readback_->Map(0, nullptr, reinterpret_cast<void**>(&blend_changes_data_)));
-#else
-      const std::span<const unsigned char> draws_code = RT_MATERIAL_DRAWS;
-      constexpr bool counts = true;
+      made = made && blend_changes_ && blend_changes_readback_ && SUCCEEDED(blend_changes_readback_->Map(0, nullptr, reinterpret_cast<void**>(&blend_changes_data_)))
+             && MakePso(RT_MATERIAL_DRAWS_CHECK, sizeof(RT_MATERIAL_DRAWS_CHECK), &material_draws_pipeline_);
 #endif
       ComPtr<ID3D12Resource> corners = PoolBuffer(pool_regions_[POOL_STATIC_CORNERS].room, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
       ComPtr<ID3D12Resource> blends = PoolBuffer(pool_regions_[POOL_BLENDS].room, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       pool_regions_[POOL_STATIC_CORNERS].buffer = corners.Get();
       pool_regions_[POOL_BLENDS].buffer = blends.Get();
       HitMaterialData::Room room;
-      if (!counts || !MakePso(draws_code.data(), draws_code.size(), &material_draws_pipeline_) || !MakePso(RT_PLACE_MATERIALS, sizeof(RT_PLACE_MATERIALS), &place_materials_pipeline_)
-          || !MakeMaterialRoom(placed_capacity_, &room) || !WaitFor(own_value_)
+      if (!made || !MakeMaterialRoom(placed_capacity_, &room) || !WaitFor(own_value_)
           || !hit_materials_.Make([this](auto... of) { return Buffer(of...); }, std::move(corners), std::move(blends))) {
         RefuseHitMaterials("no memory or no pipeline for them");
         return false;
@@ -12330,6 +12361,9 @@ class RtScene12 {
                                   placed_capacity_, (uint64_t{placed_capacity_} * 2 * (HitMaterialData::ENTRY_BYTES + HitMaterialData::SURFACE_BYTES)) >> 20,
                                   HitMaterialData::UPLOAD_BYTES >> 20);
     }
+#if defined(RENODX_RECORDER)
+    if (shared.rt_values_generation == 0) return true;  // RENODX_TW_TEST_PLACE_MATERIALS: rt_place's form alone
+#endif
     if (!hit_materials_.OpenShared(shared, [this] { return WaitFor(own_value_); })) {
       RefuseHitMaterials("the add-on's buffers could not be opened");
       return false;
@@ -14757,6 +14791,16 @@ class RtScene12 {
         if (!MakePlacedRoom(capacity, made.get(), with_materials)) return nullptr;
         return made;
       });
+    }
+#if defined(RENODX_RECORDER)
+    // Tests: rt_place in its form with materials for a recording, which has none: the picture must stay as it is.
+    static const bool place_with_materials = GetEnvironmentVariableW(L"RENODX_TW_TEST_PLACE_MATERIALS", nullptr, 0) != 0;
+    if (place_with_materials && shared.rt_values_generation == 0 && !hit_materials_.Made()) {
+      OpenHitMaterials(list, shared);
+    }
+#endif
+    if (std::exchange(material_pools_refused_, false) && hit_materials_.Made()) {
+      RefuseHitMaterials("no memory for their pools");
     }
     // The placed draws' materials, once the room is the trace's.
     const bool brings_materials = version >= dlaa_bridge::MATERIALS_VERSION && !material_tables_.surfaces.empty() && OpenHitMaterials(list, shared);
@@ -17520,7 +17564,29 @@ class RtScene12 {
         {.region = POOL_BLENDS, .end = hit_materials_.BlendBytes()},
     }};
     need_.pools = pools_used;
-    if (!MapPools(pools_used, "the pools")) return skip("Ray tracing: no memory for its pools");
+    bool no_room = false;
+    bool no_material_room = false;
+#if defined(RENODX_RECORDER)
+    if (const auto [from, which] = TestMaterialPools(); frame >= from) {
+      no_room = which == 1 && HeldHitMaterials();
+      no_material_room = which == 0;
+      if (which == 2 && placed_growing_.valid()) {
+        placed_growing_.wait();
+        no_material_room = true;
+      }
+    }
+#endif
+    // The materials' two, the last, by themselves: a skipped request costs the scene, and the fourth one ray tracing until the game
+    // restarts (main.cpp scene_off). Without memory for them this trace's hits find no entry (what its list writes to tiles not mapped is
+    // dropped, tier 2), and the next request lets the materials go. Without memory for the rays' own while the materials hold some, the
+    // next scene goes without them (main.cpp hit_materials_left_out).
+    constexpr size_t MATERIAL_POOLS = 2;
+    const std::span<const PoolWant> pools(pools_used);
+    if (no_room || !MapPools(pools.first(pools.size() - MATERIAL_POOLS), "the pools")) return skip("Ray tracing: no memory for its pools");
+    if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {
+      hit_materials_.NoEntries(slot_index);
+      material_pools_refused_ = true;
+    }
 #if defined(RENODX_RECORDER)
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, [this](ComPtr<ID3D12PipelineState>* made) { return MakePso(RT_HIT_READ, sizeof(RT_HIT_READ), made); })) {
       Mark(list, L"hit read");
@@ -22975,6 +23041,7 @@ class RtScene12 {
   MaterialTables material_tables_;  // UseMaterials
   HitMaterialData hit_materials_;
   bool hit_materials_refused_ = false;
+  bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;
   ComPtr<ID3D12PipelineState> material_draws_pipeline_;
   ComPtr<ID3D12PipelineState> place_materials_pipeline_;

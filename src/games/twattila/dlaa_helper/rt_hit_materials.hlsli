@@ -15,7 +15,7 @@
 struct HitEntry {
   uint4 instance[4];  // rt_material_inputs.hpp's INSTANCE words
   uint surface;       // 0: none; HIT_SURFACE_BESIDE: hit_own_surfaces, the same index; else a number in hit_surfaces
-  uint3 lights;       // its own fires' first light: none yet
+  uint3 lights;       // its own fires' first light + 1, 0: none (RTXPT SubInstanceData.h:38 has 0xFFFFFFFF for none): none yet
   float4 rows[3];     // the copy's own (Turn::ROWS_BESIDE)
 };
 static const uint HIT_SURFACE_BESIDE = 0x80000000u;
@@ -24,7 +24,8 @@ struct HitSurface {
   uint material;
   uint blend;  // MATERIAL_KIND_BLEND: its place in hit_blends + 1; 0: none
   uint flags;  // HIT_DRAW_*
-  uint padding[5];
+  uint layout;  // the mesh's, rt_material_inputs.hpp Layout: its corners' words, whatever the material's kind (MATERIAL_KIND_FLOOR lies on any)
+  uint padding[4];
   uint constants[24];  // by the material's kind: HIT_CONSTANT_*
 };
 static const uint HIT_DRAW_UNLIT = 1u;
@@ -77,7 +78,7 @@ struct HitFrame {
   float time;
   float2 wind;
   float snow;
-  float weather;  // 1: rain
+  uint weather;  // the game's g_weather_type is a whole number: 1 rain
   float rain_gloss;
   float rain_specular;
   uint padding[5];
