@@ -52,6 +52,12 @@ unsigned Lines(std::string_view text) {
   return count;
 }
 
+// What went wrong, by the log. Not NVIDIA's own updater: Streamline asks its server for newer models at each start, and says
+// "failed" when no answer comes; nothing of ours waits for it or uses it.
+unsigned Faults() {
+  return Lines("failed") + Lines("refused") + Lines("lost") - Lines("NVSDK_NGX_UpdateFeature(&applicationId, feature) failed");
+}
+
 // The fresh helper's start may follow (the test keeps one helper's process at a time: tw_helper_lifetime's child_witness).
 void ForgetEndedHelper() {
   if (child_witness != nullptr && WaitForSingleObject(child_witness, 0) == WAIT_OBJECT_0) CloseHandle(std::exchange(child_witness, nullptr));
@@ -509,7 +515,7 @@ int RunCase(std::string_view name) {
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
-    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
+    Check(Faults() == 0, "nothing failed");
     return end();
   }
   if (name == "rays_late") {
@@ -568,7 +574,7 @@ int RunCase(std::string_view name) {
     Check(status.starts_with("Ray tracing starts: "), "the row says that the rays start");
     Check(frames_with == FRAMES_WITH_RAYS && Lines(RAYS_OPENED) == 1 && not_traced == 0, "ray tracing opened once, every trace since answered");
     Check(Lines(HISTORY_RESTARTED) == 1, "the upscaler's history started again once");
-    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
+    Check(Faults() == 0, "nothing failed");
     return end();
   }
   if (name == "generation_beside_rays") {
@@ -603,7 +609,7 @@ int RunCase(std::string_view name) {
     Check(longest <= 500.0, "no request held up");
     menus.Trace();
     Check(Lines(RAYS_OPENED) == 1 && Lines(HISTORY_RESTARTED) == 1, "ray tracing opened once, the history started again once");
-    for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
+    Check(Faults() == 0, "nothing failed");
     Shutdown();
     CheckClosed();
     Check(DeleteFileW(helper_copy.c_str()) != FALSE, "the copy removed");
