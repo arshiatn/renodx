@@ -37,8 +37,7 @@ inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
 }
 
 // cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from
-// triangles, for rooms of so many clusters. The built room may grow after the compact pass wrote the first two, so nothing
-// that pass writes may lie behind the built arguments.
+// triangles, for rooms of so many clusters. The rooms grow once a request, before the compact pass writes any of them.
 struct ArgumentsLayout {
   uint32_t templated = 0;
   uint32_t built = 0;
