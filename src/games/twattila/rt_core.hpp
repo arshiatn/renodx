@@ -5623,6 +5623,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         runtime.eye = runtime.positions.camera;
       }
     }
+    if (runtime.eye[3] != 0.f || depth != nullptr) {
+      dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame));
+    }
     if (runtime.eye[3] != 0.f) {
       const auto drawn = (host.drawn_surface != nullptr ? host.drawn_surface(native) : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
       // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
@@ -6606,7 +6609,7 @@ inline std::string GameMemory() {
   uint64_t shared_bytes = 0;
   const auto& bridge = dlaa_bridge::bridge;
   for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
-                             &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
+                             &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_places[1], &bridge.rt_places[2], &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                              &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
@@ -6686,6 +6689,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           const auto drawn = (internal::host.drawn_surface != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_surface(native)
                                                                                                : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
           const internal::ComputeState kept(native);
+          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
                              {objects.surface_depth.Get(), drawn[0].Get(), drawn[1].Get()},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get(), bridge.rt_geo_normal.uav.Get()}, &runtime.positions, sizeof(runtime.positions),

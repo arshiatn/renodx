@@ -5,9 +5,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 
 // NVIDIA's DLSS runs only in 64-bit processes; Attila, Rome II and Thrones are 32-bit. The DLAA bridge: the addon
 // (dlaa_bridge.hpp) shares its inputs, output and a fence with a 64-bit helper (dlaa_helper/main.cpp) on the same GPU,
@@ -45,7 +47,9 @@ namespace twattila::dlaa_bridge {
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
-constexpr uint32_t VERSION = 76;
+// v77: the pixels' places in textures that take turns, at the block's end (rt_places). Its number is the next free one when it lands.
+constexpr uint32_t VERSION = 77;
+constexpr uint32_t RT_PLACES_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -1168,6 +1172,74 @@ struct Shared {
   // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
   // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
   uint64_t specular_f0 = 0;
+  // v77. The addon's: the places' other textures (as rt_positions, which is number 0; these are 1 and 2; 0: none, then rt_positions
+  // alone holds every frame's). By request: the one it reads, and the one with last frame's as that request compares with them
+  // (RT_PLACES_NONE: none). PlacesTurn picks them.
+  uint64_t rt_places[2] = {};
+  uint32_t rt_places_now = 0;
+  uint32_t rt_places_last = 0;
+};
+constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
+// The places' textures in turn, so that last frame's need no copy [NV: RTXDI FullSample Source/RenderTargets.cpp:292-294 swaps Depth
+// and PrevDepth each frame]. [OURS: the third texture. That sample has one surface a frame; here the reflections of water start on the
+// water, written after the frame's light was traced from the ground below it, and the next frame compares with both.]
+struct PlacesTurn {
+  struct Written {
+    uint32_t texture = RT_PLACES_NONE;
+    uint32_t frame = 0;
+    // Its texture, if `frame` is the one after it.
+    [[nodiscard]] constexpr uint32_t Before(uint32_t next) const { return (frame + 1 == next) ? texture : RT_PLACES_NONE; }
+  };
+  uint32_t now = 0;          // the texture the next request reads
+  uint32_t trace_last = RT_PLACES_NONE;
+  uint32_t reflect_last = RT_PLACES_NONE;
+  Written ground;            // a frame's trace's
+  Written paths;             // a frame's first Light Bounce's or reflections request's
+  Written paths_before;      // the frame before's
+  Written water;             // a frame's reflections', from the water
+  bool water_kept = false;   // `water` is what the next frame's reflections compare with (Softer Water Reflections)
+
+  // The first of `count` textures that is none of `held`, the last if all are; nothing names what it held any more.
+  constexpr void Take(uint32_t count, std::initializer_list<uint32_t> held) {
+    now = 0;
+    while (now + 1 < count && std::ranges::find(held, now) != held.end()) ++now;
+    for (Written* written : {&ground, &paths, &paths_before, &water}) {
+      if (written->texture == now) written->texture = RT_PLACES_NONE;
+    }
+  }
+  // The texture for `frame`'s places from the ground's depth.
+  constexpr uint32_t TakeGround(uint32_t count, uint32_t frame) {
+    if (ground.texture != RT_PLACES_NONE && ground.frame == frame) return now;
+    Take(count, {ground.Before(frame), paths.Before(frame), water.Before(frame)});
+    trace_last = ground.Before(frame);
+    ground = {.texture = now, .frame = frame};
+    return now;
+  }
+  // The texture for `frame`'s places from the water's depth, before its reflections; `kept`: Softer Water Reflections.
+  constexpr uint32_t TakeWater(uint32_t count, uint32_t frame, bool kept) {
+    const bool light_first = paths.texture != RT_PLACES_NONE && paths.frame == frame;
+    reflect_last = (light_first ? paths_before : paths).Before(frame);
+    if (light_first && kept && water_kept && water.Before(frame) != RT_PLACES_NONE) {
+      reflect_last = water.texture;
+    }
+    // Without a third texture one of the two goes, and what compares with it finds none.
+    Take(count, {ground.texture, reflect_last});
+    if (reflect_last == now) {
+      reflect_last = RT_PLACES_NONE;
+    }
+    water = {.texture = now, .frame = frame};
+    water_kept = light_first && kept;
+    return now;
+  }
+  // `frame`'s Light Bounce or reflections go to the helper: what they compare with.
+  constexpr uint32_t ForPaths(uint32_t frame) {
+    const bool first = paths.texture == RT_PLACES_NONE || paths.frame != frame;
+    if (first) {
+      paths_before = paths;
+      paths = {.texture = now, .frame = frame};
+    }
+    return (water.texture == now && water.frame == frame) ? reflect_last : paths_before.Before(frame);
+  }
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1179,7 +1251,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 76) return sizeof(Shared);
+  if (version >= 77) return sizeof(Shared);
+  if (version >= 76) return offsetof(Shared, rt_places);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
@@ -1262,7 +1335,9 @@ static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(S
               "v75 starts right after v74's block in both builds");
 static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
               "v76 starts right after v75's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+              "v77 starts right after v76's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_places_last) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
