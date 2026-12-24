@@ -15,7 +15,7 @@ ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Resta
 | SDR | The game's own picture (its map response, clipped highlights), scaled by Paper White. |
 | PsychoV31 - Native Tone | PsychoV31 after the map's gamma / brightness response. |
 | PsychoV31 - Full Replacement | PsychoV31 in place of that response (the earlier builds' last V31 mode). |
-| PsychoV35 | Recommended (its preset button). Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
+| PsychoV35 | Recommended (its preset button). Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100, the sky moved once since 2026-12-25: it leaned toward cyan), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
 | Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). The default for new players; Reset selects it. |
 
 The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or

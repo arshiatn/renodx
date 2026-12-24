@@ -18,6 +18,8 @@
 // curve (no room above white to extend into), PsychoV31 maps to that white within BT.709; clipped as the game.
 #include "../shared.h"
 #include "../../twattila/psycho_test31.hlsli"
+// The reference of Hue Clip Emulation here is the game's own SDR colour: the sky, too, is moved once, not twice.
+#define TW_HUE_SKY_SCALE 1.f
 #include "../../twattila/psycho35.hlsli"
 
 // PsychoV35: the exponent by which the film curve falls off above mid gray toward PsychoV35's own line. Fitted: 0.004 to

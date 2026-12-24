@@ -67,6 +67,8 @@ Texture2D<float4> g_hdr_rgb_texture : register(t0);
 // 3Dmigoto declarations
 #define cmp -
 #include "../shared.h"
+// The reference of Hue Clip Emulation here is the game's own SDR colour: the sky, too, is moved once, not twice.
+#define TW_HUE_SKY_SCALE 1.f
 #include "../../twattila/psycho35.hlsli"
 #include "../tone_curve.hlsli"
 

@@ -10,6 +10,8 @@
 // value past 1 (stock saturate) as light, rolled off below Peak.
 #include "../shared.h"
 #include "../../twattila/psycho_test31.hlsli"
+// The reference of Hue Clip Emulation here is the game's own SDR colour: the sky, too, is moved once, not twice.
+#define TW_HUE_SKY_SCALE 1.f
 #include "../../twattila/psycho35.hlsli"
 #include "../uncharted2extended.hlsli"
 

@@ -71,6 +71,7 @@ with DLSS: no smear.
 
 ## Next release: notes draft
 
+- Changed: PsychoV35's **sky** keeps the game's own blue; it leaned toward cyan. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)

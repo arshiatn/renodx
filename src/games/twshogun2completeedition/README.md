@@ -5,6 +5,7 @@
 - Changed: **PsychoV35** follows every map's own film curve in the shadows, Fall of the Samurai's campaign map too: that map's
   shadows are much brighter than before (they were up to 4.5 times too dark), as in the game's SDR picture. V35 Contrast,
   Shadows, Saturation and Highlight Contrast start at 1 again; saved values are cleared once. (Not run in game.)
+- Changed: PsychoV35's **sky** keeps the game's own blue; it leaned toward cyan. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Fixed: with the game's own DLSS, frame generation off and every ray-traced effect off, the video memory of the add-on's DLSS, FSR
   or XeSS is given back. Before, it stayed taken until the game was restarted. (Not run in game.)

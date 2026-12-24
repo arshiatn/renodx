@@ -14,6 +14,9 @@
 // with its lift and black, the handoff anchored at mid gray, Hue Clip toward the stock.
 // sdr 1: the game's SDR picture (its curve, each channel clipped at 1).
 #include "shared.h"
+// The games whose reference is their own SDR colour move the sky once, the others (HueClip) twice.
+static float sky_scale = 2.f;
+#define TW_HUE_SKY_SCALE sky_scale
 #include "psycho35.hlsli"
 
 Texture2D<float4> scene : register(t0);
@@ -82,6 +85,7 @@ float3 ChannelCurve(float3 c, int kind) {
 float4 main(float4 position : SV_Position) : SV_Target {
   const float3 c = scene.Load(int3(position.xy, 0)).xyz;
   const int kind = int(curve + 0.5f);
+  if (kind == 3 || kind == 4 || kind == 5 || kind == 8) sky_scale = 1.f;
   const float y = renodx::color::y::from::BT709(c);
   float3 hued;
   float mid_gray = 0.18f;
