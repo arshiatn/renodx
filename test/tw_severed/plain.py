@@ -1,13 +1,13 @@
 """A recording as a card without NVIDIA's clusters leaves it (R-2939), for plays with RENODX_TW_NO_CLUSTERS: the player refuses one made with
 them ("recorded on another device"). Without a graphics card.
   python -I -B plain.py <recording folder> <new folder> [<recording folder> <new folder> ...]
-The state says no clusters and has no cluster sets; its histories, meshes and pools stay. The requests are the recording's own files: the
+The state says no clusters and has neither cluster sets nor their pool; its histories, meshes and pools stay. The requests are the recording's own files: the
 helper takes no compact draw without clusters. Folders with one state.bin share one new one."""
 import os, pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import scene
 
-FIELD, SET = 5, 7  # rt_recording.h ChunkKind
+BUFFER, FIELD, SET = 4, 5, 7  # rt_recording.h ChunkKind
 # A device's own choice, and what the clusters' room counted: 0 without them.
 ZEROED = {"clusters", "template_bytes", "clusters_crowded", "templated_wanted", "built_wanted", "set_drops"}
 
@@ -21,6 +21,8 @@ def write_state(source, target):
             start, end = end, at + size
             if kind == SET:
                 left_out += 1
+            elif kind == BUFFER and name == "set_pool":
+                continue
             elif kind == FIELD and name in ZEROED:
                 out.write(file[start:at] + bytes(size))
                 zeroed.add(name)
