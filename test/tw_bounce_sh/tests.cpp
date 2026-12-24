@@ -25,8 +25,8 @@
 //     normals' sum not divided first, with and without a bound of 1e-12 on the weight.
 //   8 (R-3029) level ground to the horizon at Half and Quarter, 2160 and 1080 rows: each ground pixel has the bounce of its
 //     nearest texel where the window's 3 % finds none; bit for bit the apply without that step wherever that one has any
-//     (posts one pixel wide, MSAA, the directional light, a view smaller than its textures, item 6's room); CONTROLS: the
-//     apply without the step, five planted faults.
+//     (posts one pixel wide, MSAA, the directional light, a view smaller than its textures, Full, item 6's room), none in the
+//     sky; CONTROLS: the apply without the step, six planted faults.
 //   t (alone, not V1): on the hardware GPU each pass' time at 3840 x 2160, the build before's and the row off / on.
 // tests.exe <repository> <before root> [items] (the before root: each add-on's shaders that include Light Bounce files
 // built before, <root>\<game>\*.cso; items: which to run, e.g. 24, all by default)
@@ -1448,7 +1448,7 @@ Scene LevelGround(UINT width, UINT height, V3 normal, bool posts) {
       } else if (ray.y < 0) {
         SetPixel(&scene, i, normal, {0.f, 0.f, 0.f}, 1.f, -2 / ray.y, 0);
       } else {
-        SetPixel(&scene, i, {0, 1, 0}, {0.f, 0.f, 0.f}, 1.f, INFINITY, -1);
+        SetPixel(&scene, i, {0, 1, 0}, {0.f, 0.f, 0.f}, 1.f, 1e9, -1);  // as Ryse, Divinity 2 and Unreal give the sky
       }
     }
   }
@@ -1495,7 +1495,7 @@ struct GroundCount {
   size_t filled = 0;   // pixels without a texel within 3 %
   size_t empty = 0;    // of them: no surface in the window at all
   size_t changed = 0;  // other pixels that differ from the apply without the step
-  size_t wrong = 0;    // of the filled: not the nearest texel's light (none: not 0)
+  size_t wrong = 0;    // of the filled: not the nearest texel's light (none: not 0); of the sky: any light
 };
 
 // `now` against `before` (the apply without the step) and the nearest texel worked out here.
@@ -1507,7 +1507,10 @@ GroundCount CountGround(const Scene& scene, const Chain& chain, const std::vecto
   for (UINT y = 0; y < scene.camera.height; ++y) {
     for (UINT x = 0; x < scene.camera.width; ++x) {
       const size_t i = (size_t{y} * scene.camera.width) + x;
-      if (scene.surface[i] < 0) continue;
+      if (scene.surface[i] < 0) {
+        count.wrong += (now[i][0] == 0.f) ? 0 : 1;  // the sky: none, whatever its window holds
+        continue;
+      }
       if (before[i][0] != 0.f) {
         count.changed += (now[i] == before[i]) ? 0 : 1;
         continue;
@@ -1541,7 +1544,7 @@ GroundCount CountGround(const Scene& scene, const Chain& chain, const std::vecto
 
 void FarGround(const Passes& on) {
   std::printf("\n== 8. Level ground to the horizon, eye 2 m, 54 degrees: the nearest texel where none is within 3 %%\n");
-  constexpr std::pair<const char*, const char*> WITHOUT = {"if (!(kept.a > 0.f)) {\n    uint2 size;", "if (false) {\n    uint2 size;"};
+  constexpr std::pair<const char*, const char*> WITHOUT = {"if (!(kept.a > 0.f) && distance < 1e5f) {\n    uint2 size;", "if (false) {\n    uint2 size;"};
   struct Build {
     const char* name;
     Defines defines;
@@ -1599,6 +1602,12 @@ void FarGround(const Passes& on) {
   // The other forms, each at 4K.
   const auto without = ApplyWith({WITHOUT}, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}});
   if (!without) return Verdict(false, "  the apply without the step: not built");
+  {
+    const Scene full = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, true);
+    Chain chain = MakeChain(full, 1);
+    GroundBounce(full, &chain, false, 0);
+    Verdict(Applied(chain, without) == Applied(chain, on.apply), "  Full: the step changes nothing, the sky included");
+  }
   for (int msaa = 1; msaa <= 2; ++msaa) {
     const Scene ground = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, false);
     Chain chain = MakeChain(ground, 2);
@@ -1666,12 +1675,13 @@ void FarGround(const Passes& on) {
     std::vector<std::pair<const char*, const char*>> texts;
     bool right;
   };
-  const std::array<Fault, 5> faults = {{
+  const std::array<Fault, 6> faults = {{
       {"a view smaller than its textures", {}, true},
       {"CONTROL, the farthest texel", {{"surface > 0.f && difference < nearest_difference", "surface > 0.f && (nearest_difference > 1.e29f || difference > nearest_difference)"}}, false},
       {"CONTROL, a texel of the sky", {{"surface > 0.f && difference < nearest_difference", "difference < nearest_difference"}}, false},
       {"CONTROL, texels past the view", {{"int2(BounceRegionLast(0u, size))", "int2(size) - 1"}}, false},
       {"CONTROL, the view depth for the distance", {{"abs(surface - distance);\n", "abs(surface - position.z);\n"}}, false},
+      {"CONTROL, a pixel of the sky", {{" && distance < 1e5f", ""}}, false},
   }};
   Chain chain = MakeChain(posts, 2);
   chain.lb.texel_centre = 1.f;

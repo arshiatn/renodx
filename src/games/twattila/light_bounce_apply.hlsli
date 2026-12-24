@@ -193,9 +193,9 @@ void main(float4 v0 : SV_Position0,
   // No texel within the window's 3 % of the pixel's distance (level ground from about 139 m on at 4K and Half: the next
   // texel's row lies farther off than that): the nearest in depth alone, never nothing [NV: NRD README.md:936 (4.18.1),
   // "Nearest Z" upsampling; NRD-Sample c51b24dc3ab0 Composition.cs.hlsl:34-66]. Not the sky's texels (a 0) nor those past
-  // the view's part (older frames').
+  // the view's part (older frames'). A pixel of the sky (light_bounce_trace.hlsli's bound) has none [NV: the same file:98-107].
   [branch]
-  if (!(kept.a > 0.f)) {
+  if (!(kept.a > 0.f) && distance < 1e5f) {
     uint2 size;
     t_bounce.GetDimensions(size.x, size.y);
     const int2 view_last = min(last, int2(BounceRegionLast(0u, size)));
