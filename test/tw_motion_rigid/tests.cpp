@@ -25,6 +25,9 @@
 //           screen's edge (120 frames of pan, 120 still): 0 flagged moved, 0 with a motion of their own; their motion the
 //           camera's: 99.9 % within 1e-2 px, none above 0.1 px. CONTROL: today's two searches, at every spacing (the first
 //           of up to 8 frame phases that fails: today's records follow the frame number).
+//   T-SCALE a thing of 2 m a frame on the campaign maps (0.1 units a metre: Pharaoh, Troy; 0.04: Attila, Rome II, Thrones,
+//           Warhammer I + II), by place and through today's searches: its own motion within 1e-2 px in each of the last 20 of
+//           80 frames. CONTROLS at 0.1: a twentieth for every game (the search ends at 1.25 m), the scale sent as a yes.
 //   T-FAR   T-RIG0 and T-RIG where the battles are fought (a recording's eye: -812.8, 92.4, 424.2): the eye and 400 objects 3
 //           to 30 m before it 300 m and 1 km from the world's origin, the camera turned, still and moving, a new jitter
 //           each frame in the game's rows: T-RIG0's bars (99.9 % within 1e-2 px, none above 0.1 px), >= 95 % of the moving known
@@ -1049,10 +1052,12 @@ static void TestStanding() {
     }
     tests.push_back(std::move(test));
   }
-  for (const double spacing : {0.3, 1.0, 2.0}) {
-    Standing test = {.name = std::format("a row {} m apart at the campaign's scale", spacing), .scale = 0.05f};
-    for (double x = -100.0; x < 100.0; x += spacing) test.objects.push_back(place(x, 0.0, 5.2, test.scale));
-    tests.push_back(std::move(test));
+  for (const float scale : {0.04f, 0.1f}) {
+    for (const double spacing : {0.3, 1.0, 2.0}) {
+      Standing test = {.name = std::format("a row {} m apart on a campaign map of {} units a metre", spacing, scale), .scale = scale};
+      for (double x = -100.0; x < 100.0; x += spacing) test.objects.push_back(place(x, 0.0, 5.2, test.scale));
+      tests.push_back(std::move(test));
+    }
   }
   Host host = MakeHost(RIGID_SM3, true, true);
   Host today = MakeHost(RIGID_SM3, false, true);
@@ -1070,6 +1075,7 @@ static void TestStanding() {
     }
     const auto camera = [&](int frame) { return Camera(static_cast<float>(centre(frame)) * test.scale, 1.5f * test.scale, -25.f * test.scale); };
     twattila::frame_history::campaign_frames.store(test.scale != 1.f ? 1000000 : 0);
+    twattila::frame_history::campaign_metre.store(test.scale);
     const auto good = [](const Result& result) {
       return result.flagged == 0 && result.none == 0 && result.own == 0 && result.largest <= 0.1f && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
              && result.unknown_value == 0;
@@ -1095,6 +1101,35 @@ static void TestStanding() {
       Report(fails(before), std::format("CONTROL T-RIG0 today's two searches ({}, frame phase +{}) must fail", test.name, phase), before);
     }
     twattila::frame_history::campaign_frames.store(0);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- T-SCALE
+
+static void TestScale() {
+  const auto row = [](bool past, float scale, const std::vector<Change>& changes, const std::string& control) {
+    World world;
+    for (int frame = 0; frame < 80; ++frame) {
+      world.push_back({.objects = {{.number = 0, .rows = At((-79.0 + (2.0 * frame)) * scale, 0.0, 0.0)}}});
+    }
+    twattila::frame_history::campaign_frames.store(1000000);
+    twattila::frame_history::campaign_metre.store(scale);
+    Host host = MakeHost(RIGID_SM3, past, true, changes);
+    const Result result = Run(&host, RIGID_SM3, world, 1e-2f, [&](int) { return Camera(0.f, 1.5f * scale, -100.f * scale); });
+    twattila::frame_history::campaign_frames.store(0);
+    const auto& words = result.words.at(0);
+    const bool good = std::ranges::all_of(words | std::views::drop(words.size() - 20), [](char word) { return word == 'K'; });
+    Report(good == control.empty(), std::format("{}T-SCALE 2 m a frame at {} units a metre, {}{}", (control.empty() ? "" : "CONTROL "), scale,
+                                                (past ? "by place" : "today's searches"), (control.empty() ? "" : ", " + control + ", must fail")), result);
+    std::printf("     %s\n", std::string(words.begin(), words.end()).c_str());
+  };
+  if (!control_header.empty()) {
+    row(control_header == "scale_yes_past", 0.1f, {}, control_header);
+    return;
+  }
+  for (const bool past : {true, false}) {
+    for (const float scale : {0.04f, 0.1f}) row(past, scale, {}, "");
+    row(past, 0.1f, {{"asfloat(campaign)", "0.05f"}}, "a twentieth");
   }
 }
 
@@ -5194,7 +5229,7 @@ int main(int argc, char** argv) try {
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
-      {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
+      {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake},
   };

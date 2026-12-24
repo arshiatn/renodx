@@ -1390,7 +1390,7 @@ inline uint64_t MeshBit(const void* buffer) { return uint64_t{1} << (std::hash<c
 inline soldier_motion::FrameDraws SoldierDraws() {
   const auto& soldiers = state.objects.soldiers;
   return {.frame = soldiers.frame, .draws = soldiers.draws, .records = &soldiers.records, .pages = &soldiers.pages,
-          .time_step = soldiers.view.times[1] - soldiers.view.times[0], .campaign = soldiers.view.unit[2] != 0, .cut = soldiers.camera_cut};
+          .time_step = soldiers.view.times[1] - soldiers.view.times[0], .campaign = soldiers.view.unit[2], .cut = soldiers.camera_cut};
 }
 
 // The last frame of the soldiers drawn since the last look-up, if there are any. The compute bindings are put back; the caller
@@ -1634,7 +1634,7 @@ inline void DispatchPast(ID3D11DeviceContext* native, PastPhase phase, UINT coun
       .count = count,
       .phase = static_cast<uint32_t>(phase),
       .has_past = (past.previous ? 1u : 0u),
-      .campaign = (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u),
+      .campaign = frame_history::PlacementWord(),
       .last_cell = past.cells.count - 1,
       .time_step = past.time_step,
       .counts_at = past.draw_capacity,
@@ -2623,7 +2623,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   MotionConstants constants = view.constants;
   // A draw with numbers has its mesh and page in its entry (soldier_motion::Draw): the same constants for all.
   constants.unit = {(numbered ? 0u : mesh_key), ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
-                    (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), draw_word};
+                    frame_history::PlacementWord(), draw_word};
   constants.draw = draw_range;
   if (has_word) {
     // Both cameras' rows for places from the eye: their last elements what they give there (motion_past.hlsli MotionClip).
@@ -3797,7 +3797,7 @@ inline void RecordUnits(ID3D11DeviceContext* native) {
   unit_records_pending.store(false, std::memory_order_relaxed);
   if (objects.unit_record_draws_recorded >= draws.size()) return;
   const size_t current = objects.placement_index;
-  const uint32_t campaign = (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u);
+  const uint32_t campaign = frame_history::PlacementWord();
   const std::array<ID3D11UnorderedAccessView*, 6> unit_outputs = {
       nullptr, objects.placement_key_uavs[current].Get(), objects.placement_uavs[current].Get(), objects.bone_uavs[current].Get(),
       objects.bone_key_uavs[current].Get(), objects.bone_entry_uavs[current].Get()};
@@ -4133,8 +4133,6 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
   const bool rigid_records = objects.placement_frame == frame && objects.rigid_record_count != 0;
   if (!units && !rigid_records && !placed) return;
   const size_t current = objects.placement_index;
-  // The campaign map's placements a twentieth apart (motion.hlsli PlacementScale).
-  const uint32_t campaign = (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u);
   const GameComputeBindings game = SaveComputeBindings(native);
   if (units) {
     RecordUnits(native);
@@ -4148,7 +4146,7 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     FinishPasts(native);
   }
   if (rigid_records) {
-    const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), campaign, 0u};
+    const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), frame_history::PlacementWord(), 0u};
     native->UpdateSubresource(objects.rigid_constants.Get(), 0, nullptr, rigid.data(), 0, 0);
     constexpr std::array<UINT, 4> EMPTY = {};
     native->ClearUnorderedAccessViewUint(objects.rigid_flags_uav.Get(), EMPTY.data());

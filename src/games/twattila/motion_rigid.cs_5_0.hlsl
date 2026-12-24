@@ -18,7 +18,7 @@ RWBuffer<uint> motion_slot_flags : register(u2);
 
 cbuffer motion_rigid : register(b0)
 {
-  uint4 motion_rigid;  // x the records, y 1: last frame's table written, z 1: the campaign map (PlacementScale)
+  uint4 motion_rigid;  // x the records, y 1: last frame's table written, z PlacementScale's
 }
 
 // Further out for a record not found by its prediction: a new fast object (its first frame had no velocity yet).

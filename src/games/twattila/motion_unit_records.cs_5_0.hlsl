@@ -13,7 +13,7 @@ Buffer<float4> unit_records : register(t0);
 
 cbuffer unit_record_range : register(b0)
 {
-  uint4 unit_record_range;  // x the first record, y the records, z 1: the campaign map (PlacementScale), w 1: the game
+  uint4 unit_record_range;  // x the first record, y the records, z PlacementScale's, w 1: the game
                             // wrote their texture since their draw (other soldiers' bones now: placements alone)
 }
 

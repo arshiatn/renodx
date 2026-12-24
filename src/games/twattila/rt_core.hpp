@@ -8050,6 +8050,7 @@ inline void InstallReplayedScene(const Host& host) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::scene_shaders = {};
   internal::host = host;
+  frame_history::campaign_metre.store(host.campaign_metre, std::memory_order_relaxed);
   internal::clip_captures = true;
   internal::world_captures = false;
 }
@@ -8093,6 +8094,7 @@ inline bool MarkDrawn(uint64_t key) {
 inline void InstallScene(std::span<const SceneShader> shaders, const Host& host) {
   internal::scene_shaders = shaders;
   internal::host = host;
+  frame_history::campaign_metre.store(host.campaign_metre, std::memory_order_relaxed);
   // A bench's A/B arm (read once here).
   if (std::array<char, 2> value = {}; host.scene_release
       && GetEnvironmentVariableA("RENODX_TW_SCENE_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0') {
