@@ -2232,7 +2232,7 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
     } else if (position && shader.stream && param.SemanticIndex >= 10 && param.SemanticIndex <= 12) {
       elements.push_back({"POSITION", param.SemanticIndex, format, 1, 48 + ((param.SemanticIndex - 10) * 16), D3D11_INPUT_PER_INSTANCE_DATA, 1});
     } else {
-      elements.push_back({(position ? "POSITION" : "COLOR"), param.SemanticIndex, format, 0, vertex_byte, D3D11_INPUT_PER_VERTEX_DATA, 0});
+      elements.push_back({param.SemanticName, param.SemanticIndex, format, 0, vertex_byte, D3D11_INPUT_PER_VERTEX_DATA, 0});
     }
   }
   std::mt19937 random(777);
