@@ -158,6 +158,7 @@ struct State {
   uint64_t shadowed_frame = UINT64_MAX;  // the rays' sun shadows' last draw
   // Path-Traced Ambient: the last frame the light bounce added the paths' sky, and the sky light passes' switch (1 x 1).
   uint64_t sky_frame = UINT64_MAX;
+  bool resolved_sky = false;  // the resolve's history holds the paths' sky
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
@@ -478,6 +479,19 @@ void OnSunLit(Context& command, const void*) {
                                             state.traced.texture.Get())) {
     return;
   }
+  // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
+  // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
+  bool paths_sky = false;
+  if (state.sky_given) {
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::shared_lock runtime_lock(runtime.mutex);
+    paths_sky = runtime.path_ambient_on;
+  }
+  // That sky came into the light or went out of it: the average starts again. [NV: RTXPT, whose
+  // plain average starts again when its distant light changes: AdvancedSampleUI.cpp:110, Sample.cpp:2154-2159.] Else it would
+  // bring the sky in over 24 frames, the game's already gone.
+  const bool history_continues = state.resolved_frame + 1 == frame && paths_sky == state.resolved_sky;
+  state.resolved_sky = paths_sky;
   auto& bridge = twattila::dlaa_bridge::bridge;
   // This frame's bounce alone, without our average over frames, under Ray Reconstruction, which takes it raw [NV: DLSS-RR
   // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally], and after NRD,
@@ -497,7 +511,7 @@ void OnSunLit(Context& command, const void*) {
         .previous_view_projection = state.previous_view_projection,
         .view_projection = state.view_projection,
         .sizes = sizes,
-        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (history_continues ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
@@ -530,14 +544,6 @@ void OnSunLit(Context& command, const void*) {
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
   FullScreen(context1.Get(), target.Get(), state.add.Get(), state.apply.Get(), views, constant_buffers);
-  // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
-  // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
-  bool paths_sky = false;
-  if (state.sky_given) {
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::unique_lock runtime_lock(runtime.mutex);
-    paths_sky = runtime.path_ambient_on;
-  }
   if (paths_sky) {
     const std::unique_lock lock(state.mutex);
     state.sky_frame = frame;
