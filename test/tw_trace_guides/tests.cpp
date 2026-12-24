@@ -735,7 +735,7 @@ int main(int argc, char** argv) {
       present(half_rr);
       Fill(gbuffer, 16);
       ClearBridge();
-      marks::SetMarks(wanted);
+      marks::SetMarks(marks::MARKS_RAYS, wanted);
       context->ClearState();
       context->ClearDepthStencilView(written.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 129);
       context->OMSetRenderTargets(0, nullptr, written.Get());
@@ -786,7 +786,7 @@ int main(int argc, char** argv) {
         CHECK(wanted ? columns[index].bar : "S2", misses == 0 && changed == 0);
       }
     }
-    marks::SetMarks(false);
+    marks::SetMarks(marks::MARKS_RAYS, false);
     context->ClearState();
   }
 

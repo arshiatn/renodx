@@ -112,6 +112,8 @@ enum class RestartSwitch : uint8_t {
   HAS_ITEMS,
   FLAG_AHEAD,
   SOLDIER_RUNS,
+  PARTICLE_ADD,
+  EFFECT_TYPES,
   COUNT
 };
 
@@ -205,6 +207,8 @@ inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
 inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
 inline constexpr auto SOLDIER_RUNS_KEY = Narrow(plugin::INI_SOLDIER_RUNS);
+inline constexpr auto PARTICLE_ADD_KEY = Narrow(plugin::INI_PARTICLE_ADD);
+inline constexpr auto EFFECT_TYPES_KEY = Narrow(plugin::INI_EFFECT_TYPE_LIMIT);
 inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
 inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
 
@@ -218,7 +222,7 @@ struct RestartValue {
   // The bits in ReShade.ini: as read at READY (absent: the game's default; text the plugin refuses: none), then as written.
   std::optional<uint32_t> mirrored;
 };
-// Under the mutex, filled by FindTweaks; kept across a detach (the Tweaks point into it until the next FindTweaks).
+// Under the mutex, filled by FindTweaks; kept across a detach (DetachAddon looks its Tweaks' cells up in it: IsRestartCell).
 static std::vector<RestartValue> restart_values;
 // FindTweaks has run (release: the Tweaks' values are final for readers that load it with acquire).
 static std::atomic_bool tweaks_found = false;
@@ -342,6 +346,15 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SOLDIER_RUNS_KEY.data(),
      .row = plugin::ROW_SOLDIER_RUNS,
      .absent = plugin::SOLDIER_RUNS_DEFAULT},
+    {.restart_switch = RestartSwitch::PARTICLE_ADD,
+     .name = PARTICLE_ADD_KEY.data(),
+     .row = plugin::ROW_PARALLEL_EFFECTS,
+     .absent = plugin::PARTICLE_ADD_DEFAULT},
+    // 1 is the plugin's own number of effects, a larger one a test's: on, for one start.
+    {.restart_switch = RestartSwitch::EFFECT_TYPES,
+     .name = EFFECT_TYPES_KEY.data(),
+     .row = plugin::ROW_PARALLEL_EFFECTS,
+     .absent = plugin::EFFECT_TYPES_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
@@ -939,6 +952,12 @@ inline bool FindTweaks(std::span<tw::engine_tweaks::Option* const> options) {
   return true;
 }
 
+// Whether a Tweak's value is one of FindTweaks' cells (a restart-only value's, in this image's memory), not the game's own.
+inline bool IsRestartCell(const void* value) {
+  const std::unique_lock lock(internal::mutex);
+  return std::ranges::any_of(internal::restart_values, [value](const internal::RestartValue& restart) { return value == &restart.bits; });
+}
+
 // Every present with Result() READY on a v2 block, after the values' Update (the loader's drawing thread): the next
 // start's restart-only values, Loader Frame Cap (`sol_frame_cap`), Shadow Map Size (`shadow_map_size`) and Faster Game
 // CPU Code (`faster_game_code`; these two while their row is offered: a hidden row's saved key stays) into ReShade.ini
@@ -953,8 +972,8 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   bool pending = false;
-  // The cells of this READY's find only: Uninstall keeps the last ones (the add-on's detach still reads the Tweaks' values
-  // in them after it), so before the next find they are not walked.
+  // The cells of this READY's find only: Uninstall keeps the last ones (the add-on's detach still looks its Tweaks' cells
+  // up in them after it: IsRestartCell), so before the next find they are not walked.
   const bool values_found = internal::tweaks_found.load(std::memory_order_relaxed);
   for (internal::RestartValue& restart : internal::restart_values) {
     if (!values_found || restart.slot == nullptr) continue;
@@ -1131,7 +1150,7 @@ inline void MirrorAnimationPages(int pages) {
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
 // Shadow Builds, Parallel Node Clears, Soldier Pack on Several Cores, List Warm, Soldier Runs, Sound Guard, Collision
-// Prefetch, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
+// Prefetch, Faster New Particles, Effects by Kind, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
 // Detail Pool, Faster Scenery List Sort, Faster Square Roots, Fewer Draw List Writes and Faster Billboard Count) for the
 // next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin

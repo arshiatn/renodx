@@ -18,6 +18,7 @@
 
 #include <d3d11_4.h>
 #include <dbghelp.h>
+#include <delayimp.h>
 #include <DirectXPackedVector.h>
 #include <dxgi1_6.h>
 #include <io.h>
@@ -117,7 +118,9 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
   const HANDLE file = CreateFileW(dump_path.data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return false;
   MINIDUMP_EXCEPTION_INFORMATION where = {.ThreadId = GetCurrentThreadId(), .ExceptionPointers = fault, .ClientPointers = FALSE};
-  const bool dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithThreadInfo,
+  // The unloaded modules too: a call into one that is gone then names it.
+  const bool dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                                        static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
                                         (fault != nullptr) ? &where : nullptr, nullptr, nullptr)
                       != FALSE;
   CloseHandle(file);
@@ -200,10 +203,19 @@ static twattila::dlaa_helper::RrgLibrary* NewRayRegeneration(const std::filesyst
 #endif
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-  // Windows' own DXGI and Direct3D before anything calls them (build.ps1 delay-loads them): ReShade's dxgi.dll / d3d11.dll
-  // / d3d12.dll in the game's folder stay out of this process (its add-on load failed here, and its "errors loading
-  // add-ons" banner showed on frame generation's window; a DevKit there crashed the helper).
-  for (const wchar_t* library : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll"}) LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  // Windows' own libraries by their full place, before anything asks for them by name: us (build.ps1 delay-loads DXGI, Direct3D
+  // and dbghelp.dll), the vendors' DLLs, the drivers, and Windows' own files, which delay-load each other by name (bcrypt.dll and
+  // its neighbours: the signature check at the first graphics device). A name that is loaded is not searched again (Microsoft,
+  // "Dynamic-link library search order"). ReShade's dxgi.dll / d3d11.dll / d3d12.dll in the game's folder stay out of this
+  // process (its add-on load failed here, and its "errors loading add-ons" banner showed on frame generation's window; a
+  // DevKit there crashed the helper). dbgcore.dll: dbghelp.dll's MiniDumpWriteDump is its. A name this Windows does not have
+  // is passed over. test/tw_helper_dlls finds a name that is missing here (R-2961).
+  for (const wchar_t* library : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll", L"version.dll", L"winmm.dll", L"cfgmgr32.dll", L"powrprof.dll", L"dwmapi.dll", L"dbgcore.dll", L"dbghelp.dll",
+                                 L"bcrypt.dll", L"cryptbase.dll", L"cryptsp.dll", L"devobj.dll", L"drvstore.dll", L"iphlpapi.dll", L"profapi.dll", L"userenv.dll", L"wldp.dll", L"winhttp.dll", L"d3dscache.dll", L"dcomp.dll"}) {
+    LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  }
+  // MiniDumpWriteDump's address now, not first in a fault.
+  __HrLoadAllImportsForDll("dbghelp.dll");
   int argument_count = 0;
   wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
   if (arguments == nullptr || argument_count < 2) return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_COMMAND_LINE);
@@ -307,11 +319,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const HANDLE kept_log = (play || serve) ? CreateFileW(log_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
 #endif
   // "<game pid> restarts <n>" (dlaa_bridge.hpp Start): the fresh helpers this game session started so far. Below
-  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART);
-  // without it (an older addon) or past them, Streamline starts again in this process.
+  // HELPER_RESTARTS a GPU reset that takes Streamline's devices ends this helper for a fresh one (HELPER_EXIT_RESTART).
+  // The last fresh helper has none to follow it, and Ray Reconstruction cannot start again in a process that stopped
+  // Streamline (fg_d3d12.hpp Initialize): it starts no Streamline, so DLSS goes on through any further reset. (An older
+  // addon gives no count and starts no fresh helper: Streamline runs, a reset can end DLSS with it.)
   const bool restarts_given = argument_count >= 4 && std::wcscmp(arguments[2], L"restarts") == 0;
   const uint32_t restarts = restarts_given ? std::wcstoul(arguments[3], nullptr, 10) : 0u;
   const bool restartable = restarts_given && restarts < twattila::dlaa_bridge::HELPER_RESTARTS;
+  twattila::dlaa_helper::FrameGeneration12::streamline_spent = restarts >= twattila::dlaa_bridge::HELPER_RESTARTS;
+  // "warm_whole" after them (a harness's start alone, first_answer_ms): its pictures from the first frame on need the rays, so
+  // the warm-ahead waits for the scene's whole making.
+  const bool warm_whole = argument_count >= 5 && std::wcscmp(arguments[4], L"warm_whole") == 0;
   LocalFree(arguments);
   // RENODX_TW_TEST_FG_DEVICE_REMOVALS=<k> (tests; 1 without it): RENODX_TW_TEST_FG_DEVICE_REMOVAL and
   // RENODX_TW_TEST_DEVICE_REMOVAL (Ray Reconstruction's) act in the first k helpers of a game session only, so one
@@ -774,8 +792,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return twattila::dlaa_helper::RayReconstruction12::Key{shared->width, shared->height, shared->output_width, shared->output_height,
                                                            shared->ray_reconstruction_preset};
   };
-  const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
+  // Before v74 an add-on sent its opacity masks as slices of an atlas: no ray tracing for it.
+  const auto scene_too_old = [&] { return version < twattila::dlaa_bridge::MASKS_VERSION; };
+  const auto scene_wanted = [&] { return !scene_too_old() && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
+  // Ray tracing's set opened and nothing traced since; frames upscaled without a trace since the last one that ran. The first
+  // trace of an open that follows such frames resets the upscale history once: it holds the game's own light [NV: RTX Remix
+  // a437ee8 rtx_context.cpp:404-419 m_resetHistory at the first ray traced frame, handed to DLSS :2024 and Ray
+  // Reconstruction :2029]. A trace skipped in between resets nothing. Where the add-on waits for the cut-outs' masks this
+  // trace's picture is not used: the add-on tells the reset with the first used one (rt_core.hpp Trace).
+  bool rays_starting = false;
+  bool traced_since_upscale = false;
+  bool upscaled_without_rays = false;
   // The AO's denoiser the last trace request chose (rt_d3d12.hpp AoDenoisingOf): a change resets the frame's upscale
   // history too, NRD-Sample's global reset [NV: NRDSample.cpp:2160-2166, :4311]. Read here from the request, as the trace
   // runs on the worker, which may record it after the frame's upscale.
@@ -785,6 +813,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t restir_pt = 0;
   bool restir_pt_reset = false;
   const auto upscale_reset = [&] {
+    if (!std::exchange(traced_since_upscale, false)) {
+      upscaled_without_rays = true;
+    }
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
     const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
@@ -794,7 +825,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
   // refused the helper new devices: frame generation's too). A request that could not be recorded takes a new scene too,
   // nothing paused; the fourth leaves it off (whatever made it fail would come back each time).
-  auto scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+  const auto new_scene = [&] {
+    auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    made->SetGameProcess(game_id);
+    return made;
+  };
+  auto scene = new_scene();
 #if defined(RENODX_RRG)
   // AMD FSR Ray Regeneration (R-2413): made with the first scene's device, on a card of AMD's alone, for the process; null on
   // every other card, where nothing of AMD's denoiser is loaded.
@@ -814,25 +850,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // made (nothing else touches it meanwhile). R-748: a set opened inside a request (ray tracing turned on later, no set in
   // the helper's first 5 s, a lost scene's restart) made them inline, on a cold driver up to ~20 s (HS's cold compile 20.1
   // / 20.7 s, thc_1204), past the addon's answer wait, which then turned DLSS and ray tracing off until the game restarted
-  // (khc4_1204 S4). Such a request now waits for the making at most SCENE_MAKING_WAIT from its start (ours: 1.5 x the
-  // slowest warm making seen, 2033 ms in thc_1204's RF_new_2, under the addon's 5 s answer wait, logged_release below),
-  // then ray tracing passes until it is made; the next request or idle wake takes it and opens the set. The warm-ahead at
-  // the helper's start waits for its whole making (the addon's requests are skipped meanwhile: READY_WARMING). A making
-  // past its wait can run beside a later device's (Ray Reconstruction's, frame generation's): the one-after-the-other
-  // order of make_side_by_side is ours, not a documented D3D12 requirement (its comment).
+  // (khc4_1204 S4). No request of the game waits for it (R-2611, R-2918), whether the warm-ahead or a request started it:
+  // DLSS, Ray Reconstruction and frame generation answer beside it, ray tracing passes and the game keeps its own light until
+  // the next request or idle wake takes it and opens the set [NV: RTX Remix a437ee8 rtx_context.cpp:536, :640, no ray traced
+  // frame while shaders compile, the game's own picture goes on]. A harness's request (warm_whole) waits up to
+  // SCENE_MAKING_WAIT from its start, 1.5 x the slowest warm making seen (2033 ms in thc_1204's RF_new_2): its pictures need
+  // the rays.
   struct SceneMaking {
     bool ready = false;
     int64_t ms = 0;
   };
 #if defined(CONTROL_SCENE_MAKING_INLINE)
   // R-748's control (tests only, through RENODX_TW_CONTROL_DEFINES): a request waits for the whole making, as before.
-  constexpr auto SCENE_MAKING_WAIT = std::chrono::milliseconds(std::chrono::hours(1));
+  const auto SCENE_MAKING_WAIT = std::chrono::milliseconds(std::chrono::hours(1));
 #else
-  constexpr auto SCENE_MAKING_WAIT = std::chrono::milliseconds(3000);
+  const auto SCENE_MAKING_WAIT = std::chrono::milliseconds(warm_whole ? 3000 : 0);
 #endif
   std::unique_ptr<twattila::dlaa_helper::RtScene12> making_scene;
   std::future<SceneMaking> scene_making;  // valid: making_scene's making runs, or is done and not yet taken
   std::chrono::steady_clock::time_point scene_making_started;
+  std::chrono::steady_clock::time_point scene_making_said;  // when the log last had that it goes on (first: its start)
+  bool scene_making_held = false;                           // a test holds it before its device
   SceneMaking scene_made;  // the last making taken
   bool scene_tried = false;  // `scene` came from a making: a failed one is tried again inline when opened, as before
   // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE idle without a request of theirs
@@ -880,6 +918,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // DLSS's release under way (ReleaseIdle's two steps): the video memory before it, its longest step.
   std::optional<uint64_t> generation_memory_before;
   long long generation_release_ms = 0;
+  // DLSS's release under way while another backend runs (its first step at the switch): that step's time.
+  std::optional<long long> streamline_release_ms;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
   // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
@@ -899,7 +939,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   constexpr const char* RT_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
   const auto scene_status = [&]() -> std::string {
     if (scene_off()) return RT_OFF;
-    if (scene_making.valid()) return "Ray tracing starts: its device and pipelines are being made";
+    if (scene_too_old()) return "Ray tracing needs a newer version of this game's add-on";
+    if (scene_making.valid()) {
+      const auto [ready, asked] = making_scene->ProgramsReady();
+      if (asked == 0) return "Ray tracing starts: its device is being made";
+      return std::format("Ray tracing starts: {} of {} programs ready", ready, asked);
+    }
     std::string status = (stalled_scene ? "Ray tracing waits for the GPU to finish its last requests" : scene->Status());
 #if defined(RENODX_RRG)
     // Why AMD FSR Ray Regeneration does not run, on an AMD card: at the line's end, the counts before it cut short for it.
@@ -1264,7 +1309,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (stalled) {
       stalled_scene = std::move(scene);
     }
-    scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    scene = new_scene();
 #if defined(RENODX_RRG)
     // The old scene is gone: with AMD's contexts gone too nothing holds the removed device, and a new one can be made.
     if (removed && ray_regeneration != nullptr && !ray_regeneration->DropDevice(lost_device)) {
@@ -1326,22 +1371,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto ms_since = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   };
-  // A making started (none while one runs or waits to be taken). `in_request`: RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=<ms> (a
-  // test switch, R-748's gate) holds it that long first, a cold driver's making on demand; the warm-ahead's never.
-  const auto start_scene_making = [&](bool in_request) {
+  // Before another D3D12 device or runtime is made on this thread (its object not Settled): the scene's making past its
+  // process-wide calls (make_side_by_side), 120 to 245 ms after its start, 5.9 s on a PC short of memory; its programs go on beside.
+  const auto wait_scene_device = [&] {
+    while (scene_making.valid() && !scene_making_held && !making_scene->DeviceReady()
+           && scene_making.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+    }
+  };
+  // A making started (none while one runs or waits to be taken), by a request or the warm-ahead.
+  // RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=<ms> (a test switch, R-748's gate) holds it that long first, a cold driver's making
+  // on demand.
+  const auto start_scene_making = [&] {
     if (scene_making.valid()) return;
     wait_release(&scene_release);
     DWORD delay_ms = 0;
     if (std::array<wchar_t, 16> value = {};
-        in_request && GetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
       delay_ms = std::wcstoul(value.data(), nullptr, 10);
       LogWithTime(std::format("[TW DLAA helper] Test: ray tracing's making held {} ms (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS).", delay_ms).c_str());
     }
-    making_scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+    scene_making_held = delay_ms != 0;
+    making_scene = new_scene();
 #if defined(RENODX_RRG)
     give_ray_regeneration(making_scene.get());
 #endif
     scene_making_started = std::chrono::steady_clock::now();
+    scene_making_said = scene_making_started;
     scene_making = std::async(std::launch::async, [making = making_scene.get(), on = adapter.Get(), &folder,
                                                    details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0,
                                                    any_gpu = other_upscaler(), delay_ms, ms_since] {
@@ -1351,24 +1406,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return SceneMaking{.ready = ready, .ms = ms_since(started)};
     });
   };
-  // The made scene becomes `scene` (false: still being made). `whole`: the warm-ahead's wait; else at most
+  // A making that goes on (R-2595): its count of programs growing, the driver compiles ones it does not know; standing still, it
+  // hangs.
+  const auto say_scene_making = [&] {
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+    const auto [ready, asked] = making_scene->ProgramsReady();
+    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} of {} programs, {} s of processor time).",
+                            ms_since(scene_making_started) / 1000, ready, asked, seconds(kernel) + seconds(user))
+                    .c_str());
+  };
+  // The made scene becomes `scene` (false: still being made). `whole`: a harness's warm-ahead (warm_whole); else at most
   // SCENE_MAKING_WAIT from the making's start.
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      // This wait has no limit of its own: an addon that tells its settings ends the helper after WarmAhead's (off until a
-      // restart), the others skip their requests meanwhile. So it says that it goes on (R-2595): with its processor time
-      // growing the driver compiles pipelines it does not know, without it the driver hangs.
+      // This wait has no limit of its own.
       while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
-        FILETIME created = {};
-        FILETIME exited = {};
-        FILETIME kernel = {};
-        FILETIME user = {};
-        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
-        const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
-        LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} s of processor time).",
-                                ms_since(scene_making_started) / 1000, seconds(kernel) + seconds(user))
-                        .c_str());
+        say_scene_making();
       }
     } else if (scene_making.wait_until(scene_making_started + SCENE_MAKING_WAIT) != std::future_status::ready) {
       return false;
@@ -1388,7 +1447,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     scene_live = !scene_off();
     const auto started = std::chrono::steady_clock::now();
     if (scene_live && !stalled_scene && !replayable && !scene_tried && scene->Queue() == nullptr) {
-      start_scene_making(true);
+      start_scene_making();
     }
     if (!take_made_scene(false)) {
       scene_open = false;
@@ -1401,6 +1460,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool initialized = scene_live && !stalled_scene && scene->Initialize(adapter.Get(), folder, details, other_upscaler());
     const auto initialize_ms = ms_since(started);
     scene_open = initialized && scene->Open(*shared, version, replayable);
+    rays_starting = scene_open;
     // From here on: a set's first request is an evaluation, and an open can take longer than the idle time by itself.
     rt_used = std::chrono::steady_clock::now();
     if (scene_open && capture_again_at_open) {
@@ -1431,20 +1491,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool removed = scene->Removed();
     if (!removed && !(worker_idle && scene->Lost())) return;
-    const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
+    // Lost while its programs were made, it never opened this set's fence: opened here on the new device, unless another removed
+    // device left that fence at all ones (a new set follows then).
+    const bool lost_unopened = !scene_open && scene_wanted() && !scene_idle && fence && fence->GetCompletedValue() != UINT64_MAX;
+    const bool reopen = shared->generation == opened_generation && (lost_unopened || (scene_open && (!removed || replayable)));
     replace_lost_scene();
     capture_again_at_open = true;
     if (reopen) {
       open_scene();
     }
   };
-  // A making its request stopped waiting for (R-748): taken once made, its set opened if it still asks for ray tracing.
+  // A making nobody waits for, or one a harness's request stopped waiting for (R-748): taken once made, its set opened
+  // if it still asks for ray tracing. No limit; the log has each minute that it goes on, as of a slow start (dlaa_bridge.hpp
+  // WarmAhead).
   const auto finish_scene_making = [&] {
-    if (!scene_making.valid() || scene_making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    if (!scene_making.valid()) return;
+    if (scene_making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      if (const auto now = std::chrono::steady_clock::now(); now - scene_making_said >= std::chrono::minutes(1)) {
+        scene_making_said = now;
+        say_scene_making();
+      }
+      return;
+    }
     take_made_scene(false);
-    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms, after its request "
-                            "stopped waiting{}.",
-                            scene_made.ms, (scene_made.ready ? "" : " (" + scene->Status() + ")"))
+    LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines made on their own thread in {} ms{}{}.", scene_made.ms,
+                            (warm_whole ? ", after its request stopped waiting" : ""),
+                            (scene_made.ready ? "" : " (" + scene->Status() + ")"))
                     .c_str());
     if (scene_wanted() && !scene_idle && shared->generation == opened_generation) {
       open_scene();
@@ -1456,6 +1528,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto open_reconstruction = [&] {
     if (replayable) return;
     wait_release(&reconstruction_release);
+    if (!reconstruction->Settled()) {
+      wait_scene_device();
+    }
     reconstruction_live = true;
     const auto started = std::chrono::steady_clock::now();
     reconstruction_open = reconstruction->Initialize(adapter.Get(), folder)
@@ -1479,24 +1554,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
   // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
   // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
-  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). That order covers only our
-  // own process-wide calls (MakeOwnDevice done before the thread starts). What NGX does inside
-  // NVSDK_NGX_D3D12_Init_with_ProjectID while the thread runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize
-  // is undocumented: that they run side by side safely is shown by runs only (GL-a: 40 starts, GF10), not by any guarantee.
+  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share); a device's own methods, pipelines
+  // too, are free-threaded [DirectX-Specs CPUEfficiency.md, Threading Model]. Then the scene's, waited for before NVIDIA's runtime
+  // starts here and before whatever makes another device or runtime later (wait_scene_device): what NGX does inside its Init beside
+  // D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize is undocumented.
   // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
   // uses either object.
   // Ray tracing's pipelines are compiled at the lowest priority, as NVIDIA's RTX Remix does beside a running game
-  // (RtScene12::OnCompilerThreads): the game skips its requests while the helper warms, and a later making is waited for
-  // no longer than SCENE_MAKING_WAIT. open_reconstruction and open_scene then find their devices made and open the set
-  // alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`: the line's start;
+  // (RtScene12::OnCompilerThreads): the warm-ahead and the game's requests only start them (finish_scene_making takes them), a
+  // harness's request waits SCENE_MAKING_WAIT at most. open_reconstruction and open_scene then find their devices made and open the
+  // set alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`: the line's start;
   // nothing to make, no line.
   const auto make_side_by_side = [&](bool make_reconstruction, bool make_scene, const char* what, bool in_request) {
     if (replayable) return;
     make_reconstruction = make_reconstruction && !reconstruction->Settled();
-    make_scene = make_scene && !scene_off() && !stalled_scene && !scene_tried && scene->Queue() == nullptr;
+    make_scene = make_scene && !scene_off() && !stalled_scene && !scene_tried && scene->Queue() == nullptr && !scene_making.valid();
     if (!make_reconstruction && !make_scene) return;
     if (make_reconstruction) {
       wait_release(&reconstruction_release);
+      wait_scene_device();
     }
     const auto started = std::chrono::steady_clock::now();
     ComPtr<ID3D12Device> reconstruction_device;
@@ -1506,11 +1582,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const auto reconstruction_device_ms = ms_since(started);
     if (make_scene) {
-      start_scene_making(in_request);
+      start_scene_making();
+      // Its device first, alone, then its programs beside what the settings and the game's requests make (Ray Reconstruction's
+      // runtime, Streamline, FSR's and XeSS's devices) [NV: RTX Remix a437ee8 starts NGX (rtx_ngx_wrapper.cpp:349) and its programs
+      // on threads of their own once its device is made]. A request for the rays alone does not wait.
+      if (!in_request || make_reconstruction) {
+        wait_scene_device();
+      }
     }
     const bool reconstruction_ready = reconstruction_device && reconstruction->Initialize(reconstruction_device.Get(), folder);
     const auto reconstruction_ms = ms_since(started);
-    const bool scene_taken = !make_scene || take_made_scene(!in_request);
+    const bool scene_taken = make_scene && (in_request || warm_whole) && take_made_scene(!in_request);
     const auto made = std::chrono::steady_clock::now();
     std::string reconstruction_part = "Ray Reconstruction not asked";
     if (make_reconstruction) {
@@ -1524,12 +1606,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
     }
     std::string scene_part = "ray tracing not asked";
-    if (make_scene && scene_taken) {
+    if (scene_taken) {
       scene_part = std::format("ray tracing {} ms on its own thread{}", scene_made.ms, (scene_made.ready ? "" : " (" + scene->Status() + ")"));
-    } else if (make_scene) {
+    } else if (scene_making.valid()) {
       scene_live = true;
       rt_used = made;
-      scene_part = std::format("ray tracing still being made on its own thread after {} ms (it passes until made)", ms_since(started));
+      scene_part = std::format("ray tracing still being made on its own thread after {} ms (it passes until made)", ms_since(scene_making_started));
     }
     LogWithTime(std::format("[TW DLAA helper] {}: {}, {}; {} ms in all.", what, reconstruction_part, scene_part, ms_since(started)).c_str());
     // PKG-F F0, an event of ours beside the design's: M01 makes the devices and the scene's fixed rooms here, before the opens.
@@ -1545,6 +1627,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     generation->Shutdown();
     generation = std::make_unique<twattila::dlaa_helper::FrameGeneration12>();
     streamline_used = false;
+    streamline_release_ms.reset();
   };
   const auto generation_status = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Status().c_str() : proxy_generation->Status().c_str();
@@ -1554,13 +1637,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   const auto generation_lost = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Lost() : proxy_generation->Lost();
-  };
-  const auto free_generation = [&] {
-    if (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) {
-      generation->FreeResources();
-    } else {
-      proxy_generation->FreeResources();
-    }
   };
   std::string generation_refusal;
   const auto open_generation = [&] {
@@ -1603,22 +1679,54 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const uint32_t backend = order[index];
       if (generation_refused[backend]) continue;
       // Another backend's window and swap chain gone first; its memory with them (FSR's or XeSS's chain still being made:
-      // parked, FreeResources would wait for it here).
+      // parked, FreeResources would wait for it here). DLSS's window is hidden here, its memory goes in ReleaseIdle's two
+      // steps, the second ten seconds later beside the other's frames (release_idle).
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FREES_AT_ONCE all at once, without Streamline's presents;
+      // CONTROL_FG_SWITCH_FORGETS drops a release that still waits at any later set (and fg_d3d12.hpp's two).
+#if defined(CONTROL_FG_SWITCH_FORGETS)
+      streamline_release_ms.reset();
+#endif
       if (generation_resources && generation_backend != backend) {
-        if (generation_backend != FG_BACKEND_DLSS && proxy_generation->Making()) {
+        if (generation_backend == FG_BACKEND_DLSS) {
+#if defined(CONTROL_FG_SWITCH_FREES_AT_ONCE)
+          generation->FreeResources();
+#else
+          const auto release_started = std::chrono::steady_clock::now();
+          if (!generation->ReleaseIdle()) {
+            // The idle release's first step was done before: that one's time.
+            streamline_release_ms = (generation_memory_before ? generation_release_ms : ms_since(release_started));
+          }
+#endif
+        } else if (proxy_generation->Making()) {
           new_proxy_generation();
         } else {
-          free_generation();
+          proxy_generation->FreeResources();
         }
       }
       generation_backend = backend;
       if (backend == FG_BACKEND_DLSS) {
+        if (!generation->Settled()) {
+          wait_scene_device();
+        }
         streamline_used = true;
+        // DLSS again before its second step: that release ends here, else it would stop the frame generation that is on after
+        // each present. What is still held goes with this backend's own release, or with the next switch, also when DLSS then
+        // does not open (generation_resources is false once the other one's memory went).
+        // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_KEEPS_RELEASE goes on with it.
+#if !defined(CONTROL_FG_SWITCH_KEEPS_RELEASE)
+        if (streamline_release_ms) {
+          streamline_release_ms.reset();
+          generation_resources = true;
+        }
+#endif
         generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
           if (proxy_generation->Lost()) ReShadeLogMessage(nullptr, 0, "[TW DLAA helper] A GPU reset removed frame generation's device: a new one.");
           new_proxy_generation();
+        }
+        if (!proxy_generation->Settled()) {
+          wait_scene_device();
         }
         generation_open = proxy_generation->Initialize(adapter.Get(), folder, backend) && proxy_generation->Open(*shared, version);
       }
@@ -1783,7 +1891,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #else
     constexpr bool unified_making = false;
 #endif
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
+    if (!worker_busy && scene_live && !scene_making.valid() && version >= 15 && as_of - rt_used > IDLE_RELEASE && !unified_making
         && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
@@ -1791,7 +1899,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
-      scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
+      scene = new_scene();
       scene_tried = false;
       scene_open = false;
       scene_live = false;
@@ -1807,6 +1915,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
       upscaler_open = false;
       upscaler_live = false;
+    }
+    // DLSS's second step while another backend runs, whatever that one does (open_generation began it). A removed device's
+    // is open_generation's: a fresh helper, or stop_streamline.
+    if (streamline_release_ms && !generation->Lost()) {
+      const auto started = std::chrono::steady_clock::now();
+      if (generation->ReleaseIdle()) {
+        ReShadeLogMessage(nullptr, 0,
+                          std::format("[TW DLAA helper] Frame generation (DLSS) let its memory go after the switch to another one (steps {} and {} ms; "
+                                      "this process's video memory now {} MB).",
+                                      *streamline_release_ms, ms_since(started), video_memory_mb())
+                              .c_str());
+        log_memory("DLSS's frame generation let go", false);
+        streamline_release_ms.reset();
+      }
     }
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
@@ -1831,7 +1953,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = false;
         }
       } else {
-        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
+        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", [&] { proxy_generation->FreeResources(); });
         generation_resources = false;
       }
     }
@@ -2021,6 +2143,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
+  // DLSS's, its runtime started for them.
+  const auto dlss_render_sizes = [&](uint32_t output_width, uint32_t output_height) {
+    if (!backend.Settled()) {
+      wait_scene_device();
+    }
+    return backend.RenderSizes(device, output_width, output_height);
+  };
   // Whether Ray Reconstruction was refused, for the addon. DLSS's render sizes go first: the addon's next frame takes them
   // (anti_aliasing.hpp NgxSizesFeature), and a frame that has to ask for them has no upscaler.
   const auto answer_reconstruction_refused = [&](bool refused) {
@@ -2028,7 +2157,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (refused && version >= 36
         && ((std::atomic_ref(shared->render_sizes_known).load() & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) == 0
             || shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height)) {
-      const auto sizes = backend.RenderSizes(device, shared->output_width, shared->output_height);
+      const auto sizes = dlss_render_sizes(shared->output_width, shared->output_height);
       answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, shared->output_width, shared->output_height, sizes,
                           SUCCEEDED(device->GetDeviceRemovedReason()));
     }
@@ -2046,9 +2175,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   // What the addon's settings will ask for, made while no request waits (v41, R-2647): at the helper's start, and at an idle
   // wake after a change in a menu. On this thread: NGX's API is not thread safe (DLSS Programming Guide 5.2.4). The game's
-  // requests are skipped meanwhile (READY_WARMING). Frame generation's Streamline first, as in a set with DLSS alone
-  // (open_generation before the first DLSS request) [NV: Streamline ProgrammingGuide.md 2.2.1, ProgrammingGuideDLSS_G.md 2.0:
-  // slInit before any D3D call; this helper's D3D11 device alone comes earlier], its swap chain with the set (the game's window).
+  // requests are skipped meanwhile (READY_WARMING), but not for ray tracing's programs: started here, taken by
+  // finish_scene_making. Frame generation's Streamline first, as in a set with DLSS alone
+  // (open_generation before the first DLSS request), its swap chain with the set (the game's window). A setting changed later
+  // starts it beside ray tracing's programs: with manual hooking the devices may come before slInit, only Streamline's own hooks
+  // (its swap chain, its device's queues) must come after it [NV: Streamline ProgrammingGuideManualHooking.md 3.0]; its calls that
+  // are not thread safe (slInit, slSetD3DDevice: ProgrammingGuide.md 2.2) all run on this thread.
   // [OURS] Under 2 GB of commit left (log_memory's low line) nothing is made ahead, under 2 + 1.5 GB (what ray tracing's
   // rooms and pipelines take) no ray tracing: asked again at each idle wake, a request makes it meanwhile, as before. NVIDIA's
   // samples have no such case.
@@ -2056,9 +2188,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t warm_without_rays = 0;  // made but for ray tracing (too little commit)
   uint32_t warm_low_said = 0;
   const auto warm_for_settings = [&] {
-    // A request's making of ray tracing that outlived its wait is finish_scene_making's, which opens the request's set: taken
-    // here, the set would stay closed, and the game's requests be skipped for the rest of the making.
-    if (version < 41 || replayable || helper_restarting || scene_making.valid()) return;
+    if (version < 41 || replayable || helper_restarting) return;
     const uint32_t asked = std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire);
     if (asked == warm_serial) return;
     const uint32_t features = shared->warm_features;
@@ -2103,6 +2233,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     test_warm_delay();
     if (!rays_left && (features & twattila::dlaa_bridge::WARM_FRAME_GENERATION) != 0 && !streamline_used
         && adapter_description.VendorId == 0x10DE) {
+      wait_scene_device();
       const auto started = std::chrono::steady_clock::now();
       streamline_used = true;
       const bool made = generation->Initialize(adapter.Get(), folder);
@@ -2114,7 +2245,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A removed D3D11 device is the next request's to replace.
     if (!rays_left && (features & twattila::dlaa_bridge::WARM_DLSS) != 0 && SUCCEEDED(device->GetDeviceRemovedReason())) {
       const auto started = std::chrono::steady_clock::now();
-      const auto sizes = backend.RenderSizes(device, output_width, output_height);
+      const auto sizes = dlss_render_sizes(output_width, output_height);
       answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
       LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): DLSS's runtime in {} ms.", ms_since(started)).c_str());
       log_memory("DLSS's runtime started", false);
@@ -2308,7 +2439,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 3) keep({shared->diffuse_albedo, shared->specular_albedo, shared->normals, shared->roughness});
       if (version >= 4) keep({shared->rt_vertices, shared->rt_positions, shared->rt_sun, shared->rt_visibility, shared->rt_ambient});
       if (version >= 5) keep({shared->fg_frame, shared->fg_hudless});
-      if (version >= 6) keep({shared->rt_atlas});
       if (version >= 7) keep({shared->rt_light, shared->rt_bounce});
       if (version >= 8) keep({shared->rt_reflection, shared->rt_specular});
       if (version >= 9) keep({shared->rt_light_mask});
@@ -2320,6 +2450,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
+      if (version >= 43) keep({shared->rt_geo_normal});
       if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
       if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
       if (version >= 69) {
@@ -2328,6 +2459,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       if (version >= 71) keep({shared->fg_haze});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
+      if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2368,6 +2500,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
         scene->Close();
+        if (scene_too_old() && version >= 4 && shared->rt_vertices != 0) {
+          strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
+          LogWithTime(std::format("[TW ray tracing] {} (it sends version {}, this helper takes {} and newer).", scene_status(), version,
+                                  twattila::dlaa_bridge::MASKS_VERSION).c_str());
+        }
       }
       generation_open = false;
       if (version >= 5 && shared->fg_frame != 0) {
@@ -2472,13 +2609,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const uint32_t output_width = shared->output_width;
       const uint32_t output_height = shared->output_height;
       if ((shared->render_sizes_request & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) != 0) {
-        const auto sizes = backend.RenderSizes(device, output_width, output_height);
+        const auto sizes = dlss_render_sizes(output_width, output_height);
         // A removed device's empty sizes are no answer: asked again on the new one.
         answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
       }
       if ((shared->render_sizes_request & (1u << twattila::dlaa_bridge::RENDER_SIZES_RR)) != 0) {
         if (!replayable) {
           wait_release(&reconstruction_release);
+          if (!reconstruction->Settled()) {
+            wait_scene_device();
+          }
           reconstruction_live = true;
           reconstruction->Initialize(adapter.Get(), folder);
           rr_used = std::chrono::steady_clock::now();
@@ -2530,7 +2670,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (kind(*shared) == 0) {
         const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(
             *shared, (shared->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0 && scene->RayRegenerationShows());
-        ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
+        // One not taken yet stays (a frame traced and not upscaled).
+        ao_denoiser_reset = ao_denoiser_reset || (ao_denoising.has_value() && *ao_denoising != asked);
         ao_denoising = asked;
       }
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -2560,6 +2701,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
 #endif
+      const auto note_trace = [&] {
+        if (kind(*shared) != 0) return;
+        traced_since_upscale = true;
+        if (std::exchange(rays_starting, false) && upscaled_without_rays) {
+          ao_denoiser_reset = true;
+          LogWithTime("[TW DLAA helper] The first traced frame after frames without ray tracing: the upscaler's history starts again.");
+        }
+        upscaled_without_rays = false;
+      };
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
@@ -2582,6 +2732,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       if (queued) {
         rt_work.changed.notify_all();
+        note_trace();
         shared->evaluated = 1;
         shared->done_value = shared->value + 1;
         SetEvent(done);
@@ -2594,6 +2745,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
         evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared));
+        if (evaluated) {
+          note_trace();
+        }
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;
@@ -2611,7 +2765,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscale_used = now;
       if (!upscaler_tried) {
         upscaler_tried = true;
-        if (upscaler->Backend() != shared->upscaler) new_upscaler();
+        if (upscaler->Backend() != shared->upscaler) {
+          new_upscaler();
+        }
+        if (!upscaler->Settled()) {
+          wait_scene_device();
+        }
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
@@ -2696,6 +2855,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
+      if (!backend.Settled()) {
+        wait_scene_device();
+      }
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
@@ -2806,5 +2968,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   scene.release();
   making_scene.release();
   backend.Abandon();
+  // Ray tracing's programs still being made: the process ends without them. The future's own end would hold it until the last one
+  // is made (20 s on a cold driver, minutes on 4 cores), and the addon's watcher, which frees the game's GPU once it sees the exit
+  // [NV: RTX Remix a437ee8 dxvk_state_cache.cpp:400-424 ends its compiler threads after the program in hand].
+  if (scene_making.valid()) {
+    TerminateProcess(GetCurrentProcess(), exit_code);
+  }
   return static_cast<int>(exit_code);
 }

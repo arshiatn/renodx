@@ -24,9 +24,9 @@
 // ROW_SOLDIER_ID (d_motion.md 3.2): which soldier a drawn instance is, for the add-on's motion vectors. One game
 // function submits one soldier's drawing (its sprite or its models); its one caller is the body of a parallel loop over
 // the soldiers, on the game's worker threads. While it runs for a soldier, that thread's adds of instances are the
-// soldier's, so hooks.hpp's hooks write: the key of each instance's world rows -> the soldier, the key of its sprite's
-// place -> the soldier, and how far it moved since the frame before. The table of a finished frame goes to the add-on
-// before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
+// soldier's, so hooks.hpp's hooks write: the key of each skinned instance's world rows -> the soldier, the key of its
+// place -> the soldier where the game drew it as a card, and how far it moved since the frame before. The table of a
+// finished frame goes to the add-on before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
 //
 // The hooks run on many threads at once: no lock, no allocation, nothing that throws. Game memory is read only.
 namespace twattila::attila64_plugin::soldier_id {
@@ -43,6 +43,10 @@ inline constexpr size_t DISPLAY_RECORDS = 0x448;
 inline constexpr size_t RECORD_BYTES = 288;
 inline constexpr size_t RECORD_DRAWN_FRAME = 0x8;
 inline constexpr size_t RECORD_PLACE = 0xb0;
+// The byte the submit itself asks, after its pose, whether to draw the soldier at all (bit 1) and whether as a card
+// (bit 6): only with both does it add a card for the main views, and no model then.
+inline constexpr size_t RECORD_FLAGS = 0x11c;
+inline constexpr uint8_t RECORD_DRAWN_AS_CARD = 0x42;
 
 // A table's slot as the hooks write it: soldier_key.h SoldierKeySlot's four words as two atomic pairs. `key` (the key
 // and the frame's low 16 bits) is compared and swapped, so one thread owns the slot, then stores `value`.
@@ -125,7 +129,9 @@ constexpr uint32_t NextNumber(uint32_t number) noexcept {
   ++number;
   return number + (((number & 0xffffu) == 0u) ? 1u : 0u);
 }
-// The next power of two above twice the keys of the frame before (d_motion.md 3.2): at most half full.
+// The next power of two above twice the keys of the frame before (d_motion.md 3.2): at most half full. Begin gives at
+// least one key for each soldier submitted then: one out of view has no key, and a turn of the camera shows them all in
+// one frame (SHaRC's capacity is fixed, with room for a fast camera: docs/Integration.md:26, :196).
 constexpr uint32_t SlotsFor(uint32_t keys) noexcept {
   return std::clamp(std::bit_ceil((std::min(keys, SOLDIER_KEY_SLOTS_MAX) * 2u) + 1u), SLOTS_MIN, SOLDIER_KEY_SLOTS_MAX);
 }
@@ -140,7 +146,8 @@ struct State {
   LastPlace* last = nullptr;  // SOLDIER_COUNT_MAX of them
   // The TLS slot of the submit open on a thread (OpenSubmit), below TLS_MINIMUM_AVAILABLE.
   uint32_t submit_slot = TLS_OUT_OF_INDEXES;
-  // The rigid parts' two sites are in (main.cpp): a refused one leaves its stub in, and its handler then does nothing.
+  // The rigid parts' two sites are in (main.cpp; the test arm INI_SOLDIER_ID_RIGID alone): a refused one leaves its stub
+  // in, and its handler then does nothing.
   bool rigid_parts = false;
 };
 static State state;
@@ -274,9 +281,10 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
       submit->frame = now;
       break;
     }
+    const Totals before = TotalsOf(state.tables[now.number % TABLES]);
     const Frame next = {.number = NextNumber(now.number),
                         .tag = tag,
-                        .slots = SlotsFor(TotalsOf(state.tables[now.number % TABLES]).keys),
+                        .slots = SlotsFor(std::max(before.keys, before.index_end)),
                         .gap = now.number == 0 || tag != ((now.tag + 1u) & TAG_MASK)};
     if (!state.frame.compare_exchange_weak(packed, Pack(next), std::memory_order_acq_rel, std::memory_order_acquire)) {
       continue;
@@ -309,10 +317,19 @@ inline bool Begin(const uint8_t* display, const void* soldier, const uint8_t* re
 // key [OURS: the hash is most of an add's cost, and a model's meshes come one after another with its rows; measured on
 // 16 threads, one model of 12 meshes: 486-529 -> 300-327 ns a submit (review m6b's bench of this change)].
 inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noexcept {
-  std::array<uint32_t, 12> words;
-  std::memcpy(words.data(), rows, sizeof(words));
-  if (submit->row_set_count == 0 || words != submit->last_rows) {
-    submit->last_rows = words;
+  bool rows_known = submit->row_set_count != 0;
+  if (rows_known) {
+    // In line, a bit for each equal byte: the compiler makes a call of memcmp of the arrays' own compare, for each add.
+    const auto* now = reinterpret_cast<const __m128i*>(rows);
+    const auto* last = reinterpret_cast<const __m128i*>(submit->last_rows.data());
+    const __m128i first = _mm_cmpeq_epi8(_mm_loadu_si128(now), _mm_loadu_si128(last));
+    const __m128i second = _mm_cmpeq_epi8(_mm_loadu_si128(now + 1), _mm_loadu_si128(last + 1));
+    const __m128i third = _mm_cmpeq_epi8(_mm_loadu_si128(now + 2), _mm_loadu_si128(last + 2));
+    rows_known = _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(first, second), third)) == 0xffff;
+  }
+  if (!rows_known) {
+    std::memcpy(submit->last_rows.data(), rows, sizeof(submit->last_rows));
+    std::array<uint32_t, 12> words = submit->last_rows;
     for (uint32_t& word : words) {
       word = SoldierKeyWord(word);
     }
@@ -341,7 +358,7 @@ inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noe
   }
 }
 
-// After the game's submit: the soldier's movement, its sprite's key and the counts.
+// After the game's submit: the soldier's movement, its sprite's key where it was drawn as one, and the counts.
 inline void End(Submit* submit) noexcept {
   // The place the game drew this soldier at: the record's after the call, whoever posed it.
   std::array<float, 3> place;
@@ -359,13 +376,19 @@ inline void End(Submit* submit) noexcept {
     }
     last = {.place = place, .number = submit->frame.number, .soldier = submit->soldier};
   }
-  std::array<uint32_t, 12> words = {};
-  words[0] = SoldierKeyWord(std::bit_cast<uint32_t>(place[0]));
-  words[1] = SoldierKeyWord(std::bit_cast<uint32_t>(place[2]));
-  words[2] = SOLDIER_SPRITE_WORD;
-  ++submit->keys;
-  if (!Insert(submit->table, submit->frame, SoldierKeyOf(words.data()), submit->index + 1u)) {
-    ++submit->dropped;
+  // The card's key has one reader, the cards' own draw (motion_draw_imposter.hlsli): a soldier drawn as models, or not
+  // drawn at all, needs none.
+  uint8_t flags = 0;
+  std::memcpy(&flags, submit->record + RECORD_FLAGS, sizeof(flags));
+  if ((flags & RECORD_DRAWN_AS_CARD) == RECORD_DRAWN_AS_CARD) {
+    std::array<uint32_t, 12> words = {};
+    words[0] = SoldierKeyWord(std::bit_cast<uint32_t>(place[0]));
+    words[1] = SoldierKeyWord(std::bit_cast<uint32_t>(place[2]));
+    words[2] = SOLDIER_SPRITE_WORD;
+    ++submit->keys;
+    if (!Insert(submit->table, submit->frame, SoldierKeyOf(words.data()), submit->index + 1u)) {
+      ++submit->dropped;
+    }
   }
   Shard& shard = submit->table->shards[(GetCurrentThreadId() / 4u) % SHARDS];  // thread numbers are multiples of 4
   shard.keys.fetch_add(submit->keys, std::memory_order_relaxed);

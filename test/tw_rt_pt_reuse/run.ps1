@@ -9,8 +9,8 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
 if ($Agility -eq '') { $Agility = Join-Path $repairRoot 'build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
-# Test programs only in the maintainer's excluded folder.
-if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_pt_reuse' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_pt_reuse') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
 if (-not $NoBuild) {

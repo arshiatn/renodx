@@ -17,8 +17,8 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repo 'external'
 if (-not $Tree) { $Tree = $repo }
 if (-not $Include) { $Include = Join-Path $repo "build\$Game.include" }
-# Test programs only in the maintainer's excluded folder.
-if (-not $Out) { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\tw_ao_at_sun'; if ($Game -ne 'twattila') { $Out = "${Out}_$Game" } }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+if (-not $Out) { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\tw_ao_at_sun') (Split-Path -Leaf $repo); if ($Game -ne 'twattila') { $Out = "${Out}_$Game" } }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $faults = @{
   # Another view's sun draw takes ours.

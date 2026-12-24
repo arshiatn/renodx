@@ -8,7 +8,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_torch_real' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_torch_real') (Split-Path -Leaf $repairRoot) }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

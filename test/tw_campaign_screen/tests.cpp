@@ -107,12 +107,6 @@ int main() {
 #include "calls.inc"
       };
       for (const auto& [game, value] : radii) check(game, world, value, battle ? radius : radius * world, battle);
-      const float bounce_reach =
-#include "bounce_reach.inc"
-          ;
-      const float bounce_sample =
-#include "bounce_sample.inc"
-          ;
       sliders.radius = SI.light_bounce_radius;
       const float trace_radius =
 #include "trace_radius.inc"
@@ -122,8 +116,6 @@ int main() {
           ;
       check("the bounce's radius", world, trace_radius, battle ? sliders.radius : sliders.radius * world, battle);
       check("the other engines' bounce radius", world, trace_radius_ue, battle ? sliders.radius : sliders.radius * world, battle);
-      check("the one pass's bounce reach", world, bounce_reach, battle ? SI.light_bounce_radius : SI.light_bounce_radius * world, battle);
-      check("the one pass's bounce samples", world, bounce_sample, battle ? SI.light_bounce_radius : SI.light_bounce_radius * world, battle);
     }
     for (const float thickness : {0.02f, 0.1f, 0.5f}) {
       SI.ssao_thickness = thickness;

@@ -3,26 +3,31 @@
 # build32). Reads build\ and build32\ of this repository.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
 # -NoLock: the caller already holds the GPU lock.
-# -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 15 Total War passes, compiled here by
+# -UnitsBase <commit before the campaign map's scale>: tests.cpp's --units part alone (the 13 Total War passes, compiled here by
 # units.py from that commit and from this tree; no add-on build), on the card. -OutDir: another folder than testbin's.
-# -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build: compiled, not run.
-param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '')
+# -Fxc: the compiler (a cached one). RENODX_TW_TEST_STEP=build (with -UnitsBase): compiled, not run;
+# then -SkipBuild: run, not compiled (a build slot is not held while the run waits for its ticket).
+param([string]$Before, [string]$Lock = '', [switch]$NoLock, [string]$UnitsBase = '', [string]$OutDir = '', [string]$Fxc = '', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_exact'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
-$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_exact' }
+# Test programs only in the maintainer's excluded folder, one a worktree.
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_gtvbao_exact') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:gtvbao_exact.exe /link d3d11.lib d3dcompiler.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO exact depth test compile failed' }
+if (-not $SkipBuild) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:gtvbao_exact.exe /link d3d11.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO exact depth test compile failed' }
+}
 if ($UnitsBase) {
   . (Join-Path $repairRoot 'test\tw_run_on_card.ps1')
   if (-not $Fxc) { $Fxc = 'D:\Dev\renodx\bin\fxc.exe' }
-  & python -I -B (Join-Path $testRoot 'units.py') --base $UnitsBase --out (Join-Path $testBuild 'units') --fxc $Fxc
-  if ($LASTEXITCODE -ne 0) { throw 'a GT-VBAO pass does not compile' }
+  if (-not $SkipBuild) {
+    & python -I -B (Join-Path $testRoot 'units.py') --base $UnitsBase --out (Join-Path $testBuild 'units') --fxc $Fxc
+    if ($LASTEXITCODE -ne 0) { throw 'a GT-VBAO pass does not compile' }
+  }
   Invoke-OnCard (Join-Path $testBuild 'gtvbao_exact.exe') @('--units', (Join-Path $testBuild 'units\before'), (Join-Path $testBuild 'units\after')) -Minutes 4 -VramGb 3 -RamGb 4 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'the campaign map''s scale in GT-VBAO failed' }
   return

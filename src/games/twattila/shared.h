@@ -43,8 +43,8 @@ struct ShaderInjectData {
 
   // Auto-exposure controls are appended so every existing injection offset
   // remains unchanged.
-  float auto_exposure_highlight_protection;     // 0: stock, 1: protected
-  float auto_exposure_highlight_headroom_stops; // 1 - 4 seems to work fine
+  float auto_exposure_highlight_protection;  // Modded Auto Exposure: 0 the game's, 1 on
+  float auto_exposure_highlight_headroom_stops;  // read no more (its Sensitivity row is gone): recordings hold the later fields by place
 
   float lensflare;
 
@@ -116,7 +116,7 @@ struct ShaderInjectData {
   float ssr_traced;               // ssr_rays less the render scale's steps (Effects at Output Resolution), each frame
   float sky_smooth;               // the fog's and the sky's sky cube smoothed (sky_smooth.hlsli): 1 Low, 2 Medium, 3 High
   float sky_smooth_strength;      // how wide, x 0 to 2
-  float fog_strength;             // battlefog00's opacity x this (1: the game's)
+  float fog_strength;             // the battle fog's density x this: opacity o becomes 1 - (1 - o)^this (1: the game's)
   float hue_clip;                 // PsychoV35 (Rendering Mode 3): t00's Hue Clip Emulation, 0 - 1
 
   // Musa's PsychoV35 (psycho_test35.hlsli), its own sliders as V31's, appended.
@@ -137,16 +137,16 @@ struct ShaderInjectData {
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
   float light_bounce_directional;  // Light Bounce: 1 Directional Light Bounce (twattila/bitmask_sh.hlsli, Experimental)
 
-  // One pass with GT-VBAO (twattila/gtvb_unified.hlsli, R-745), appended.
-  float gtvb_ratio;         // the GI's texel over the AO's (>= 1); 0: two passes
-  float gtvb_gi_scale;      // display pixels a GI texel (the Light Bounce's divisor)
-  float gtvb_gi_width;      // the GI's level 0 in texels
+  // Read no more (the one pass with GT-VBAO, R-745, is gone): recordings hold the later fields by place.
+  float gtvb_ratio;
+  float gtvb_gi_scale;
+  float gtvb_gi_width;
   float gtvb_gi_height;
-  float gtvb_gi_levels;     // the GI's prepared levels past the first (BitmaskSampleLevel's count)
-  float gtvb_record_cap;    // records a slice at most
-  float gtvb_near_min;      // fewer AO steps inside the GI's reach: the GI pass traces that texel itself
-  float gtvb_parity_frame;  // the GI's Checkerboard frame; -1: every block records
-  float gtvb_stamp;         // this frame's stamp (20 bits): a receiver from another frame is no record
+  float gtvb_gi_levels;
+  float gtvb_record_cap;
+  float gtvb_near_min;
+  float gtvb_parity_frame;
+  float gtvb_stamp;
 
   float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
 
@@ -191,7 +191,6 @@ struct ShaderInjectData {
 
 // For the modded auto exposure
 #define AutoExposureHighlightProtection     SI.auto_exposure_highlight_protection
-#define AutoExposureHighlightHeadroomStops  SI.auto_exposure_highlight_headroom_stops
 
 // FOR VFX AND EXTRA STUFF
 #define HDR                       SI.hdr

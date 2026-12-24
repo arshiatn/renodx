@@ -803,8 +803,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       return twattila::rt_scene::Trace(context.Get(), start_depth, camera);
     }();
     state.tried_frame = bridge.frame;
-    state.rays_frame = bridge.frame + (answered ? 1u : RAYS_RETRY_FRAMES);
-    if (answered) {
+    const bool goes_on = answered || twattila::rt_scene::MasksOnTheirWay();
+    state.rays_frame = bridge.frame + (goes_on ? 1u : RAYS_RETRY_FRAMES);
+    if (goes_on) {
       SetTracing(true, {});
     } else {
       const std::string status = twattila::rt_scene::Status();

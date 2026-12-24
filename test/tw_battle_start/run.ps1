@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if ($Build -eq '') { $Build = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_start' }
+if ($Build -eq '') { $Build = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_start') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
 $exe = Join-Path $Build 'battle_start.exe'
 if (-not $RunOnly) {
@@ -32,9 +32,12 @@ if ($Rows.Count -eq 0) {
   $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays',
     'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
     'case=change_in_battle', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
-    'case=rays_turned_off|RENODX_TW_TEST_WARM_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',
+    'case=rays_turned_off|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',
+    'case=slow_start_time|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 15', 'case=untold',
     'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
+    'case=rays_late|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=generation_beside_rays|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000',
+    'case=cold_battle', 'case=all_in_battle',
     'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
@@ -51,7 +54,7 @@ try {
     # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
     $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
     if ($name) { Set-Item "Env:$name" $value }
-    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -like '*cold_start*') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
       if ($name) { Remove-Item "Env:$name" }
       $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
     }

@@ -118,6 +118,7 @@
 #include "../part_names.hpp"
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
+#include "../tw_fxc_cache.hpp"
 
 #include "src/games/twattila/fast_geometry_shader.hpp"
 #include "src/games/twattila/object_motion.hpp"
@@ -212,7 +213,7 @@ static std::vector<uint8_t> CompileText(const std::string& text, const std::stri
   const std::string major = target.substr(3, 1);
   const std::string minor = target.substr(5, 1);
   const std::array<D3D_SHADER_MACRO, 4> macros = {{{"__SHADER_TARGET_MAJOR", major.c_str()}, {"__SHADER_TARGET_MINOR", minor.c_str()}, {"NDEBUG", "1"}, {nullptr, nullptr}}};
-  if (FAILED(D3DCompile(text.data(), text.size(), name.c_str(), macros.data(), &include, "main", target.c_str(),
+  if (FAILED(tw_test::CompileKept(text.data(), text.size(), name.c_str(), macros.data(), &include, "main", target.c_str(),
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
     std::printf("%s: %s\n", name.c_str(), (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "not compiled"));
     throw std::runtime_error("a shader did not compile");
@@ -5200,11 +5201,13 @@ int main(int argc, char** argv) try {
   if (only != "all") {
     std::vector<std::string> names;
     for (const auto& [name, part] : parts) names.push_back(name);
-    renodx_test::PartNames(only, names);
+    renodx_test::PartNames(only.substr(only.starts_with('-') ? 1 : 0), names);
   }
   for (const auto& [name, part] : parts) {
     // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372), "sea_p7" and "cards_take" too (they need a recording).
-    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" && name != "sea_p7" && name != "cards_take" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    // "-sea,far": all but these, as one of the runs that share the whole.
+    const bool named = ("," + only.substr(only.starts_with('-') ? 1 : 0) + ",").find("," + name + ",") != std::string::npos;
+    const bool wanted = ((only == "all" || only.starts_with('-')) ? name != "cost" && name != "cpu" && name != "sea_p7" && name != "cards_take" && !named : named);
     if (!wanted) continue;
     part();
   }

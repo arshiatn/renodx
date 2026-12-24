@@ -52,6 +52,11 @@
 #include "./frame_history.hpp"
 #include "./light_bounce.h"
 #include "./pass_timing.hpp"
+#if defined(RENODX_NRD_D3D11)
+#include "./light_bounce_nrd.hpp"
+#include "./material_id.hpp"
+#include "./object_motion.hpp"
+#endif
 
 // Light Bounce (Experimental): screen-space indirect light with the game's deferred sun light draws (each lighting
 // model draws its own pixels, by stencil), their camera and G-buffer, bound again at the addon's own slots (t42-t45,
@@ -143,10 +148,18 @@ struct Sliders {
   float checkerboard = 0.f;  // 1: with temporal, half the texels traced each frame
   float backface = 0.f;        // 1: light from a surface's back side rejected (Attila 64: its direction the depth buffer's)
   float auto_thickness = 0.f;  // 1: each occluder as thick as it is wide
-  float denoise = 0.f;         // 1: the resolved bounce smoothed along surfaces before the apply
+  float denoise = 0.f;         // 1: the resolved bounce smoothed along surfaces before the apply; 2 (NRD_BUILT): NVIDIA's NRD instead
   float directional = 0.f;     // 1: Directional Light Bounce (the screen-space trace's; light_bounce.h)
   float units_per_metre = 1.f;  // the world's units a metre (the campaign map's scale)
 };
+
+// NVIDIA's NRD as the screen-space trace's denoiser (light_bounce_nrd.hpp), in place of the resolve over frames, Checkerboard and the
+// denoiser: Attila's 64-bit release build.
+#if defined(RENODX_NRD_D3D11)
+constexpr bool NRD_BUILT = true;
+#else
+constexpr bool NRD_BUILT = false;
+#endif
 
 namespace internal {
 
@@ -403,6 +416,14 @@ struct DeviceObjects {
   ShTargets traced_sh;
   std::array<ShTargets, 2> history_sh;
   ShTargets denoised_sh;
+  // NRD's (none while it does not denoise the trace: then without the histories, `traced` and `denoised` above): the view's render pixels
+  // it was made for (0: none), and those this device refused it for.
+#if defined(RENODX_NRD_D3D11)
+  std::unique_ptr<BounceNrd> nrd;
+#endif
+  std::array<uint32_t, 2> nrd_view = {};
+  std::array<uint32_t, 2> nrd_refused = {};
+  bool nrd_failed = false;  // it broke off: refused from the next frame on (Update), what it left is this frame's
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
   bool held_rays = false;    // the bounce a held frame shows was the rays'
@@ -432,6 +453,8 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
+  bool nrd = false;   // its setting, without Ray Reconstruction (one denoiser a signal)
+  bool rays = false;  // ray tracing traces the bounce (SetRayTraced): its own denoiser
   DeviceObjects objects;
   // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
   // whether it stopped (STEP_WINDOWS logged, or the light or its objects refused).
@@ -462,7 +485,7 @@ static Runtime runtime;
 inline bool DenoiserSmooths() {
   const auto& objects = runtime.objects;
   const bool rays = (objects.held_frame == runtime.frame ? objects.held_rays : objects.traced_rays);
-  return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);
+  return runtime.denoise && objects.nrd_view[0] == 0 && !(rays && dlaa_bridge::bridge.nrd_bounce);
 }
 // The trace through rays (rt_scene.hpp: the prepared light's first level, its texels' size and scale, the raw target;
 // `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
@@ -474,6 +497,11 @@ static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 // denoiser; null: its `traced`.
 using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
 static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
+#if defined(RENODX_NRD_D3D11)
+// The main view's cameras for a history (anti_aliasing.hpp HistoryCamerasNow, set by its Install: that file includes this one); null: none.
+using HistoryCamerasOf = frame_history::HistoryNow (*)(ID3D11Buffer* bound);
+static std::atomic<HistoryCamerasOf> history_cameras = nullptr;
+#endif
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // FORM_*: InstallRunEnds makes it the composite, or what RENODX_TW_COMPOSITE says (test only).
 static std::atomic<int> composite_form = FORM_PER_DRAW;
@@ -501,9 +529,10 @@ static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 #endif
 
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
-// Directional Light Bounce's too). Under the lock.
+// Directional Light Bounce's too; `nrd_view` above 0: NRD's for a view of so many render pixels in place of its and of the
+// histories, or, refused, those). Under the lock.
 inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc,
-                    DXGI_FORMAT light_view_format, UINT scale, bool directional) {
+                    DXGI_FORMAT light_view_format, UINT scale, bool directional, const std::array<uint32_t, 2>& nrd_view) {
   auto& objects = runtime.objects;
   if (objects.device.Get() != device) {
     objects = {};
@@ -551,9 +580,19 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
-      && objects.directional == directional && (!PLANES_BUILT || objects.prepared_planes.texture)) {
+      && objects.directional == directional && objects.nrd_view == nrd_view && (!PLANES_BUILT || objects.prepared_planes.texture)) {
     return true;
   }
+  if (objects.nrd_view[0] != 0) {
+    // Its light with it: the draws before the next trace have none.
+    objects.resolved_bounce.Reset();
+    objects.texel_centre = 0.f;
+  }
+  objects.nrd_view = {};
+  objects.nrd_failed = false;
+#if defined(RENODX_NRD_D3D11)
+  objects.nrd.reset();
+#endif
   objects.light_copy.Reset();
   objects.light_copy_srv.Reset();
   objects.prepared_light = {};
@@ -658,6 +697,20 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     }
     return true;
   };
+#if defined(RENODX_NRD_D3D11)
+  if (nrd_view[0] != 0) {
+    std::string error;
+    objects.nrd = std::make_unique<BounceNrd>();
+    if (objects.nrd->Create(device, nrd_view, scale, &error)) {
+      objects.nrd_view = nrd_view;
+    } else {
+      objects.nrd.reset();
+      objects.nrd_refused = nrd_view;
+      renodx::utils::log::w("[Total War] Light Bounce: no NRD at ", nrd_view[0], " x ", nrd_view[1], " (", error, "): the built-in denoiser.");
+    }
+  }
+#endif
+  const bool nrd = objects.nrd_view[0] != 0;
   const auto make_sh = [&](ShTargets* sh) {
     return frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &sh->direction)
            && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &sh->zonal);
@@ -667,12 +720,13 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
       || (PLANES_BUILT && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
-      || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)
+      || (!nrd
+          && !(frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)))
       || (directional
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
                && make_sh(&objects.denoised_sh)))) {
@@ -1181,6 +1235,37 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     EndRunFirst left_out = {native};
 #endif
     if (!(runtime.settings.strength > 0.f)) return {};
+    std::array<uint32_t, 2> nrd_view = {};
+#if defined(RENODX_NRD_D3D11)
+    // NRD's cameras and the frame's object motion before anything of this draw's is kept: the call for the motion puts the game's own
+    // targets and shaders back (object_motion.hpp RestoreBindings). One of the two missing: BounceNrd::Frame.
+    frame_history::HistoryNow history = {};
+    object_motion::Targets motion = {};
+    if (runtime.nrd && !runtime.rays) {
+      const auto& nrd_draw = command.template GetCallbackData<T>();
+      if (!nrd_draw.standard || runtime.objects.traced_frame == runtime.frame) {
+        // The draw the trace follows says for which view NRD is. The frame's others keep what is there, whatever they draw into: another
+        // size would be another object, its memory and its history anew.
+        nrd_view = runtime.objects.nrd_view;
+      } else {
+        UINT view_count = 1;
+        D3D11_VIEWPORT view = {};
+        native->RSGetViewports(&view_count, &view);
+        nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};
+        // The passes' pixels count from the light buffer's corner.
+        if (nrd_view == runtime.objects.nrd_refused || view.TopLeftX != 0.f || view.TopLeftY != 0.f) {
+          nrd_view = {};
+        }
+        if (const internal::HistoryCamerasOf cameras_of = internal::history_cameras.load(std::memory_order_relaxed);
+            nrd_view[0] != 0 && cameras_of != nullptr) {
+          ComPtr<ID3D11Buffer> camera;
+          native->PSGetConstantBuffers(nrd_draw.camera_slot, 1, camera.GetAddressOf());
+          history = cameras_of(camera.Get());
+          motion = object_motion::Target(native, history.frame);
+        }
+      }
+    }
+#endif
 
     std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_target_pointers = {};
@@ -1205,8 +1290,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     native->GetDevice(device.GetAddressOf());
     const auto scale = static_cast<UINT>(runtime.settings.scale);
     const bool msaa = (light_desc.SampleDesc.Count > 1);
-    if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional)) return {};
+    if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional && nrd_view[0] == 0, nrd_view)) return {};
     auto& objects = runtime.objects;
+    const bool nrd = objects.nrd_view[0] != 0;
+    if (nrd) {
+      // It keeps the history, over every texel each frame, and takes white noise that never repeats (noise.hlsli WhiteNoise), also
+      // with Temporal Smoothing off. Update sets them again at the present.
+      runtime.settings.history = 0.f;
+      runtime.settings.checkerboard = 0.f;
+      runtime.settings.frame = static_cast<float>(runtime.frame & 0xFFFFFFu);
+    }
     const auto& sun_draw = command.template GetCallbackData<T>();
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
     runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
@@ -1494,10 +1587,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.settings.region_width = trace_viewport.Width;
       runtime.settings.region_height = trace_viewport.Height;
       runtime.settings.level0_width = static_cast<float>(prepared_desc.Width);
-      // Directional Light Bounce's block normal only for the screen-space trace (the rays' predicted by their hook: they
-      // read the prepared normals too; should they fail, the screen-space trace takes the top-left's, w pinned there).
+      // Directional Light Bounce's block normal only for the screen-space trace: predicted by the last trace, as this one's
+      // is known only after the prepare. Not by the rays' hook: it stays installed with the rays off. The frame of a change
+      // has the other normal once.
       const internal::RayTracedTrace ray_traced = internal::ray_traced_trace.load(std::memory_order_relaxed);
-      runtime.settings.directional = ((objects.directional && ray_traced == nullptr) ? 1.f : 0.f);
+      runtime.settings.directional = ((objects.directional && !objects.traced_rays) ? 1.f : 0.f);
       upload("bounce.constants_prepare");
       native->OMSetBlendState(objects.replace_blend.Get(), nullptr, 0xFFFFFFFF);
       native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
@@ -1510,6 +1604,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The prepare: the light copy and the G-buffer (and the last trace's output) into the prepared light and geometry.
       inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
       inputs[internal::HISTORY_VIEW] = objects.history[objects.history_index].srv.Get();
+#if defined(RENODX_NRD_D3D11)
+      if (nrd) {
+        inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();
+      }
+#endif
 #if defined(RENODX_TW_TRACED_GI_FORM)
       native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them
       inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
@@ -1538,7 +1637,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // inside it, never the other way round.
       bool held = (objects.traced_frame != UINT64_MAX);
       const bool last_rays = objects.traced_rays;
-      const bool rays = ray_traced != nullptr
+      const bool rays = !nrd && ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
                                       objects.traced_rays, &held);
@@ -1546,7 +1645,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;
       objects.resolved_bounce = (rays && resolved_bounce != nullptr) ? resolved_bounce() : nullptr;
-      if (was_resolved && !objects.resolved_bounce) {
+      if (was_resolved && !objects.resolved_bounce && !nrd) {
         // The passes below stood still while the ray tracing resolved its bounce: their history is of that time.
         constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
         for (const frame_history::Target* target : {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1]}) {
@@ -1566,6 +1665,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.texel_centre = rays ? static_cast<float>(scale / 2) : 0.f;
       if (objects.resolved_bounce) {
         objects.texel_centre = -objects.texel_centre;
+      }
+      if (nrd) {
+        // Resolved below, at every render pixel. Not minus its texels' place: that is 0, and -0 is not below 0 (light_bounce_apply.hlsli).
+        objects.texel_centre = -1.f;
       }
       runtime.settings.texel_centre = objects.texel_centre;
       // Directional Light Bounce: the screen-space trace's (the rays' have none: the bounce as without it).
@@ -1611,7 +1714,50 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         native->RSSetViewports(1, &trace_viewport);
       }
 
-      // The rays' bounce resolved at the render pixels already: none of the passes below, the history as it stood.
+#if defined(RENODX_NRD_D3D11)
+      if (nrd) {
+        inputs[internal::LIGHT_VIEW] = nullptr;
+        inputs[internal::HISTORY_VIEW] = nullptr;
+        inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
+        inputs[internal::PREPARED_VIEW + 1] = sampled_geometry.srv.Get();
+        inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();
+        const std::array<ID3D11RenderTargetView*, 2> targets = objects.nrd->Targets();
+        {
+          const pass_timing::OwnPass mark(native, "light_bounce_nrd_trace", pass_timing::Stage::PIXEL);
+          native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+          native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+          native->PSSetShader(objects.nrd->Trace(), nullptr, 0);
+          native->Draw(3, 0);
+        }
+        native->OMSetRenderTargets(0, nullptr, nullptr);
+        inputs[internal::RECEIVER_VIEW] = nullptr;
+        std::string error;
+        objects.nrd->Draw(native,
+                          {
+                              .gbuffer = {gbuffer[0], gbuffer[1], gbuffer[2], gbuffer[3]},
+                              .geometry = objects.prepared_geometry.srv.Get(),
+                              .stencil = material_id::Stencil(device.Get(), gbuffer.back()),
+                              .motion = {motion.redrawn.Get(), motion.drawn_motion.Get(), motion.drawn_depth.Get()},
+                              .camera = camera.Get(),
+                              .constants = objects.constants.Get(),
+                              .cameras = (history.cameras ? &*history.cameras : nullptr),
+                              .index = static_cast<uint32_t>(history.frame),
+                              .restart = camera_cut::frame_cut.load(std::memory_order_relaxed),
+                              .msaa = msaa,
+                              // A cut takes the last frames' light alone away (`bounces` 0 above): its own trace's is for the next frame.
+                              .texels = runtime.settings.bounces > 0.f || camera_cut::frame_cut.load(std::memory_order_relaxed),
+                              .units_per_metre = runtime.settings.units_per_metre,
+                          },
+                          &error);
+        if (!error.empty()) {
+          objects.nrd_failed = true;
+          renodx::utils::log::w("[Total War] Light Bounce: ", error, ": the built-in denoiser.");
+        }
+        objects.resolved_bounce = objects.nrd->Resolved();
+      }
+#endif
+
+      // The rays' bounce resolved at the render pixels already, or NRD's: none of the passes below, the history as it stood.
       if (!objects.resolved_bounce) {
         // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
         // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
@@ -1902,6 +2048,17 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   // Ray Reconstruction denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same rule: its own
   // bounces, DenoiserSmooths).
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing;
+  internal::runtime.nrd = NRD_BUILT && sliders.denoise == 2.f && !dlaa_bridge::bridge.reconstructing;
+  internal::runtime.rays = false;  // SetRayTraced
+  // A refusal holds for its view's size until the setting changes.
+  if (!internal::runtime.nrd) {
+    internal::runtime.objects.nrd_refused = {};
+  } else if (internal::runtime.objects.nrd_failed) {
+    internal::runtime.objects.nrd_refused = internal::runtime.objects.nrd_view;
+  }
+#if defined(RENODX_NRD_D3D11)
+  material_id::SetMarks(material_id::MARKS_LIGHT_BOUNCE, sliders.strength > 0.f && internal::runtime.objects.nrd_view[0] != 0);
+#endif
   if (sliders.strength <= 0.f) {
     internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it
   }
@@ -2042,6 +2199,7 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace, internal::Resolved
 inline void SetRayTraced(bool on, float resolution, bool paths, bool per_pixel) {
   if (!on) return;
   const std::unique_lock lock(internal::runtime.mutex);
+  internal::runtime.rays = true;
   internal::runtime.settings.scale =
       internal::PowerOfTwo((per_pixel ? 0.f : (resolution - frame_history::EffectSteps())), 3.f);
   internal::runtime.settings.checkerboard = 0.f;

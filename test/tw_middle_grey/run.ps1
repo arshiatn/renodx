@@ -5,7 +5,7 @@ param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'al
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_middle_grey' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_middle_grey') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
 # One fault each: name, text (must be there exactly once), replacement.

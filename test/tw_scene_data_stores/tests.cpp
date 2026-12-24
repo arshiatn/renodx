@@ -31,7 +31,12 @@
 // 1's skipped triangles too (exactly those), the kernel with a cluster's place at its set's first triangle (MUTANT_PLACE_OF_SET:
 // every cluster but the sets' first).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [another tree's dlaa_helper folder]
-// The third: its two kernels must write the same bytes (but part 1's skipped triangles, part 4's case and parts 5 and 8).
+// The third: its two kernels must write the same bytes (but part 1's skipped triangles, part 4's case and parts 5 and 8). Kernels
+// that read a table of another layout are refused before a device is made (exit 2): with two rows a capture for three, 520,406
+// triangles of "captures past a row of groups" wrote outside the vertices, which have no bounds here (12-23: two GPU errors, the
+// device lost).
+// RENODX_TW_TEST_DEBUG_LAYER=1: D3D12's debug layer, with RENODX_TW_TEST_GPU_VALIDATION=1 its GPU-based validation too; an error
+// of theirs fails the test.
 #include <windows.h>
 #include <DirectXPackedVector.h>
 #include <d3d12.h>
@@ -45,6 +50,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <span>
 #include <string>
@@ -74,8 +81,6 @@ constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 k
 constexpr double NORMAL_ANGLE = 1e-4;         // radians: two 16-bit octahedral halves
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
 constexpr uint32_t RECORD_SMOKE = 4;
-constexpr float OWN_CUTOFF = 0.25f;
-constexpr float LEAF_ALPHA_CUTOFF = 0.5f;
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
 constexpr uint32_t CAPTURE_UPDATED = 0x80000000u;  // rt_scene_data.cs_6_5.hlsl
 constexpr std::array<float, 3> CAMERA = {12.5f, 30.f, -7.f};
@@ -89,7 +94,7 @@ bool IsNaN(uint32_t bits) {
 struct Scene {
   bool compact = false;
   std::vector<Uint4> vertices;
-  std::vector<Uint4> table;             // the captures' (2 a capture) or the compact draws' (4 a draw)
+  std::vector<Uint4> table;             // the captures' (3 a capture) or the compact draws' (4 a draw)
   std::vector<uint32_t> sets;           // the clusters and their triangles' bytes
   std::array<uint32_t, 8> dispatch = {};   // b1
   std::array<uint32_t, 20> templates = {};  // b2
@@ -245,7 +250,7 @@ constexpr std::array KINDS = {
     Kind{.flags = dlaa_bridge::RT_DYNAMIC},
     Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN},
     Kind{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | 16u},
-    Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED | 16u},
+    Kind{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | 16u | 128u},
     // Grass: placed or static, as drawn, without its opacity mask (opaque: among the solids).
     Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u},
     Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_INSTANCED, .record_flags = RECORD_MASKED | 8u},
@@ -271,6 +276,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     uint32_t uv = NONE;
     uint32_t first = 0;
     uint32_t slice = 0;
+    float cutoff = 0.f;
     bool placed = true;
     bool cut_short = false;
     Kind kind;
@@ -285,7 +291,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     }
   }
   while (count < triangles) {
-    Capture capture = {.triangles = Pick(1, 200), .first = count, .slice = Pick(0, 4095), .kind = KINDS[captures.size() % KINDS.size()]};
+    Capture capture = {.triangles = Pick(1, 200), .first = count, .slice = Pick(0, 0xFFFF), .cutoff = Between(-0.5f, 1.5f), .kind = KINDS[captures.size() % KINDS.size()]};
     // Its vertices are written (part 9): never another capture's too.
     if (shared && (capture.kind.record_flags & RECORD_SMOKE) != 0) {
       capture.kind = KINDS[0];
@@ -335,7 +341,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     slots += captures[index].triangles;
   }
   Reserve(&scene, slots + 7, uvs, static_cast<uint32_t>(captures.size()) + 3, 0);
-  scene.dispatch = {static_cast<uint32_t>(captures.size()), count, std::bit_cast<uint32_t>(OWN_CUTOFF), std::bit_cast<uint32_t>(RANGE),
+  scene.dispatch = {static_cast<uint32_t>(captures.size()), count, 0u, std::bit_cast<uint32_t>(RANGE),
                     0, 0, std::bit_cast<uint32_t>(1.f), 0};
   scene.groups = (count + 63) / 64;
   std::ranges::transform(CAMERA, scene.templates.begin(), [](float axis) { return std::bit_cast<uint32_t>(axis); });
@@ -346,8 +352,9 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     scene.table.push_back({capture.first_vertex, held * 3, capture.placed ? capture.slot : NONE, capture.uv});
     const bool marked = updated && (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && !capture.kind.sun_alone;
     scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags | (marked ? CAPTURE_UPDATED : 0u)});
-    if (!capture.placed) continue;
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
+    scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), 0, 0, 0});
+    if (!capture.placed) continue;
     const bool drawn_grass = (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SUN_ONLY | dlaa_bridge::RT_INSTANCED))
                              == (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS);
     for (uint32_t triangle = 0; triangle < held; ++triangle) {
@@ -397,7 +404,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
       }
     }
     scene.records[record] = {capture.uv, capture.slot, capture.slice | (capture.kind.record_flags << 16),
-                             masked ? std::bit_cast<uint32_t>(((capture.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0};
+                             masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0};
     if ((capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0) scene.places[record] = {capture.first_vertex, CORNERS_IN_ORDER};
   }
   return scene;
@@ -419,9 +426,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
       Draw{.flags = dlaa_bridge::RT_UNIT},
       Draw{.flags = dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED, .rows = true},
       Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u, .rows = true},
-      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED | 8u},
+      Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .record_flags = RECORD_MASKED | 8u},
       Draw{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS, .rows = true},  // no mask: opaque, among the solids
-      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_OWN_CUTOFF, .record_flags = RECORD_MASKED},
+      Draw{.flags = dlaa_bridge::RT_UNIT | dlaa_bridge::RT_FOLIAGE, .record_flags = RECORD_MASKED | 32u | 256u},
   };
   constexpr std::array<uint32_t, 5> SIZES = {128, 1, 85, 127, 40};
   constexpr uint32_t FIRST_RECORD = 5;
@@ -445,6 +452,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     uint32_t slot = 0;
     uint32_t uv = NONE;
     uint32_t slice = 0;
+    float cutoff = 0.f;
     uint32_t template_first = 0;
     std::vector<bool> left_out;  // by instance
   };
@@ -454,7 +462,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   uint32_t slots = 3;
   uint32_t uvs = 0;
   for (uint32_t index = 0; index < draw_count; ++index) {
-    Made made = {.kind = DRAWS[index % DRAWS.size()], .instances = (instances != 0) ? instances : Pick(1, 4), .slice = Pick(0, 4095), .template_first = Pick(0, 900)};
+    Made made = {.kind = DRAWS[index % DRAWS.size()], .instances = (instances != 0) ? instances : Pick(1, 4), .slice = Pick(0, 0xFFFF), .cutoff = Between(-0.5f, 1.5f), .template_first = Pick(0, 900)};
     const uint32_t cluster_count = (instances != 0) ? 1 : Pick(1, 4);
     for (uint32_t cluster = 0; cluster < cluster_count; ++cluster) {
       const uint32_t size = (instances != 0) ? 1 : SIZES[(index + cluster) % SIZES.size()];
@@ -538,7 +546,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   const uint32_t built_arguments = (templated + 2) * 32;
   Reserve(&scene, slots + 3, uvs, FIRST_RECORD + clusters, built_arguments + ((clusters - templated) * 64));
   scene.groups = clusters;
-  scene.dispatch = {draw_count, clusters, FIRST_RECORD, std::bit_cast<uint32_t>(OWN_CUTOFF), static_cast<uint32_t>(VERTICES_ADDRESS),
+  scene.dispatch = {draw_count, clusters, FIRST_RECORD, 0u, static_cast<uint32_t>(VERTICES_ADDRESS),
                     static_cast<uint32_t>(VERTICES_ADDRESS >> 32), static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
   scene.templates = {static_cast<uint32_t>(TEMPLATES_ADDRESS), static_cast<uint32_t>(TEMPLATES_ADDRESS >> 32), TEMPLATE_BYTES, templated, built_arguments,
                      1u | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(RANGE)} << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
@@ -548,11 +556,11 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   for (uint32_t index = 0; index < draws.size(); ++index) {
     const Made& made = draws[index];
     const bool masked = made.uv != NONE;
-    const uint32_t atlas = made.slice | (made.kind.record_flags << 16);
+    const uint32_t mask = made.slice | (made.kind.record_flags << 16);
     scene.table.push_back({cluster_index, made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())});
     scene.table.push_back({made.vertices, made.triangles, made.slot, made.uv});
-    scene.table.push_back({atlas, 1000 + index, made.kind.flags, made.template_first});
-    scene.table.push_back({made.rows, 0, 0, 0});
+    scene.table.push_back({mask, 1000 + index, made.kind.flags, made.template_first});
+    scene.table.push_back({made.rows, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0});
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       for (uint32_t local = 0; local < made.clusters.size(); ++local, ++cluster_index) {
         const Cluster& cluster = made.clusters[local];
@@ -573,8 +581,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
           std::ranges::copy(arguments, scene.arguments.begin() + (built_arguments / 4) + ((cluster_index - templated) * 16));
         }
         scene.records[FIRST_RECORD + cluster_index] = {
-            masked ? made.uv + (first_triangle * 3) : NONE, made.slot + first_triangle, atlas,
-            masked ? std::bit_cast<uint32_t>(((made.kind.flags & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? OWN_CUTOFF : LEAF_ALPHA_CUTOFF) : 0};
+            masked ? made.uv + (first_triangle * 3) : NONE, made.slot + first_triangle, mask,
+            masked ? std::bit_cast<uint32_t>(made.cutoff) : 0};
         scene.places[FIRST_RECORD + cluster_index] = {first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
         scene.later_clusters += (cluster.desc[2] != 0) ? 1 : 0;
         if (made.left_out[instance] && instance != 0) continue;
@@ -632,6 +640,17 @@ int main(int argc, char** argv) {
     }                                                  \
   } while (false)
 
+  // The tables' layout: how the scenes above write them, in the words of the kernels that read them.
+  for (const std::string& folder : {helper, other_helper}) {
+    if (folder.empty()) continue;
+    for (const auto& [file, reads] : {std::pair{"rt_scene_data.cs_6_5.hlsl", "capture_table[low * 3u + 2u].x"}, std::pair{"rt_compact.cs_6_5.hlsl", "draws[low * 4u + 3u].xy"}}) {
+      std::ifstream source(folder + "\\" + file, std::ios::binary);
+      if (std::string(std::istreambuf_iterator<char>(source), {}).find(reads) != std::string::npos) continue;
+      std::printf("REFUSED, nothing run: %s\\%s does not read this test's table (%s)\n", folder.c_str(), file, reads);
+      return 2;
+    }
+  }
+
   // The compiler: dxil.dll first, so dxcompiler.dll signs with the copy beside it.
   CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
   const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
@@ -649,6 +668,11 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Debug> debug_layer;
     CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug_layer))));
     debug_layer->EnableDebugLayer();
+    if (GetEnvironmentVariableA("RENODX_TW_TEST_GPU_VALIDATION", nullptr, 0) != 0) {
+      ComPtr<ID3D12Debug1> validation;
+      CHECK(SUCCEEDED(debug_layer.As(&validation)));
+      validation->SetEnableGPUBasedValidation(TRUE);
+    }
   }
   // A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
@@ -983,7 +1007,7 @@ int main(int argc, char** argv) {
       const std::span model(reinterpret_cast<const uint32_t*>(vertices_after.data()), vertices_after.size() * 4);
       Scene unmarked = scene;
       Scene marked = scene;
-      for (size_t entry = 1; entry < scene.table.size(); entry += 2) {
+      for (size_t entry = 1; entry < scene.table.size(); entry += 3) {
         unmarked.table[entry][3] &= ~CAPTURE_UPDATED;
         marked.table[entry][3] |= CAPTURE_UPDATED;
       }

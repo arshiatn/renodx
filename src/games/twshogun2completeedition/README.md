@@ -327,6 +327,9 @@ patched by the DLSS addon), except:
 - 0x34ECD06E (sun shadow mask): the game builds Bend's light coordinate and dispatches for the full-size screen; its
   rays marched full-size pixels over the rendered depth (wrong direction / length = the extra shadows). Rays stay in
   full-size pixels, read the depth in the rendered part, each rendered pixel written once (integer middle pixel).
+  The dispatch list is the game's own (not read; Bend's published one rounds the light's pixel): with the sun just past the
+  picture a line of pixels at its edge may stay without a ray while the sun stands there. Left so (the other games' list is
+  ours and cured, R-2922).
 - 0xA00FE3A3 (AO sweep): view positions from the screen UV (squeezed view). Now over the viewport; far depth outside.
 - Point lights, particle lights (fire light), ribbons: the CPU's g_viewport_offset_scale stays full screen; the
   camera's viewport instead.
@@ -1077,8 +1080,8 @@ which 13 done, NEEDS A TRACE 6, WON'T GET 14). Experimental rows off, in Reset, 
   mask) and ropes (4E3EE717) [0dbe2a0d].
 - **Water clarity** and **Water caustics** (DLSS addon Graphics, Attila's keys): rivers and lakes in battles (waterplane00);
   Attila's caustics worked out per pixel [65225afd].
-- **Modded Auto Exposure** (+ Sensitivity, Extra (Experimental), Attila's keys): the sun or a fire on a metering cross darkens
-  the picture less; autoexposure00 caps each sample at the last exposure's luma x 2^stops [63ba3a89].
+- **Modded Auto Exposure** (Extra (Experimental), Attila's key): the sun or a fire on a metering cross darkens the picture
+  less; autoexposure00 caps each sample at the luminance NVIDIA's tone mapper (Donut) would show as white in this picture.
 - **Unit/Building Indicator Brightness** (Extra (Experimental), some_indicators): indicator00-02 replaced, x the row in HDR
   [64bf817f].
 - **Torch and fire light in fog** (DLSS addon, under Ray-traced fog shadows, RayTracedLightGlow): fog01 adds the lights'

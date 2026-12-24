@@ -27,7 +27,7 @@ param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golde
       [string]$SiteRows = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\g1_code\site_rows.tsv'),
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'),
       [string]$FoldTable = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\forward_census_b\fold_table.tsv'),
-      [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
+      [string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
       [ValidateSet('', 'twins', 'chain')][string]$Proof = '',
       [ValidateRange(0, 17)][int]$Fault = 0, [int]$LimitS = 600)

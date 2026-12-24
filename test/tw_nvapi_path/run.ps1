@@ -1,13 +1,13 @@
 # twattila/nvapi.hpp takes NVIDIA's DLL from the system's folder, never one of its name beside the exe (tests.cpp; the fake one
 # is fake_nvapi.cpp, built beside the test's exe). No game, no device, no build needed. -Step build: the exe alone (the build
-# queue); -Step run: the exe made before. -OutDir: where it goes (default testbin\tw_nvapi_path_<arch>, the maintainer's excluded
+# queue); -Step run: the exe made before. -OutDir: where it goes (default testbin\tw_nvapi_path_<arch>\<worktree>, the maintainer's excluded
 # folder). -Root: another tree's src (an older nvapi.hpp: it must fail).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$OutDir = '', [string]$Root = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Root -eq '') { $Root = $repoRoot }
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nvapi_path_$Architecture" }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nvapi_path_$Architecture") (Split-Path -Leaf $repoRoot) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 if ($Step -ne 'run') {

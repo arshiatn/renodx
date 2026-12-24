@@ -302,7 +302,7 @@ RWTexture2D<float4> di_origin[2] : register(u84);
 // moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated bias), else an empty one:
 // off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD:
 // its reservoirs were not written). Its rays start where that pixel's own rays started (di_origin, written by that trace's
-// rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial and fused neighbours' bias rays as for the
+// rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial neighbours' bias rays as for the
 // pixel's own (RtxdiApplicationBridge.md, RAB_GetConservativeVisibility; fa1_'s B1: they started toward the camera, never
 // past a hidden shape).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:73 RAB_GetGBufferSurface.
@@ -429,7 +429,7 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
   parameters.frameIndex = frame;
   return parameters;
 }
-// The temporal reuse's settings (the split temporal pass's and the fused pass's) at a pixel: the host's block (rt_di_settings.hpp)
+// The temporal reuse's settings (rt_di_temporal) at a pixel: the host's block (rt_di_settings.hpp)
 // and the two rules of RTX Remix's that NVIDIA's block has no field for (DI_HISTORY_REMIX). The history's length goes with the
 // bias ray (RAB_GetTemporalConservativeVisibility); NVIDIA's pairs:
 // - RTX Remix's, the default (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
@@ -469,14 +469,18 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   if ((di_flags & DI_HISTORY_REMIX) == 0u) return parameters;
   const float3 eye = sun[uint2(1, 0)].xyz;
   const float3 view = normalize(surface.position - eye);
+  // The drawn triangle's own normal, as Remix's test has it (rtxdi_temporal_reuse.comp.slang:90). Without one:
   // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
   // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
   // light surface's normal, the nearest to Remix's triangle normal]
   const int2 at = int2(pixel);
-  const Neighbours neighbours = LoadNeighbours(at);
-  const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
-  const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
-  const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
+  float3 geometry_normal;
+  if (!FaceNormal(at, geometry_normal)) {
+    const Neighbours neighbours = LoadNeighbours(at);
+    const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
+    const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
+    geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
+  }
   parameters.depthThreshold /= max(abs(dot(view, geometry_normal)), 0.01f);
   if ((di_flags & DI_NO_TURNING) == 0u && any(di_last_eye != 0.f)) {
     const float now = sqrt(saturate(-dot(view, geometry_normal)));
@@ -485,7 +489,7 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   }
   return parameters;
 }
-// The spatial reuse's (the split spatial pass's and the fused pass's): the host's block (rt_di_settings.hpp; no neighbour at all
+// The spatial reuse's (rt_di_spatial): the host's block (rt_di_settings.hpp; no neighbour at all
 // with DI_NO_SPATIAL). The offsets' mode is the one di_offsets was filled with (rt_d3d12.hpp FillNeighborOffsetBuffer): the
 // stratified one, which takes even counts alone [NV: RTXDI ChangeLog.md:9, :35; FullSample makes its presets' 1 a 2 with it,
 // UserInterface.cpp:66-71]. discountNaiveSamples stays the library's default, 0, not RTXPT's 1 (RtxdiApplicationSettings.cpp:61):

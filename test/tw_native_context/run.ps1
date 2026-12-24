@@ -5,7 +5,7 @@
 # build32\twattila.include; amd64: build\twattila.include). Run as x86 (the game's) and amd64. -OutDir: where the test program is built and run (test
 # programs only in the maintainer's excluded folder: testbin by default).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86',
-      [string]$OutDir = (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_native_context_$Architecture"))
+      [string]$OutDir = (Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_native_context_$Architecture") (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_native_context'

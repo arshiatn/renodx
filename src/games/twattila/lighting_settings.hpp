@@ -95,6 +95,10 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   };
   const auto ao_enabled = [data] { return data->ssao_mode >= 1.f; };
   const auto gi_enabled = [data] { return data->light_bounce_strength > 0.f; };
+  // NVIDIA's NRD denoises the screen-space search's light: its own history, no Checkerboard.
+  const auto by_nrd = [data, traced] {
+    return light_bounce::NRD_BUILT && data->light_bounce_denoise == 2.f && !(traced && traced()) && !dlaa_bridge::bridge.reconstructing;
+  };
   const auto search_enabled = [data, traced] { return data->light_bounce_strength > 0.f && !(traced && traced()); };
   // Recommended: 3/4 resolution where the pass has it (with Temporal Smoothing and the Denoiser), else full. Temporal
   // Edge Fix off (ATN: ghosting).
@@ -328,6 +332,24 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
                ao_enabled),
     });
   }
+  Setting* const denoiser_row =
+      light_bounce::NRD_BUILT
+          ? new Setting{
+                .key = "light_bounce_denoise",
+                .binding = &data->light_bounce_denoise,
+                .value_type = SettingValueType::INTEGER,
+                .default_value = default_of("light_bounce_denoise"),
+                .label = "Denoiser",
+                .section = GI_SECTION,
+                .tooltip = "Built-in: smooths the noise along surfaces, never across edges. A bit softer.\n"
+                           "NRD: NVIDIA's denoiser, steadier, uses more memory. Not used under Ray Reconstruction.",
+                .labels = {"Off", "Built-in", "NRD"},
+                .is_enabled = gi_enabled,
+            }
+          : toggle("light_bounce_denoise", &data->light_bounce_denoise, "Denoiser", GI_SECTION,
+                   "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
+                   "Not used under Ray Reconstruction.",
+                   gi_enabled);
   settings->insert(settings->end(), {
       new Setting{
           .value_type = SettingValueType::TEXT,
@@ -419,11 +441,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .is_enabled = search_enabled,
       },
       toggle("light_bounce_temporal", &data->light_bounce_temporal, "Temporal Smoothing", GI_SECTION,
-             "Averages the last frames: much less noise. Off: the noise stands still.", gi_enabled),
-      toggle("light_bounce_denoise", &data->light_bounce_denoise, "Denoiser", GI_SECTION,
-             "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
-             "Not used under Ray Reconstruction.",
-             gi_enabled),
+             "Averages the last frames: much less noise. Off: the noise stands still.",
+             [gi_enabled, by_nrd] { return gi_enabled() && !by_nrd(); }),
+      denoiser_row,
       new Setting{
           .key = "light_bounce_multi_bounce",
           .binding = &data->light_bounce_multi_bounce,
@@ -439,8 +459,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
              "Half the screen traced each frame, the rest kept from the last frames.\n"
              "About 2x faster; can lag a little behind fast motion.\n"
              "Not used under Ray Reconstruction.",
-             [data, traced] {
-               return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced());
+             [data, traced, by_nrd] {
+               return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced()) && !by_nrd();
              }),
       toggle("light_bounce_backface", &data->light_bounce_backface,
              (light_bounce::internal::PLANES_BUILT ? "Back-Face Rejection" : "Back-Face Rejection (Experimental)"), GI_SECTION,
@@ -456,7 +476,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   if constexpr (HAS_DIRECTIONAL<ShaderInjection>) {
     settings->push_back(toggle("light_bounce_directional", &data->light_bounce_directional,
                                "Directional Light Bounce (Experimental)", GI_SECTION,
-                               "Light Bounce follows bumps and surface detail at lower resolutions.", search_enabled));
+                               "Light Bounce follows bumps and surface detail at lower resolutions.",
+                               [search_enabled, by_nrd] { return search_enabled() && !by_nrd(); }));
   }
   if constexpr (HAS_MSAA<ShaderInjection>) {
     settings->push_back(toggle("light_bounce_msaa_pixel", &data->light_bounce_msaa_pixel, "Fast MSAA (Once per Pixel)",

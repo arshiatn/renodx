@@ -85,6 +85,11 @@
 // count). Below MIN_GAME_CPUS it is 0 and the add-on turns every user's stage off (the pool stops); from there about half of
 // them, the rest the game's own job threads'. One line says the budget at each change of the count or the row; a trace window's
 // header ends with both.
+#if defined(_M_IX86) && defined(__clang__)
+// The pool's users share packed 64-bit words (std::atomic<uint64_t>). Before clang 22 Microsoft's STL reads and writes one
+// in two 32-bit halves on x86 (LLVM issue 126516, cured by pull request 171862): a worker could act on half a word.
+static_assert(__clang_major__ >= 22, "32-bit builds need clang 22 or newer: older ones tear 64-bit atomics");
+#endif
 namespace twattila::worker_pool {
 
 // Plus the render thread = 16 threads.

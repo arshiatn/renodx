@@ -69,6 +69,8 @@ struct ShaderInjectData {
   // Modded Auto Exposure (HDR modes, Experimental; shaders/autoexposure00), appended.
   float auto_exposure_highlight_protection;      // 0: stock, 1: protected
   float auto_exposure_highlight_headroom_stops;  // the metered cap above the frame's average, in stops
+
+  float video_bt709;  // Correct Video Colors, appended: 1 the BT.709 videos as BT.709, the wonders' as full range; 0 the game's limited BT.601 for all
 };
 
 // PsychoV35's slider defaults here: the game's own response below white (Hable's toe a flat ratio under PsychoV35's,

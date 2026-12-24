@@ -92,8 +92,10 @@
 #include "./rt_terrain_bake.hpp"
 #endif
 #include "./rt_scene.hpp"
+#include "./scene_exposure.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
+#include "./sharper_ground.hpp"
 #include "./start_files.hpp"
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
@@ -102,6 +104,7 @@
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
 #include "./worker_pool.hpp"
+#include "./smoke_cards_splat_gs.h"
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
@@ -167,14 +170,6 @@ bool IsPsychoV35Mode() {
 // Hue Clip Emulation's default (test/tw_psychov35's hue report: closest to Attila's SDR picture).
 constexpr float HUE_CLIP_DEFAULT = 40.f;
 
-// Modded Auto Exposure: Sensitivity's default, also what the presets with the protection off write (Reset, Recommended,
-// SDR): a player turning it on afterwards starts at the row's default.
-constexpr float AUTO_EXPOSURE_HEADROOM_DEFAULT = 4.f;
-
-bool IsModdedAutoExposureEnabled() {
-  return shader_injection.auto_exposure_highlight_protection == 1.f;
-}
-
 // PsychoV30 has no V25-style highlight-only saturation control. Recommended
 // saturation values therefore target V30's adaptation-relative LMS purity.
 // rendering_mode: PsychoV35 (3) in all the HDR ones (ATN 2026-11-12; Reset too: no Extended mode here), every mode's
@@ -187,7 +182,6 @@ void ApplyHDRPreset(
     float purity_scale,
     float bloom,
     float auto_exposure_highlight_protection,
-    float auto_exposure_highlight_headroom_stops,
     float vfx_base_brightness,
     float vfx_weather,
     float vfx_snow,
@@ -210,7 +204,6 @@ void ApplyHDRPreset(
       {"distortion", 1.f},
       {"dof", 1.f},
       {"auto_exposure_highlight_protection", auto_exposure_highlight_protection},
-      {"auto_exposure_highlight_headroom_stops", auto_exposure_highlight_headroom_stops},
       {"vfx_base_brightness", vfx_base_brightness},
       {"vfxweather", vfx_weather},
       {"vfxsnow", vfx_snow},
@@ -245,13 +238,13 @@ void ApplyHDRPreset(
 // SDR: Attila's own tonemapper and look (ATN 2026-11-01: this ran the HDR pipeline, PsychoV31, darker than the game);
 // the game's and the UI's white are the monitor's own (no Paper White / UI nits to set), so the HDR boosts off.
 void ApplySdrPreset() {
-  ApplyHDRPreset(0.f, 1.f, 1.00f, 1.f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 1.f, 0.f, 1.f, 0.15f);
+  ApplyHDRPreset(0.f, 1.f, 1.00f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 1.f, 0.15f);
 }
 
 // Recommended: no VFX boost (right for any peak); Output Auto takes it once when Windows HDR comes on after a first start
 // without HDR.
 void ApplyRecommendedPreset() {
-  ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 2.f, 0.2f);
+  ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, 1.f, 1.f, 1.f, 2.f, 0.2f);
 }
 
 void OnToneMapperDrawn(reshade::api::command_list* cmd_list) {
@@ -389,6 +382,7 @@ void BuildRuntimeData() {
       renodx::utils::log::i("[Total War] Sun disc jitter: off (RENODX_TW_TEST_SUN_JITTER): the game's shader");
     }
   }
+  twattila::sharper_ground::SetUp(&custom_shaders);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -499,7 +493,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 1.f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 1.f, 0.f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -516,7 +510,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "Balanced recommendation intended to work across all weather and lighting conditions. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 2.3f, 1.0f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 2.3f, 1.0f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -525,7 +519,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "Recommendation for daytime scenes and dry weather. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 4.4f, 2.f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.4f, 2.f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -534,7 +528,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "Recommendation for fog, snow, and nighttime scenes. Display calibration is preserved.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.f, 1.8f, 0.7f, 1.5f, 2.f, 0.2f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 1.8f, 0.7f, 1.5f, 2.f, 0.2f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -755,7 +749,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Fog Strength",
         .section = "Extra",
-        .tooltip = "How thick the game's fog and haze are. 0 = none, 1 = the game's, 2 = double.",
+        .tooltip = "How dense the game's fog and haze are. 0 = none, 1 = the game's, 2 = twice as dense.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -829,21 +823,9 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Reduces the exposure influence of isolated highlights such as the sun, fire, and sparks without reducing their rendered brightness. Off is stock.",
-        .labels = {"Off (Stock)", "On (Protected)"},
-    },
-    new renodx::utils::settings::Setting{
-        .key = "auto_exposure_highlight_headroom_stops",
-        .binding = &shader_injection.auto_exposure_highlight_headroom_stops,
-        .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-        .default_value = AUTO_EXPOSURE_HEADROOM_DEFAULT,
-        .label = "Modded Auto Exposure: Sensitivity",
-        .section = "Extra (Experimental)",
-        .tooltip = "Maximum metered highlight above the frame average, in stops. Lower values protect exposure more strongly. Higher values are closer to stock.",
-        .min = 1.0f,
-        .max = 8.0f,
-        .format = "%.0f",
-        .is_enabled = IsModdedAutoExposureEnabled,
+        .tooltip = "Fire, sparks and sun glints darken the whole picture less. Nothing gets darker.\n"
+                   "Nights with fire stay as bright as without it. By day, views without much sky get up to about twice as bright.",
+        .labels = {"Off (Game's)", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
@@ -976,6 +958,13 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
+// The particles' vertex shaders with their cards streamed too (the smoke map draws the game's own picture); Thrones takes the list
+// without.
+constexpr auto CARD_VERTEX_SHADERS = [] {
+  auto shaders = twattila::rt_scene::PARTICLE_VERTEX_SHADERS;
+  for (auto& shader : shaders) shader.cards = ATTILA64;
+  return shaders;
+}();
 // DLSS Input: t00 writes linear in every mode. 32-bit has no such row and runs DLSS after the tone mapper: the square root.
 twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = (ATTILA64 ? 0.f : 2.f)};
 // Ray tracing's (twattila/rt_scene.hpp).
@@ -1759,6 +1748,12 @@ float keep_battle_core_row = KEEP_BATTLE_CORE_DEFAULT;
 // core_wanted bits (attila64_plugin_link::Update). Automatic by default (ATN 11-28, after the batch's PK9 starts).
 constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1.f;
 float effects_on_all_cores_row = EFFECTS_ON_ALL_CORES_DEFAULT;
+// Faster New Particles and Effects by Kind (the port only): Effects on All Cores' two calls at the next start, through
+// the engine plugin (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys'.
+constexpr float PARTICLE_ADD_ROW_DEFAULT = (twattila::attila64_plugin::PARTICLE_ADD_DEFAULT != 0 ? 1.f : 0.f);
+float particle_add_row = PARTICLE_ADD_ROW_DEFAULT;
+constexpr float EFFECT_TYPES_ROW_DEFAULT = (twattila::attila64_plugin::EFFECT_TYPES_DEFAULT != 0 ? 1.f : 0.f);
+float effect_types_row = EFFECT_TYPES_ROW_DEFAULT;
 // Faster Battle Step (the port only): the 64-bit engine plugin's battle step, its CORE_STEP core_wanted bit
 // (attila64_plugin_link::Update). Its default is the plugin's (PK8 11.1: On; S-C passed in the 11-28 batch).
 constexpr float FASTER_BATTLE_STEP_DEFAULT = (twattila::attila64_plugin_link::BATTLE_STEP_DEFAULT ? 1.f : 0.f);
@@ -1860,18 +1855,20 @@ float unit_copy_row = 0.f;
 constexpr float FORMATION_SORT_ROW_DEFAULT = (twattila::attila64_plugin::FORMATION_SORT_DEFAULT != 0 ? 1.f : 0.f);
 float formation_sort_row = FORMATION_SORT_ROW_DEFAULT;
 // Battle Step First (the port only): the step pieces row at the next start (MirrorSwitch). Its default is the plugin's
-// key's (off until its in-game bars pass).
+// key's.
 constexpr float STEP_PIECES_ROW_DEFAULT = (twattila::attila64_plugin::STEP_PIECES_FIRST_DEFAULT != 0 ? 1.f : 0.f);
 float step_pieces_row = STEP_PIECES_ROW_DEFAULT;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
-// (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (off): engine_code.hpp's visible particle sum
+// (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (32-bit: off): engine_code.hpp's visible particle sum
 // once per update of a node instead of once per view; on the port the engine plugin's particle sum row at the next start
-// (attila64_plugin_link::MirrorSwitch), off as the plugin's key until its check run has passed.
+// (attila64_plugin_link::MirrorSwitch), its default the plugin's key's.
 float effect_update_row = 0.f;
 float effect_spawns_row = 0.f;
-float particle_count_row = 0.f;
+constexpr float PARTICLE_COUNT_ROW_DEFAULT =
+    ((ATTILA64 && twattila::attila64_plugin::CACHED_PARTICLE_COUNT_DEFAULT != 0) ? 1.f : 0.f);
+float particle_count_row = PARTICLE_COUNT_ROW_DEFAULT;
 // Worker Threads (Experimental): the threads, the render thread included, that worker_pool.hpp's users may use.
 float worker_threads_row = 4.f;
 // Animation Rows on Workers (Experimental, on): animation_rows.hpp, the game's animation texture fill on the worker pool. A
@@ -2098,6 +2095,48 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 
 // Grass Height Distance's fade (grass_fade.hpp): Attila's grass pixel shaders and their TDD twins.
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
+
+// Modded Auto Exposure: the scene metered as the game's own luma pass is about to read it (the upscaler's result where that
+// runs before the tone mapper, the particles' layer in it).
+constexpr auto EXPOSURE_METER_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x781681E4});
+constexpr auto OnExposureMeterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
+  native->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  // At 100% the slot holds what the game left there.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> share;
+  if (twattila::view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f) {
+    native->PSGetConstantBuffers(twattila::view_share::internal::SLOT, 1, share.GetAddressOf());
+  }
+  twattila::scene_exposure::Measure(native, scene.Get(), share.Get(), {.histogram = __exposure_histogram, .shown_white = __exposure_shown_white});
+  return {};
+};
+
+// The game's points pass (autoexposure00) reads the number at t2: bound with the row off too (null), so the shader never
+// reads a view another pass left there.
+constexpr UINT SHOWN_WHITE_SLOT = 2;
+constexpr auto OnExposurePointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;
+  native->PSGetShaderResources(SHOWN_WHITE_SLOT, 1, game_view.GetAddressOf());
+  const auto shown_white = twattila::scene_exposure::Take();
+  native->PSSetShaderResources(SHOWN_WHITE_SLOT, 1, shown_white.GetAddressOf());
+  // The trace's own line of this draw is written after `finalize`: only here are the views the shader reads bound.
+  if (twattila::frame_trace::Tracing()) {
+    const std::string inputs = twattila::frame_trace::internal::DescribeInputs(
+        [native](UINT count, ID3D11ShaderResourceView** views) { native->PSGetShaderResources(0, count, views); });
+    twattila::frame_trace::Mark(std::format("exposure points, Modded Auto Exposure {}:{}",
+                                            (shader_injection.auto_exposure_highlight_protection == 0.f ? "off" : "on"), inputs));
+  }
+  return {.post_data = game_view.Detach(), .finalize_callback = [](Context& drawn, const void* data) {
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> kept;
+            kept.Attach(static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data)));
+            twattila::anti_aliasing::internal::ImmediateContext(drawn.cmd_list)->PSSetShaderResources(SHOWN_WHITE_SLOT, 1, kept.GetAddressOf());
+          }};
+};
 
 // TDD_TWINS: 36 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
 // for a hash twice).
@@ -2666,6 +2705,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             tweak.value = nullptr;
           }
         }
+        // As Update after its own Find: the game's own values an earlier image of the add-on kept (Uninstall).
+        if (graphics_found) {
+          tw::engine_tweaks::internal::Restore(graphics_options);
+        }
       }
       if (graphics_found) {
         tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, nullptr, &graphics_found, graphics_status);
@@ -2694,6 +2737,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    sound_guard_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
                                                    contact_prefetch_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
+                                                   particle_add_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
+                                                   effect_types_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(
           twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT, particle_count_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
@@ -3241,7 +3288,7 @@ void ConfigureAddon() {
   });
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
-  // at this strength (0: today's, nothing traced for it; test/tw_thrones_ssr part I).
+  // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "PathTracedReflectionOcclusion",
       .binding = &path_reflection_occlusion,
@@ -3749,6 +3796,18 @@ void ConfigureAddon() {
       .max = 2.f,
       .format = "%.2f",
   });
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "SharperGround",
+        .binding = &twattila::sharper_ground::row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Sharper Ground (Experimental)",
+        .section = twattila::feature_settings::AA_SECTION,
+        .tooltip = "Keeps stones and grass blades crisp where ground textures blend, in battles and on the campaign map.\n"
+                   "Does nothing at the lowest Terrain setting.",
+    });
+  }
 
   // Appended Settings (Output)
   {
@@ -3807,7 +3866,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64}),
+                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64, .donut = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -4142,7 +4201,7 @@ void ConfigureAddon() {
         .default_value = EFFECTS_ON_ALL_CORES_DEFAULT,
         .label = "Effects on All Cores (Experimental)",
         .section = CPU_SECTION,
-        .tooltip = "Runs battle effects on all CPU cores. Automatic: only in big battles.\n"
+        .tooltip = "Runs battle effects on all CPU cores. Automatic: only where many are active.\n"
                    "+ About 6% higher fps in big battles. - Small effect details can change; more CPU threads busy.",
         .labels = {"Off", "Automatic", "On"},
         .is_visible = [] {
@@ -4385,7 +4444,7 @@ void ConfigureAddon() {
         .default_value = SOLDIERS_AHEAD_DEFAULT,
         .label = "Load Soldiers Ahead (restart)",
         .tooltip = "Loads the next soldiers into the CPU's cache before the game draws them. Needs Faster Game CPU Code.\n"
-                   "+ Less waiting for memory in big battles, same picture. - Not measured in the game yet.",
+                   "+ Less waiting for memory in big battles, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIERS_AHEAD,
         .is_enabled = game_code_on,
@@ -4396,7 +4455,7 @@ void ConfigureAddon() {
         .default_value = PART_COPY_DEFAULT,
         .label = "Faster Soldier Part Copy (restart)",
         .tooltip = "Copies each soldier part's draw data in fewer, wider steps. Needs Faster Game CPU Code and AVX2 Game Code.\n"
-                   "+ Fewer memory writes for every soldier part, same picture. - Not measured in the game yet.",
+                   "+ Fewer memory writes for every soldier part, same picture. - Only a small gain.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
         .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] {
@@ -4591,9 +4650,9 @@ void ConfigureAddon() {
         .key = "PackRows",
         .binding = &soldier_pack_row,
         .default_value = SOLDIER_PACK_DEFAULT,
-        .label = "Soldier Pack on Several Cores (Experimental, restart)",
+        .label = "Soldier Pack on Several Cores (restart)",
         .tooltip = "Prepares soldier animations on several cores.\n"
-                   "+ Built to cut main-thread time in big battles, same picture. - Not measured in the game yet; more work for the other cores.",
+                   "+ Less main-thread time in big battles, same picture. - More work for the other cores.",
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
     });
@@ -4625,7 +4684,7 @@ void ConfigureAddon() {
         .default_value = EARLY_SOLDIER_SORT_ROW_DEFAULT,
         .label = "Early Soldier Sort (restart)",
         .tooltip = "Starts sorting the soldiers earlier in the frame.\n"
-                   "+ The main thread waits less in big battles, same picture. - Not measured in the game yet.",
+                   "+ The main thread waits less in big battles, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::NODE_CLEARS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EARLY_SOLDIER_SORT,
     });
@@ -4641,14 +4700,40 @@ void ConfigureAddon() {
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
         .is_enabled = [] { return multithreaded_collisions_row != 0.f; },
     });
-    // The 32-bit row's key (hidden there, not built here): one key, this row. Off until its check run has passed.
+    // Greyed while Effects on All Cores is off (both) or On (the second: only Automatic decides).
+    add_switch_row({
+        .key = "ParticleAddWithoutLock",
+        .binding = &particle_add_row,
+        .default_value = PARTICLE_ADD_ROW_DEFAULT,
+        .label = "Faster New Particles (restart)",
+        .tooltip = "CPU cores no longer wait for each other to add particles. Needs Effects on All Cores.\n"
+                   "+ Less effect work in fires with arrow volleys, together with Effects by Kind.\n"
+                   "- Small effect details can change.",
+        .plugin_row = PluginRow::PARALLEL_EFFECTS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
+        .is_enabled = [] { return effects_on_all_cores_row != 0.f; },
+    });
+    add_switch_row({
+        .key = "EffectKindLimit",
+        .binding = &effect_types_row,
+        .default_value = EFFECT_TYPES_ROW_DEFAULT,
+        .label = "Effects by Kind (restart)",
+        .tooltip = "Uses all CPU cores only for kinds of effects with many copies, in any battle.\n"
+                   "Needs Effects on All Cores: Automatic.\n"
+                   "+ Less effect work in fires with arrow volleys, together with Faster New Particles.\n"
+                   "- More CPU threads busy.",
+        .plugin_row = PluginRow::PARALLEL_EFFECTS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
+        .is_enabled = [] { return effects_on_all_cores_row == 1.f; },
+    });
+    // The 32-bit row's key (hidden there, not built here): one key, this row.
     add_switch_row({
         .key = "CachedParticleCount",
         .binding = &particle_count_row,
-        .default_value = 0.f,
-        .label = "Cached Particle Count (Experimental, restart)",
+        .default_value = PARTICLE_COUNT_ROW_DEFAULT,
+        .label = "Cached Particle Count (restart)",
         .tooltip = "Counts effect particles on another CPU thread. Same picture.\n"
-                   "+ Less main-thread time in battles with many effects. - Uses one more thread.",
+                   "+ Less main-thread time in big battles. - Uses one more thread.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });
@@ -4668,7 +4753,7 @@ void ConfigureAddon() {
         .default_value = FORMATION_SORT_ROW_DEFAULT,
         .label = "Faster Formation Sorting (restart)",
         .tooltip = "Finds each soldier's place in the formation faster. Same places.\n"
-                   "+ Big battles keep up their speed better. - No fps gain; not measured in the game yet.",
+                   "+ Big battles keep up their speed better. - No fps gain of its own measured.",
         .plugin_row = PluginRow::FORMATION_SORT,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
     });
@@ -4678,7 +4763,7 @@ void ConfigureAddon() {
         .default_value = STEP_PIECES_ROW_DEFAULT,
         .label = "Battle Step First (restart)",
         .tooltip = "Runs the battle's own work before drawing work that waits in line. Same battle results.\n"
-                   "+ About 1 % faster big battles (estimate). - A few frames a second take about 0.5 ms longer.",
+                   "+ A battle step ends sooner in big battles. - A few frames a second can take slightly longer.",
         .plugin_row = PluginRow::STEP_PIECES_FIRST,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
     });
@@ -5009,6 +5094,7 @@ bool AttachAddon() {
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -5032,8 +5118,11 @@ bool AttachAddon() {
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
-  // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. A later port default change takes the
-  // next number, its line after the last one's: a lower number after a higher one never runs.
+  // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
+  // and 16 were never used). A later port default change takes the next number, its line after the last one's: a lower number
+  // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
+  // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
+  // and Faster Soldier Part Copy on.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -5122,6 +5211,15 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightSoftness", saved) && saved != 0.25f;
     });
+    // A saved Off is the old default's: the presets write every row, so nobody's own choice can be told from it.
+    twattila::graphics_page::ClearSavedRows(17, {"RayTracedPathTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
+    });
+    // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
+    // revision of its own (no other row's to wait for).
+    twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
+    twattila::graphics_page::ClearSavedRows(2, {"PackRows", "EarlySoldierSort", "PartCopyWide"}, "BattleRowsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -5234,8 +5332,9 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
-  host.drawn_depth = [](ID3D11DeviceContext* native) {
-    return twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed)).drawn_depth;
+  host.drawn_surface = [](ID3D11DeviceContext* native) {
+    const auto drawn = twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed));
+    return std::array{drawn.drawn_depth, drawn.drawn_face};
   };
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
@@ -5299,7 +5398,11 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallColorBefore(twattila::rt_scene::FOG_SHADERS, ColorBeforeDraws());
   }
   // Smoke's ray-traced shadows (the lit particles streamed out).
-  twattila::rt_scene::InstallSmokeShadows(twattila::rt_scene::PARTICLE_VERTEX_SHADERS, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS);
+  twattila::rt_scene::InstallSmokeShadows(CARD_VERTEX_SHADERS, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS);
+  if constexpr (ATTILA64) {
+    twattila::smoke_map::SetCardShaders(
+        {.list = __smoke_cards_list, .vertex = __smoke_cards_splat_vs, .geometry = __smoke_cards_splat_gs, .pixel = __smoke_cards_splat});
+  }
   // Ray-Traced Shadows Only: the sun's shadow map's casters skipped (the map the sun draws read); the forward passes that
   // read it (near grass, particles) take the rays' shadows instead.
   twattila::rt_scene::InstallShadowsOnly();
@@ -5408,6 +5511,15 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallSceneReaders(
         {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   }
+  // After the upscaler's on the same draw: its result and cb12's share of it are bound then.
+  for (const uint32_t shader_hash : EXPOSURE_METER_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnExposureMeterDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : SCENE_POINTS_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnExposurePointsDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
@@ -5463,6 +5575,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -5470,7 +5583,17 @@ void DetachAddon() {
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
-  tw::engine_tweaks::Uninstall(graphics_options);
+  if constexpr (ATTILA64) {
+    // The next image makes its own cells: only the game's memory is kept for it.
+    for (tw::engine_tweaks::Option* option : graphics_options) {
+      for (tw::engine_tweaks::Tweak& tweak : option->tweaks) {
+        if (twattila::attila64_plugin_link::IsRestartCell(tweak.value)) {
+          tweak.value = nullptr;
+        }
+      }
+    }
+  }
+  tw::engine_tweaks::Uninstall(graphics_options, !ATTILA64);
   twattila::effect_update::Detach();
   twattila::engine_code::Uninstall();
 #if defined(TWATTILA_DRAW_RECORDING)
@@ -5502,6 +5625,9 @@ void DetachAddon() {
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
+  renodx::utils::command_action::Unregister(OnExposureMeterDraw);
+  renodx::utils::command_action::Unregister(OnExposurePointsDraw);
+  twattila::scene_exposure::Release();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   twattila::frame_generation::Uninstall();

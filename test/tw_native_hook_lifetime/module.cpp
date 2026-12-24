@@ -103,4 +103,29 @@ extern "C" __declspec(dllexport) int EngineValues(float* scaled, float* reset, u
   tw::engine_tweaks::Uninstall(next_options);
   return 0;
 }
+// 64-bit Attila's values: in memory the loader mapped, not in a loaded image (Uninstall's image_only false).
+extern "C" __declspec(dllexport) int MappedValue(float* value, int phase) {
+  tw::engine_tweaks::Option option = {.scale = 2.f, .tweaks = {{.name = "mapped", .value = value}}};
+  std::array<tw::engine_tweaks::Option*, 1> options = {&option};
+  tw::engine_tweaks::internal::Restore(options);
+  tw::engine_tweaks::internal::Apply(options);
+  // The game's 10 at 2x, in every image: never the 20 of the image before once more.
+  if (*value != 20.f) return 1;
+  if (phase == 1) {
+    option.scale = 1.f;
+    tw::engine_tweaks::internal::Apply(options);
+    if (*value != 10.f) return 2;
+  }
+  tw::engine_tweaks::Uninstall(options, false);
+  if (*value != (phase == 1 ? 10.f : 20.f)) return 3;
+  // Every other game's call (no second argument): a value outside a loaded image is left alone and not kept.
+  value[1] = 10.f;
+  tw::engine_tweaks::Option other = {.scale = 2.f, .tweaks = {{.name = "mapped, not kept", .value = value + 1}}};
+  std::array<tw::engine_tweaks::Option*, 1> others = {&other};
+  tw::engine_tweaks::internal::Apply(others);
+  tw::engine_tweaks::Uninstall(others);
+  other.tweaks[0].seen = false;
+  tw::engine_tweaks::internal::Restore(others);
+  return (value[1] == 20.f && !other.tweaks[0].seen) ? 0 : 4;
+}
 extern "C" __declspec(dllexport) constexpr const char* NAME = "Native hook lifetime test";

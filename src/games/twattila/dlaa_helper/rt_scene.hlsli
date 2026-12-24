@@ -13,6 +13,7 @@
 
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
+#include "./rt_hit_textures.hlsli"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -27,7 +28,10 @@ Buffer<uint4> records_last : register(t48);  // `records` as the last trace left
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
-// Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
+// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
+Texture2D<uint> geo_normals : register(t30);
+Texture2DArray<uint> previous_geo_normals : register(t31);
+// Per record: UV offset in uv_pool, normal offset in normal_pool, its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
 Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
@@ -36,8 +40,12 @@ Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedra
 ByteAddressBuffer position_pool : register(t18);
 Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
-Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
+// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0.
+SamplerState mask_clamp_u : register(s2);
+SamplerState mask_clamp_v : register(s3);
+SamplerState mask_clamp : register(s4);
+SamplerState mask_border : register(s5);
 
 cbuffer Settings : register(b0) {
   uint frame;
@@ -133,6 +141,14 @@ static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
+// How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
+static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
+static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
+static const uint RECORD_ADDRESS_U_SHIFT = 8u;  // two bits each: MASK_WRAP to MASK_BORDER
+static const uint RECORD_ADDRESS_V_SHIFT = 10u;
+static const uint MASK_WRAP = 0u;
+static const uint MASK_MIRROR = 1u;
+static const uint MASK_BORDER = 3u;
 // The share of the sun a leaf lets through where a path meets it (rt_path.hlsli, rt_reference.hlsli); it blocks the sun's
 // rays (rt_sun.hlsli SunRay) [NV: NRD-Sample Shared.hlsli:98 PT_LEAF_TRANSLUCENCY 0.25].
 static const float LEAF_TRANSMITTANCE = 0.25f;
@@ -348,16 +364,41 @@ void SceneRayFlags() {
 #endif
 }
 
-// Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
-// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
+// Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
+// [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
+// integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
+  const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
+  // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
+  // intersector.slang:72].
+  if (mask.mips == 0u) return true;
   const uint first = record.x + primitive * 3u;
-  const float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
-                    + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
-  return alpha_atlas.SampleLevel(alpha_sampler, float3(uv, (float)(record.z & 0xFFFFu)), 0.f) >= asfloat(record.w);
+  float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
+              + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
+  const uint record_flags = record.z >> 16;
+  const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
+  float4 texel;
+  if (all(address == MASK_WRAP)) {
+    texel = view.SampleLevel(alpha_sampler, uv, 0.f);
+  } else if (all(address == MASK_BORDER)) {
+    texel = view.SampleLevel(mask_border, uv, 0.f);
+  } else {
+    // A mirror's coordinate folded back, then clamped: the edge's texel is its own neighbour either way.
+    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);
+    if (address.y == MASK_WRAP) {
+      texel = view.SampleLevel(mask_clamp_u, uv, 0.f);
+    } else if (address.x == MASK_WRAP) {
+      texel = view.SampleLevel(mask_clamp_v, uv, 0.f);
+    } else {
+      texel = view.SampleLevel(mask_clamp, uv, 0.f);
+    }
+  }
+  const float value = texel[(record_flags >> RECORD_CHANNEL_SHIFT) & 3u];
+  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
 }
 
 #define CANDIDATE_PASSES(query) \
@@ -1078,6 +1119,22 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   return surface_point;
 }
 
+// The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
+// include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
+// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark).
+bool UnpackFace(uint texel, out float3 face) {
+  const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
+  face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
+  if (face.z < 0.f) face.xy = (1.f - abs(face.yx)) * select(face.xy >= 0.f, 1.f, -1.f);
+  face = normalize(face);
+  return texel != 0u && texel < 0xFFFF0000u;
+}
+
+// This frame's at a pixel. It looks to the camera's side: the draw's own derivatives gave it.
+bool FaceNormal(int2 pixel, out float3 face) {
+  return UnpackFace(geo_normals[pixel], face);
+}
+
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;
   Neighbours neighbours;
@@ -1328,7 +1385,7 @@ static const uint DIM_REGIR_BUILD = 36u << 12;       // rt_regir_presample: a Re
 static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates and the pick
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
-static const uint DIM_DI_SPATIOTEMPORAL = 40u << 12;  // rt_di_spatiotemporal (the fused variant: its temporal tries and neighbours)
+// 40u << 12: free.
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
 // The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
 // ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).

@@ -13,7 +13,7 @@ $Recordings = @($Recordings | ForEach-Object { $_ -split ',' } | Where-Object { 
 if ($Bin -eq '') { $Bin = Join-Path $repository 'bin' }
 if (-not (Test-Path -LiteralPath (Join-Path $Bin 'dxcompiler.dll'))) { $Bin = 'D:\Dev\renodx\bin' }
 if ($Amd -eq '') { $Amd = Join-Path $tools 'amdsdk\FidelityFX-SDK-v2.4.0' }
-if ($Out -eq '') { $Out = Join-Path $tools 'tw\testbin\tw_rrg_pack' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'tw\testbin\tw_rrg_pack') (Split-Path -Leaf $repository) }
 $shaders = Join-Path $Amd 'Samples\Denoisers\FidelityFX_Denoiser\dx12\shaders'
 # SDK 2.4.0's files the test reads or was written from; another kit needs a new look at amd_reference.hlsl.
 $kit = @{

@@ -1,6 +1,6 @@
 # lifetimes.exe (lifetimes.cpp, R-2520 L-8): the checker of a helper's life time log, and its self test: right logs pass,
 # each fault is caught by its own rule. CPU only (no GPU, no lock). -Logs: logs to judge after it (README.md).
-param([string[]]$Logs = @(), [string]$Build = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_scene_lifetimes'))  # the maintainer's excluded folder
+param([string[]]$Logs = @(), [string]$Build = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_scene_lifetimes') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))  # the maintainer's excluded folder
 $ErrorActionPreference = 'Stop'
 $paths = @($Logs | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'

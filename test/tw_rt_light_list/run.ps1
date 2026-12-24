@@ -1,12 +1,12 @@
 # The light maps between two traces (tests.cpp, dlaa_helper\rt_light_list.hpp): known answers, the logged torch lists, and
 # copies of the header with one fault each, which must fail. CPU only, amd64.
-# -Out: the test program's folder (testbin\tw_rt_light_list). -Logs: the folder with the runs' renodx_attila64_light_rows
+# -Out: the test program's folder (testbin\tw_rt_light_list\<worktree>). -Logs: the folder with the runs' renodx_attila64_light_rows
 # files ('' = the default runs of 12-18; 'none' = known answers only).
 param([string]$Out = '', [string]$Logs = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_rt_light_list' }
+if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_rt_light_list') (Split-Path -Leaf $repairRoot) }
 if ($Logs -eq '') { $Logs = Join-Path $tools 'testbin\attila64_1124\ab_runs' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

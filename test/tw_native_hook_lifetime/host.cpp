@@ -41,6 +41,11 @@ int main(int argc, char** argv) {
   auto engine_values = reinterpret_cast<int (*)(float*, float*, uint8_t*, float*, int)>(GetProcAddress(module, "EngineValues"));
   CHECK(install && remove && reactivate && engine_values);
   CHECK(engine_values(&scaled_value, &reset_value, &flag_value, &constant_value, 0) == 0);
+  auto* mapped_value = static_cast<float*>(VirtualAlloc(nullptr, 2 * sizeof(float), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  CHECK(mapped_value != nullptr);
+  *mapped_value = 10.f;
+  auto mapped = reinterpret_cast<int (*)(float*, int)>(GetProcAddress(module, "MappedValue"));
+  CHECK(mapped != nullptr && mapped(mapped_value, 0) == 0);
   CHECK(install(reinterpret_cast<void*>(distance_call), reinterpret_cast<void*>(&Scrub)) == 1);
   invoke_distance(nullptr, nullptr, out.data(), 0, 0, 0, 0);
   CHECK(out[0] == 20.f);
@@ -61,6 +66,8 @@ int main(int argc, char** argv) {
   CHECK(engine_values && scaled_value == 20.f && flag_value == 1 && constant_value == 10.f);
   CHECK(engine_values(&scaled_value, &reset_value, &flag_value, &constant_value, 2) == 0);
   CHECK(engine_values(&scaled_value, &reset_value, &flag_value, &constant_value, 1) == 0);
+  mapped = reinterpret_cast<int (*)(float*, int)>(GetProcAddress(module, "MappedValue"));
+  CHECK(mapped != nullptr && mapped(mapped_value, 1) == 0);
   if (stage != 0)
     CHECK(reactivate());
   else

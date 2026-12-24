@@ -114,11 +114,14 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../tw_device.hpp"
+#include "../tw_resource_pool.hpp"
+#include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -210,7 +213,7 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
-  CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
+  CHECK(SUCCEEDED(tw_test::CreateCompiler(dxc_create, dxc_folder, &compiler)));
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
@@ -244,7 +247,9 @@ int main(int argc, char** argv) {
     return device->GetDeviceRemovedReason() == S_OK;
   };
 
+  tw_test::ResourcePool pool;
   const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    if (heap != D3D12_HEAP_TYPE_DEFAULT) return pool.Buffer(device.Get(), size, heap);
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
                                       .Width = std::max<uint64_t>(size, 256),
@@ -518,7 +523,7 @@ int main(int argc, char** argv) {
         } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
           const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
+                                                        .RaytracingAccelerationStructure = {.Location = ((resource != nullptr) ? resource : bound.at("scene"))->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWBYTEADDRESS) {
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -544,6 +549,10 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
+            if (bind.Type == D3D_SIT_STRUCTURED && resource != nullptr) {
+              view.Format = DXGI_FORMAT_UNKNOWN;
+              view.Buffer = {.NumElements = static_cast<UINT>(resource->GetDesc().Width / bind.NumSamples), .StructureByteStride = bind.NumSamples};  // its stride
+            }
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
@@ -1754,7 +1763,13 @@ int main(int argc, char** argv) {
   // The same scene without Banners Without Self-Shadows: the roof counts (blocker ~1 m, 0.35), under a met band 0.35 x 0.35.
   // Each fails the other's values: the sheet pick is shown to run.
   // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
-  // leaf and a solid block. CONTROL: cloth built opaque.
+  // leaf and a solid block. CONTROL: cloth built opaque. Under SIGMA (NRD_SUN, R-2916) the distance is the lowest thing's too;
+  // CONTROL CONTROL_CLOTH_LIT, NRD-Sample's: none where the light came through, the solid's behind a sheet.
+  // SC3: rt_soft's penumbra: the shadow of a thing thinner than a pixel, several rays a pixel. CONTROL CONTROL_SOFT_MOSTLY_BLOCKED.
+  // SC2: cloth together with grass, a far tree's card or smoke on one ray (each met by a ray of its own): the shares multiply, the
+  // distance is the first solid thing's or cloth's; and several rays a pixel over a solid's edge: the blockers' mean distance.
+  // CONTROLS CONTROL_BLADE_OVER_CLOTH and CONTROL_BLOCKERS_OF_ALL_RAYS, the rules before, and CONTROL_SMOKE_IS_A_BLOCKER (a ray dimmed
+  // by smoke alone counted with the blockers): each fails its own rows alone.
   {
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
@@ -2062,6 +2077,7 @@ int main(int argc, char** argv) {
       constexpr uint32_t CLOTH_LIGHT = 16u;
       constexpr uint32_t SHEETS_MET = 1u << 25;
       constexpr uint32_t PART_SUN = 1u << 30;
+      constexpr uint32_t NRD_SUN = 2097152u;
       constexpr uint32_t RECORD_MASKED = 1u;
       constexpr uint32_t RECORD_THIN = 2u;
       constexpr uint32_t RECORD_LEAF = 16u;
@@ -2076,6 +2092,8 @@ int main(int argc, char** argv) {
         std::vector<Hung> hung;
         double light;          // what arrives
         double blocker = 0.0;  // the height of the lowest thing met; 0: none
+        double stop = 0.0;     // CONTROL_CLOTH_LIT under SIGMA: the height of what stopped the ray; 0: none
+        double stop_below = 0.1;  // how far below it may read (sheets alone: any of those that together let nothing through)
       };
       const std::vector<Strip> strips = {
           {"nothing", {}, 1.0},
@@ -2083,10 +2101,10 @@ int main(int argc, char** argv) {
           {"one sheet, each side its own triangles", {{SHEET_TWICE, 1.0}, {SHEET_TWICE, 1.01}}, 0.35, 1.0},
           {"two sheets 5 cm apart", {{SHEET, 1.0}, {SHEET, 1.05}}, 0.1225, 1.0},
           {"four sheets", {{SHEET, 1.0}, {SHEET, 1.05}, {SHEET, 1.10}, {SHEET, 1.15}}, 0.01500625, 1.0},
-          {"five sheets", {{SHEET, 1.0}, {SHEET, 1.05}, {SHEET, 1.10}, {SHEET, 1.15}, {SHEET, 1.20}}, 0.0, 1.0},
-          {"a sheet over a solid", {{SOLID, 1.0}, {SHEET, 2.0}}, 0.0, 1.0},
-          {"a solid over a sheet", {{SHEET, 1.0}, {SOLID, 2.0}}, 0.0, 1.0},
-          {"a leaf", {{LEAF, 1.0}}, 0.0, 1.0},
+          {"five sheets", {{SHEET, 1.0}, {SHEET, 1.05}, {SHEET, 1.10}, {SHEET, 1.15}, {SHEET, 1.20}}, 0.0, 1.0, 1.20, 0.21},
+          {"a sheet over a solid", {{SOLID, 1.0}, {SHEET, 2.0}}, 0.0, 1.0, 1.0},
+          {"a solid over a sheet", {{SHEET, 1.0}, {SOLID, 2.0}}, 0.0, 1.0, 2.0},
+          {"a leaf", {{LEAF, 1.0}}, 0.0, 1.0, 1.0},
           {"a leaf's hole over a sheet", {{SHEET, 1.0}, {LEAF_HOLE, 2.0}}, 0.35, 1.0},
       };
       const auto across = static_cast<uint32_t>(strips.size()) * COLUMNS;
@@ -2112,16 +2130,20 @@ int main(int argc, char** argv) {
       shapes[SHEET].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
       shapes[SHEET_TWICE].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
       const Scene opaque_scene = build_shapes(shapes);
-      // No atlas is bound: every alpha is 0, so a cut-off of 0 passes and one of 2 never does.
+      // The masked kinds' texture is on the card (`strip_masks`, HitTextureEntry) and reads 0 everywhere (its view is a null one): at the
+      // cut-off 0 all of it is kept, at 1 it is all hole.
+      constexpr uint32_t CUT_OFF_ONE = 0x3F800000u;
+      constexpr std::array<uint32_t, 4> strip_masks = {0u, 0u, 1u, 1u | (1u << 16)};
       const std::array<std::array<uint32_t, 4>, KINDS> strip_records = {{{0u, 0u, 0u, 0u},
                                                                          {0u, 0u, RECORD_THIN << 16, 0u},
                                                                          {0u, 0u, (RECORD_THIN | RECORD_THIN_TWICE) << 16, 0u},
-                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(0.f)},
-                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, std::bit_cast<uint32_t>(2.f)}}};
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, 0u},
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_LEAF) << 16, CUT_OFF_ONE}}};
       std::vector<std::array<float, 4>> overhead_sun(16, {0.f, 0.f, 0.f, 0.f});
       overhead_sun[0] = {0.f, 1.f, 0.f, 1.f};
       overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
       ComPtr<ID3D12Resource> records_buffer = upload(strip_records.data(), sizeof(strip_records));
+      ComPtr<ID3D12Resource> masks_buffer = upload(strip_masks.data(), sizeof(strip_masks));
       ComPtr<ID3D12Resource> strip_positions_texture = texture(across, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> overhead_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> strip_rays_texture = texture(across, ROWS, DXGI_FORMAT_R32G32_FLOAT);
@@ -2131,34 +2153,39 @@ int main(int argc, char** argv) {
       CHECK(execute());
       Pass trace;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &trace));
+      Pass cloth_lit;
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {L"CONTROL_CLOTH_LIT"}, &cloth_lit));
       constexpr float FOCAL = 2.f * 10.f / (ROWS * STEP);
       const std::array<std::array<float, 4>, 4> down = {{{FOCAL * ROWS / across, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
       // The strips whose ground does not show the table's row, and the largest error where it does. `through`: Coloured Shadows on
-      // (off, cloth blocks too); `soft`: sun_rays, the blocker's distance with it, else the light alone.
+      // (off, cloth blocks too); `soft`: sun_rays, the blocker's distance with it, else the light alone; `sigma`: for SIGMA; `stops`:
+      // the distance asked for is `stop`, else the lowest thing's.
       struct Table {
         size_t wrong = 0;
         double error = 0.0;
       };
-      const auto table = [&](const Scene& scene, bool through, bool soft, bool print) {
-        bind_pass(&trace, {{"scene", scene.tlas.Get()},
+      const auto table = [&](Pass* pass, const Scene& scene, bool through, bool soft, bool sigma, bool stops, bool print) {
+        bind_pass(pass, {{"scene", scene.tlas.Get()},
                            {"positions", strip_positions_texture.Get()},
                            {"sun", overhead_sun_texture.Get()},
                            {"records", records_buffer.Get()},
+                           {"hit_texture_table", masks_buffer.Get()},
                            {"visibility", strip_light_texture.Get()},
                            {"sun_rays", strip_rays_texture.Get()}});
-        set_uint(&trace, "Settings", "frame", 1);
-        set_uint(&trace, "Settings", "flags", SUN_SHADOWS | SHEETS_MET | PART_SUN | (through ? CLOTH_LIGHT : 0u));
-        set_uint(&trace, "Settings", "width", across);
-        set_uint(&trace, "Settings", "height", ROWS);
-        set_float(&trace, "Settings", "sun_cone", soft ? 1.0e-3f : 0.f);
-        set_uint(&trace, "Settings", "shadow_rays", 1);
-        set_constant(&trace, "Paths", "view_projection", down.data(), sizeof(down));
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Settings", "flags", SUN_SHADOWS | SHEETS_MET | PART_SUN | (through ? CLOTH_LIGHT : 0u) | (sigma ? NRD_SUN : 0u));
+        set_uint(pass, "Settings", "width", across);
+        set_uint(pass, "Settings", "height", ROWS);
+        set_float(pass, "Settings", "sun_cone", soft ? 1.0e-3f : 0.f);
+        set_uint(pass, "Settings", "shadow_rays", 1);
+        set_constant(pass, "Paths", "view_projection", down.data(), sizeof(down));
         Table result = {.wrong = strips.size()};
-        if (!dispatch(&trace, across, ROWS)) return result;
+        if (!dispatch(pass, across, ROWS)) return result;
         const std::vector<uint8_t> texels = read(soft ? strip_rays_texture.Get() : strip_light_texture.Get(), soft ? 8 : 2);
         result.wrong = 0;
         for (size_t strip = 0; strip < strips.size(); ++strip) {
-          const auto& [name, hung, light, blocker] = strips[strip];
+          const auto& [name, hung, light, lowest_met, stop, stop_below] = strips[strip];
+          const double blocker = stops ? stop : lowest_met;
           const double expected = (through || hung.empty()) ? light : 0.0;
           std::array<double, 2> lowest = {1.0e9, 1.0e9};
           std::array<double, 2> highest = {-1.0, -1.0};
@@ -2180,7 +2207,7 @@ int main(int argc, char** argv) {
             }
           }
           const double error = std::max(std::abs(lowest[0] - expected), std::abs(highest[0] - expected));
-          const bool distance_right = !soft || ((blocker == 0.0) ? highest[1] == 0.0 : (lowest[1] > blocker - 0.1 && highest[1] <= blocker));
+          const bool distance_right = !soft || ((blocker == 0.0) ? highest[1] == 0.0 : (lowest[1] > blocker - (stops ? stop_below : 0.1) && highest[1] <= blocker));
           const bool right = error <= (soft ? 1.0e-6 : 1.0 / 65535.0) && distance_right;
           if (right) {
             result.error = std::max(result.error, error);
@@ -2188,21 +2215,286 @@ int main(int argc, char** argv) {
             ++result.wrong;
           }
           if (print) {
-            std::printf("SC1 %-40s light %.6f to %.6f (%.6f), lowest thing met at %.4f to %.4f m (%.2f) %s\n", name, lowest[0], highest[0], expected, lowest[1],
+            std::printf("SC1 %-40s light %.6f to %.6f (%.6f), %s at %.4f to %.4f m (%.2f) %s\n", name, lowest[0], highest[0], expected,
+                        stops ? "SIGMA: stopped" : "lowest thing met", lowest[1],
                         highest[1], blocker, right ? "ok" : "WRONG");
           }
         }
         return result;
       };
-      const Table soft = table(strip_scene, true, true, true);
-      const Table hard = table(strip_scene, true, false, false);
-      const Table blocked = table(strip_scene, false, true, false);
-      const Table control = table(opaque_scene, true, true, false);
+      const Table soft = table(&trace, strip_scene, true, true, false, false, true);
+      const Table hard = table(&trace, strip_scene, true, false, false, false, false);
+      const Table blocked = table(&trace, strip_scene, false, true, false, false, false);
+      const Table control = table(&trace, opaque_scene, true, true, false, false, false);
+      const Table sigma = table(&trace, strip_scene, true, true, true, false, false);
+      const Table lit = table(&cloth_lit, strip_scene, true, true, true, true, true);
+      const Table lit_as_lowest = table(&cloth_lit, strip_scene, true, true, true, false, false);
+      const bool distances = sigma.wrong == 0 && lit.wrong == 0 && lit_as_lowest.wrong == 7;
+      std::printf("%s 5 SC1 SIGMA's distance: %zu of %zu rows wrong; NRD-Sample's form by its own rule %zu; CONTROL it by ours: %zu rows wrong (must be 7: the five with light, the five sheets, the solid behind)\n",
+                  distances ? "PASS" : "FAIL", sigma.wrong, strips.size(), lit.wrong, lit_as_lowest.wrong);
+      if (!distances) ++failures;
       const bool holds = soft.wrong == 0 && hard.wrong == 0 && blocked.wrong == 0;
       std::printf("%s 5 SC1 cloth and leaves on the way to the sun: %zu soft, %zu hard, %zu with Coloured Shadows off of %zu rows wrong (largest error %.1e, %.1e); "
                   "CONTROL cloth built opaque: %zu rows wrong (must be some)\n",
                   (holds && control.wrong > 0) ? "PASS" : "FAIL", soft.wrong, hard.wrong, blocked.wrong, strips.size(), soft.error, hard.error, control.wrong);
       if (!holds || control.wrong == 0) ++failures;
+    }
+    // SC2.
+    {
+      constexpr uint32_t COLUMNS = 16;
+      constexpr uint32_t ROWS = 16;
+      constexpr uint32_t INNER = 4;  // texels left out along a strip's sides
+      constexpr uint32_t MANY_RAYS = 8;
+      // rt_scene.hlsli / rt_trace.cs_6_5.hlsl
+      constexpr uint32_t SUN_SHADOWS = 1u;
+      constexpr uint32_t CLOTH_LIGHT = 16u;
+      constexpr uint32_t SMOKE_MET = 262144u;
+      constexpr uint32_t NRD_SUN = 2097152u;
+      constexpr uint32_t SHEETS_MET = 1u << 25;
+      constexpr uint32_t PART_SUN = 1u << 30;
+      constexpr uint32_t RECORD_MASKED = 1u;
+      constexpr uint32_t RECORD_THIN = 2u;
+      constexpr uint32_t RECORD_SMOKE = 4u;
+      constexpr uint32_t RECORD_GRASS = 8u;
+      constexpr double THROUGH = 0.35;  // THIN_TRANSMITTANCE
+      enum Kind : uint8_t { SOLID, SHEET, BLADE, CARD, PUFF, KINDS };
+      struct Hung {
+        Kind kind;
+        double height;  // metres over the ground
+        bool whole = false;  // across the whole strip where the strip is `half`
+      };
+      struct Strip {
+        const char* name;
+        std::vector<Hung> hung;
+        double light;            // what arrives, but for the smoke
+        double blocker = 0.0;    // the height of the lowest thing met but smoke; 0: none
+        bool half = false;       // over the left half alone, up to the middle of texel COLUMNS / 2
+        double past = 0.0;       // half: the blocker's height right of the edge; 0: none, the light there is 1 or the smoke's
+      };
+      const std::vector<Strip> strips = {
+          {"smoke alone", {{PUFF, 1.0}}, 1.0},
+          {"a blade of grass", {{BLADE, 1.0}}, 0.0, 1.0},
+          {"a sheet over grass", {{BLADE, 1.0}, {SHEET, 2.0}}, 0.0, 1.0},
+          {"a sheet under grass", {{SHEET, 1.0}, {BLADE, 2.0}}, 0.0, 1.0},
+          {"a sheet over a far tree's card", {{CARD, 1.0}, {SHEET, 2.0}}, 0.0, 1.0},
+          {"a sheet under a far tree's card", {{SHEET, 1.0}, {CARD, 2.0}}, 0.0, 1.0},
+          {"a sheet over smoke", {{PUFF, 1.0}, {SHEET, 2.0}}, THROUGH, 2.0},
+          {"a sheet under smoke", {{SHEET, 1.0}, {PUFF, 2.0}}, THROUGH, 1.0},
+          {"a solid's edge", {{SOLID, 1.0}}, 0.0, 1.0, true},
+          {"a solid's edge over smoke", {{PUFF, 0.5, true}, {SOLID, 1.0}}, 0.0, 1.0, true},
+          {"a solid's edge under a solid", {{SOLID, 1.0}, {SOLID, 2.0, true}}, 0.0, 1.0, true, 2.0},
+      };
+      const auto across = static_cast<uint32_t>(strips.size()) * COLUMNS;
+      std::vector<std::array<float, 4>> strip_positions(size_t{across} * ROWS);
+      for (uint32_t y = 0; y < ROWS; ++y) {
+        for (uint32_t x = 0; x < across; ++x) {
+          strip_positions[size_t{y} * across + x] = {(x - (across - 1) * 0.5f) * STEP, 0.f, (y - (ROWS - 1) * 0.5f) * STEP, 10.f};
+        }
+      }
+      std::vector<Shape> shapes(KINDS);
+      for (Shape& shape : shapes) {
+        quad(&shape.triangles, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});  // no shape without a triangle
+        shape.flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+      }
+      shapes[SOLID].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+      for (size_t strip = 0; strip < strips.size(); ++strip) {
+        const double middle = ((strip + 0.5) * COLUMNS - across * 0.5) * STEP;
+        const double left = middle - COLUMNS * 0.5 * STEP;
+        for (const auto& [kind, height, whole] : strips[strip].hung) {
+          const double right = (strips[strip].half && !whole) ? middle + 0.5 * STEP : middle + COLUMNS * 0.5 * STEP;
+          quad(&shapes[kind].triangles, {(left + right) * 0.5, height, 0.0}, {(right - left) * 0.5, 0.0, 0.0}, {0.0, 0.0, ROWS * STEP});
+        }
+      }
+      // The scene and the smoke's own (smoke, the cards only the sun meets) share the records, so both hold every shape; a mask of 0 is never met.
+      const std::array<UINT, KINDS> scene_masks = {0x01, 0x01, 0x08, 0x00, 0x00};
+      const std::array<UINT, KINDS> smoke_masks = {0x00, 0x00, 0x00, 0x01, 0x02};
+      for (size_t kind = 0; kind < KINDS; ++kind) shapes[kind].mask = scene_masks[kind];
+      const Scene solid_scene = build_shapes(shapes);
+      for (size_t kind = 0; kind < KINDS; ++kind) shapes[kind].mask = smoke_masks[kind];
+      const Scene smoke_scene = build_shapes(shapes);
+      // No atlas is bound: every alpha is 0 and passes a cut-off of 0.
+      const std::array<std::array<uint32_t, 4>, KINDS> strip_records = {{{},
+                                                                         {0u, 0u, RECORD_THIN << 16, 0u},
+                                                                         {0u, 0u, (RECORD_MASKED | RECORD_GRASS) << 16, 0u},
+                                                                         {0u, 0u, RECORD_MASKED << 16, 0u},
+                                                                         {0u, 0u, RECORD_SMOKE << 16, 0u}}};
+      // A puff's corners: 1 + its opacity (a half), its radius (0.125 m).
+      const std::vector<uint32_t> puff_corners(shapes[PUFF].triangles.size(), 0x3E00u | (0x3000u << 16));
+      std::vector<std::array<float, 4>> overhead_sun(16, {0.f, 0.f, 0.f, 0.f});
+      overhead_sun[0] = {0.f, 1.f, 0.f, 1.f};
+      overhead_sun[1] = {0.f, 10.f, 0.f, 1.f};
+      ComPtr<ID3D12Resource> records_buffer = upload(strip_records.data(), sizeof(strip_records));
+      ComPtr<ID3D12Resource> corners_buffer = upload(puff_corners.data(), puff_corners.size() * 4);
+      ComPtr<ID3D12Resource> strip_positions_texture = texture(across, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> overhead_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> strip_rays_texture = texture(across, ROWS, DXGI_FORMAT_R32G32_FLOAT);
+      fill(strip_positions_texture.Get(), strip_positions.data(), 16);
+      fill(overhead_sun_texture.Get(), overhead_sun.data(), 16);
+      CHECK(execute());
+      constexpr float FOCAL = 2.f * 10.f / (ROWS * STEP);
+      const std::array<std::array<float, 4>, 4> down = {{{FOCAL * ROWS / across, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      // The rows whose ground does not show the table's. One ray a pixel: all but the edge, whose middle it only grazes. Several, each from its
+      // own spot: the smoke's share by its range alone (a strip's spots are not the next one's).
+      const auto wrong_rows = [&](const std::vector<std::wstring>& defines, uint32_t rays, bool sigma, bool print) {
+        std::vector<std::string> wrong;
+        Pass trace;
+        if (!make_pass(L"rt_trace.cs_6_5.hlsl", defines, &trace)) return std::vector<std::string>{"no pass"};
+        bind_pass(&trace, {{"scene", solid_scene.tlas.Get()},
+                           {"smoke_scene", smoke_scene.tlas.Get()},
+                           {"positions", strip_positions_texture.Get()},
+                           {"sun", overhead_sun_texture.Get()},
+                           {"records", records_buffer.Get()},
+                           {"uv_pool", corners_buffer.Get()},
+                           {"sun_rays", strip_rays_texture.Get()}});
+        set_uint(&trace, "Settings", "frame", 1);
+        set_uint(&trace, "Settings", "flags", SUN_SHADOWS | CLOTH_LIGHT | SHEETS_MET | SMOKE_MET | PART_SUN | (sigma ? NRD_SUN : 0u));
+        set_uint(&trace, "Settings", "width", across);
+        set_uint(&trace, "Settings", "height", ROWS);
+        set_float(&trace, "Settings", "sun_cone", 1.0e-6f);  // sun_rays (the light, the blocker's distance), straight up
+        set_uint(&trace, "Settings", "shadow_rays", rays);
+        set_constant(&trace, "Paths", "view_projection", down.data(), sizeof(down));
+        if (!dispatch(&trace, across, ROWS)) return std::vector<std::string>{"no dispatch"};
+        const std::vector<uint8_t> texels = read(strip_rays_texture.Get(), 8);
+        const auto ray_at = [&](size_t strip, uint32_t x, uint32_t y) {
+          std::array<float, 2> ray = {};
+          std::memcpy(ray.data(), texels.data() + (size_t{y} * across + strip * COLUMNS + x) * 8, 8);
+          return ray;
+        };
+        for (size_t strip = 0; strip < strips.size(); ++strip) {
+          const auto& [name, hung, light, blocker, half, past] = strips[strip];
+          if (half && rays == 1) continue;
+          const bool smoky = std::any_of(hung.begin(), hung.end(), [](const Hung& thing) { return thing.kind == PUFF; });
+          std::array<float, 2> lowest = {1.0e9f, 1.0e9f};
+          std::array<float, 2> highest = {-1.f, -1.f};
+          size_t off = 0;
+          for (uint32_t y = INNER; y + INNER < ROWS; ++y) {
+            for (uint32_t x = INNER; x + INNER < COLUMNS; ++x) {
+              const std::array<float, 2> ray = ray_at(strip, x, y);
+              for (size_t part = 0; part < 2; ++part) {
+                lowest[part] = std::min(lowest[part], ray[part]);
+                highest[part] = std::max(highest[part], ray[part]);
+              }
+              bool light_right = false;
+              if (half && (x < COLUMNS / 2 || past > 0.0)) {
+                light_right = ray[0] == 0.f;
+              } else if (half && x == COLUMNS / 2) {
+                light_right = ray[0] > 0.f && ray[0] < 1.f;
+              } else if (half) {
+                light_right = smoky ? (ray[0] > 0.64 && ray[0] < 0.95) : ray[0] == 1.f;
+              } else if (!smoky) {
+                light_right = std::abs(ray[0] - light) <= 1.0e-6;
+              } else if (strip == 0 || rays > 1) {  // the disc's share within the strip's inner texels: 1 - 0.7 x a half at its centre
+                light_right = ray[0] > 0.64 * light && ray[0] < 0.95 * light;
+              } else {
+                light_right = std::abs(ray[0] - light * ray_at(0, x, y)[0]) <= 1.0e-4;
+              }
+              const double expected = (half && x > COLUMNS / 2) ? past : blocker;
+              // On the edge between two solids: the mean of both, neither the nearer's nor the farther's (one ray of eight at least met each).
+              const bool distance_right = (past > 0.0 && x == COLUMNS / 2) ? (ray[1] > blocker + 0.05 && ray[1] < past - 0.12)
+                                          : (expected == 0.0)              ? ray[1] == 0.f
+                                                                           : (ray[1] > expected - 0.1 && ray[1] <= expected);
+              if (!light_right || !distance_right) ++off;
+            }
+          }
+          if (off != 0) wrong.emplace_back(name);
+          if (print || off != 0) {
+            std::printf("SC2 %u rays%s %-32s light %.6f to %.6f, met at %.4f to %.4f m (%.2f), %zu texels off%s\n", rays, sigma ? ", SIGMA" : "", name, lowest[0],
+                        highest[0], lowest[1], highest[1], blocker, off, defines.empty() ? "" : ", a build with defines");
+          }
+        }
+        return wrong;
+      };
+      const std::vector<std::string> none;
+      const std::vector<std::string> grass_alone = {"a sheet under grass"};
+      const std::vector<std::string> edges_alone = {"a solid's edge", "a solid's edge over smoke"};
+      const std::vector<std::string> smoke_edge_alone = {"a solid's edge over smoke"};
+      const bool built_in = wrong_rows({}, 1, false, true) == none;
+      const bool nearest = wrong_rows({L"NRD_AO_HIT_DISTANCE"}, 1, true, true) == none;
+      const bool many = wrong_rows({}, MANY_RAYS, false, true) == none;
+      const bool blade_seen = wrong_rows({L"CONTROL_BLADE_OVER_CLOTH"}, 1, false, false) == grass_alone
+                              && wrong_rows({L"NRD_AO_HIT_DISTANCE", L"CONTROL_BLADE_OVER_CLOTH"}, 1, true, false) == grass_alone;
+      const bool share_seen = wrong_rows({L"CONTROL_BLOCKERS_OF_ALL_RAYS"}, MANY_RAYS, false, false) == edges_alone;
+      const bool smoke_seen = wrong_rows({L"CONTROL_SMOKE_IS_A_BLOCKER"}, MANY_RAYS, false, false) == smoke_edge_alone;
+      const bool holds = built_in && nearest && many;
+      std::printf("%s 5 SC2 cloth with grass, a card or smoke on one ray: one ray %s, SIGMA's %s, %u rays %s; CONTROL the blade's distance over the cloth's %s, "
+                  "CONTROL the blockers' distance over all rays %s, CONTROL smoke counted as a blocker %s\n",
+                  (holds && blade_seen && share_seen && smoke_seen) ? "PASS" : "FAIL", built_in ? "holds" : "FAILS", nearest ? "holds" : "FAILS", MANY_RAYS, many ? "hold" : "FAIL",
+                  blade_seen ? "fails its row alone" : "is NOT seen as it must", share_seen ? "fails its rows alone" : "is NOT seen as it must",
+                  smoke_seen ? "fails its row alone" : "is NOT seen as it must");
+      if (!holds || !blade_seen || !share_seen || !smoke_seen) ++failures;
+    }
+    // SC3: flat ground, two columns where 40 % of the rays met something 1.35 m up, then two where 10 % met something 3 m up, the sun's radius
+    // 2 pixels a metre. By the light taken the blockers' mean is 1.68 m, 3.4 pixels: the light taken stays the same (1 pixel's a row) and
+    // reaches 4 pixels to each side, 12 columns. Each pixel once would be 4.4 pixels, by the light left 4.7: 14 columns. Then one column
+    // alone, 40 % at 2 m: 4 pixels to each side, 9 columns; a search of every second pixel finds it for every second column, half its light.
+    {
+      constexpr uint32_t ACROSS = 64;
+      constexpr uint32_t DOWN = 32;
+      constexpr uint32_t LINE = 32;
+      constexpr float PIXEL = 0.02f;  // metres
+      constexpr float CONE = 0.04f;
+      // The light left and the blocker's metres in the columns from LINE on, what is taken of a row, over how many columns.
+      struct Shadow {
+        std::vector<std::array<float, 2>> things;
+        double taken;
+        uint32_t columns;
+      };
+      const std::array<Shadow, 2> shadows = {{{{{0.6f, 1.35f}, {0.6f, 1.35f}, {0.9f, 3.f}, {0.9f, 3.f}}, 1.0, 12}, {{std::array<float, 2>{0.6f, 2.f}}, 0.4, 9}}};
+      std::vector<std::array<float, 4>> ground(size_t{ACROSS} * DOWN);
+      std::vector<std::array<float, 2>> rays(ground.size());
+      for (uint32_t y = 0; y < DOWN; ++y) {
+        for (uint32_t x = 0; x < ACROSS; ++x) {
+          ground[size_t{y} * ACROSS + x] = {(x - (ACROSS - 1) * 0.5f) * PIXEL, 0.f, (y - (DOWN - 1) * 0.5f) * PIXEL, 10.f};
+        }
+      }
+      std::vector<std::array<float, 4>> overhead(16, {0.f, 0.f, 0.f, 0.f});
+      overhead[0] = {0.f, 1.f, 0.f, 1.f};
+      overhead[1] = {0.f, 10.f, 0.f, 1.f};
+      ComPtr<ID3D12Resource> ground_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> rays_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R32G32_FLOAT);
+      ComPtr<ID3D12Resource> overhead_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> light_texture = texture(ACROSS, DOWN, DXGI_FORMAT_R16_UNORM);
+      fill(ground_texture.Get(), ground.data(), 16);
+      fill(overhead_texture.Get(), overhead.data(), 16);
+      CHECK(execute());
+      constexpr float FOCAL = 2.f * 10.f / (DOWN * PIXEL);
+      const std::array<std::array<float, 4>, 4> down = {{{FOCAL * DOWN / ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      const auto soft_holds = [&](const Shadow& shadow, const std::vector<std::wstring>& defines) -> std::optional<bool> {
+        for (size_t index = 0; index < rays.size(); ++index) {
+          const size_t thing = index % ACROSS - LINE;  // before LINE: past every thing
+          rays[index] = (thing < shadow.things.size()) ? shadow.things[thing] : std::array<float, 2>{1.f, 0.f};
+        }
+        fill(rays_texture.Get(), rays.data(), 8);
+        Pass soft;
+        if (!make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft)) return std::nullopt;
+        bind_pass(&soft, {{"positions", ground_texture.Get()}, {"sun", overhead_texture.Get()}, {"sun_rays", rays_texture.Get()}, {"visibility", light_texture.Get()}});
+        set_uint(&soft, "Settings", "width", ACROSS);
+        set_uint(&soft, "Settings", "height", DOWN);
+        set_float(&soft, "Settings", "sun_cone", CONE);
+        set_constant(&soft, "Paths", "view_projection", down.data(), sizeof(down));
+        if (!execute()) return std::nullopt;
+        if (!dispatch(&soft, ACROSS, DOWN)) return std::nullopt;
+        const std::vector<uint8_t> texels = read(light_texture.Get(), 2);
+        double taken = 0.0;
+        uint32_t columns = 0;
+        for (uint32_t x = 0; x < ACROSS; ++x) {
+          uint16_t stored = 0;
+          std::memcpy(&stored, texels.data() + (size_t{DOWN / 2} * ACROSS + x) * 2, 2);
+          taken += 1.0 - stored / 65535.0;
+          columns += (stored < 65535 - 16) ? 1 : 0;
+        }
+        const bool right = std::abs(taken - shadow.taken) < 0.005 && columns == shadow.columns;
+        std::printf("SC3 the shadow of %zu columns%s: %.4f of a pixel's light taken (%.1f), over %u columns (%u)\n", shadow.things.size(),
+                    defines.empty() ? "" : ", CONTROL", taken, shadow.taken, columns, shadow.columns);
+        return right;
+      };
+      const std::vector<std::wstring> none;
+      const bool both_things = soft_holds(shadows[0], none) == true;
+      const bool right = soft_holds(shadows[1], none) == true && both_things;
+      const bool seen = soft_holds(shadows[0], {L"CONTROL_SOFT_MOSTLY_BLOCKED"}) == false;
+      std::printf("%s 5 SC3 the penumbra of a thing thinner than half a pixel %s; CONTROL the mostly dark pixels alone %s\n", (right && seen) ? "PASS" : "FAIL",
+                  right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
+      if (!right || !seen) ++failures;
     }
   }
 
@@ -2563,7 +2855,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<uint32_t, 4>> ground_records;
     uint32_t first_triangle = 0;
     for (const Shape& shape : shapes) {
-      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED, solid at any alpha
+      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED: solid, no mask is bound
       first_triangle += static_cast<uint32_t>(shape.triangles.size() / 3);
     }
     ComPtr<ID3D12Resource> ground_records_buffer = upload(ground_records.data(), ground_records.size() * sizeof(ground_records[0]));
@@ -2724,7 +3016,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 22> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
@@ -2740,7 +3032,6 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_lights_pixel.hlsli", "if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 2},
