@@ -1,7 +1,7 @@
 {
- "commit": "8a042307c89fedb9a5f6506cd8946a9ff4df3984",
- "epoch": 1798154683,
- "asked": 1798154975,
+ "commit": "39eac988c151dbf8858f6b1a5e1832a279630c4c",
+ "epoch": 1798154975,
+ "asked": 1798155059,
  "jobs": [
   {
    "target": "divinity2originalsindefinitive",
@@ -72,21 +72,10 @@
    "arch": "x86"
   },
   {
-   "target": "tests",
-   "arch": "x64"
+   "target": "twthronesofbritannia",
+   "arch": "x86"
   }
  ],
- "rows": [
-  "bridge_bits",
-  "bridge_layout",
-  "bridge_old_block",
-  "dlss_rows",
-  "addon_rows",
-  "mt_defaults",
-  "startup_worker",
-  "history_cut",
-  "fg_camera",
-  "fg_vsync"
- ],
+ "rows": [],
  "plants": []
 }
