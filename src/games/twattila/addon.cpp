@@ -3399,7 +3399,7 @@ void ConfigureAddon() {
           // plugin patches at its init only and checks the game's bytes itself (as Shadow Map Size above).
           .tooltip = std::string("With ray-traced shadows: the game prepares 2 shadow cascades, as at Shadows Medium, instead of 4.\n"
                                  "The rays shadow instead; faster in forests. ")
-                     + (ATTILA64 ? "Applies after a restart."
+                     + (ATTILA64 ? "Applies after a restart, turning the rays' shadows off too."
                                  : "On, off and the rays' shadows off apply after a restart\n"
                                    "or a change of the game's Shadows option. Locked by UI 4K Mod Compatibility."),
           .labels = {"Off", "On"},
@@ -4035,7 +4035,18 @@ void ConfigureAddon() {
                                  && twattila::attila64_plugin_link::ShadowMapSizePending();
                         },
                     });
-    // The animation pages row's restart note the same way (the plugin stores the count at the next start).
+    // Two Shadow Cascades Under Rays': its row hides without the rays' shadows, and just then the game's shadows still have this
+    // start's two cascades. So the note goes by the pending state alone and names the row.
+    const auto shadow_cascades_setting = std::ranges::find(settings, "RayTracedShadowCascades", &renodx::utils::settings::Setting::key);
+    settings.insert(std::next(shadow_cascades_setting),
+                    new renodx::utils::settings::Setting{
+                        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                        .label = "Two Shadow Cascades Under Rays: restart the game now to apply the change!",
+                        .section = (*shadow_cascades_setting)->section,
+                        .tint = RESTART_TINT,
+                        .is_visible = [] { return twattila::attila64_plugin_link::ShadowCascadesPending(); },
+                    });
+    // The animation pages row's restart note the same way as Shadow Map Size's (the plugin stores the count at the next start).
     const auto animation_pages_setting =
         std::ranges::find(settings, "GraphicsAnimationPages", &renodx::utils::settings::Setting::key);
     settings.insert(std::next(animation_pages_setting),
