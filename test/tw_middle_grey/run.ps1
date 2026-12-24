@@ -1,7 +1,8 @@
 # The scene's middle grey (tests.cpp, middle_grey.hpp) on the graphics card, under a shared ticket of tools\tw's GPU lock, and
 # copies of the header with one fault each, which must fail. amd64. -Out: the test program's folder. -Step build (inside
-# build_lock), then -Step run; without it both.
-param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# build_lock), then -Step run; without it both. A program that says nothing new for -QuietS seconds is stopped (its time as a whole
+# is the card's other jobs': each frame waits for the card, 20 s were too few for the ten cases on 12-24).
+param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [double]$QuietS = 60)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -49,7 +50,18 @@ try {
     $folder = Join-Path $Out $fault[0]
     $test = Start-Process -FilePath "$folder\middle_grey.exe" -NoNewWindow -PassThru -RedirectStandardOutput "$folder\last_run.txt"
     $null = $test.Handle
-    if (-not $test.WaitForExit(20000)) { $test.Kill(); throw "middle grey test ($($fault[0])) stopped after 20 s" }
+    $said = 0
+    $quiet = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $test.WaitForExit([int][math]::Min(500, $QuietS * 1000))) {
+      $lines = @(Get-Content -LiteralPath "$folder\last_run.txt").Count
+      if ($lines -ne $said) {
+        $said = $lines
+        $quiet.Restart()
+      } elseif ($quiet.Elapsed.TotalSeconds -ge $QuietS) {
+        $test.Kill()
+        throw "middle grey test ($($fault[0])) stopped: nothing new for $QuietS s after $said lines"
+      }
+    }
     $failed = @(Get-Content -LiteralPath "$folder\last_run.txt" | Where-Object { $_ -like 'FAIL *' })
     if ($fault[0] -eq 'good') {
       Get-Content -LiteralPath "$folder\last_run.txt"

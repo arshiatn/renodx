@@ -58,12 +58,24 @@ $dumps += @('twattila', 'twattila_tdd' | ForEach-Object { "$env:USERPROFILE\.cla
 $builtStamp = Join-Path $testBuild 'gates_passed.txt'  # written when byte gate H and the past hosts passed on this build
 $rows = if ($env:RENODX_TW_TEST_PARTS) { "the rows of parts $env:RENODX_TW_TEST_PARTS ALONE (RENODX_TW_TEST_PARTS)" } else { 'every row' }
 
-# The rows, on the card; the exe's exit code in $LASTEXITCODE.
+# The rows, on the card; the exit code of the first program that failed in $LASTEXITCODE.
 function Invoke-Rows {
   $folders = @($repairRoot, $baseRoot, $taaBaseRoot) | ForEach-Object { Join-Path $_ 'src\games\twattila' }
   $env:RENODX_TW_TEST_MAX_PRIVATE_GB = '6'  # past it the exe stops (it took 33 GB before 12-22)
-  "tw_motion_guard: $rows, expected 1.6 min on the card, stopped after 240 s"
-  Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes 4 -VramGb 3 -RamGb 3 -NoLock:$NoLock
+  # The dxbc byte gate (part 0) is the processor's, 28,613 shaders: its time is the PC's load (3.9 min beside 14 builds on 12-24,
+  # and nothing left for the rows of one 4-minute program). So it runs apart and the rows' limit starts with their own program.
+  $asked = $env:RENODX_TW_TEST_PARTS
+  try {
+    foreach ($parts in $(if ($asked) { $asked } else { '0', '123456' })) {
+      $minutes = $(if ($parts.Contains('0')) { 15 } else { 4 })
+      "tw_motion_guard: parts $parts, stopped after $minutes min"
+      $env:RENODX_TW_TEST_PARTS = $parts
+      Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes $minutes -VramGb 3 -RamGb 3 -NoLock:$NoLock
+      if ($LASTEXITCODE -ne 0) { break }
+    }
+  } finally {
+    $env:RENODX_TW_TEST_PARTS = $asked
+  }
 }
 
 if ($Step -eq 'run') {
