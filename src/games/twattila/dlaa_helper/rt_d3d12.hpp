@@ -198,19 +198,12 @@
 #include "rt_reflect_whole_omm.h"                // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole.h"                // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_omm.h"            // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole.h"              // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_omm.h"          // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole.h"          // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_reflect_whole_rows.h"               // dxc -Fh (build.ps1)
 #include "rt_reflect_whole_rows_omm.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_rows.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_one_whole_rows_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_rows.h"         // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_whole_rows_omm.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_rows.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_whole_rows_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reflect_filter_whole.h"             // dxc -Fh (build.ps1)
+#include "rt_reflect_normal.h"                   // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -271,16 +264,12 @@
 #include "rt_reflect_whole_sharc_omm.h"
 #include "rt_reflect_graze_sharc.h"
 #include "rt_reflect_graze_sharc_omm.h"
-#include "rt_reflect_graze_whole_sharc.h"
-#include "rt_reflect_graze_whole_sharc_omm.h"
 #include "rt_reflect_one_sharc.h"
 #include "rt_reflect_one_sharc_omm.h"
 #include "rt_reflect_one_whole_sharc.h"
 #include "rt_reflect_one_whole_sharc_omm.h"
 #include "rt_reflect_one_graze_sharc.h"
 #include "rt_reflect_one_graze_sharc_omm.h"
-#include "rt_reflect_one_graze_whole_sharc.h"
-#include "rt_reflect_one_graze_whole_sharc_omm.h"
 #include "rt_reflect_reservoir_sharc.h"
 #include "rt_reflect_reservoir_sharc_omm.h"
 #include "rt_reflect_reservoir_graze_sharc.h"
@@ -479,16 +468,28 @@
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
+#include "rt_pt_final_matte.h"
 #include "rt_pt_initial.h"
+#include "rt_pt_initial_matte.h"
+#include "rt_pt_initial_matte_omm.h"
 #include "rt_pt_initial_nrd.h"
+#include "rt_pt_initial_nrd_matte.h"
+#include "rt_pt_initial_nrd_matte_omm.h"
 #include "rt_pt_initial_nrd_omm.h"
 #include "rt_pt_initial_omm.h"
 #include "rt_pt_select.h"
+#include "rt_pt_select_matte.h"
 #include "rt_pt_spatial.h"
 #include "rt_pt_spatial_matched.h"
+#include "rt_pt_spatial_matched_matte.h"
+#include "rt_pt_spatial_matched_matte_omm.h"
 #include "rt_pt_spatial_matched_omm.h"
+#include "rt_pt_spatial_matte.h"
+#include "rt_pt_spatial_matte_omm.h"
 #include "rt_pt_spatial_omm.h"
 #include "rt_pt_temporal.h"
+#include "rt_pt_temporal_matte.h"
+#include "rt_pt_temporal_matte_omm.h"
 #include "rt_pt_temporal_omm.h"
 #define RENODX_UNIFIED_PT_MODULE 1
 #endif
@@ -1620,6 +1621,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
         // The specular albedo guide: t28 (t21, t22 and t24 are the sky map's, rt_env.hlsli).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 28, .OffsetInDescriptorsFromTableStart = GUIDE_SPECULAR_ALBEDO},
+        // The G-buffer's specular F0: t35.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 35, .OffsetInDescriptorsFromTableStart = SPECULAR_F0},
         // The smoke's maps and their places: t50, t51.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 50, .OffsetInDescriptorsFromTableStart = SMOKE_SLICES},
         // ReSTIR PT's neighbour offsets: t27.
@@ -1656,6 +1659,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - PT_TRUTH, .BaseShaderRegister = 161,
          .OffsetInDescriptorsFromTableStart = PT_TRUTH},
 #endif
+        // The guides' normals as written (u174).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -2710,6 +2715,8 @@ class RtScene12 {
         const auto albedo_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
         const auto roughness_view = view(DXGI_FORMAT_R8_UNORM);
         device_->CreateShaderResourceView(guide_normals_.Get(), &normals_view, Descriptor(GUIDE_NORMALS));
+        guide_normals_writable_ = (guide_normals_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+        Written((guide_normals_writable_ ? guide_normals_.Get() : nullptr), DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
         device_->CreateShaderResourceView(guide_albedo_.Get(), &albedo_view, Descriptor(GUIDE_ALBEDO));
         device_->CreateShaderResourceView(guide_roughness_.Get(), &roughness_view, Descriptor(GUIDE_ROUGHNESS));
       } else {
@@ -2725,6 +2732,12 @@ class RtScene12 {
         device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &specular_view, Descriptor(GUIDE_SPECULAR_ALBEDO));
       } else {
         guide_specular_albedo_.Reset();
+      }
+      if (version >= 76 && shared.specular_f0 != 0 && open(shared.specular_f0, &specular_f0_)) {
+        const auto f0_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        device_->CreateShaderResourceView(specular_f0_.Get(), &f0_view, Descriptor(SPECULAR_F0));
+      } else {
+        specular_f0_.Reset();
       }
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
@@ -2840,6 +2853,7 @@ class RtScene12 {
     guide_albedo_.Reset();
     guide_roughness_.Reset();
     guide_specular_albedo_.Reset();
+    specular_f0_.Reset();
     motion_.Reset();
     kept_positions_.Reset();
     trace_positions_slice_ = NO_SLICE;
@@ -3401,6 +3415,7 @@ class RtScene12 {
         UseName{"guide_albedo", GUIDE_ALBEDO, [](RtScene12* scene) { return std::addressof(scene->guide_albedo_); }},
         UseName{"guide_roughness", GUIDE_ROUGHNESS, [](RtScene12* scene) { return std::addressof(scene->guide_roughness_); }},
         UseName{"guide_specular_albedo", GUIDE_SPECULAR_ALBEDO, [](RtScene12* scene) { return std::addressof(scene->guide_specular_albedo_); }},
+        UseName{"specular_f0", SPECULAR_F0, [](RtScene12* scene) { return std::addressof(scene->specular_f0_); }},
         UseName{"cache_keys", CACHE_KEYS, [](RtScene12* scene) { return std::addressof(scene->cache_keys_); }},
         UseName{"cache_radiance", CACHE_RADIANCE, [](RtScene12* scene) { return std::addressof(scene->cache_radiance_); }},
         UseName{"cache_sums", CACHE_SUMS, [](RtScene12* scene) { return std::addressof(scene->cache_sums_); }},
@@ -5144,10 +5159,14 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
-    // RENODX_TW_PLAY_SPECULAR_ALBEDO=<0 to 255> (tests): the specular albedo guide, one grey, in a take without it (PlantSpecularAlbedo).
+    // RENODX_TW_PLAY_SPECULAR_ALBEDO=<0 to 255> (tests): the specular albedo guide, one grey, in a take without it (PlantGuide).
     std::optional<uint32_t> specular_albedo;
     if (!ReadWholeNumber("RENODX_TW_PLAY_SPECULAR_ALBEDO", &specular_albedo, report)) return false;
-    if (specular_albedo.has_value() && !PlantSpecularAlbedo(*specular_albedo, report)) return false;
+    if (specular_albedo.has_value() && !PlantGuide(*specular_albedo, std::addressof(guide_specular_albedo_), GUIDE_SPECULAR_ALBEDO, "RENODX_TW_PLAY_SPECULAR_ALBEDO", report)) return false;
+    // RENODX_TW_PLAY_SPECULAR_F0=<0 to 255> (tests): the specular F0, one grey as the guide holds it (gamma 2.2), in a take without it.
+    std::optional<uint32_t> planted_f0;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_SPECULAR_F0", &planted_f0, report)) return false;
+    if (planted_f0.has_value() && !PlantGuide(*planted_f0, std::addressof(specular_f0_), SPECULAR_F0, "RENODX_TW_PLAY_SPECULAR_F0", report)) return false;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
     // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
     // rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags / rt_reflection_flags / rt_scene_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
@@ -6440,12 +6459,16 @@ class RtScene12 {
   // ReSTIR PT's (R-1865), a list of its own (pt_set_), for the unified mode and the hybrid's Light Bounce, so no request waits for them.
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE,
+                           PT_INITIAL_NRD, PT_INITIAL_NRD_MATTE,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_PAIR_TEMPORAL, PT_FINAL_COLOUR, PT_TRUTH_SUM,
                            PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_FINAL_RESTCV, PT_INITIAL_RESTCV_NRD,
                            PT_KERNEL_COUNT };
 #else
-  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD, PT_KERNEL_COUNT };
+  enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE,
+                           PT_INITIAL_NRD, PT_INITIAL_NRD_MATTE, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
@@ -6456,7 +6479,14 @@ class RtScene12 {
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_initial_matte", .code = RT_PT_INITIAL_MATTE, .code_omm = RT_PT_INITIAL_MATTE_OMM},
+      {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM},
+      {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
+      {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
+      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE},
+      {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
       {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
+      {.stem = "rt_pt_initial_nrd_matte", .code = RT_PT_INITIAL_NRD_MATTE, .code_omm = RT_PT_INITIAL_NRD_MATTE_OMM},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -7265,13 +7295,15 @@ class RtScene12 {
       const std::span<const uint8_t> one_whole_code =
           (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE));
       const bool made = MakePso(whole_code.data(), whole_code.size(), &reflect_whole_pipeline_)
-                        && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_);
+                        && MakePso(one_whole_code.data(), one_whole_code.size(), &reflect_one_whole_pipeline_)
+                        && MakePso(RT_REFLECT_NORMAL, sizeof(RT_REFLECT_NORMAL), &reflect_normal_pipeline_);
       // Either way said once (R-2322 Y28: tw_helper_lifetime asks it absent on an R8_UNORM occlusion, there once on R16_FLOAT).
       if (made) {
         slow_report_ += std::format("{}[TW ray tracing] Reflections: RT_REFLECTION_WHOLE's builds made (its own twins).", (slow_report_.empty() ? "" : "\n"));
       } else {
         reflect_whole_pipeline_.Reset();
         reflect_one_whole_pipeline_.Reset();
+        reflect_normal_pipeline_.Reset();
         slow_report_ += std::format("{}[TW ray tracing] Reflections: their builds for RT_REFLECTION_WHOLE failed: the split with its history and filter.",
                                     (slow_report_.empty() ? "" : "\n"));
       }
@@ -7332,7 +7364,15 @@ class RtScene12 {
       // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
+      // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
+      // cube may wait for the queue, so before anything of this list hangs on it.
+      const bool lobes_sent = pt_asked && (reflection_flags & dlaa_bridge::RT_REFLECTION_UNIFIED) != 0 && specular_f0_ && reflection_
+                              && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
+                              && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      if (whole_asked && environment_size_count[1] != 0) {
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
+      }
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness), with the game's environment also on the specular occlusion. Both or
       // neither: where one is refused the own history and filter clean both.
@@ -7584,9 +7624,10 @@ class RtScene12 {
           }
           if (guide_specular_albedo_) textures.emplace_back(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
-        if (reflections) {
+        if (reflections) textures.emplace_back(specular_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if ((lobes_sent || reflections) && specular_f0_) textures.emplace_back(specular_f0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (reflections || lobes_sent) {
           textures.emplace_back(reflection_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-          textures.emplace_back(specular_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
       }
@@ -7838,25 +7879,10 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
           }
         }
-        // A request of RT_REFLECTION_WHOLE's form runs its own twins of them (R-2322 Y13), made on the first that asks; none:
-        // Grazing-Angle Reflections off in that form, said once.
+        // RT_REFLECTION_WHOLE's form has one build for both: with the game's environment the pull from 0.05 is its lobe's own
+        // (rt_lobe_normal.hlsli).
         const bool whole_pass = whole_outputs || environment;
-        if (graze_asked && whole_pass && reflect_graze_pipeline_ && !graze_whole_tried_) {
-          graze_whole_tried_ = true;
-          const std::span<const uint8_t> graze_code =
-              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_GRAZE_WHOLE));
-          const std::span<const uint8_t> one_graze_code =
-              (dxr12_ ? std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE_OMM) : std::span<const uint8_t>(RT_REFLECT_ONE_GRAZE_WHOLE));
-          const bool made = MakePso(graze_code.data(), graze_code.size(), &reflect_graze_whole_pipeline_)
-                            && MakePso(one_graze_code.data(), one_graze_code.size(), &reflect_one_graze_whole_pipeline_);
-          if (!made) {
-            reflect_graze_whole_pipeline_.Reset();
-            reflect_one_graze_whole_pipeline_.Reset();
-            slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off with RT_REFLECTION_WHOLE, its builds failed.",
-                                        (slow_report_.empty() ? "" : "\n"));
-          }
-        }
-        const bool graze = graze_asked && reflect_graze_pipeline_ && (!whole_pass || reflect_graze_whole_pipeline_);
+        const bool graze = graze_asked && !whole_pass && reflect_graze_pipeline_;
         if (reflections && graze != graze_logged_) {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
@@ -8011,9 +8037,15 @@ class RtScene12 {
             words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
                                 QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row],
                                 (pt_frame.sky_first ? " sky" : ""), (pt_hybrid ? " hybrid" : ""));
+            if (lobes_sent) {
+              words += " lobes=1";
+            }
 #if defined(RENODX_PT_REUSE_TESTS)
             if (!pt_frame.reuse.word.empty()) {
               words += std::format(" reuse={} swap={}", pt_frame.reuse.word, pt_frame.reuse.none ? 0.f : pt_frame.decorrelation_factor);
+              if (pt_frame.reuse.partners != 0 && lobes_sent) {
+                words += " (the pairs have no shine: this run is INVALID)";
+              }
             }
 #endif
           } else {
@@ -8309,6 +8341,7 @@ class RtScene12 {
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
+                                | ((whole_outputs && !denoised_light && lobes_frame_ == frame && specular_f0_) ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
@@ -8705,7 +8738,9 @@ class RtScene12 {
             torches_real = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
           }
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
-          pt_frame.history = torches_same && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.lobes = lobes_sent;
+          pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
+          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
           pt_frame.smoothed_set = pt_smoothed_set_;
@@ -9311,26 +9346,42 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
-          const PtKernel initial = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_NRD : PT_INITIAL);
+          // A frame without the shine runs the kernels without its code (rt_pt_common.hlsli PT_MATTE).
+#if defined(CONTROL_PT_MATTE_TURNED)
+          const bool lobes = !pt_frame.lobes;  // tests only
+#else
+          const bool lobes = pt_frame.lobes;
+#endif
+          const bool for_nrd = (constants.flags & PATH_NRD) != 0;
+          const PtKernel initial = (for_nrd ? (lobes ? PT_INITIAL_NRD : PT_INITIAL_NRD_MATTE) : (lobes ? PT_INITIAL : PT_INITIAL_MATTE));
+          const PtKernel temporal = (lobes ? PT_TEMPORAL : PT_TEMPORAL_MATTE);
+          const PtKernel spatial = (pt_passes.select ? (lobes ? PT_SPATIAL_MATCHED : PT_SPATIAL_MATCHED_MATTE) : (lobes ? PT_SPATIAL : PT_SPATIAL_MATTE));
+          const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
+          const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
+          // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
+          if (std::string ran = std::format("{} {} {}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem); ran != pt_ran_) {
+            slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {} runs {}.", (slow_report_.empty() ? "" : "\n"), frame, ran);
+            pt_ran_ = std::move(ran);
+          }
 #if defined(RENODX_PT_REUSE_TESTS)
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           const bool restcv = pt_frame.reuse.restcv;
 #if defined(CONTROL_RESTCV_NRD_TWIN_FORGOTTEN)  // tests only: NRD's distance is then nobody's of this frame
           constexpr PtKernel initial_restcv = PT_INITIAL_RESTCV;
 #else
-          const PtKernel initial_restcv = (((constants.flags & PATH_NRD) != 0) ? PT_INITIAL_RESTCV_NRD : PT_INITIAL_RESTCV);
+          const PtKernel initial_restcv = (for_nrd ? PT_INITIAL_RESTCV_NRD : PT_INITIAL_RESTCV);
 #endif
           const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
           const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
 #if defined(CONTROL_RESTCV_FAST_SHOWS_KEPT)  // tests only
-          constexpr PtKernel unpaired = PT_FINAL;
+          constexpr PtKernel unpaired = PT_FINAL_MATTE;
 #else
-          const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : PT_FINAL);  // the Fast preset's
+          const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : final_shading);  // the Fast preset's
 #endif
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? initial_restcv : initial), 8},
-                                                              {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
-                                                              {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : PT_TEMPORAL), 8},
-                                                              {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
+                                                              {pt_passes.select, L"ReSTIR PT select", select, 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : temporal), 8},
+                                                              {pt_passes.spatial && !paired, L"ReSTIR PT spatial", spatial, 8},
                                                               {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
                                                               {paired, L"ReSTIR PT pairs weighed", (restcv ? PT_PAIR_SPATIAL_RESTCV : weighed), 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
@@ -9340,12 +9391,12 @@ class RtScene12 {
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
-                                                              {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
-                                                              {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
-                                                              {pt_passes.spatial, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
+                                                              {pt_passes.select, L"ReSTIR PT select", select, 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
+                                                              {pt_passes.spatial, L"ReSTIR PT spatial", spatial, 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
-                                                              {true, L"ReSTIR PT final", PT_FINAL, 8}}) {
+                                                              {true, L"ReSTIR PT final", final_shading, 8}}) {
 #endif
             if (!pass.runs) continue;
             Mark(list, pass.name);
@@ -9356,6 +9407,8 @@ class RtScene12 {
           pt_run_ = ((pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame) ? pt_run_ + 1 : 1u);
           pt_frame_ = frame;
           pt_sky_first_ = pt_frame.sky_first;
+          pt_lobes_ = pt_frame.lobes;
+          pt_shine_whole_ = pt_frame.shine_whole;
           pt_smoothed_set_ ^= 1u;
           pt_eyes_ = {pt_frame.eye, pt_eyes_[0]};
         } else
@@ -9844,9 +9897,9 @@ class RtScene12 {
           // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
           // RT_REFLECTION_WHOLE's form (PATH_REFLECT_WHOLE or the environment): the twins with its code (R-2322 Y13).
           const ComPtr<ID3D12PipelineState>& one_sample_pipeline =
-              (whole_pass ? (graze ? reflect_one_graze_whole_pipeline_ : reflect_one_whole_pipeline_) : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
+              (whole_pass ? reflect_one_whole_pipeline_ : (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_));
           const ComPtr<ID3D12PipelineState>& samples_pipeline =
-              (whole_pass ? (graze ? reflect_graze_whole_pipeline_ : reflect_whole_pipeline_) : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
+              (whole_pass ? reflect_whole_pipeline_ : (graze ? reflect_graze_pipeline_ : reflect_pipeline_));
           const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
           list->SetPipelineState(reflect_build(reflect_state));
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -9879,6 +9932,15 @@ class RtScene12 {
                                 .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
                                               && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
+        // The lobes' own normals for the one that denoises them: after every ray that reads the G-buffer's.
+        if (environment && guides && guide_normals_writable_ && (raw || denoised_light)) {
+          const auto to_write = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          list->ResourceBarrier(1, &to_write);
+          list->SetPipelineState(reflect_normal_pipeline_.Get());
+          list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+          const auto to_read = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &to_read);
+        }
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
         rrg_first_range = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
@@ -10029,7 +10091,9 @@ class RtScene12 {
                                          std::max(shared.rt_bounce_scale, 1u));
         } else if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
-          nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
+          // The reflections' takes the front's view depth, which leaves out the pixels without a ray too (rt_nrd_finish.hlsl).
+          nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST,
+                                       (reflections ? nullptr : positions_.Get()),
                                        POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
       }
@@ -10106,6 +10170,9 @@ class RtScene12 {
     if (!reflections) {
       if (recorded && pt_frame_ == frame) {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
+        if (pt_lobes_) {
+          lobes_frame_ = frame;  // closed, and a failed submit is fatal to the device
+        }
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       }
@@ -11155,6 +11222,10 @@ class RtScene12 {
     SUN_SHARE_TINT,
     // u181: the sun of the last DI request and of this one (di_last_sun; made with the reservoirs).
     DI_LAST_SUN,
+    // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
+    GUIDE_NORMALS_WRITTEN,
+    // t35: the G-buffer's specular F0 (dlaa_bridge.h Shared::specular_f0; null without it).
+    SPECULAR_F0,
     // Space 2, NEE-AT's (rt_neeat.hlsli, rt_neeat_inputs.hlsl; Neeat12::WriteViews): t0 to t7, u0 to u3.
     NEEAT_READ,
     NEEAT_WRITTEN = NEEAT_READ + 8,
@@ -11216,9 +11287,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 26;
+  static constexpr size_t TABLE_RANGES = 28;
 #else
-  static constexpr size_t TABLE_RANGES = 24;
+  static constexpr size_t TABLE_RANGES = 26;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -11307,6 +11378,7 @@ class RtScene12 {
   // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
   // screen hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
+  static constexpr uint32_t LIGHTS_SHINE_IN_PATHS = 1u << 24;
   static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
@@ -13672,9 +13744,10 @@ class RtScene12 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                           .Texture2D = {.MipLevels = 1}};
-    for (const auto descriptor : {LIGHT, PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
+    for (const auto descriptor : {LIGHT, PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO, SPECULAR_F0}) {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
+    Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -22165,7 +22238,7 @@ class RtScene12 {
     std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 27> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 28> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},
       {"positions", &dlaa_bridge::Shared::rt_positions},
       {"sun", &dlaa_bridge::Shared::rt_sun},
@@ -22186,6 +22259,7 @@ class RtScene12 {
       {"specular", &dlaa_bridge::Shared::rt_specular},
       {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance},
       {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
+      {"specular_f0", &dlaa_bridge::Shared::specular_f0},
       {"motion", &dlaa_bridge::Shared::motion},
       {"light_surface", &dlaa_bridge::Shared::rt_light_surface},
       {"environment", &dlaa_bridge::Shared::rt_environment},
@@ -22268,37 +22342,43 @@ class RtScene12 {
     return block;
   }
 
-  // Tests: `grey` as every pixel's specular albedo in a take recorded without that guide, which AMD FSR Ray Regeneration needs. A take
+  // Tests: `grey` as every pixel's guide `texture` (its view `descriptor`, its switch `name`) in a take recorded without it: the specular
+  // albedo, which AMD FSR Ray Regeneration needs, or the specular F0, its alpha 0, which the shine in the paths needs. A take
   // that holds its own is refused. False: `report` says why.
-  bool PlantSpecularAlbedo(uint32_t grey, std::string* report) {
+  bool PlantGuide(uint32_t grey, ComPtr<ID3D12Resource>* texture, uint32_t descriptor, std::string_view name, std::string* report) {
     const D3D12_RESOURCE_DESC size = positions_->GetDesc();
     const UINT pitch = (static_cast<UINT>(size.Width) * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
     const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * size.Height, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     void* bytes = nullptr;
     ID3D12GraphicsCommandList4* list = RecorderList();
-    if (grey > 255 || guide_specular_albedo_ || list == nullptr || !upload || FAILED(upload->Map(0, nullptr, &bytes))
-        || !Texture(DXGI_FORMAT_R8G8B8A8_UNORM, &guide_specular_albedo_, D3D12_RESOURCE_STATE_COMMON)) {
-      *report = std::format("RENODX_TW_PLAY_SPECULAR_ALBEDO: {} is above 255, or the take has the guide, or no memory", grey);
+    if (grey > 255 || *texture || list == nullptr || !upload || FAILED(upload->Map(0, nullptr, &bytes))
+        || !Texture(DXGI_FORMAT_R8G8B8A8_UNORM, std::addressof(*texture), D3D12_RESOURCE_STATE_COMMON)) {
+      *report = std::format("{}: {} is above 255, or the take has the guide, or no memory", name, grey);
       return false;
     }
     std::memset(bytes, static_cast<int>(grey), size_t{pitch} * size.Height);
+    if (descriptor == SPECULAR_F0) {
+      for (size_t at = 3; at < size_t{pitch} * size.Height; at += 4) {
+        static_cast<uint8_t*>(bytes)[at] = 0;
+      }
+    }
     upload->Unmap(0, nullptr);
-    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = guide_specular_albedo_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = texture->Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     const D3D12_TEXTURE_COPY_LOCATION from = {
         .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
         .PlacedFootprint = {.Offset = 0,
                             .Footprint = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .Width = static_cast<UINT>(size.Width), .Height = size.Height, .Depth = 1, .RowPitch = pitch}}};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     // As PlantEnvironment's.
-    const auto copied = Transition(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    const auto copied = Transition(texture->Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
     list->ResourceBarrier(1, &copied);
     if (!RunRecorderList(list)) {
-      *report = "RENODX_TW_PLAY_SPECULAR_ALBEDO: its copy failed";
+      *report = std::format("{}: its copy failed", name);
       return false;
     }
     const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
-    device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &view, Descriptor(GUIDE_SPECULAR_ALBEDO));
+    device_->CreateShaderResourceView(texture->Get(), &view, Descriptor(descriptor));
     return true;
   }
 
@@ -22580,7 +22660,7 @@ class RtScene12 {
       return false;
     }
     if (playback_.render_size[0] != 0) {
-      constexpr std::array<std::string_view, 10> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo",
+      constexpr std::array<std::string_view, 11> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo", "specular_f0",
                                                               "color", "light", "light_surface", "di_light_0", "di_light_1"};
       const D3D12_RESOURCE_DESC positions = playback_.textures.at("positions")->GetDesc();
       recording::TextureHeader texture = {};
@@ -23345,7 +23425,7 @@ class RtScene12 {
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
-               {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
+               {"specular_albedo", guide_specular_albedo_.Get()}, {"specular_f0", specular_f0_.Get()}, {"motion", NrdMotion(shared)}}) {
         // A live take's DI request: their hashes alone, to show that nothing wrote them since the trace (G5, R-807).
         if (input != nullptr && (request != 4 || !player_)) {
           const auto [rows, columns] = crop(input);
@@ -23981,8 +24061,10 @@ class RtScene12 {
   ComPtr<ID3D12Resource> previous_color_;
   ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, RG32F or RGBA32F's xy; render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
+  bool guide_normals_writable_ = false;  // shared for writing too (rt_reflect_normal.cs_6_5.hlsl)
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
+  ComPtr<ID3D12Resource> specular_f0_;  // the G-buffer's specular F0 (v76)
   ComPtr<ID3D12Resource> guide_specular_albedo_;  // Ray Reconstruction's (none from an add-on without it)
   ComPtr<ID3D12Resource> reflection_;
   ComPtr<ID3D12Resource> specular_;
@@ -24073,6 +24155,9 @@ class RtScene12 {
   uint32_t pt_unasked_ = 0;                 // the traces in a row whose last trace's frame had no such request, or that left its mode
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
+  bool pt_lobes_ = false;                   // and its lobes and shine_whole
+  bool pt_shine_whole_ = false;
+  uint32_t lobes_frame_ = UINT32_MAX;       // the last frame whose bounce request, sent to the GPU, brought the shine
   bool pt_sky_first_ = false;               // its last frame's PtFrame::sky_first
   bool pt_torches_real_ = false;            // its last frame with torches: Real ones (RT_LIGHT_REAL)
 #if defined(RENODX_RECORDER)
@@ -24081,6 +24166,7 @@ class RtScene12 {
 #endif
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before
+  std::string pt_ran_;  // its first, temporal and spatial kernels at the last log line
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
   bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame
@@ -24110,14 +24196,12 @@ class RtScene12 {
   bool graze_tried_ = false;
   bool graze_logged_ = false;
   // RT_REFLECTION_WHOLE's twins (build.ps1 REFLECT_WHOLE_FORM, R-2322 Y13) of reflect_pipeline_ and reflect_one_pipeline_
-  // (both or none, made on the first request that asks) and of the two graze ones (both or none, on the first that asks
-  // with Grazing-Angle Reflections), and whether each pair was tried.
+  // and the pass that hands on their lobes' normals (rt_reflect_normal.cs_6_5.hlsl): all or none, made on the first request that
+  // asks, and whether they were tried.
   ComPtr<ID3D12PipelineState> reflect_whole_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_whole_pipeline_;
-  ComPtr<ID3D12PipelineState> reflect_graze_whole_pipeline_;
-  ComPtr<ID3D12PipelineState> reflect_one_graze_whole_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_normal_pipeline_;
   bool whole_tried_ = false;
-  bool graze_whole_tried_ = false;
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
@@ -24494,8 +24578,6 @@ class RtScene12 {
       {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
       {.code = RT_REFLECT_WHOLE_ROWS, .code_omm = RT_REFLECT_WHOLE_ROWS_OMM, .state = &reflect_whole_pipeline_},
       {.code = RT_REFLECT_ONE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_WHOLE_ROWS_OMM, .state = &reflect_one_whole_pipeline_},
-      {.code = RT_REFLECT_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_graze_whole_pipeline_},
-      {.code = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_ROWS_OMM, .state = &reflect_one_graze_whole_pipeline_},
 #if defined(RENODX_SHARC)
       {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS_OMM, .state = &sharc_path_pipeline_},
       {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS_OMM, .state = &sharc_path_one_pipeline_},
@@ -24516,11 +24598,9 @@ class RtScene12 {
       {.name = "rt_reflect", .code = RT_REFLECT_SHARC, .code_omm = RT_REFLECT_SHARC_OMM, .own = &reflect_pipeline_},
       {.name = "rt_reflect_whole", .code = RT_REFLECT_WHOLE_SHARC, .code_omm = RT_REFLECT_WHOLE_SHARC_OMM, .own = &reflect_whole_pipeline_},
       {.name = "rt_reflect_graze", .code = RT_REFLECT_GRAZE_SHARC, .code_omm = RT_REFLECT_GRAZE_SHARC_OMM, .own = &reflect_graze_pipeline_},
-      {.name = "rt_reflect_graze_whole", .code = RT_REFLECT_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_graze_whole_pipeline_},
       {.name = "rt_reflect_one", .code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
       {.name = "rt_reflect_one_whole", .code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
       {.name = "rt_reflect_one_graze", .code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
-      {.name = "rt_reflect_one_graze_whole", .code = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_one_graze_whole_pipeline_},
       {.name = "rt_reflect_reservoir", .code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
       {.name = "rt_reflect_reservoir_graze", .code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
   };

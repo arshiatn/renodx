@@ -39,6 +39,7 @@
 #include "./nrd.hpp"
 #include "./picture.hpp"
 #include "./scenes.hpp"
+#include "./shine.hpp"
 #include "./sky.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
@@ -130,6 +131,7 @@ constexpr std::array FIELDS = std::to_array<Field>({
     FIELD(roulette_continue),
     FIELD(reach),
     FIELD(flags),
+    FIELD(extra_mirror_bounces),
 });
 #undef FIELD
 
@@ -183,6 +185,7 @@ PtConstants Expected(const PtFrame& frame) {
   expected.roulette_continue = 0.8f;    // UI:388
   expected.reach = 3.402823466e+38f;    // PathTracer\RAB_PathTracer.hlsli:170: no end
   expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
+  expected.extra_mirror_bounces = 4;  // UI:390
   return expected;
 }
 
@@ -270,6 +273,14 @@ void CheckPresets() {
           std::format("R-2801: {} with the first ray's sky: flags {}, paths end below {}, shadow check {}, in arm k {}", preset.name, with_sky.flags,
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
+  }
+  // The shine's sky alone in the paths (PT_LOBES without PT_SKY_FIRST): its shade is asked over time too.
+  {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .lobes = true};
+    SetPtQuality(PtQuality::MEDIUM, 1, &frame);
+    const PtConstants constants = MakePtConstants(frame);
+    Check(constants.flags == PT_LOBES && constants.restirPT.temporalResampling.enableVisibilityBeforeCombine == 1,
+          std::format("S1: the shine's sky alone: flags {}, shadow check {}", constants.flags, constants.restirPT.temporalResampling.enableVisibilityBeforeCombine));
   }
   for (const Preset& preset : PRESETS) {
     for (const uint32_t row : {1u, 2u, 3u}) {
@@ -988,7 +999,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | odd]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | shine | nrd | odd]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -996,7 +1007,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_ODD)
   const std::vector<std::string> known = {"settings", "odd"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "shine", "nrd"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1025,6 +1036,7 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("nrd")) CheckNrdDistance(&gpu, argv[1], argv[3]);
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {

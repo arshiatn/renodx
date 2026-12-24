@@ -49,7 +49,7 @@
 //    1 - P(below), P(below)) must fail somewhere. CONTROL MUTANT_REFLECT_WHOLE_SKY: the last frame's stay in the sky. The
 //    base build has none of the whole form's resources, REFLECT_WHOLE_FORM's twin all five (R-2322 Y13).
 // 11. The furnace (R-2322 Y5; PATH_REFLECT_ENVIRONMENT, the game's environment in the rays, 1 sample, both lobes): on the
-//    open ground under a cube of 1 every traced cell's light and every occlusion cell's open share is 1; under a two-tone
+//    open ground under a cube of 1 every cell's light is 1, at every roughness; under a two-tone
 //    cube (+y 2, the rest 1) the light is the lobe's weighted mean of the cube (G2 / G1 over the whole cap's draws, a grid);
 //    with REBLUR's occlusion (PATH_NRD and the trace flags' NRD_AMBIENT) the open share is the draws' mean of t / (t + the
 //    range), a miss 1, a draw below the horizon 0: over the open ground the bounded cap's share above, under the roof (range
@@ -89,6 +89,14 @@
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
+// 17. The whole reflections' lobe about a normal map's normal (R-2538; the ground's plane known, its normals tilted 30 degrees away
+//    from the eye or across the view, a cube of 1, Squared Lobe, every roughness): the light is the share of the lobe about the
+//    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
+//    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
+//    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up).
+// 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
+//    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
+//    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -1250,14 +1258,18 @@ int main(int argc, char** argv) {
       fill(seen_roof_texture.Get(), seen_roof.data(), 16);
       CHECK(execute());
       const std::array<std::array<float, 4>, 4> to_centre = {{{}, {}, {}, {0.f, 0.f, 0.f, 1.f}}};  // every point at the centre texel
+      // The camera straight down, for the ground's normal from the places (rt_surface_normal.hlsli).
+      const std::array<std::array<float, 4>, 4> from_above = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
       // REBLUR's input (nrd_reflection): its .w, the hit distance, -1 where no ray was traced (R-2322 Y14's mark).
       ComPtr<ID3D12Resource> nrd_reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       Pass reflect_no_mean;
       Pass reflect_mirror;
       Pass reflect_no_mark;
+      Pass reflect_far;  // 65504 where no ray left
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_MEAN_WEIGHT"}, &reflect_no_mean));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_MIRROR_ENVIRONMENT"}, &reflect_mirror));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_no_mark));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_HIT_SKY", L"MUTANT_REFLECT_NO_LEFT_OUT_MARK"}, &reflect_far));
       // The two-tone cube along a world direction: 2 where +y is its largest axis.
       const auto two_tone = [](const Vec3& world) { return (world.y >= std::abs(world.x) && world.y >= std::abs(world.z)) ? 2.0 : 1.0; };
       // Its means: a lobe's (the whole cap's draws above the horizon, weighed by G2 / G1: what sum(weight x light) / (draws
@@ -1267,7 +1279,7 @@ int main(int argc, char** argv) {
       for (int squared = 0; squared < 2; ++squared) {
         for (size_t column = 0; column < roughnesses.size(); ++column) {
           for (size_t row = 0; row < view_cosines.size(); ++row) {
-            if (roughnesses[column] < 0.05 || roughnesses[column] > 0.75) continue;
+            if (roughnesses[column] < 0.05) continue;
             const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
             const auto light = [&](const Vec3& l) {
               return two_tone({-l.x * std::cos(azimuth) - l.y * std::sin(azimuth), l.z, -l.x * std::sin(azimuth) + l.y * std::cos(azimuth)});
@@ -1304,8 +1316,9 @@ int main(int argc, char** argv) {
         bool nrd;
         bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0 (`nrd`: roof_share)
         bool amd = false;  // `nrd` without NRD_AMBIENT
+        bool rays = false;  // `nrd` with the reflections traced: only its input's hit distance is judged, 0 exactly where no ray left
       };
-      const std::array<FurnaceRun, 13> furnace_runs = {{
+      const std::array<FurnaceRun, 15> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
@@ -1319,6 +1332,8 @@ int main(int argc, char** argv) {
           {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
           {true, 1, &reflect_mirror, "MUTANT_REFLECT_MIRROR_ENVIRONMENT", false, false},
           {true, 0, &reflect_no_mark, "MUTANT_REFLECT_NO_LEFT_OUT_MARK", true, false},
+          {true, 0, &reflect_whole, nullptr, true, false, false, true},
+          {true, 0, &reflect_far, "CONTROL_REFLECT_HIT_SKY", true, false, false, true},
       }};
       for (const FurnaceRun& furnace : furnace_runs) {
         const Scene& scene = furnace.roof ? roofed_scene : open_scene;
@@ -1344,14 +1359,16 @@ int main(int argc, char** argv) {
         constexpr uint32_t NRD_AMBIENT = 8388608u;  // rt_scene.hlsli
         set_uint(furnace.pass, "Settings", "flags", (furnace.nrd && !furnace.amd) ? NRD_AMBIENT : 0u);
         set_uint(furnace.pass, "Paths", "path_flags",
-                 PATH_GUIDES | PATH_REFLECTIONS | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT
-                     | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
+                 PATH_GUIDES | ((furnace.nrd && !furnace.rays) ? 0u : PATH_REFLECTIONS) | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE
+                     | PATH_REFLECT_ENVIRONMENT | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
         set_uint(furnace.pass, "Paths", "path_samples", 1);
+        set_constant(furnace.pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
         // Under the roof every ray above the horizon meets it (1 m up, within 1e4 m down to n.l 1e-4).
         set_float(furnace.pass, "Paths", "reflection_range", (furnace.roof && !furnace.nrd) ? 1.0e4f : static_cast<float>(OCCLUSION_RANGE));
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
-        // Traced cells (roughness <= 0.75): the light; the rest: the open share.
+        // Traced: the light, at every roughness; REBLUR's occlusion (no reflections asked): the open share.
+        const bool traced = !furnace.nrd || furnace.rays;
         std::array<std::array<Stats, 7>, 6> cells = {};
         // REBLUR's occlusion: its input's .w -1 exactly at the untraced cells, >= 0 at the traced (R-2322 Y14, d7hc S5).
         size_t marks_wrong = 0;
@@ -1369,7 +1386,6 @@ int main(int argc, char** argv) {
               if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
               if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
               const size_t index = size_t{y} * WIDTH + x;
-              const bool traced = roughnesses[x / cell_width] <= 0.75;
               cells[x / cell_width][y / cell_height].Add(traced ? half_at(light, index * 4) : half_at(open, index));
               if (furnace.nrd) {
                 float distance = 0.f;
@@ -1394,15 +1410,14 @@ int main(int argc, char** argv) {
         size_t worst_row = 0;
         double worst_expected = 0.0;
         for (size_t column = 0; column < roughnesses.size(); ++column) {
-          const bool traced = roughnesses[column] <= 0.75;
-          if (furnace.nrd && traced) continue;  // REBLUR's occlusion: where the rays are not traced
+          if (furnace.rays || (furnace.nrd && roughnesses[column] <= 0.75)) continue;  // REBLUR's occlusion: its closed forms are the rough lobes'
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             double expected = 1.0;
             if (furnace.nrd) {
               expected = furnace.roof ? roof_share[column][row] : (1.0 - below[1][column][row]);  // NVIDIA's: a draw below the horizon 0
             } else if (furnace.roof) {
-              expected = traced ? 1.0 : 0.0;
-            } else if (furnace.tone == 1 && traced) {
+              expected = 1.0;
+            } else if (furnace.tone == 1) {
               expected = (roughnesses[column] < 0.05) ? mirror_mean[row].Mean() : lobe_mean[furnace.squared ? 1 : 0][column][row];
             }
             const double off = std::abs(cells[column][row].Mean() - expected);
@@ -1415,14 +1430,14 @@ int main(int argc, char** argv) {
             }
           }
         }
-        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.nrd || unsent != 0))
-                                                         : (!holds || (marks_wrong != 0 && unsent_wrong != 0));
+        const bool passed = (furnace.control == nullptr) ? (holds && marks_wrong == 0 && unsent_wrong == 0 && (!furnace.rays || unsent != 0))
+                                                         : (!holds || marks_wrong != 0 || unsent_wrong != 0);
         std::printf("%s 11 %s lobe, %s%s%s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f)\n", passed ? "PASS" : "FAIL",
                     furnace.squared ? "squared" : "default", (furnace.tone == 0) ? "a cube of 1" : "the two-tone cube",
-                    furnace.roof ? ", under a roof of light 1" : "", furnace.nrd ? ", REBLUR's occlusion" : "", (furnace.control != nullptr) ? " CONTROL " : "",
-                    (furnace.control != nullptr) ? furnace.control : "", holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002",
+                    furnace.roof ? ", under a roof of light 1" : "", furnace.rays ? ", REBLUR with the rays traced" : (furnace.nrd ? ", REBLUR's occlusion" : ""), (furnace.control != nullptr) ? " CONTROL " : "",
+                    (furnace.control != nullptr) ? furnace.control : "", furnace.rays ? "its hit distance alone" : (holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002"),
                     worst, roughnesses[worst_column], view_cosines[worst_row], cells[worst_column][worst_row].Mean(), worst_expected);
-        if (furnace.nrd) {
+        if (furnace.rays) {
           std::printf("   no ray left at %zu texel-frames; the hit distance 0 missing there or elsewhere at %zu\n", unsent, unsent_wrong);
         }
         if (furnace.nrd && marks_wrong == 0) {
@@ -1431,6 +1446,173 @@ int main(int argc, char** argv) {
           std::printf("   its input's hit distance: %zu texel-frames OFF the mark (-1 untraced, >= 0 traced), one read %.1f\n", marks_wrong, mark_wrong_seen);
         }
         if (!passed) ++failures;
+      }
+
+      // 15: the lobe about a normal map's normal (R-2538): the ground's plane known, its normals tilted, a cube of 1.
+      Pass reflect_limit;
+      Pass reflect_fold;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_LIMIT"}, &reflect_limit));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
+      const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
+      const Vec3 up = {0.0, 1.0, 0.0};
+      // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
+      // math.slangh:528-599: 0.01, or 0.98 of the eye's own height over it].
+      const auto bend = [&](const Vec3& normal, const Vec3& view) {
+        const double clearance = std::min(0.98 * view.y, 0.01);
+        const auto mirror_height = [&](const Vec3& n) { return 2.0 * Dot(n, view) * n.y - view.y; };
+        if (mirror_height(normal) >= clearance) return normal;
+        double least = 0.0;  // the normal's share against the plane's
+        double most = 1.0;
+        for (int step = 0; step < 60; ++step) {
+          const double half = 0.5 * (least + most);
+          ((mirror_height(Normalize(mix(up, 1.0 - half, normal, half))) >= clearance) ? least : most) = half;
+        }
+        return Normalize(mix(up, 1.0 - least, normal, least));
+      };
+      Pass normals_pass;
+      Pass normals_shining;
+      CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_pass));
+      CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_NORMAL_SHINING"}, &normals_shining));
+      for (const bool sideways : {false, true}) {
+        // Away from the eye, or across the view; every fourth tile's material does not shine (alpha 1).
+        std::vector<std::array<float, 4>> tilted(normals.size());
+        std::array<std::array<double, 7>, 6> share = {};  // of the lobe, by G2 / G1, over the plane
+        const auto dull = [](uint32_t x, uint32_t y) { return ((x / 32 + y / 32) % 4) == 0; };
+        for (uint32_t row = 0; row < view_cosines.size(); ++row) {
+          for (uint32_t column = 0; column < roughnesses.size(); ++column) {
+            const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
+            const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
+            const Vec3 across = sideways ? Vec3{-radial.z, 0.0, radial.x} : radial;
+            const Vec3 normal = mix(up, std::cos(PI / 6.0), across, std::sin(PI / 6.0));
+            for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
+              for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
+                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), dull(x, y) ? 1.f : 0.f};
+              }
+            }
+            const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
+            const Vec3 bent = bend(normal, view);
+            const double n_dot_v = Dot(bent, view);
+            const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
+            const Vec3 y_axis = Cross(bent, x_axis);
+            share[column][row] = (roughnesses[column] < 0.05)
+                                     ? 1.0
+                                     : cap_draws(ReflectAlpha(roughnesses[column], true), n_dot_v, false,
+                                                 [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; })[1];
+          }
+        }
+        ComPtr<ID3D12Resource> tilted_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        fill(tilted_texture.Get(), tilted.data(), 16);
+        CHECK(execute());
+        struct Arm {
+          Pass* pass;
+          const char* control;  // nullptr: must hold; else must fail somewhere
+        };
+        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"}}) {
+          bind_pass(arm.pass, {{"scene", open_scene.tlas.Get()},
+                               {"position_pool", open_scene.vertices.Get()},
+                               {"positions", positions_texture.Get()},
+                               {"sun", sun_texture.Get()},
+                               {"guide_normals", tilted_texture.Get()},
+                               {"guide_roughness", roughness_texture.Get()},
+                               {"environment", cubes[0].Get()},
+                               {"reflect_lobe_weight", table_texture.Get()},
+                               {"reflection", reflection_texture.Get()},
+                               {"specular_open", open_texture.Get()},
+                               {"nrd_reflection", nrd_reflection_texture.Get()}});
+          set_uint(arm.pass, "Settings", "width", WIDTH);
+          set_uint(arm.pass, "Settings", "height", HEIGHT);
+          set_uint(arm.pass, "Settings", "flags", 0u);
+          set_uint(arm.pass, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | PATH_NRD);
+          set_uint(arm.pass, "Paths", "path_samples", 1);
+          set_constant(arm.pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          set_float(arm.pass, "Paths", "bounce_range", 10.f);
+          set_float(arm.pass, "Paths", "reflection_range", 10.f);
+          std::array<std::array<Stats, 7>, 6> cells = {};
+          size_t dull_wrong = 0;
+          for (uint32_t frame = 1; frame <= FURNACE_FRAMES; ++frame) {
+            set_uint(arm.pass, "Settings", "frame", frame);
+            CHECK(dispatch(arm.pass, WIDTH, HEIGHT));
+            const std::vector<uint8_t> light = read(reflection_texture.Get(), 8);
+            const std::vector<uint8_t> nrd = read(nrd_reflection_texture.Get(), 16);
+            for (uint32_t y = 0; y < HEIGHT; ++y) {
+              for (uint32_t x = 0; x < WIDTH; ++x) {
+                if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+                if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+                const size_t index = size_t{y} * WIDTH + x;
+                float distance = 0.f;
+                std::memcpy(&distance, nrd.data() + (index * 16) + 12, 4);
+                if (dull(x, y)) {
+                  dull_wrong += (half_at(light, index * 4) != 0.0 || half_at(light, (index * 4) + 3) != 1.0 || distance != -1.f) ? 1 : 0;
+                } else {
+                  cells[x / cell_width][y / cell_height].Add(half_at(light, index * 4));
+                }
+              }
+            }
+          }
+          bool holds = dull_wrong == 0;
+          double worst = -1.0;
+          std::array<size_t, 2> at = {};
+          for (size_t column = 0; column < roughnesses.size(); ++column) {
+            for (size_t row = 0; row < view_cosines.size(); ++row) {
+              const double off = std::abs(cells[column][row].Mean() - share[column][row]);
+              holds = holds && off <= 4.0 * cells[column][row].Error() + 2e-3;
+              if (off > worst) {
+                worst = off;
+                at = {column, row};
+              }
+            }
+          }
+          const bool passed = holds == (arm.control == nullptr);
+          std::printf("%s 17 normals tilted 30 degrees %s%s%s: %s (worst %.5f off at r %.2f n.v %.3f: %.5f against %.5f; %zu wrong texel-frames without shine)\n",
+                      passed ? "PASS" : "FAIL", sideways ? "across the view" : "away from the eye", (arm.control != nullptr) ? ", CONTROL " : "", (arm.control != nullptr) ? arm.control : "",
+                      holds ? "every cell within 4 standard errors + 0.002" : "NOT every cell within 4 standard errors + 0.002", worst, roughnesses[at[0]], view_cosines[at[1]],
+                      cells[at[0]][at[1]].Mean(), share[at[0]][at[1]], dull_wrong);
+          if (!passed) ++failures;
+        }
+        // 16: what the pass leaves in the guides' normals; the normals as they came first (nullptr).
+        for (Pass* const pass : {static_cast<Pass*>(nullptr), &normals_pass, &normals_shining}) {
+          // Across the view no normal needs the bend (2 cos^2 30 - 1 = half the eye's height is left): the pass leaves them, and no
+          // fault can show.
+          if (sideways && pass != &normals_pass) continue;
+          ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(written_texture.Get(), tilted.data(), 16);
+          CHECK(execute());
+          if (pass != nullptr) {
+            bind_pass(pass, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+            set_uint(pass, "Settings", "width", WIDTH);
+            set_uint(pass, "Settings", "height", HEIGHT);
+            set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+            CHECK(dispatch(pass, WIDTH, HEIGHT));
+          }
+          const std::vector<uint8_t> written = read(written_texture.Get(), 16);
+          std::array<double, 2> worst = {};    // where the material shines, where not
+          std::array<size_t, 2> off = {};      // over 2/1024
+          std::array<size_t, 2> turned = {};   // of the pixels the bend moves
+          size_t alpha_wrong = 0;
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 0; x < WIDTH; ++x) {
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+              const size_t index = size_t{y} * WIDTH + x;
+              std::array<float, 4> got = {};
+              std::memcpy(got.data(), written.data() + (index * 16), 16);
+              const Vec3 normal = Normalize({tilted[index][0], tilted[index][1], tilted[index][2]});
+              const Vec3 expected = bend(normal, Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]}));
+              const double distance = std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)});
+              const size_t kind = dull(x, y) ? 1 : 0;
+              worst[kind] = std::max(worst[kind], std::isfinite(distance) ? distance : 1.0e9);
+              off[kind] += (distance <= 2.0 / 1024.0) ? 0 : 1;
+              turned[kind] += (Dot(normal, expected) < 0.9999) ? 1 : 0;
+              alpha_wrong += (got[3] != tilted[index][3]) ? 1 : 0;
+            }
+          }
+          const bool holds = off[0] == 0 && off[1] == 0 && alpha_wrong == 0;
+          const bool passed = holds == (pass == &normals_pass) && (sideways ? (turned[0] + turned[1] == 0) : (turned[0] > 1000 && turned[1] > 1000));
+          std::printf("%s 18 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
+                      sideways ? "across the view" : "away from the eye",
+                      (pass == nullptr) ? ", CONTROL the pass left out" : ((pass == &normals_shining) ? ", CONTROL CONTROL_REFLECT_NORMAL_SHINING" : ""), off[0], off[1], turned[0], turned[1], worst[0], worst[1], alpha_wrong);
+          if (!passed) ++failures;
+        }
       }
     }
   }
@@ -2724,7 +2906,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 24> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
@@ -2743,7 +2925,8 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 2},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), leaving,", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};

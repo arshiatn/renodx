@@ -144,6 +144,7 @@ struct Bindings {
   float* ssao_mode = nullptr;
   float* light_bounce_strength = nullptr;
   float* ssr_hierarchical = nullptr;  // FidelityFX SSSR's; null: the game's march and the rays only
+  bool has_amd_reflections = false;   // a second method of that row (Attila 64: NVIDIA's, then AMD's whole one)
   // The smoke's shadows without rays (smoke_map.hpp); null: no such rows.
   float* smoke_strength = nullptr;
   float* smoke_quality = nullptr;
@@ -265,7 +266,7 @@ struct Bindings {
 enum AoMethod : int { AO_GAME, AO_GTVBAO, AO_RAYS, AO_PATHS };
 enum ShadowMethod : int { SHADOW_GAME, SHADOW_SCREEN, SHADOW_RAYS };
 enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS, GI_UNIFIED };  // from GI_PATHS on: paths
-enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_RAYS };
+enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_AMD, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
   if (b.has_path_ambient && b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f && *b.light_bounce_strength > 0.f) return AO_PATHS;
@@ -286,7 +287,7 @@ inline int GiMethodOf(const Bindings& b) {
 
 inline int ReflectionMethodOf(const Bindings& b) {
   if (b.rt->reflections != 0.f) return REFLECTION_RAYS;
-  return (b.ssr_hierarchical != nullptr && *b.ssr_hierarchical != 0.f) ? REFLECTION_HIERARCHICAL : REFLECTION_GAME;
+  return (b.ssr_hierarchical != nullptr) ? static_cast<int>(*b.ssr_hierarchical) : REFLECTION_GAME;  // the row's own values
 }
 
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
@@ -332,7 +333,7 @@ inline void ChooseGi(const Bindings& b, int method) {
 
 inline void ChooseReflections(int method) {
   Values values = {{"RayTracedReflections", (method == REFLECTION_RAYS) ? 1.f : 0.f}};
-  if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", (method == REFLECTION_HIERARCHICAL) ? 1.f : 0.f);
+  if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", static_cast<float>(method));
   renodx::utils::settings::UpdateSettings(values);
 }
 
@@ -1705,13 +1706,16 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Reflections, and the water they fall on.
   if (b.has_reflections || b.ssr_hierarchical != nullptr) {
     const std::string& section = REFLECTIONS_SECTION;
-    const auto hierarchical = reflections_are(REFLECTION_HIERARCHICAL);
+    // The method with the Rays and Denoiser rows: AMD's.
+    const auto hierarchical = reflections_are(b.has_amd_reflections ? REFLECTION_AMD : REFLECTION_HIERARCHICAL);
     const auto rays = reflections_are(REFLECTION_RAYS);
     if (b.ssr_hierarchical != nullptr) {
       std::vector<std::string> labels = {"Game's SSR", b.texts->reflections_middle_label};
+      if (b.has_amd_reflections) labels.emplace_back("AMD FidelityFX");
+      const int rays_place = static_cast<int>(labels.size());
       if (b.has_reflections) labels.push_back(rays_label(b.texts->reflections_rays_label));
-      page.Add(MethodSlider(section, b.texts->reflections_tooltip, std::move(labels), [b] { return ReflectionMethodOf(b); },
-                            [](int method) { ChooseReflections(method); }));
+      page.Add(MethodSlider(section, b.texts->reflections_tooltip, std::move(labels), [b, rays_place] { return std::min(ReflectionMethodOf(b), rays_place); },
+                            [rays_place](int place) { ChooseReflections((place == rays_place) ? REFLECTION_RAYS : place); }));
     } else {
       page.Add(MethodSlider(section, b.texts->reflections_tooltip, {"Game's SSR", "Ray-Traced (DXR, Experimental)"}, [b] { return (ReflectionMethodOf(b) == REFLECTION_RAYS) ? 1 : 0; },
                             [](int place) { ChooseReflections((place == 1) ? REFLECTION_RAYS : REFLECTION_GAME); }));
@@ -1719,7 +1723,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS && !feature_settings::Upscaling(*b.aa); }));
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
-    // Every Pixel alone under Ray Reconstruction (feature_settings.hpp UpdateSsr): no row.
+    // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
     page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
                .label = "Rays", .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});

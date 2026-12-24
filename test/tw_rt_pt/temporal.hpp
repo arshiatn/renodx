@@ -573,14 +573,15 @@ class TemporalTest {
     return axis != 3 && path.ReconnectionLength() == 2 && std::abs(std::bit_cast<float>(path.words[axis]) - position[axis]) < 1e-3f;
   }
 
-  // The primary surface has no face rule until its reflection strength is known (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some
-  // of its paths end on it: their share, none with NVIDIA's rule there too, and none without it where the normal map leaves the
-  // face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
+  // A matte primary surface has no face rule (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some of its paths end on it: their share, none
+  // where it shines, which brings NVIDIA's rule there too (a roughness of 0.5 and F0 0.04), and none without the rule where the normal
+  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
   void LeavesItsFace() {
-    for (const auto& [rule, flat] : std::vector<std::pair<std::string, bool>>{{"CONTROL_FIRST_FACE_RULE", false}, {"", true}, {"", false}}) {
-      picture_->more_defines = flat ? std::vector<std::string>{"PICTURE_FLAT"} : std::vector<std::string>{};
+    for (const auto& [shines, flat] : std::vector<std::pair<bool, bool>>{{true, false}, {false, true}, {false, false}}) {
+      picture_->more_defines = flat ? std::vector<std::string>{"PICTURE_FLAT"} : (shines ? std::vector<std::string>{"PICTURE_F0=0.2314f"} : std::vector<std::string>{});
       Chain chain(picture_);
-      if (!chain.Paths(first_) || (!rule.empty() && !chain.Pass("rt_pt_initial.hlsl", {rule}))) return Check(false, "T-0: the new paths");
+      chain.frame.lobes = shines;
+      if (!chain.Paths(first_)) return Check(false, "T-0: the new paths");
       const std::vector<Row4> positions = picture_->Positions();
       const std::vector<Stored> stored = picture_->Reservoirs(chain.Slot());
       size_t lit = 0;
@@ -603,8 +604,8 @@ class TemporalTest {
         own_inside += inside ? 1 : 0;
       }
       const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
-      if (!rule.empty()) {
-        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 with the face rule at the primary surface: " + text);
+      if (shines) {
+        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 a shiny surface, which has the face rule: " + text);
       } else if (flat) {
         Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 no face rule, the face's own normal: " + text);
       } else {

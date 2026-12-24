@@ -27,10 +27,10 @@
 
 namespace twattila::dlaa_helper {
 
-// A pixel traces one path a frame: F Medium's value (UserInterface.cpp:397), and what the host sends wherever ReSTIR runs.
+// A pixel traces one path a frame (PT_INITIAL_SAMPLES): the library's default (spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp:32) and all
+// three presets' value (UserInterface.cpp:379, :397, :415), and what the host sends wherever ReSTIR runs.
 // The reservoir stores its random index in 8 bits (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:276), so more
 // paths would wrap it and break the replay.
-inline constexpr uint32_t PT_INITIAL_SAMPLES = 1;
 static_assert(PT_INITIAL_SAMPLES == 1);
 
 // The neighbour offsets' buffer (R8G8_SNORM; filled by rtxdi::FillNeighborOffsetBuffer), ReSTIR PT's own beside ReSTIR DI's.
@@ -61,6 +61,8 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 // (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); t: its own pass over
 // time too (rt_pt_pair_temporal.hlsl) in the place of RTXDI's; c: the pixel shows the light of all the paths it weighed. "": the
 // shipped passes as they are. v: the pixel shows ReSTCV's colour (rt_pt_restcv.hlsli) instead of c's, row P-1.
+// No pairs with the shine (PT_LOBES): their passes never write a moved path's hit distance, and `colour` puts the shine into the
+// matte light as well.
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -123,7 +125,10 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
-  bool sky_first = false;           // PT_SKY_FIRST
+  bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
+  bool lobes = false;               // PT_LOBES
+  bool shine_whole = false;         // PT_SHINE_WHOLE
+  uint32_t mirror_bounces = 4;      // PtConstants::extra_mirror_bounces
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
@@ -149,14 +154,17 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->matched = false;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
+  frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
     frame->disocclusion_samples = 2;
+    frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+    frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
   // Here the second surface's sky comes with the second ray, whoever brings the first surface's (its first ray, or the game's own
@@ -206,10 +214,10 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
     spatial.enableSpatialHeuristicMode = (frame.matched ? 1 : 0);
   }
-  // With the first surface's sky in the reservoirs its shade is asked every frame, as in each NVIDIA form that shows it: Falcor's
-  // shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
+  // With the first surface's sky in the reservoirs, the shine's alone too, its shade is asked every frame, as in each NVIDIA form
+  // that shows it: Falcor's shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
   // of the direct light (spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:95).
-  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first) ? 1 : 0);
+  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first || frame.lobes) ? 1 : 0);
 
   decorrelation.decorrelationFactor = frame.decorrelation_factor;
   switch (frame.arm) {
@@ -309,7 +317,8 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
-               | (frame.sky_first ? PT_SKY_FIRST : 0u),
+               | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u),
+      .extra_mirror_bounces = frame.mirror_bounces,
   };
 }
 

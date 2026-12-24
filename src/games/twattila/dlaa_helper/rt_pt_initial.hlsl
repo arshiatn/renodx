@@ -15,6 +15,8 @@
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
 // (PSRUtils.hlsli:296, UserInterface.cpp:464), while the game's ambient brings the sky (her split, :359-360); the farthest where the
 // first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses.
+// With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
+// the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
@@ -30,6 +32,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PT_RESTCV)
     pt_restcv[PtRestcvPlace(pixel, 0u)] = 0.f;
 #endif
+    if (PT_SHINE_ON) {
+      if (!PT_DIRECT_SKY) reflection[pixel] = 0.f;
+      specular_hit_distance[pixel] = SKY_HIT_DISTANCE;
+    }
     return;
   }
   const RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
@@ -38,10 +44,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   PT_SET_EYES(parameters)
   RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
 #if defined(PT_NRD)
-  user_data.first_distance = PT_NRD_FAR;
+  user_data.nrd_distance = PT_NRD_FAR;
 #endif
+  RTXDI_PTInitialSamplingParameters sampling = g_Const.restirPT.initialSampling;
+  sampling.numInitialSamples = PT_INITIAL_SAMPLES;
   const RTXDI_PTReservoir reservoir =
-      GenerateInitialSamples(g_Const.restirPT.initialSampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
+      GenerateInitialSamples(sampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
   RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
@@ -49,16 +57,25 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PT_RESTCV)
   pt_restcv[PtRestcvPlace(pixel, 0u)] = pt_whole_light / g_Const.restirPT.initialSampling.numInitialSamples;
 #endif
+  if (PT_SHINE_ON) {
+    if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);
+    // A frame without reuse shows this very path: a matte lobe's draw has no reflection to tell of, 0.
+    // src: dxvk-remix composite.comp.slang:1003-1009.
+    const RTXDI_PTBufferIndices slots = g_Const.restirPT.bufferIndices;
+    const bool reused = slots.temporalResamplingInputBufferIndex != slots.temporalResamplingOutputBufferIndex
+                        || slots.spatialResamplingInputBufferIndex != slots.spatialResamplingOutputBufferIndex;
+    specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+  }
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;
 #else
-  if (sky_kept) own_sky[sky_set][pixel] = float4(user_data.sky_sum / g_Const.restirPT.initialSampling.numInitialSamples, 1.f);
+  if (sky_kept) own_sky[sky_set][pixel] = float4(user_data.sky_sum / PT_INITIAL_SAMPLES, 1.f);
 #endif
 #if defined(PT_NRD)
 #if defined(MUTANT_MISS_FAR)  // tests only: the farthest without the first ray's sky too
-  nrd_hit_distance[pixel] = user_data.first_distance;
+  nrd_hit_distance[pixel] = user_data.nrd_distance;
 #else
-  nrd_hit_distance[pixel] = (PT_FIRST_SKY || user_data.first_distance != PT_NRD_FAR) ? user_data.first_distance : 0.f;
+  nrd_hit_distance[pixel] = (PT_FIRST_SKY || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
 #endif
 #endif
 }

@@ -50,6 +50,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       parameters, spatial, g_Const.restirPT.hybridShift, g_Const.restirPT.reconnection,
       g_Const.restirPT.reservoirBuffer, g_Const.restirPT.bufferIndices, g_Const.runtime,
       RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED), took_neighbour, user_data);
+  // With several neighbours the last one walked counts, as in NVIDIA's pass.
+#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+  if (PT_SHINE_ON && took_neighbour) specular_hit_distance[pixel] = PtMovedDistance(RAB_GetGBufferSurface(int2(pixel), false), reservoir, user_data);
+#endif
 #if !defined(MUTANT_KEEP_AGE)
   // A neighbour's path is not stagnant here: its age counts the frames this pixel has shown it.
   if (took_neighbour && !g_Const.restirPT.temporalResampling.enableAgeBasedRejection) reservoir.age = 0;
