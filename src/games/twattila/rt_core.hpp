@@ -584,6 +584,19 @@ struct Camera {
   std::array<float, 16> relative_inverse = {};
 };
 
+// Host::clip_relative's rows from `camera`'s own, with its jitter [NV: Streamline sl_matrix_helpers.h:154-170: clip to the camera-centred
+// world; frame_history::UploadedRowsFromEye]. A clip position's w' is 1 by itself; divided by, its rounding moves a corner by up to 12 cm at
+// 335 m (near plane 0.25 m), this way by 0.06 mm.
+inline std::array<float, 16> RelativeInverse(const Camera& camera) {
+  std::array<float, 16> relative = {};
+  if (const auto inverse = frame_history::Inverse(frame_history::UploadedRowsFromEye(camera))) {
+    relative = frame_history::Stored(*inverse);
+  }
+  std::ranges::copy(camera.position, relative.begin() + 12);
+  relative[15] = 1.f;
+  return relative;
+}
+
 // The game's main view as ray tracing needs it, from the addon's anti-aliasing (the TW games' anti_aliasing.hpp,
 // Warhammer III's taa_dlss.hpp, the other games' DLSS addons): the camera when `buffer` holds the main view's (the scene
 // shaders' at `camera_slot`), the render size, whether the G-buffer guides were written this frame, and optionally
@@ -630,7 +643,8 @@ struct Host {
   // until it is looked at, so the game has to draw all that is in view: its hidden-object culling off while the rays run [NV: RTX Remix,
   // documentation/AntiCullingSystem.md]. Null: a mesh is told by its buffers and stays where it was captured.
   const object_places::Engine* object_engine = nullptr;
-  std::span<const uint8_t> boxes_shader;  // with it: rt_object_boxes
+  // With it: rt_object_boxes, and clip_relative: one copy's corners are every copy's, a far one's error would stand near the camera.
+  std::span<const uint8_t> boxes_shader;
   // Whether that is told now (null: always): the TW games' comes from the anti-aliasing's object motion.
   bool (*moving_known)() = nullptr;
   // Whether a draw is the main view's (null: every draw into its depth is).
@@ -3762,22 +3776,26 @@ void Capture(Context& command, const SceneShader& shader) {
           mix(value);
         }
       }
+      // [OURS OP-338: hers captures a mesh in its own space, ours is streamed out in the world and its first copy's matrix taken out: from a
+      // tiny one's corners a larger copy would be wrong by as many times theirs.] So what is under a tenth has a mesh for each tenth of its size.
+      constexpr float SMALL = 0.1f;
+      const auto& axes = world_object.place.axes;
+      const float smallest = std::min({std::hypot(axes[0], axes[3], axes[6]), std::hypot(axes[1], axes[4], axes[7]), std::hypot(axes[2], axes[5], axes[8])});
+      if (smallest < SMALL && smallest > 0.f) {
+        mix(static_cast<uint64_t>(-std::floor(std::log10(smallest))));
+      }
       geometry = key;
       mix(world_object.place.shape);
       const auto drawn = runtime.things.Draw(geometry, key, world_object.place, host.object_engine->other_constants, runtime.frame);
       object_places::Instance& thing = *drawn.thing;
       const auto known_mesh = runtime.known.find(key);
       const bool known = (known_mesh != runtime.known.end() && !known_mesh->second.gone) || runtime.captured_keys.contains(key);
-      // [OURS OP-338: hers captures a mesh in its own space, ours is streamed out in the world and its first copy's matrix taken out: without an
-      // inverse there is none, and from a tiny one's corners every other copy would be wrong by many times theirs.]
+      // Without an inverse its matrix can't be taken out (OP-338).
       if (!known) {
         thing.without_frame = runtime.frame;  // until it is captured (Tracker::Captured)
-        constexpr float SMALL = 0.1f;
-        const auto& axes = world_object.place.axes;
         const float determinant = (axes[0] * ((axes[4] * axes[8]) - (axes[5] * axes[7]))) + (axes[1] * ((axes[5] * axes[6]) - (axes[3] * axes[8])))
                                   + (axes[2] * ((axes[3] * axes[7]) - (axes[4] * axes[6])));
-        const float smallest = std::min({std::hypot(axes[0], axes[3], axes[6]), std::hypot(axes[1], axes[4], axes[7]), std::hypot(axes[2], axes[5], axes[8])});
-        if (!(std::abs(determinant) > 9.997891e-13f) || (smallest < SMALL && drawn.found != object_places::Tracker::Found::SAME)) {
+        if (!(std::abs(determinant) > 9.997891e-13f)) {
           thing.alone_frame = runtime.frame;
         }
       }
@@ -5456,7 +5474,7 @@ inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
   };
   DeviceObjects::BoxRead read;
   for (const Runtime::BuildRows& build : runtime.build_rows) {
-    // The rows' inverse times the view's, in doubles: the place leaves a sum of two large numbers.
+    // The rows' inverse times the view's (Host::clip_relative's: an offset from the eye), in doubles: the place leaves a sum of two large numbers.
     const auto at = [&](size_t row, size_t column) { return static_cast<double>(build.rows[(row * 4) + column]); };
     std::array<double, 9> own_from_world = {};
     double determinant = 0.0;
@@ -5471,16 +5489,17 @@ inline void AskBoxes(ID3D11DeviceContext* native, const Camera& camera) {
     }
     for (size_t row = 0; row < 3; ++row) determinant += at(row, 0) * own_from_world[row];
     BoxConstants constants = {.mesh = {build.first_vertex, build.vertices, static_cast<uint32_t>(read.meshes.size()), dlaa_bridge::RT_TRANSFER_WIDTH}};
-    for (size_t column = 0; column < 4; ++column) {
-      const double w = camera.inverse_view_projection[12 + column];
-      for (size_t row = 0; row < 3; ++row) {
-        double sum = 0.0;
-        for (size_t axis = 0; axis < 3; ++axis) {
-          sum += own_from_world[(row * 3) + axis] * (camera.inverse_view_projection[(axis * 4) + column] - (at(axis, 3) * w));
-        }
-        constants.clip_to_own[(row * 4) + column] = static_cast<float>(sum / determinant);
+    const auto& world = camera.relative_inverse;
+    for (size_t row = 0; row < 3; ++row) {
+      std::array<double, 4> sums = {};
+      double from_place = 0.0;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double own = own_from_world[(row * 3) + axis] / determinant;
+        for (size_t column = 0; column < sums.size(); ++column) sums[column] += own * world[(axis * 4) + column];
+        from_place += own * (static_cast<double>(world[12 + axis]) - at(axis, 3));
       }
-      constants.clip_to_own[12 + column] = static_cast<float>(w);
+      std::ranges::transform(sums, constants.clip_to_own.begin() + (row * 4), [](double sum) { return static_cast<float>(sum); });
+      constants.clip_to_own[12 + row] = static_cast<float>(from_place);
     }
     Dispatch(native, objects.boxes_shader.Get(), {objects.captured_srv.Get(), dlaa_bridge::bridge.rt_vertices.srv.Get()}, {objects.boxes_uav.Get(), nullptr}, &constants, sizeof(constants), 1, 1);
     read.meshes.push_back({build.geometry, build.mesh, build.capture});
@@ -5882,6 +5901,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.particles = 0;
     }
     if (host.object_engine != nullptr) {
+      object_places::TakeReadbacks(native);
       PlaceObjects(native, camera, kept_cut);
     }
     part_done(1);

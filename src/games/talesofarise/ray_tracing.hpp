@@ -280,6 +280,7 @@ inline const twattila::rt_scene::Host HOST = {
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,
     .unreal = &UNREAL,
+    .clip_relative = true,
 };
 
 // Every present: the settings and a new frame.
@@ -377,7 +378,9 @@ inline bool Trace(ID3D11DeviceContext* context) {
     state.depth_size = {depth_desc.Width, depth_desc.Height};
   }
   twattila::rt_scene::WriteSun(context, toward_sun);
-  if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
+  auto camera = internal::ViewCamera(view);
+  camera.relative_inverse = twattila::rt_scene::RelativeInverse(camera);
+  if (!twattila::rt_scene::Trace(context, depth.Get(), camera)) return false;
   {
     const std::unique_lock lock(state.mutex);
     state.traced_frame = frame;

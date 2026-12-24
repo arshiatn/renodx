@@ -381,6 +381,7 @@ inline const twattila::rt_scene::Host HOST = {
     .cascade_view_row = 0,
     .cascade_target = internal::SquareMap,
     .depth_at_render_size = true,
+    .clip_relative = true,
 };
 
 // Before the tiled lighting's dispatch (its bindings set): the pixels' world positions and the sun to the helper, the
@@ -399,6 +400,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
     const std::shared_lock lock(state.mutex);
     if (!state.camera_found) return false;
     camera = state.camera;
+    camera.relative_inverse = twattila::rt_scene::RelativeInverse(camera);
     size = state.render_size;
     if (state.settings.reflections || state.settings.path_tracing) kept_color = state.kept_color;
     path_ambient = state.settings.path_ambient;

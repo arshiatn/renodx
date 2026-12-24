@@ -12,7 +12,7 @@ RWBuffer<float4> boxes : register(u0);  // two a mesh: the smallest corner and 1
 
 cbuffer rt_object_boxes : register(b0) {
   uint4 mesh;             // its first vertex, its vertices, its place in `boxes`, the width of `vertices`
-  float4 clip_to_own[4];  // from where it was captured into its own space (rows, w last)
+  float4 clip_to_own[4];  // from where it was captured into its own space: three rows, then what is added (rt_core Host::clip_relative, no division)
 };
 
 static const uint GROUP_SIZE = 64u;
@@ -27,8 +27,7 @@ void main(uint thread : SV_GroupIndex) {
   [loop]
   for (uint index = thread; index < mesh.y; index += GROUP_SIZE) {
     const float4 position = captured[mesh.x + index];
-    const float4 own = float4(dot(clip_to_own[0], position), dot(clip_to_own[1], position), dot(clip_to_own[2], position), dot(clip_to_own[3], position));
-    const float3 corner = own.xyz / own.w;
+    const float3 corner = float3(dot(clip_to_own[0], position), dot(clip_to_own[1], position), dot(clip_to_own[2], position)) + clip_to_own[3].xyz;
     // By its bits: the compiler may take isfinite away.
     if (any((asuint(corner) & 0x7F800000u) == 0x7F800000u)) continue;
     low = min(low, corner);
