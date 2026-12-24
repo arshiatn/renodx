@@ -937,6 +937,51 @@ inline constexpr std::array<StubExit, 1> PART_COPY_AVX_EXITS = {{
 static_assert(PART_COPY_AVX[PART_COPY_AVX_EXITS[0].rel32_offset - 1] == 0xe9,
               "the part copy's stub ends with its jump behind the game's copy");
 
+// The barricade search's stub. Every eighth battle step a marching man looks through everything on his path for a
+// barricade: the game lists the squares there (the call behind the site), then asks each thing in them, and takes only a
+// barricade that is up and not destroyed. The battle keeps all its barricades, placed or not, in one list of groups
+// from its start to its end. The stub asks that list first, with the game's own two tests of a barricade. One that is up:
+// on to the game's call, which finds what it finds. None: on behind the call, where the list of squares is still empty,
+// as it is when no square lies on the path, and the game goes on as with a free path. The answer is the same in every
+// call, so the battle is too.
+// Not to walk where no body of the wanted kind is in is Jolt Physics' rule [REF]: BroadPhaseQuadTree.cpp asks HasBodies
+// of a layer's tree (a live count) before it walks it (MIT, method only).
+// The stub changes rcx, rdx, r8 to r10 and the flags: the call behind the site ends all of them, and rdx is its
+// argument, which the stub sets as the site did.
+inline constexpr std::array<uint8_t, 79> BARRICADE_SEARCH = {
+    /* +0x0 mov r8, qword ptr [rax + 0x128] */ 0x4c, 0x8b, 0x80, 0x28, 0x01, 0x00, 0x00,
+    /* +0x7 mov ecx, dword ptr [r8 + 0x25c] */ 0x41, 0x8b, 0x88, 0x5c, 0x02, 0x00, 0x00,
+    /* +0xe mov r8, qword ptr [r8 + 0x260] */ 0x4d, 0x8b, 0x80, 0x60, 0x02, 0x00, 0x00,
+    /* +0x15 sub ecx, 0x1 */ 0x83, 0xe9, 0x01,
+    /* +0x18 jb +0x4a */ 0x72, 0x30,
+    /* +0x1a mov r9, qword ptr [r8 + 8*rcx] */ 0x4d, 0x8b, 0x0c, 0xc8,
+    /* +0x1e mov edx, dword ptr [r9 + 0x6c] */ 0x41, 0x8b, 0x51, 0x6c,
+    /* +0x22 mov r9, qword ptr [r9 + 0x70] */ 0x4d, 0x8b, 0x49, 0x70,
+    /* +0x26 sub edx, 0x1 */ 0x83, 0xea, 0x01,
+    /* +0x29 jb +0x15 */ 0x72, 0xea,
+    /* +0x2b mov r10, qword ptr [r9 + 8*rdx] */ 0x4d, 0x8b, 0x14, 0xd1,
+    /* +0x2f cmp byte ptr [r10 + 0x58], 0x0 */ 0x41, 0x80, 0x7a, 0x58, 0x00,
+    /* +0x34 je +0x26 */ 0x74, 0xf0,
+    /* +0x36 test byte ptr [r10 + 0x18c], 0x1 */ 0x41, 0xf6, 0x82, 0x8c, 0x01, 0x00, 0x00, 0x01,
+    /* +0x3e jne +0x26 */ 0x75, 0xe6,
+    /* +0x40 mov edx, 0x4c391b0 (the game's) */ 0xba, 0xb0, 0x91, 0xc3, 0x04,
+    /* +0x45 jmp (the game's own call) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+    /* +0x4a jmp (behind the call) */ 0xe9, 0x00, 0x00, 0x00, 0x00,
+};
+inline constexpr std::array<StubExit, 2> BARRICADE_SEARCH_EXITS = {{
+    {.rel32_offset = 0x46,
+     .target = SITES[LABEL_BARRICADE_SEARCH_78D340].address + SITES[LABEL_BARRICADE_SEARCH_78D340].length},
+    {.rel32_offset = 0x4b,
+     .target = SITES[LABEL_BARRICADE_SEARCH_78D340].address + SITES[LABEL_BARRICADE_SEARCH_78D340].length + 5},
+}};
+static_assert(BARRICADE_SEARCH[BARRICADE_SEARCH_EXITS[0].rel32_offset - 1] == 0xe9
+              && BARRICADE_SEARCH[BARRICADE_SEARCH_EXITS[1].rel32_offset - 1] == 0xe9
+              && BARRICADE_SEARCH_EXITS[1].rel32_offset + 4 == BARRICADE_SEARCH.size()
+              && std::ranges::equal(std::span(BARRICADE_SEARCH).subspan(0x40, 5),
+                                    std::span(SITES[LABEL_BARRICADE_SEARCH_78D340].window).subspan(SITE_MARGIN, 5))
+              && SITES[LABEL_BARRICADE_SEARCH_78D340].window[SITE_MARGIN + 5] == 0xe8,
+              "the barricade search's stub runs the site's instruction and goes on at the call behind it, or past that call");
+
 // The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted keeps
 // the game's bytes).
 enum StubKey : uint8_t {
@@ -945,6 +990,7 @@ enum StubKey : uint8_t {
   STUB_KEY_FLAG_AHEAD,
   STUB_KEY_SOLDIERS_AHEAD,
   STUB_KEY_PART_COPY,
+  STUB_KEY_BARRICADE_SEARCH,
   STUB_KEY_COUNT
 };
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
@@ -978,6 +1024,11 @@ inline constexpr std::array<std::array<Stub, LABEL_COUNT>, STUB_FORM_COUNT> STUB
                                                         .put_back = true,
                                                         .code = SOLDIERS_AHEAD,
                                                         .exits = SOLDIERS_AHEAD_EXITS};
+  stubs[STUB_FORM_SSE2][LABEL_BARRICADE_SEARCH_78D340] = {.word = "barricade search",
+                                                          .key = STUB_KEY_BARRICADE_SEARCH,
+                                                          .put_back = true,
+                                                          .code = BARRICADE_SEARCH,
+                                                          .exits = BARRICADE_SEARCH_EXITS};
   // The part copy has an AVX stub alone: without AVX2 its site is only checked.
   stubs[STUB_FORM_SSE2][LABEL_PART_COPY_33F2907] = {.key = STUB_KEY_PART_COPY, .put_back = true};
   stubs[STUB_FORM_AVX2] = stubs[STUB_FORM_SSE2];

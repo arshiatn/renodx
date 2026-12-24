@@ -1845,6 +1845,8 @@ constexpr float SOLDIERS_AHEAD_DEFAULT = (twattila::attila64_plugin::SOLDIERS_AH
 float soldiers_ahead_row = SOLDIERS_AHEAD_DEFAULT;
 constexpr float PART_COPY_DEFAULT = (twattila::attila64_plugin::PART_COPY_DEFAULT != 0 ? 1.f : 0.f);
 float part_copy_row = PART_COPY_DEFAULT;
+constexpr float BARRICADE_SEARCH_ROW_DEFAULT = (twattila::attila64_plugin::BARRICADE_SEARCH_DEFAULT != 0 ? 1.f : 0.f);
+float barricade_search_row = BARRICADE_SEARCH_ROW_DEFAULT;
 constexpr float FASTER_SOLDIER_BONES_DEFAULT = (twattila::attila64_plugin::POSE_MULTIPLY_DEFAULT != 0 ? 1.f : 0.f);
 float soldier_bones_row = FASTER_SOLDIER_BONES_DEFAULT;
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
@@ -2803,6 +2805,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    soldiers_ahead_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
                                                    part_copy_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::BARRICADE_SEARCH,
+                                                   barricade_search_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::POSE_MULTIPLY,
                                                    soldier_bones_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
@@ -4565,6 +4569,17 @@ void ConfigureAddon() {
           return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
         },
         .isa_row = avx2_row,
+    });
+    add_switch_row({
+        .key = "BarricadeSearch",
+        .binding = &barricade_search_row,
+        .default_value = BARRICADE_SEARCH_ROW_DEFAULT,
+        .label = "Skip Empty Barricade Search (restart)",
+        .tooltip = "Marching soldiers look for barricades only while one stands. Needs Faster Game CPU Code.\n"
+                   "+ Less CPU work in big battles, same battle. - No gain while barricades stand.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::BARRICADE_SEARCH,
+        .is_enabled = game_code_on,
     });
     add_switch_row({
         .key = "PoseMultiply",

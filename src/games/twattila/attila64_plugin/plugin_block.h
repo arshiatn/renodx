@@ -655,6 +655,10 @@ inline constexpr int SOLDIERS_AHEAD_DEFAULT = 1;
 // at its one site, only with AVX2 Game Code usable. On since the ride of 12-24 (R-1542).
 inline constexpr wchar_t INI_PART_COPY[] = L"PartCopyWide";
 inline constexpr int PART_COPY_DEFAULT = 1;
+// Skip Empty Barricade Search for the next start, as SoldiersAhead: the barricade search's stub (game_code.hpp
+// BARRICADE_SEARCH) at its one site. The same battle; off until its bench has been run.
+inline constexpr wchar_t INI_BARRICADE_SEARCH[] = L"BarricadeSearch";
+inline constexpr int BARRICADE_SEARCH_DEFAULT = 0;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars

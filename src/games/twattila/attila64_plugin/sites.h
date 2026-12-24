@@ -183,6 +183,7 @@ enum SiteLabel : uint8_t {
   LABEL_FLAG_AHEAD_32A9B90,
   LABEL_SOLDIERS_AHEAD_A5AA70,
   LABEL_PART_COPY_33F2907,
+  LABEL_BARRICADE_SEARCH_78D340,
   LABEL_LIGHT_FRAME_ENTRY,
   LABEL_LIGHT_PLAIN_ENTRY,
   LABEL_LIGHT_ANIMATED_ENTRY,
@@ -242,11 +243,11 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
     "STLF_DCD83E", "HAS_ITEMS_3418C2C", "HAS_ITEMS_3418CF9", "HAS_ITEMS_3418DBB",
     "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "SOLDIERS_AHEAD_A5AA70", "PART_COPY_33F2907",
-    "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY",
-    "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1",
-    "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY",
-    "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA", "SHADOW_LENGTH_UNDER",
-    "SOLDIER_VIEW_ENTRY", "SOLDIER_FADE",
+    "BARRICADE_SEARCH_78D340", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY",
+    "LIGHT_DEFINITION_ENTRY", "CAMERA_CHANGE_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
+    "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
+    "FORMATION_SORT_ENTRY", "STEP_PIECES_FETCH", "STEADY_SPLITS", "STEADY_LIGHT_CAMERA",
+    "SHADOW_LENGTH_UNDER", "SOLDIER_VIEW_ENTRY", "SOLDIER_FADE",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -289,7 +290,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 170> SITES = {{
+inline constexpr std::array<Site, 171> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2267,6 +2268,19 @@ inline constexpr std::array<Site, 170> SITES = {{
         },
     },
     {
+        .address = 0x78d340,
+        .length = 5,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_BARRICADE_SEARCH_78D340,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_BARRICADE_SEARCH_78D340,
+        .window = {
+            0x00, 0xf3, 0x0f, 0x58, 0xc0, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x24, 0x48, 0x8d, 0x74, 0x24, 0x50,
+            0xba, 0xb0, 0x91, 0xc3, 0x04, 0xe8, 0x26, 0x25, 0x05, 0x00, 0x83, 0x3d, 0x63, 0xbe, 0x4a, 0x04,
+            0x00, 0x0f, 0x84, 0xc9, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
         .address = 0x3321940,
         .length = 10,
         .row = ROW_LIGHT_ID,
@@ -2696,7 +2710,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 103> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 104> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -2708,6 +2722,7 @@ inline constexpr std::array<HeldRange, 103> HELD_RANGES = {{
     {.lo = 0x32a9b6a, .hi = 0x32a9cb6, .row = ROW_GAME_CODE, .label = LABEL_FLAG_AHEAD_32A9B90, .span_hash = 0x8dd049614cf52a28, .whole_hash = 0x90843f7e46c50bd0},
     {.lo = 0xa5aa70, .hi = 0xa5aac3, .row = ROW_GAME_CODE, .label = LABEL_SOLDIERS_AHEAD_A5AA70, .span_hash = 0xd09728dfd0e7388b, .whole_hash = 0x7ca0c381f61c83be},
     {.lo = 0x33f2907, .hi = 0x33f2ae5, .row = ROW_GAME_CODE, .label = LABEL_PART_COPY_33F2907, .span_hash = 0x683221e133c5aa2d, .whole_hash = 0xd5922a7d738a2d51},
+    {.lo = 0x78d322, .hi = 0x78d357, .row = ROW_GAME_CODE, .label = LABEL_BARRICADE_SEARCH_78D340, .span_hash = 0xd0630bc0b0f6075f, .whole_hash = 0x58778ae644ab6493},
     {.lo = 0x846f6f, .hi = 0x846f99, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0xec66be9ccd114bc0, .whole_hash = 0xb061bca317a8ffe9},
     {.lo = 0x847073, .hi = 0x84709d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0xbf5dda0fd4200087, .whole_hash = 0xcf95a1f8ef686e42},
     {.lo = 0x84718f, .hi = 0x8471b9, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x812c4784fe073676, .whole_hash = 0x668c5014efb20b33},
