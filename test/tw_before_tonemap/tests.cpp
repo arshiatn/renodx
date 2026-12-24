@@ -104,8 +104,9 @@
 // G1 (R-196; built with TW_FRAME_LIGHT, without Attila's table of readers, run.ps1 -Light): what the upscalers get after the tone
 //     mapper with the frame's settings as that game's Update() states them (its own lines, cut from its addon.cpp) and its own built
 //     passes: in the HDR modes t00's light for DLSS K, FSR and XeSS, its root for L and M; SMAA and CMAA2 told that it is light, in
-//     Rendering Mode SDR too. The upscalers in SDR as before (a game whose passes are compiled for light: light there too; its SMAA
-//     and CMAA2 read no gamma: tw_aa_frame_gamma has their bits). Greys 0.001 to 4, ratio 1 within 1e-3, the picture back within 3e-3.
+//     Rendering Mode SDR too. The upscalers in SDR: light in the Warhammers (TW_FRAME_SDR_LIGHT), as before in Attila and Thrones (a
+//     game whose passes are compiled for light: light there too; its SMAA and CMAA2 read no gamma: tw_aa_frame_gamma has their
+//     bits). Greys 0.001 to 4, ratio 1 within 1e-3, the picture back within 3e-3.
 // G2 (the same build): SMAA and CMAA2 run once a frame, at the tone mapper's draw: the hdr_to_screen draw after it, the same
 //     picture encoded at the frame's gamma, dispatches nothing (counted) and keeps its bits; the first one changes at its edge, every
 //     frame. The bar was set before any run.
@@ -729,7 +730,7 @@ int main(int count, char** arguments) {
           const bool ran = !evaluations.empty() && runtime.upscaled_frame == runtime.frame;
           CHECK("G1", ran);
           if (!ran) continue;
-          const bool light = hdr || TW_FRAME_LINEAR_PASSES;
+          const bool light = hdr || TW_FRAME_LINEAR_PASSES || TW_FRAME_SDR_LIGHT;
           const float power = (light ? 1.f : encoding) * (one.root ? 0.5f : 1.f);
           const Picture input = {Read(bridge.color.texture.Get(), 8)};
           const Picture result = {Read(output.texture.Get(), 8)};

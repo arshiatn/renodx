@@ -122,7 +122,7 @@ if ($Light) {
         $root = New-FaultyMirror @{ Old = '  } else if (first_draw || Temporal(runtime.settings.method)) {'; New = '  } else if (true || Temporal(runtime.settings.method)) {' }
         if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
       }
-      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^twwarhammer2?$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
       if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
       if ($planted) {
