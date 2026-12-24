@@ -8176,6 +8176,11 @@ inline void UninstallScene() {
     reshade::unregister_event<reshade::addon_event::push_descriptors>(internal::OnCensusPushDescriptors);
   }
   internal::scene_shaders = {};
+  // 64-bit Attila quits with its device alive (addon.cpp OnExitProcess): what the scene holds goes here, while the workers
+  // still run. Left to this module's static destructors, a cluster set whose worker the exit killed would be waited for
+  // without an end (~future), and the D3D11 objects released under the loader lock.
+  internal::ForgetScene();
+  internal::runtime.objects = {};
 }
 
 // The game's device is going away: the addon's objects on it with it.
