@@ -465,9 +465,10 @@ inline bool MakeWanted(NumberShaders* shaders) {
       const std::unique_lock lock(shaders->mutex);
       return *layout || SUCCEEDED(shaders->device->CreateInputLayout(own_layout.data(), static_cast<UINT>(own_layout.size()), code.data(), code.size(), layout->GetAddressOf()));
     };
-    const bool made = make(with_vertex_number, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_vertex_number, &shaders->fetch_layout)
-                      && make(with_record, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_record, &shaders->fetch_layout);
-    if (made && shaders->ordered && !make(with_vertex_number, true, vertex_fetch::ORDER_LAYOUT, &fetch.with_order, &shaders->order_layout)) {
+    // std::addressof: ComPtr's own & lets go of the layout that the game's thread draws with.
+    const bool made = make(with_vertex_number, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_vertex_number, std::addressof(shaders->fetch_layout))
+                      && make(with_record, false, vertex_fetch::NUMBER_LAYOUT, &fetch.with_record, std::addressof(shaders->fetch_layout));
+    if (made && shaders->ordered && !make(with_vertex_number, true, vertex_fetch::ORDER_LAYOUT, &fetch.with_order, std::addressof(shaders->order_layout))) {
       fetch.with_order.Reset();
     }
     state.store((made ? NumberShaders::State::READY : NumberShaders::State::REFUSED), std::memory_order_release);

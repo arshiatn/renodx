@@ -4158,6 +4158,40 @@ static void TestSoldierNumbers() {
   };
   constexpr std::string_view TITLE = "T-NUMBERS ";
   const int failures_before = failures;
+  // Every shader that reads its vertices itself draws with one input layout, made with the first of them: the worker makes later ones while the game's
+  // thread draws with it. Here on this thread, one after the other.
+  {
+    namespace numbers = twattila::soldier_motion;
+    const auto said = std::make_shared<numbers::InputLayout>();
+    std::array<UINT, 2> next_offsets = {};
+    for (const auto& element : ELEMENTS) {
+      said->elements.push_back({.name = element.semantic, .index = element.semantic_index, .format = static_cast<DXGI_FORMAT>(element.format), .slot = element.buffer_binding,
+                                .offset = twattila::vertex_fetch::ElementOffset(element.offset, reshade::api::format_row_pitch(element.format, 1), &next_offsets[element.buffer_binding]),
+                                .step = element.instance_step_rate});
+    }
+    numbers::NumberShaders shaders;
+    shaders.device = device;
+    shaders.ordered = true;
+    const auto ask = [&] { return numbers::AskFetch(said, sizeof(Vertex), sizeof(Instance), &shaders, shaders.untrimmed.back()); };
+    ComPtr<ID3D11InputLayout> fetch_layout;
+    ComPtr<ID3D11InputLayout> order_layout;
+    size_t made = 0;
+    size_t apart = 0;
+    constexpr size_t VERSIONS = 3;
+    for (size_t version = 0; version < VERSIONS; ++version) {
+      numbers::AddNumberShader(hosts[UNITS].game_code, &shaders);
+      ask();
+      numbers::internal::MakeWanted(&shaders);
+      made += (ask() == numbers::GameWay::NONE && shaders.untrimmed.back()->fetch->with_order ? 1u : 0u);
+      if (version == 0) {
+        fetch_layout = shaders.fetch_layout;
+        order_layout = shaders.order_layout;
+      }
+      apart += (shaders.fetch_layout != fetch_layout ? 1u : 0u) + (shaders.order_layout != order_layout ? 1u : 0u);
+    }
+    Check(made == VERSIONS && fetch_layout && order_layout && apart == 0, "T-NUMBERS one input layout for all shaders that read their vertices",
+          std::format("{} of {} versions made, {} times another layout", made, VERSIONS, apart));
+  }
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},
                                  {.name = "by SV_PrimitiveID", .soldiers = by_primitive_id},

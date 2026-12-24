@@ -66,6 +66,8 @@ $Controls = @(
   @{ Name = 'numbers_pages_held'; Part = 'numbers'; From = 'soldiers.pages.pages.clear();'; To = '' },
   @{ Name = 'fetch_layout_left'; Part = 'numbers'; From = "    if (bound_input_layout != game_input_layout) {`n      native->IASetInputLayout(game_input_layout.Get());`n    }`n"; To = '' },
   @{ Name = 'fetch_layout_found_as_bound'; Part = 'numbers'; From = 'game_input_layout = GameBinding(bound_input_layout.Get(), kept.our_input_layout, kept.input_layout);'; To = 'game_input_layout = bound_input_layout;' },
+  @{ Name = 'fetch_layout_made_again'; Part = 'numbers'; File = 'soldier_motion.hpp'; From = '&fetch.with_record, std::addressof(shaders->fetch_layout))'; To = '&fetch.with_record, &shaders->fetch_layout)' },
+  @{ Name = 'order_layout_made_again'; Part = 'numbers'; File = 'soldier_motion.hpp'; From = 'std::addressof(shaders->order_layout)'; To = '&shaders->order_layout' },
   @{ Name = 'fetch_wrong_row'; Part = 'numbers'; From = '.row_offset = row_offset, .first_instance'; To = '.row_offset = 0, .first_instance' },
   @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
   @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
