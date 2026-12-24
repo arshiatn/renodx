@@ -540,6 +540,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           == GRASS_DRAW_NO_LOD_HASH,
       std::memory_order_relaxed);
   const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
+  const bool soldier_rigid_parts_wanted = ini_int(INI_SOLDIER_ID_RIGID, 0) == 1;
   // The first refusal of each group, under its lead's label (sites.h Site::group); REFUSAL_NONE: in so far. The game
   // code row is in while one of its groups is (set after its steps). Any other row is one group: its bit goes into
   // rows_refused with its first refusal. But for the soldier identity row's rigid parts, a group of their own inside
@@ -586,6 +587,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           LogChangedMaskRegions(*api, range);
         }
       }
+    }
+    // The soldier identity row's rigid parts are a test arm's (plugin_block.h INI_SOLDIER_ID_RIGID): their group is off
+    // like a row without its key, the row stays in.
+    if (SITES[index].group == LABEL_RIGID_PART_ADD_1 && !soldier_rigid_parts_wanted) {
+      site_checks[index] = {.refusal = REFUSAL_OFF};
     }
     // Two kinds of site stand aside for another party's code in them, both by one rule (patcher.hpp OtherCodeAt, with
     // init's own answer on PerfFix) and with nothing written there.
@@ -853,7 +859,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // stays), and with the row.
   if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_SOLDIER_ID)) != 0) {
     soldier_id::state.rigid_parts = !group_out(SITES[LABEL_RIGID_PART_ADD_1]);
-    if (!soldier_id::state.rigid_parts) {
+    if (soldier_rigid_parts_wanted && !soldier_id::state.rigid_parts) {
       loader->log("renodx_attila64: soldier id: the rigid parts' sites are out, the soldiers keep their identity "
                   "without them");
     }
