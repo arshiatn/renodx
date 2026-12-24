@@ -1,6 +1,7 @@
 // ---- Created with 3Dmigoto v1.3.16 on Thu Sep 24 04:50:57 2026
 
-// ROME REMASTERED cutscene00 - video, BT.601 limited-range YUV -> RGB x vertex colour.
+// ROME REMASTERED cutscene00 - video (the main menu's moving background too), limited-range YUV -> RGB x vertex colour.
+// The game decodes every video as BT.601; Correct Video Colors: the BT.709 videos as BT.709.
 // Stock has no clamp; the YUV maths overshoots below 0 and above 1, which the UNORM
 // target used to hide. Video is mastered for a 2.2 screen; scene paper white.
 
@@ -28,13 +29,24 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
+  // Unmarked videos are BT.709 when HD, as mpv's mp_csp_guess_colorspace and libplacebo's pl_color_system_guess_ycbcr
+  // decide it; the 121 marked ones carry the same answer. The game makes this plane exactly as large as the video.
+  // Barbarian Invasion's intro (3840x1620), unmarked, is BT.601 all the same: SEGA's blue and the gold logo (OP-321).
+  uint2 video_size;
+  t0.GetDimensions(video_size.x, video_size.y);
+  const bool is_bt709 = (video_size.x >= 1280u || video_size.y > 576u) && !(video_size.x == 3840u && video_size.y == 1620u);
+  // V to red, V to green, U to green, U to blue.
+  const float4 chroma = ((SI.video_bt709 != 0.f && is_bt709)
+                             ? float4(1.79274107f, 0.532909329f, 0.213248614f, 2.11240179f)
+                             : float4(1.59602678f, 0.812967658f, 0.391762286f, 2.01723218f));
+
   r0.x = t2.Sample(s5_s, v2.xy).w;
   r0.x = -0.501960814 + r0.x;
-  r0.xy = float2(1.59602678,0.812967658) * r0.xx;
+  r0.xy = chroma.xy * r0.xx;
   r0.z = t1.Sample(s5_s, v2.xy).w;
   r0.z = -0.501960814 + r0.z;
-  r0.y = r0.z * 0.391762286 + r0.y;
-  r0.z = 2.01723218 * r0.z;
+  r0.y = r0.z * chroma.z + r0.y;
+  r0.z = chroma.w * r0.z;
   r0.w = t0.Sample(s5_s, v2.xy).w;
   r0.w = -0.0627451017 + r0.w;
   r1.y = r0.w * 1.16438353 + -r0.y;
