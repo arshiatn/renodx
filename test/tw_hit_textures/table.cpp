@@ -227,12 +227,12 @@ struct World {
     written.releases = std::exchange(releases, {});
     uint32_t first_textures = 0;
     for (GameTexture& texture : textures) {
-      if (texture.state == State::NEW && (texture.held || first_textures < hit::MAX_FIRST_TEXTURES)) {
+      if (texture.state == State::NEW && (texture.held || texture.keep_top || first_textures < hit::MAX_FIRST_TEXTURES)) {
         written.defines.push_back({.id = texture.id, .size = texture.width | (texture.height << 16u), .mips = texture.mips, .view_format = static_cast<uint32_t>(texture.view),
                                    .flags = texture.keep_top ? hit::DEFINE_KEEP_TOP : 0u});
         texture.state = State::LIVE;
         if (!std::exchange(texture.held, true)) {
-          ++first_textures;
+          first_textures += texture.keep_top ? 0u : 1u;
           texture.first = hit::FirstOfMinimum(texture.width, texture.height, texture.mips, hit::PAGES[hit::FamilyOf(texture.view).kind].unit_texels, true);
           Send(&texture, texture.first, texture.first, texture.mips);
           texture.later = ((arms & PAGES_FULL) != 0 ? 1 : 0);
