@@ -116,8 +116,8 @@ the mask is covered by its target, whichever draws it), 2 object shaders lit in 
 but the game's flat ambient and no bounce; 637 objects and water edges take the bounced light), 2 terrain shaders without
 uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading), the sprites from the sprite atlas
 (`0x160B4220`, 483 of 2,121 main pass draws in the recorded frame: the atlas (`0x4279957A` / `0x2B895C27`) is lit in its vertex
-shaders, so they keep the game's flat ambient and take no bounce), the clouds, 48 shaders that paint the far ground's own picture
-(`uniBigTextureTeinte`; `0x4B1D1523` / `0xAFFF53E4` divide it by the game's light). The game's shadow-map pass still draws
+shaders, so they keep the game's flat ambient and take no bounce), the clouds, 48 terrain shaders of a view without haze and shadow maps
+(its sprites are `0xC70B1ECC`, its far ground `0xA7C5221E` / `0x7415EAB2`): no rays there, the game's light. The game's shadow-map pass still draws
 (its readers: water, sprites, the shaders above).
 
 The log says what runs: `[R.U.S.E.] Anti-aliasing: DLAA ready at WxH`, `... applied`, `[R.U.S.E.] Ray tracing:
