@@ -678,8 +678,8 @@ int main(int count, char** arguments) {
     runtime.objects = {};
     constexpr float INFINITE_LIGHT = std::numeric_limits<float>::infinity();
     constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
-    constexpr std::array<float, 2> POINTS = {0.25f, 2.25f};  // black, white
-    constexpr float LIMIT = 4096.f * 0.18f * (POINTS[1] - POINTS[0]);  // 1474.56
+    constexpr std::array<float, 2> POINTS = {0.18f, 1.18f};  // black, white
+    constexpr float LIMIT = 4096.f * (POINTS[0] + (0.18f * (POINTS[1] - POINTS[0])));  // 1474.56; half of it without the black
     // The scene's light and what Ray Reconstruction gets of it; `cut`: in limits.
     struct Texel {
       std::array<float, 3> light;
@@ -1623,8 +1623,8 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     // W14: points so close that the limit cuts the battle's light.
     {
       const uint64_t first_frame = runtime.frame;
-      constexpr std::array<float, 2> POINTS = {1.f, 1.005f};
-      constexpr float LIMIT = 4096.f * 0.18f * (POINTS[1] - POINTS[0]);  // 3.686
+      constexpr std::array<float, 2> POINTS = {0.f, 0.005f};
+      constexpr float LIMIT = 4096.f * (POINTS[0] + (0.18f * (POINTS[1] - POINTS[0])));  // 3.686
       context->UpdateSubresource(points[1].texture.Get(), 0, nullptr, POINTS.data(), 8, 0);
       settle(performance, scene, {.points = true});
       draw_battle(performance, scene, {.seed = 7, .points = true});

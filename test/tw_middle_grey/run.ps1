@@ -13,9 +13,10 @@ $faults = @(
   @('good', '', ''),
   @('white_alone', '(black_white[1] - black_white[0])', 'black_white[1]'),
   @('one_for_018', '0.18f * (black_white', '1.f * (black_white'),
+  @('black_left_out', 'const float grey = black_white[0] + (', 'const float grey = 0.f + ('),
   @('channels_swapped', '(black_white[1] - black_white[0])', '(black_white[0] - black_white[1])'),
   @('two_frames_late', 'std::array<Slot, 3> slots_;', 'std::array<Slot, 2> slots_;'),
-  @('no_light_let_through', 'if (std::isfinite(grey) && grey > 0.f) {', 'if (grey != 0.f) {'),
+  @('no_light_let_through', 'if (std::isfinite(grey) && grey > 0.f && black_white[1] > black_white[0]) {', 'if (grey != 0.f) {'),
   @('old_grey_kept', '      grey_ = 0.f;', '      grey_ += 0.f;'),
   @('not_forgotten', '      *this = {};', ''),
   @('half_as_whole', "          case DXGI_FORMAT_R16G16_FLOAT:`n          case DXGI_FORMAT_R16G16B16A16_FLOAT: {", "          case DXGI_FORMAT_D16_UNORM: {")

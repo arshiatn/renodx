@@ -266,7 +266,7 @@ constexpr float DLAA_DEBUG_STRETCH = 5.f;
 constexpr float DLAA_FEED_SCENE_LIGHT = 2.f;
 // The brightest channel of the picture Ray Reconstruction gets, in the scene's middle greys: a guard against lone bright
 // pixels [NV: RTXPT 303b408 SampleUI.h:276 DLSSRRBrightnessClampK, its default; Sample.cpp:2277; Docs\intro\step-2.md:177].
-// About 737 times the tone mapper's white. DLSS's guides ask for no limit (DLSS Programming Guide 310.9.16 3.1.2; DLSS-RR
+// At least 737 times the tone mapper's white. DLSS's guides ask for no limit (DLSS Programming Guide 310.9.16 3.1.2; DLSS-RR
 // Integration Guide 3.4.5).
 constexpr float RECONSTRUCTION_BRIGHTEST_GREYS = 4096.f;
 
