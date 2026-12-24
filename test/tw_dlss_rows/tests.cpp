@@ -189,7 +189,7 @@ int main() {
   drawn.PopStyleColor = [](int) {};
   drawn.TreeNodeEx = [](const char*, ImGuiTreeNodeFlags) { return true; };
   imgui_function_table_instance() = &drawn;
-  const auto other_cards = Rows(&sliders, {.has_path_ambient = true, .unified = true});
+  const auto other_cards = Rows(&sliders, {.unified = true});
   for (Setting* const setting : other_cards) {
     if (setting->label.starts_with("More Options")) setting->on_draw();
   }
