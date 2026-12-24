@@ -122,7 +122,7 @@ struct Rig {
   ComPtr<ID3D11PixelShader> pixel_shader;
   ComPtr<ID3D11SamplerState> sampler;
   ComPtr<ID3D11DepthStencilState> depth;
-  std::array<std::vector<uint8_t>, 4> pass_codes;
+  std::array<std::vector<uint8_t>, 5> pass_codes;
   ComPtr<ID3D11Buffer> vertices;
   ComPtr<ID3D11Buffer> indices;
 
@@ -139,7 +139,8 @@ struct Rig {
     Require(!pixel_code.empty() && SUCCEEDED(device->CreatePixelShader(pixel_code.data(), pixel_code.size(), nullptr, pixel_shader.GetAddressOf()))
                 && SUCCEEDED(device->CreateSamplerState(&SAMPLER, sampler.GetAddressOf())) && SUCCEEDED(device->CreateDepthStencilState(&DEPTH, depth.GetAddressOf())),
             "the cards' states");
-    constexpr std::array<const char*, 4> PASSES = {"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0"};
+    constexpr std::array<const char*, 5> PASSES = {"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0",
+                                                   "soldier_pixels_depth.cs_5_0"};
     std::ranges::transform(PASSES, pass_codes.begin(), [](const char* name) { return CompileFile(name); });
   }
 
@@ -149,7 +150,7 @@ struct Rig {
     om::internal::make_view.store(&sea::SeaView);
     sea::view_render = {WIDTH, HEIGHT};
     om::internal::state.shaders.soldiers = twattila::soldier_motion::GeometryNumbers{
-        .passes = {.lists = pass_codes[0], .past = pass_codes[1], .corners = pass_codes[2], .pixels = pass_codes[3]}};
+        .passes = {.lists = pass_codes[0], .past = pass_codes[1], .corners = pass_codes[2], .pixels = pass_codes[3], .pixels_depth = pass_codes[4]}};
     om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(pixel_shader.Get())] = {.code = pixel_code};
     std::vector<reshade::api::input_element> elements;
     for (const auto& element : ELEMENTS) {
