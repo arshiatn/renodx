@@ -99,6 +99,7 @@ struct Scene {
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels;
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> constants_read;
+  ComPtr<ID3D11SamplerState> game_sampler;  // what the smoke's own draw finds at s11, none of ours
   core::Settings settings;
 };
 
@@ -367,7 +368,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     }
     // Then the store's own callback, another sampler of the game's at s11.
     std::atomic_ref(bridge.shared->rt_volume_frame).store((in.answered < 0) ? 0u : static_cast<uint32_t>(runtime.frame) - static_cast<uint32_t>(in.answered));
-    context->PSSetSamplers(11, 1, runtime.objects.linear_wrap.GetAddressOf());
+    context->PSSetSamplers(11, 1, scene->game_sampler.GetAddressOf());
     const auto bound = [&] {
       std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
       ComPtr<ID3D11Buffer> camera;
@@ -548,7 +549,7 @@ static bool SmokeDraw(Scene* scene) {
       {true, false, true, -1, false},
       {true, false, true, 0, true},
   }};
-  const std::array<const void*, 4> none = {nullptr, nullptr, nullptr, objects.linear_wrap.Get()};
+  const std::array<const void*, 4> none = {nullptr, nullptr, nullptr, scene->game_sampler.Get()};
   const auto make = [&](bool made) {
     bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 2>{};
     for (size_t set = 0; set < 2; ++set) {
@@ -1145,6 +1146,15 @@ int main() {
   read_desc.BindFlags = 0;
   read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   CHECK(SUCCEEDED(device->CreateBuffer(&read_desc, nullptr, &scene.constants_read)));
+  const D3D11_SAMPLER_DESC game_sampler_desc = {
+      .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+      .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+      .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+      .AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
+      .ComparisonFunc = D3D11_COMPARISON_NEVER,
+      .MaxLOD = D3D11_FLOAT32_MAX,
+  };
+  CHECK(SUCCEEDED(device->CreateSamplerState(&game_sampler_desc, &scene.game_sampler)));
 
   std::atomic_bool helper_stop = false;
   std::thread helper([&] {
