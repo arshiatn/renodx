@@ -22,7 +22,7 @@ if (-not (Test-Path "$root\build\downloads")) {
   throw "No build\downloads in $root, no helper built: link the main tree's (cmd /c mklink /J `"$root\build\downloads`" <main tree>\build\downloads)"
 }
 # RENODX_TW_CONTROL_DEFINES set (names, space-separated: the fidelity fixes' CONTROL_*, rt_path.hlsli and rt_d3d12.hpp
-# BakeCutoff, NOISE_SEED_TERM: the harness seeds' IGN term, rt_scene.hlsli and rt_d3d12.hpp RENODX_TW_NOISE_SEED): every
+# BakeCutoff and PATH_LIGHT_TREE, NOISE_SEED_TERM: the harness seeds' IGN term, rt_scene.hlsli and rt_d3d12.hpp RENODX_TW_NOISE_SEED): every
 # shader and the helper built with them, an A / B or lab helper of its own (tests only, never a player's).
 $control_defines = @($env:RENODX_TW_CONTROL_DEFINES -split ' ' | Where-Object { $_ } | ForEach-Object { '-D', $_ })
 # Said loudly, and marked in the output folder (CONTROL_BUILD.txt; a release / pack step refuses a folder that has it).

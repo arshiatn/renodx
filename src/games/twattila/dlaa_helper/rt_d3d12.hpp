@@ -12511,7 +12511,7 @@ class RtScene12 {
   }
 
   // RENODX_TW_TEST_TORCH_PICKER (tests), who picks the torches: "rtxdi": RTXDI's passes always; "tree_falcor", "tree": the light tree at
-  // the paths' hits, by Falcor's weight or by Lin + Yuksel's.
+  // the paths' hits, by Falcor's weight or by Lin + Yuksel's (builds with PATH_LIGHT_TREE).
   static std::string_view TestTorchPicker() {
     static const std::string picker = [] {
       std::array<char, 16> value = {};
@@ -12522,9 +12522,10 @@ class RtScene12 {
   }
 #endif
 
-  // Which light tree the paths' hits walk (LIGHTS_TREE_*), 0: none, as in every player's build.
+  // Which light tree the paths' hits walk (LIGHTS_TREE_*), 0: none, as in every player's build. PATH_LIGHT_TREE: the walk is in the
+  // paths' shaders (rt_path.hlsli; RENODX_TW_CONTROL_DEFINES).
   [[nodiscard]] uint32_t LightTreeAsked() const {
-#if defined(RENODX_RECORDER)
+#if defined(RENODX_RECORDER) && defined(PATH_LIGHT_TREE)
     if (!light_tree_pipelines_[0]) return 0;
     if (TestTorchPicker() == "tree_falcor") return LIGHTS_TREE_FALCOR;
     if (TestTorchPicker() == "tree") return LIGHTS_TREE_PAPER;

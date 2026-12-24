@@ -58,8 +58,9 @@ struct LightTreeTorch {
   bool operator==(const LightTreeTorch&) const = default;
 };
 
-// A list's torches with the light each one sends, as rt_light_pdf.hlsl weighs it: every torch of a list has the same form, so the
-// factors they share are left out. One with a number that is not finite sends none and stands where the one before it does: summed up
+// A list's torches with the light each one sends, as rt_light_pdf.hlsl weighs it (in Game's Look the brightness alone, since the
+// fall-off to the reach stands beside it, OP-223): every torch of a list has the same form, so the factors they share are left out. One
+// without a reach sends none, and neither does one with a number that is not finite, which stands where the one before it does: summed up
 // to the root it would take every torch's chance with it [NV: Falcor 2 emissive_triangle_tree.cpp:581-594 refuses a tree with
 // such a node].
 inline std::vector<LightTreeTorch> LightTreeTorches(std::span<const dlaa_bridge::RtLight> lights) {
@@ -71,7 +72,7 @@ inline std::vector<LightTreeTorch> LightTreeTorches(std::span<const dlaa_bridge:
     if ((light.kind & dlaa_bridge::RT_LIGHT_REAL) != 0) {
       power *= double{light.reach} * light.reach * ((light.kind & dlaa_bridge::RT_LIGHT_LINEAR) != 0 ? LINEAR_FIT : 1.);
     }
-    if (std::ranges::all_of(light.place, [](float axis) { return std::isfinite(axis); }) && std::isfinite(light.reach) && std::isfinite(power)) {
+    if (std::ranges::all_of(light.place, [](float axis) { return std::isfinite(axis); }) && std::isfinite(light.reach) && light.reach > 0.f && std::isfinite(power)) {
       torches.push_back({.place = {light.place[0], light.place[1], light.place[2]}, .power = power});
     } else {
       torches.push_back({.place = (torches.empty() ? std::array<double, 3>{} : torches.back().place)});
@@ -343,8 +344,9 @@ class LightTreeUpkeep {
     }
     if (tree_ && now_of_used_.size() == tree_->Torches()) table_.push_back({NO_MATCHING_LIGHT, 0u});  // SetNewcomers: none
 
-    // The same list as the last cut's gives the same tree [NV: Falcor 9 LightBVHSampler.cpp:51-73].
-    if (!cut_.valid() && torches != cut_from_) {
+    // The same list as the last cut's gives the same tree [NV: Falcor 9 LightBVHSampler.cpp:51-73]; while the tree was given up or
+    // torches stand beside it the next one is needed all the same [NV: PhysX 5 GuAABBPruner.cpp:438]. No torch: nothing to cut.
+    if (!cut_.valid() && !torches.empty() && (torches != cut_from_ || !tree_ || now_of_used_.size() != tree_->Torches())) {
       cut_from_ = std::move(torches);
       cut_frame_ = frame;
       now_of_making_.resize(cut_from_.size());

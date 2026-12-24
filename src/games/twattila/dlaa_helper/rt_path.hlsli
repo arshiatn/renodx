@@ -1173,12 +1173,14 @@ void ConeReaches(float ray_length, inout PathCone cone) {
 #if !defined(PATH_REGIR)
 #error PATH_NEEAT needs PATH_REGIR: the whole list and RTXDI's random numbers
 #endif
-// With the light tree in the table (tests) NEE-AT's picks come from it (rt_neeat.hlsli NeeatPickLight).
+#if defined(PATH_LIGHT_TREE)  // tests only (RENODX_TW_CONTROL_DEFINES), so a player's shaders carry none of it
+// With the light tree in the table NEE-AT's picks come from it (rt_neeat.hlsli NeeatPickLight).
 #define NEEAT_LIGHT_TREE ((lights_in_bounce & (LIGHTS_TREE_PAPER | LIGHTS_TREE_FALCOR)) != 0u)
-#if !defined(LIGHT_TREE_FALCOR)  // a timing build gives it: RENODX_TW_CONTROL_DEFINES="LIGHT_TREE_FALCOR=true" or "=false"
+#if !defined(LIGHT_TREE_FALCOR)  // a timing build gives it: RENODX_TW_CONTROL_DEFINES="PATH_LIGHT_TREE LIGHT_TREE_FALCOR=true" or "=false"
 #define LIGHT_TREE_FALCOR ((lights_in_bounce & LIGHTS_TREE_FALCOR) != 0u)
 #endif
 #include "./rt_light_tree.hlsli"
+#endif
 #include "./rt_neeat.hlsli"
 #define TORCH_NEEAT (TORCH_LIGHT_IN_PATHS && (lights_in_bounce & LIGHTS_NEEAT) != 0u)
 // Where a surface stands in its path, for NEE-AT's pick there: PathRadiance and SHaRC's update keep it.

@@ -7,10 +7,10 @@
 // it this frame's boxes and powers on the graphics card, rt_light_tree.hlsli walks it.
 // A, the nodes the card wrote, read back: every torch with power in one leaf that a walk reaches, the links as cut, boxes, powers and
 //    reaches the processor's own refit (Truth); each cut the one Falcor's rule picks (worked out again by its definition); lists
-//    that move, shuffle, lose and gain torches while the next tree is cut.
+//    that move, shuffle, lose and gain torches while the next tree is cut, whose leaves still name the torches they were cut for.
 // B: many walks through both trees give the light of all torches, for both weights, both looks, surfaces and the fog.
-// C: the chance of each pick is the one its weight's formula gives, in double and by another way: within 0.1 %, and beyond that by
-//    what the rounding of the shader's 32-bit numbers can move that formula there (ChanceRange), no pick excepted.
+// C: the chance of each pick is the one its weight's formula gives, in double and by another way: within 0.1 %, no pick excepted
+//    (told: how many further off the rounding of the shader's 32-bit numbers could explain, ChanceRange).
 // N: how noisy the light beside torches that came since the cut is, against a tree cut from this frame's list.
 // Every planted fault must be caught. LIGHT_TREE_HPP: rt_light_tree.hpp or a copy with a planted fault (run.ps1), whose program is
 // started with the word "faulty" and has to end red.
@@ -522,6 +522,7 @@ class Play {
       MatchLights(places, last_, &maps);
       map = std::move(maps.previous_to_current);
     }
+    last_map = *map;
     last_ = std::move(places);
     frame_ += frames;
     return upkeep.Update(LightTreeTorches(lights), *map, frame_, RADIUS, lands_after_);
@@ -530,6 +531,7 @@ class Play {
   std::vector<LightTreeNode> Refit(const Lights& places) { return card_->Refit(Now(), places); }
 
   LightTreeUpkeep upkeep;
+  std::vector<uint32_t> last_map;  // where the list before stands in the last one
 
  private:
   Card* card_;
@@ -549,10 +551,21 @@ struct Followed {
 Followed Follow(Card* card, const std::vector<Lights>& lists, uint32_t lands_after) {
   Followed followed;
   Play play(card, lands_after);
+  std::vector<std::vector<uint32_t>> maps;
   for (uint32_t turn = 0; turn < lists.size(); ++turn) {
     const bool usable = play.Next(lists[turn]);
+    maps.push_back(play.last_map);
     if (usable != (turn >= lands_after)) followed.wrongs.try_emplace("flag", std::format("frame {}: {}", turn, usable));
     if (!usable) continue;
+    // Each leaf of the cut names the torch it was cut for: the maps since the cut's list, one after the other.
+    std::vector<uint32_t> now_of = Counting(play.upkeep.Tree().Torches());
+    for (size_t later = play.upkeep.CutFrame() - 100; later < maps.size(); ++later) {  // Play's first frame is 101
+      for (uint32_t& number : now_of) number = (number < maps[later].size()) ? maps[later][number] : NO_MATCHING_LIGHT;
+    }
+    for (size_t torch = 0; torch < now_of.size(); ++torch) {
+      const uint32_t named = play.upkeep.Table()[torch][0];
+      if (named != now_of[torch]) followed.wrongs.try_emplace("map", std::format("frame {}: leaf of torch {} names {} for {}", turn, torch, named, now_of[torch]));
+    }
     std::array<float, 3> eye = {lists[0][0].place[0] + (0.7f * static_cast<float>(turn)), lists[0][0].place[1], lists[0][0].place[2] - 20.f};
     const Lights places = FromEye(lists[turn], eye);
     followed.newcomers = std::max(followed.newcomers, play.upkeep.Newcomers());
@@ -611,6 +624,34 @@ Sequences MovingLists(const std::string& kept) {
   return sequences;
 }
 
+// What is wrong with the nodes of `play`'s tree over `lights`, "" for nothing.
+std::string NodesWrong(Play* play, const Lights& lights) {
+  Wrongs wrongs;
+  double farthest = 0.;
+  const Lights places = FromEye(lights, EYE);
+  CheckNodes(play->Refit(places), play->Now(), places, 0.01, &wrongs, &farthest);
+  return Said(wrongs);
+}
+
+// Another list for one frame while a cut runs: all torches stand beside the tree, or it is given up, and the list stays as it is from
+// then on. Then no torch at all.
+void OtherListForOneFrame(Card* card) {
+  for (const size_t count : {500, 9582}) {
+    Play play(card, 2);
+    const Lights first = Town(count, true, 7);
+    Lights other = Town(count, true, 41);
+    for (RtLight& light : other) light.place[1] += 100.f;
+    play.Next(first);
+    play.Next(other);
+    bool whole = false;
+    for (int turn = 0; turn < 6; ++turn) whole = play.Next(first) && play.upkeep.Newcomers() == 0;
+    const std::string wrong = whole ? NodesWrong(&play, first) : "";
+    Report(whole && wrong.empty(), std::format("A {} torches, another list for one frame: a whole tree again {} {}", count, whole, wrong));
+    const bool none = !play.Next({});
+    Report(!play.Next({}) && none, "A no torch at all: no tree, nothing is cut");
+  }
+}
+
 // Proof A.
 void Trees(Card* card, const std::string& kept) {
   std::vector<std::pair<std::string, Lights>> lists;
@@ -632,7 +673,8 @@ void Trees(Card* card, const std::string& kept) {
     list[index] = {.place = {static_cast<float>(index), 0.f, 0.f}, .reach = std::pow(1.01f, static_cast<float>(index)), .colour = {0.f, 1e-3f * std::pow(1.02f, static_cast<float>(index)), 0.f}, .kind = 8};
   }
   lists.emplace_back("2300 torches, each brighter than the last", list);
-  // Each cut takes one torch off, the farthest and brightest: 63 levels without the halves from level 32 on.
+  // Each cut takes one torch off, the farthest and brightest: 63 levels without the halves from level 32 on (over the limit of
+  // 48, which CheckCut holds every tree to), 37 with them.
   list.resize(64);
   for (size_t index = 0; index < list.size(); ++index) {
     list[index] = {.place = {std::pow(1.5f, static_cast<float>(index)), 0.f, 0.f}, .reach = 1.f, .colour = {0.f, std::ldexp(1.f, static_cast<int>(index)), 0.f}, .kind = 8};
@@ -688,13 +730,6 @@ void Trees(Card* card, const std::string& kept) {
   card->Compile(nullptr);
 
   // A gap, many new torches at once, numbers that are none.
-  const auto right = [&](Play* play, const Lights& lights) {
-    Wrongs wrongs;
-    double farthest = 0.;
-    const Lights places = FromEye(lights, EYE);
-    CheckNodes(play->Refit(places), play->Now(), places, 0.01, &wrongs, &farthest);
-    return Said(wrongs);
-  };
   const auto with = [](Lights lights, const Lights& more) {
     lights.insert(lights.end(), more.begin(), more.end());
     return lights;
@@ -706,7 +741,7 @@ void Trees(Card* card, const std::string& kept) {
     const bool second = play.Next(town);
     const bool after_gap = play.Next(other, {}, 2);  // b4's torches, or none, stood between: no light of the old tree
     const bool then = play.Next(other);
-    const std::string wrong = then ? right(&play, other) : "";
+    const std::string wrong = then ? NodesWrong(&play, other) : "";
     Report(!first && second && !after_gap && then && wrong.empty(), std::format("A a gap of a frame: {} {} {} {} {}", first, second, after_gap, then, wrong));
   }
   {
@@ -719,7 +754,7 @@ void Trees(Card* card, const std::string& kept) {
     const bool at_once = play.Next(more);
     const uint32_t given_up = play.upkeep.counts.given_up;
     const bool then = play.Next(more);
-    const std::string wrong = then ? right(&play, more) : "";
+    const std::string wrong = then ? NodesWrong(&play, more) : "";
     Report(!at_once && given_up == 1 && then && wrong.empty(), std::format("A 1500 new torches at once: {} then {} {}", at_once, then, wrong));
   }
   {
@@ -730,16 +765,58 @@ void Trees(Card* card, const std::string& kept) {
     for (RtLight& light : same) light.place[1] = 200.f;
     const Lights more = with(town, same);
     const bool at_once = play.Next(more);
-    const std::string wrong = at_once ? right(&play, more) : "";
+    const std::string wrong = at_once ? NodesWrong(&play, more) : "";
     const uint32_t depth = CheckCut(play.upkeep.Tree().NewLinks(), same, false, LIGHT_TREE_NEW_ROOT, play.upkeep.Tree().Torches()).longest;
     Report(at_once && depth == 10 && wrong.empty(), std::format("A 1000 new torches at one place: at once {}, {} levels {}", at_once, depth, wrong));
   }
+  OtherListForOneFrame(card);
+  for (const uint32_t count : {LIGHT_TREE_NEWCOMERS, LIGHT_TREE_NEWCOMERS + 1}) {
+    // As many as the plan holds (33,792 torches, 67,582 of its 67,584 nodes), and one more.
+    Play play(card, 1);
+    Lights many = Town(MAX_LISTED_TORCHES, true, 7);
+    play.Next(many);
+    play.Next(many);
+    uint32_t moved = 0;
+    for (RtLight& light : many) {
+      if (moved == count || PowerOf(light) <= 0.) continue;
+      light.place[1] += 100.f;
+      ++moved;
+    }
+    const bool usable = play.Next(many);
+    const bool fits = count == LIGHT_TREE_NEWCOMERS;
+    const std::string wrong = usable ? NodesWrong(&play, many) : "";
+    Report(usable == fits && (!fits || play.upkeep.Newcomers() == count) && wrong.empty(), std::format("A {} torches, {} of them others than at the cut: at once {} {}", many.size(), count, usable, wrong));
+  }
+  const auto unlit = [](Lights lights) {
+    for (RtLight& light : lights) std::ranges::fill(light.colour, 0.f);
+    return lights;
+  };
+  for (const size_t count : {1, 1000}) {
+    Play play(card, 1);
+    const Lights lit = Town(count, true, 7);
+    const bool first = play.Next(lit);
+    const bool second = play.Next(lit);
+    const bool dark = play.Next(unlit(lit));
+    const bool again = play.Next(lit);
+    const std::string wrong = again ? NodesWrong(&play, lit) : "";
+    Report(!first && second && !dark && again && wrong.empty(), std::format("A {} torches, all dark for one frame: {} {} {} {} {}", count, first, second, dark, again, wrong));
+  }
   {
-    // Three torches with a number that is none: the others keep their light, these have none.
+    Play play(card, 1);
+    const bool first = play.Next(unlit(town));
+    const bool dark = play.Next(unlit(town));
+    const bool then = play.Next(town);
+    const std::string wrong = then ? NodesWrong(&play, town) : "";
+    Report(!first && !dark && then && wrong.empty(), std::format("A all dark when the tree was cut: {} {}, then lit: {} {}", first, dark, then, wrong));
+  }
+  {
+    // Three torches with a number that is none, and one that ends at once: the others keep their light, these have none.
     Lights broken = town;
     broken[5].place[1] = std::numeric_limits<float>::quiet_NaN();
     broken[6].colour[0] = std::numeric_limits<float>::infinity();
     broken[7].reach = std::numeric_limits<float>::quiet_NaN();
+    broken[8].reach = 0.f;
+    broken[8].kind = 0;  // Game's Look: its brightness alone would be its power
     const LightTree held(LightTreeTorches(broken), RADIUS);
     const std::vector<LightTreeNode> nodes = card->Refit(held, TableOf(held, broken, Counting(broken.size())), FromEye(broken, EYE));
     bool finite = true;
@@ -749,8 +826,8 @@ void Trees(Card* card, const std::string& kept) {
       if ((nodes[node].link & LIGHT_TREE_LEAF) != 0 && NodePower(nodes[node]) > 0.) lit[nodes[node].link - LIGHT_TREE_LEAF] = 1;
     }
     bool others_only = true;
-    for (size_t torch = 0; torch < lit.size(); ++torch) others_only = others_only && (lit[torch] != 0) == ((torch < 5 || torch > 7) && PowerOf(town[torch]) > 0.);
-    Report(finite && others_only, "A three torches with NaN and infinite numbers: only they are dark");
+    for (size_t torch = 0; torch < lit.size(); ++torch) others_only = others_only && (lit[torch] != 0) == ((torch < 5 || torch > 8) && PowerOf(town[torch]) > 0.);
+    Report(finite && others_only, "A three torches with NaN and infinite numbers, one without a reach: only they are dark");
   }
   {
     // The end while a cut runs, and a cut nobody waits for.
@@ -1098,7 +1175,7 @@ void Newcomers(Card* card, const std::string& kept) {
 
     // Newcomers beside the old torches: with powers on one scale the old tree's nodes are the same bytes, so every chance is. Why not 0.1 %
     // between the two frames' own scales: the powers' sum changes, so each node's half is rounded up anew, by up to 2^-10 at every level
-    // below it, and a chance is a product over a dozen of them.
+    // below it, and a chance is a product over a dozen of them: 17 levels on both sides are 1.7 %, the bar 2 %.
     {
       Lights lights = old;
       for (int arrow = 0; arrow < 1000; ++arrow) lights.push_back(like_at(wide, old[9].place[0] + between(-30.f, 30.f), old[9].place[1], old[9].place[2] + between(-30.f, 30.f)));
@@ -1126,7 +1203,7 @@ void Newcomers(Card* card, const std::string& kept) {
         }
       }
       farthest = At(apart, 1.);
-      Report(same, std::format("N the old torches beside 1000 newcomers, {}: the old nodes {}; told: with their powers on the new sum's scale (halves, rounded up) a chance changes by {:.3f} % in the middle, {:.2f} % at most", real ? "Real" : "Game's Look", same ? "the same bytes" : "OTHER BYTES", At(apart, .5) * 100., farthest * 100.));
+      Report(same && farthest <= 0.02, std::format("N the old torches beside 1000 newcomers, {}: the old nodes {}; with their powers on the new sum's scale (halves, rounded up) a chance changes by {:.3f} % in the middle, {:.2f} % at most", real ? "Real" : "Game's Look", same ? "the same bytes" : "OTHER BYTES", At(apart, .5) * 100., farthest * 100.));
     }
     if (kept.empty()) continue;
 
@@ -1355,7 +1432,7 @@ class Walker {
       ++taken;
     }
     const double close_share = static_cast<double>(close) / static_cast<double>(std::max<size_t>(taken, 1));
-    const bool chances_right = in_list && taken != 0 && close_share >= 0.98 && wrong == 0;
+    const bool chances_right = in_list && taken != 0 && close == taken;
 
     const std::string name = std::format("{}, {}, {}", falcor ? "Falcor's weight" : "the paper's weight", real ? "Real" : "Game's Look", fog ? "fog" : "surfaces");
     if (fault.name.empty()) {
@@ -1394,6 +1471,7 @@ int main(int argc, char** argv) {
       const Wrongs wrongs = Follow(&card, lists, 3).wrongs;
       Report(wrongs.empty(), std::format("A {}: {}", name, Said(wrongs)));
     }
+    OtherListForOneFrame(&card);
     return (failures == 0) ? 0 : 1;
   }
   const std::string falloff = Text(repository + "\\src\\games\\twattila\\torch_falloff.hlsli");
