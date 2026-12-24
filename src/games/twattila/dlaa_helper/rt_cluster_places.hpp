@@ -36,15 +36,15 @@ inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
   return ClusterBlocks(explicit_answer) * CLUSTER_BLOCK_BYTES * count;
 }
 
-// cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from
-// triangles, for rooms of so many clusters. The rooms grow once a request, before the compact pass writes any of them.
+// cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from triangles, each for
+// the whole room, so one count holds both runs however they share it [NV: vk_tessellated_clusters 6cebbf7
+// renderer_raytrace_clusters_tess.cpp:290-301, :693, :727]. The room grows once a request, before the compact pass writes any of them.
 struct ArgumentsLayout {
-  uint32_t templated = 0;
-  uint32_t built = 0;
+  uint32_t room = 0;
 
-  [[nodiscard]] constexpr uint64_t Places() const { return uint64_t{templated} * 32; }
-  [[nodiscard]] constexpr uint64_t Built() const { return uint64_t{templated} * 40; }
-  [[nodiscard]] constexpr uint64_t Bytes() const { return Built() + (uint64_t{built} * 64); }
+  [[nodiscard]] constexpr uint64_t Places() const { return uint64_t{room} * 32; }
+  [[nodiscard]] constexpr uint64_t Built() const { return uint64_t{room} * 40; }
+  [[nodiscard]] constexpr uint64_t Bytes() const { return uint64_t{room} * 104; }
 };
 
 // Each of a set's clusters' first block in one instance, and the instance's blocks. `asked`: from the driver's sizes, else
@@ -53,6 +53,7 @@ struct ClusterPlaces {
   std::vector<uint32_t> first_blocks;
   uint32_t blocks = 0;
   bool asked = false;
+  bool settled = false;  // no other size is to come: asked, or the driver refused the question or its answer can't be right
 };
 
 // A new set's places, safe before its sizes are back.
@@ -66,6 +67,7 @@ inline ClusterPlaces WorstPlaces(uint32_t clusters, uint32_t most_blocks) {
 inline std::optional<ClusterPlaces> SumPlaces(std::span<const uint32_t> sizes, uint32_t most_blocks) {
   ClusterPlaces places;
   places.asked = true;
+  places.settled = true;
   places.first_blocks.reserve(sizes.size());
   for (const uint32_t size : sizes) {
     const uint64_t blocks = ClusterBlocks(size);
@@ -135,7 +137,7 @@ struct RequestCount {
     }
     templated += clusters;
     Blocks& blocks = (still_copy ? swaying : placed);
-    if (places.asked) {
+    if (places.settled) {
       blocks.known += uint64_t{places.blocks} * instances;
     } else {
       blocks.waiting_clusters += clusters;
@@ -151,35 +153,16 @@ struct RequestCount {
   }
 };
 
-// The rooms in clusters of the two runs.
-struct ClusterRuns {
-  uint32_t templated = 0;
-  uint32_t built = 0;
-
-  bool operator==(const ClusterRuns&) const = default;
-};
 inline constexpr uint32_t CLUSTER_STEP = 8192;
 
-// `rooms` for what was wanted: a run filled past 3/4 gets half again its room or a third more than it wanted, in steps of
-// CLUSTER_STEP. `limit` is one for both runs, first come, first served: past it the templates' instances get what they want, the
-// clusters from triangles what is left, and neither keeps room it doesn't want from the other [NV: vk_tessellated_clusters 6cebbf7
-// cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726, triangle_tess_template_instantiate.comp.glsl:143-153: "both template
-// instantiation and transient build count against same upper limit", one counter]. A run that has room keeps a step of it: NvAPI
-// is asked about no batch of 0.
-inline constexpr ClusterRuns GrownRooms(const ClusterRuns& rooms, uint64_t templated_wanted, uint64_t built_wanted, uint32_t limit) {
-  const auto steps = [](uint64_t clusters) { return (clusters + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP; };
-  const auto grown = [&steps](uint32_t room, uint64_t wanted) {
-    return (wanted * 4 <= uint64_t{room} * 3) ? uint64_t{room} : steps(std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3));
-  };
-  uint64_t templated = grown(rooms.templated, templated_wanted);
-  uint64_t built = grown(rooms.built, built_wanted);
-  if (templated + built > limit) {
-    const uint64_t needed = std::max<uint64_t>(std::min(rooms.templated, CLUSTER_STEP),
-                                               std::min<uint64_t>(steps(templated_wanted), limit - std::min(limit, CLUSTER_STEP)));
-    templated = std::min(templated, limit - std::min(built, limit - needed));
-    built = std::min(built, limit - templated);
-  }
-  return {.templated = static_cast<uint32_t>(templated), .built = static_cast<uint32_t>(built)};
+// `room` in clusters for the `wanted` ones: filled past 3/4 it gets half again its size or a third more than was wanted, in steps of
+// CLUSTER_STEP. `limit`, `room` and `wanted` count both runs [NV: vk_tessellated_clusters 6cebbf7
+// cluster_classify_transient_lowtess.comp.glsl:283-284, :331, :714-720: "both template instantiation and transient build count against
+// same upper limit", one counter].
+inline constexpr uint32_t GrownRoom(uint32_t room, uint64_t wanted, uint32_t limit) {
+  if (wanted * 4 <= uint64_t{room} * 3) return room;
+  const uint64_t grown = std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3);
+  return static_cast<uint32_t>(std::min<uint64_t>((grown + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
 
 // Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the

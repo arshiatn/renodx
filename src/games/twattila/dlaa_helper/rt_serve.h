@@ -42,8 +42,8 @@ inline constexpr std::string_view PROTOCOL = "renodx-resident v1";
 // The snapshot's classes (gto_design §2 X1). Every RecordedFields() field is temporal (given back at a reset) but these
 // structural ones, which a reset must find unchanged (else a full reload). FRAME_FIELDS hold played frames (uint32_t;
 // UINT32_MAX: none): a seed's offset moves them.
-inline constexpr std::array<std::string_view, 12> STRUCTURAL_FIELDS = {
-    "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "built_limit", "cluster_limit", "template_bytes",
+inline constexpr std::array<std::string_view, 11> STRUCTURAL_FIELDS = {
+    "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "cluster_limit", "template_bytes",
     "dynamic_uvs", "set_drops"};
 inline constexpr std::array<std::string_view, 18> FRAME_FIELDS = {
     "ambient_frame", "lights_frame",  "water_frame", "path_ambient_frame", "kept_copy_frame", "reuse_frame",    "sky_frame",

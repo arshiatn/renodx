@@ -31,7 +31,6 @@ std::vector<LayoutRow> Rows() {
       {.name = "clusters", .bytes = 4},
       {.name = "dxr12", .bytes = 4},
       {.name = "cluster_room", .bytes = 4},
-      {.name = "built_limit", .bytes = 4},
       {.name = "cluster_limit", .bytes = 4},
       {.name = "template_bytes", .bytes = 8},
       {.name = "dynamic_uvs", .bytes = 8},
