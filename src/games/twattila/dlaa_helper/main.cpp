@@ -2683,12 +2683,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
       // new device, made by restart_lost_scene above, opened on the addon's new set (it makes one at once: the fence the
       // lost device shared reads all ones, dlaa_bridge::Prepare).
-      // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
+      // After a GPU reset the paused Experimental options stay off (the addon writes them again each request). The ranges of the
+      // grass and of the units are no such option: the player's stay, 0 would put all grass into the rays.
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
-        if (version >= 31) shared->rt_grass_range = 0.f;
         if (version >= 32) {
           shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
           shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
