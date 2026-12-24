@@ -142,7 +142,7 @@ struct State {
   std::array<float, 2> jitter = {};  // render pixels, x right, y down
   uint32_t jittered_frame = UINT32_MAX;  // the last frame whose scene draws took `jitter` (OnDraw)
   std::array<float, 1024> vertex_constants = {};  // the game's VS c0-c255 as it set them
-  std::array<float, 48> pixel_registers = {};  // the game's PS c0-c11 as last set
+  std::array<float, 64> pixel_registers = {};  // the game's PS c0-c15 as last set
   std::array<float, 36> camera = {};  // 0x88292FC6's c0-c8: previous view-projection, inverse view-projection, RenderDt
   bool camera_valid = false;
   float hdr_param = 1.f;  // the final post's c11.x (PrincipalMap_HDRParam), last frame's

@@ -94,7 +94,7 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 
 | Row | What it does |
 |---|---|
-| Ray-Traced Ground Shadows | The traced sun visibility with the game's shadow-map term in the ground mask, the darker of the two (the pre-pass `0x8588D239` writes only that term into the red of the mask the 110 terrain and 94 water shaders read by screen position). A frame without a trace keeps the game's. |
+| Ray-Traced Ground Shadows | The traced sun visibility with the game's shadow-map term in the ground mask, the darker of the two (the pre-pass `0x8588D239` writes only that term into the red of the mask the 204 terrain shaders read by screen position). A frame without a trace keeps the game's. |
 | Ray-Traced Object Shadows | 642 object pixel shaders, patched in their bytecode (`ru_scene_patches.py`): after their shadow-map factor's off-map select, `cmp rD, -rT.w, rD, rT.x` with s15 the visibility (its alpha 1: the rays in place of the factor, where they found the sun blocked; an alpha-0 texel when untraced: the game's). Moving units are a frame late (last frame's main depth reprojected). |
 | Screen-Space Ground Shadows | Bend Studio's march with the game's shadow maps (the darker of the two in the ground mask). Off under the ground rays. Its IgnoreEdgePixels on (Bend's advice for large flat surfaces): far ground's row-to-row depth steps pass its edge threshold, and such a row's sample shadowed the pixel beside it (single dark pixels on lit ground). |
 | Screen-space rows' depth | Bend, GT-VBAO and GT-VBGI march over O1's start depth: last frame's main depth (kept at the bloom) reprojected over the ground pre-pass's. The pre-pass draws the terrain alone; on its depth they found only its relief, which the shadow maps already shade (run_rn3: no visible change for +1.1 / +2.5 / +2.6 ms GPU). Without the anti-aliasing's bridge (GT-VBAO alone) there is no main depth: the terrain's. |
@@ -112,11 +112,11 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 | Ground Debug View (live) | Over the scene at the bloom: the ground mask's red (the game's term with ours), our sun visibility (rays or Bend), the ground's occlusion (rays or GT-VBAO); black shadowed, magenta where that frame made none; the occlusion all black under Path-Traced Light Bounce. |
 
 Not covered: 2 shaders whose shadow select writes an output (the ground mask's pre-passes `0x8588D239` / `0x1AD365A4`:
-the mask is covered by its target, whichever draws it), 6 lit object shaders the guides can't patch (no uniAmbientColor /
-uniSunDirection; 637 objects and water edges take the bounced light), 2 terrain shaders without
+the mask is covered by its target, whichever draws it), 2 object shaders lit in their vertex shaders (`0xAE1C859F` / `0x86CB6AA0`: the rays' shadows,
+but the game's flat ambient and no bounce; 637 objects and water edges take the bounced light), 2 terrain shaders without
 uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading), the sprites from the sprite atlas
-(`0x160B4220`, 483 of 2,121 main pass draws in the recorded frame: the atlas is lit in its vertex shaders, so they keep the
-game's flat ambient and take no bounce), the clouds, 48 shaders that paint the far ground's own picture
+(`0x160B4220`, 483 of 2,121 main pass draws in the recorded frame: the atlas (`0x4279957A` / `0x2B895C27`) is lit in its vertex
+shaders, so they keep the game's flat ambient and take no bounce), the clouds, 48 shaders that paint the far ground's own picture
 (`uniBigTextureTeinte`; `0x4B1D1523` / `0xAFFF53E4` divide it by the game's light). The game's shadow-map pass still draws
 (its readers: water, sprites, the shaders above).
 

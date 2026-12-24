@@ -38,7 +38,7 @@
 // R.U.S.E.'s ray-traced ground shadows (tools/nontw/ruse/plan.md 10b A5, G1): the TW helper traces the sun through the
 // scene the draw replay captured (rt_core.hpp, a clip-space host on the DX11 proxy's device: InstallReplayedScene). The
 // ground's sun shadow is a screen-space mask: the pre-pass (the 32 terrain patches and the camera pass 0x88292FC6) draws
-// it, StretchRect copies it into a texture whose red the 110 terrain and 94 water pixel shaders read by screen position
+// it, StretchRect copies it into a texture whose red the 204 terrain pixel shaders read by screen position
 // and multiply into the sun's colour alone. After that copy, before the main pass draws (with the game's AA off at its
 // clear of the pre-pass's depth, which it draws into too; else at its first draw): the pre-pass's depth
 // (INTZ) into the bridge's shared depth, the last frame's draws into the scene in this frame's camera (CaptureScene), the

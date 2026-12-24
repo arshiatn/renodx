@@ -20,7 +20,9 @@
 // h. The add-on's own pass at the trace point (ShadeGround: GT-VBAO alone, and in GT-VBGI's march) over the census ground
 //    with a plateau floating over its middle (tests.cpp 6; GT-VBGI finds nothing on flat ground):
 //    with Keep the Game's Flat Light its texel is 1 and the ambient's light times what it kept without, less that light.
-//    Path-Traced without the paths (GT-VBGI's march in their place): x 0, the ambient's light times what it kept.
+//    Path-Traced without the paths (GT-VBGI's march in their place): x 0, the ambient's light times what it kept; with Keep
+//    the Game's Flat Light the row's own texel there too.
+//    The ambient the add-on reads as each of the ground light shaders draws (OnSceneDraw): its register's, for every one.
 // i. Path-Traced before the paths' sky, half occlusion: dec(ours) - dec(the game's without its ambient) = A x (bounce + half
 //    the ambient's light), 1 %.
 // The texel the add-on makes is the one its shaders read (s14).
@@ -641,11 +643,31 @@ int main(int argc, char** argv) {
           }
           apart += right ? 0 : 1;
         }
-        std::printf("h Path-Traced without the paths: %zu pixels wrong\n", apart);
-        CHECK(apart == 0);
+        const size_t flat_apart = wrong(texels_of(true, 1.f, AMBIENT, true))[0];
+        std::printf("h Path-Traced without the paths: %zu pixels wrong, with Keep the Game's Flat Light %zu\n", apart, flat_apart);
+        CHECK(apart == 0 && flat_apart == 0);
       }
     }
     rays::ReleaseHost();
+    rays::state = rays::State{};
+    bridge::state = bridge::State{};
+    // Each register's lanes hold their own number + 1, so a wrong register or offset shows.
+    std::array<float, 64> registers = {};
+    for (size_t index = 0; index < registers.size(); ++index) registers[index] = static_cast<float>(index + 1);
+    bridge::OnPushConstants(5, 0, static_cast<uint32_t>(registers.size()), registers.data());
+    rays::state.bounce = true;
+    size_t unread = 0;
+    for (const auto& shader : rays::GROUND_LIGHT_SHADERS) {
+      ++bridge::state.frame;
+      command_list.Bind(0, shader.hash);
+      rays::OnSceneDraw(&command_list);
+      const auto entry = std::ranges::lower_bound(rays::AMBIENT_COLOUR_SHADERS, shader.hash, {}, &rays::SunRegister::hash);
+      const bool read = entry != rays::AMBIENT_COLOUR_SHADERS.end() && entry->hash == shader.hash && rays::state.ambient_frame == bridge::state.frame
+                        && std::ranges::equal(rays::state.ambient_colour, std::span(registers).subspan(size_t{entry->register_index} * 4, 3));
+      unread += read ? 0 : 1;
+    }
+    std::printf("h the ambient read: %zu of %zu ground light shaders wrong\n", unread, rays::GROUND_LIGHT_SHADERS.size());
+    CHECK(unread == 0);
     rays::state = rays::State{};
     bridge::state = bridge::State{};
     renodx::utils::device_proxy::proxy_device_reshade = nullptr;

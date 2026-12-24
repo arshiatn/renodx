@@ -12,7 +12,7 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Fault: the test built over ray_tracing.hpp with one line
-# broken, it must fail (replaced: with -AntiAliasing, tests.cpp 12d; binding: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# broken, it must fail (replaced: with -AntiAliasing, tests.cpp 12d; binding, row, register: with -Light, h). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -29,7 +29,7 @@ param(
   [switch]$Pure,
   [switch]$Options,
   [switch]$Light,
-  [ValidateSet('', 'replaced', 'binding')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'binding', 'row', 'register')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -105,12 +105,17 @@ $suffix = ''
 $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
-  $tests = @(, $(if ($Fault -eq 'binding') { @('bounce_sum.cpp', 'ruse_bounce_sum_binding.exe') } else { @('tests.cpp', 'ruse_bridge_replaced.exe') }))
+  $tests = @(, $(if ($Fault -eq 'replaced') { @('tests.cpp', 'ruse_bridge_replaced.exe') } else { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }))
 }
 if ($RunOnly) { $tests = @() }
 if ($Fault -and -not $RunOnly) {
   # The broken header before the tree's in the search order; what it includes beside itself, by the path from the root.
-  $from, $to = if ($Fault -eq 'binding') { "  if (LightTexel()) {`n    bind(14", "  if (state.bounce) {`n    bind(14" } else { '(replaced ? 1u : 0u)', '0u' }
+  $from, $to = switch ($Fault) {
+    'replaced' { '(replaced ? 1u : 0u)', '0u' }
+    'binding' { "  if (LightTexel()) {`n    bind(14", "  if (state.bounce) {`n    bind(14" }
+    'row' { 'if (state.flat_light != 0.f) {', 'if (state.flat_light != 0.f && state.traced_bounce != 2) {' }
+    'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
+  }
   $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\ruse\ray_tracing.hpp')).Replace("`r`n", "`n")
   if ($source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count -ne 2) { throw "The planted fault's line is not in ray_tracing.hpp once: $from" }
   $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
