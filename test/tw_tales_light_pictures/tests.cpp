@@ -9,11 +9,12 @@
  *
  * Arms: `addon` with the bars below; `game` without the add-on (no dxgi.dll): the controls, what the game itself does.
  *  1 bright   scene light 3 comes out of each of the five passes as 2.1, from the first frame on (game: 1).
- *  2 dim      scene light 0.9 comes out as the game's 8 bits hold it, to half a step; the strength (alpha) too.
+ *  2 dim      scene light 0.9 comes out of each pass as the same shaders keep it in 32-bit floats, to half an 8-bit step; the
+ *             strength (alpha) too.
  *  3 colour   a saturation of 1.6 on a pure blue light: never below 0.
  *  4 lost     a frame with NaN and infinity in the scene's light: gone from the reflection 40 frames later.
  *  5 others   another compute pass's RGBA8 picture of the same size stays 8 bits.
- *  6 memory   freed with the game's pictures, no growth over five changes of the screen's size; the cost at 4K is printed.
+ *  6 memory   (first, in a fresh process) freed with the game's pictures, no growth over five changes of the screen's size; the cost at 4K is printed.
  *  7 sky      with a radial blur strength of 0 the three pictures stay the game's; with one, target 4 of the game's lighting
  *             shader, a later pass into the same picture, the half-size copy and the blur keep light above 1.
  *  8 debug    no error of the Direct3D debug layer (where it is installed).
@@ -288,10 +289,14 @@ struct Reflection {
   std::array<Picture, 2> smallest;
   uint32_t frame = 0;
 
-  Reflection(const Test& test, std::array<uint32_t, 2> new_size, bool target) : size(new_size) {
-    for (auto& picture : full) picture = test.MakeRgba8(size[0], size[1], target);
-    for (auto& picture : twelfth) picture = test.MakeRgba8(size[0] / 12u, size[1] / 12u, target);
-    for (auto& picture : smallest) picture = test.MakeRgba8((size[0] + 47u) / 48u, (size[1] + 47u) / 48u, target);
+  // `floats`: 32-bit pictures that nothing cuts and the add-on leaves alone.
+  Reflection(const Test& test, std::array<uint32_t, 2> new_size, bool target, bool floats = false) : size(new_size) {
+    const auto make = [&test, target, floats](uint32_t width, uint32_t height) {
+      return floats ? test.MakeFloat(width, height) : test.MakeRgba8(width, height, target);
+    };
+    for (auto& picture : full) picture = make(size[0], size[1]);
+    for (auto& picture : twelfth) picture = make(size[0] / 12u, size[1] / 12u);
+    for (auto& picture : smallest) picture = make((size[0] + 47u) / 48u, (size[1] + 47u) / 48u);
   }
 
   const Picture& Result() const {
@@ -394,21 +399,40 @@ void Bright(Test& test, bool addon, bool target) {
   }
 }
 
-// Below the cut the light is the game's: half an 8-bit step off at most. The game's own chain rounds at each pass.
+// Below the cut the light is the game's: half an 8-bit step off at most. The game's own chain rounds at each pass. Right is
+// what the same shaders keep in floats: their blurs darken a little by themselves (the 0.001 under the weights, and samples
+// between a pixel with a ray's hit and one without).
 void Dim(Test& test, bool addon) {
   const Scene scene = MakeScene(test, SCREEN, {}, [](float, float) { return Uniform(0.9f, 0.45f, 0.02f); });
+  Reflection exact(test, SCREEN, false, true);
   Reflection reflection(test, SCREEN, false);
-  const Float4 wanted = {0.63f, 0.315f, 0.014f, 0.f};
+  std::vector<std::vector<Float4>> exact_texels;
+  for (int frame = 0; frame < 3; ++frame) {
+    Draw(test, exact, scene, 1.f, [&](const char*, const Picture& picture) {
+      if (frame == 2) {
+        exact_texels.push_back(test.Read(picture));
+      }
+    });
+  }
+  size_t index = 0;
   for (int frame = 0; frame < 3; ++frame) {
     Draw(test, reflection, scene, 1.f, [&](const char* pass, const Picture& picture) {
       if (frame != 2) return;
-      const Range range = Floor(picture, test.Read(picture));
-      float worst = 0.f;
-      for (size_t channel = 0; channel < 3; ++channel) {
-        worst = (std::max)({worst, std::abs(range.low[channel] - wanted[channel]), std::abs(range.high[channel] - wanted[channel])});
+      const std::vector<Float4> texels = test.Read(picture);
+      std::vector<Float4> off(texels.size());
+      for (size_t texel = 0; texel < texels.size(); ++texel) {
+        for (size_t channel = 0; channel < 4; ++channel) off[texel][channel] = (texels[texel][channel] - exact_texels[index][texel][channel]) * 255.f;
       }
-      Row(range.lost == 0u && worst * 255.f < (addon ? 0.5f : 3.f), Format("2 dim, %s: %.2f of an 8-bit step off at most", pass, worst * 255.f));
-      std::printf("DIM %s %.5f %.5f %.5f %.5f\n", pass, range.high[0], range.high[1], range.high[2], range.high[3]);
+      const Range range = Floor(picture, off);
+      const float worst = -(std::min)({range.low[0], range.low[1], range.low[2], range.low[3], -range.high[0], -range.high[1], -range.high[2], -range.high[3]});
+      const Range wanted = Floor(picture, exact_texels[index]);
+      Row(range.lost == 0u && wanted.lost == 0u && worst < (addon ? 0.5f : 3.f), Format("2 dim, %s: %.2f of an 8-bit step off at most", pass, worst));
+      std::printf("DIM %s: exact %.5f to %.5f, strength %.5f to %.5f; off %.3f to %.3f, strength %.3f to %.3f\n", pass, wanted.low[0], wanted.high[0],
+                  wanted.low[3], wanted.high[3], range.low[0], range.high[0], range.low[3], range.high[3]);
+      if (index == 0) {
+        Row(std::abs(wanted.low[0] - 0.63f) * 255.f < 0.5f && std::abs(wanted.high[0] - 0.63f) * 255.f < 0.5f, Format("2 dim, floats: %.4f to %.4f (0.63 wanted)", wanted.low[0], wanted.high[0]));
+      }
+      ++index;
     });
   }
 }
@@ -468,6 +492,11 @@ void Memory(Test& test, bool addon) {
     test.Settle();
     const double before = test.VideoMemoryMb();
     Reflection reflection(test, size, false);
+    // The driver gives a picture its memory at the first use: the game's own count before the add-on's.
+    const Float4 black = {};
+    for (const Picture& picture : reflection.full) test.context->ClearUnorderedAccessViewFloat(picture.uav.Get(), black.data());
+    for (const Picture& picture : reflection.twelfth) test.context->ClearUnorderedAccessViewFloat(picture.uav.Get(), black.data());
+    for (const Picture& picture : reflection.smallest) test.context->ClearUnorderedAccessViewFloat(picture.uav.Get(), black.data());
     test.Settle();
     *pictures = test.VideoMemoryMb() - before;
     for (int frame = 0; frame < 4; ++frame) {
@@ -762,21 +791,22 @@ int main(int argc, char** argv) try {
                              "[numthreads(8, 8, 1)] void main(uint2 pixel : SV_DispatchThreadID) { target[pixel] = source.Load(int3(pixel, 0)); }");
   test.other = test.Compute("RWTexture2D<unorm float4> target : register(u0);\n"
                             "[numthreads(8, 8, 1)] void main(uint2 pixel : SV_DispatchThreadID) { target[pixel] = 3.f; }");
-  const auto screen_code = Test::Compile("struct Output { float2 uv : TEXCOORD0; float4 ray : TEXCOORD1; float4 position : SV_Position; };\n"
-                                         "Output main(uint id : SV_VertexID) { Output o; o.uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0); o.ray = float4(1, 0.1f, 0.1f, 0);\n"
-                                         "o.position = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }", "vs_5_0");
+  // TEXCOORD0 whole, as the game's own vertex shader of the lighting pass (0x69A75D34) gives it.
+  const auto screen_code = Test::Compile("struct Output { float4 uv : TEXCOORD0; float4 ray : TEXCOORD1; float4 position : SV_Position; };\n"
+                                         "Output main(uint id : SV_VertexID) { Output o; o.uv = float4(id == 1 ? 2 : 0, id == 2 ? 2 : 0, 0, 1); o.ray = float4(1, 0.1f, 0.1f, 0);\n"
+                                         "o.position = float4(o.uv.xy * float2(2, -2) + float2(-1, 1), 0, 1); return o; }", "vs_5_0");
   Check(test.device->CreateVertexShader(screen_code->GetBufferPointer(), screen_code->GetBufferSize(), nullptr, test.screen.GetAddressOf()), "vertex shader");
   const auto later_code = Test::Compile("float4 main() : SV_Target { return float4(4, 5, 6, 1); }", "ps_5_0");
   Check(test.device->CreatePixelShader(later_code->GetBufferPointer(), later_code->GetBufferSize(), nullptr, test.later_pass.GetAddressOf()), "pixel shader");
   test.Present();
 
+  Memory(test, addon);  // first: later the driver hands out memory that earlier tests gave back
   Bright(test, addon, false);
   Bright(test, addon, true);
   Dim(test, addon);
   Colour(test);
   Lost(test);
   Others(test);
-  Memory(test, addon);
   Sky(test, addon);
   Sparkle(test);
   if (!addon && !ours.empty()) {

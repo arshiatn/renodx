@@ -20,7 +20,7 @@ if ($Step -ne 'run') {
   if ($Step -eq 'build') { exit 0 }
 }
 
-$runs = @(@('addon_sdr', 'addon', 2))
+$runs = @(, @('addon_sdr', 'addon', 2))
 if ($Only -eq 'all') { $runs = @(@('game', 'game', -1), @('addon_sdr', 'addon', 2), @('addon_hdr10', 'addon', 0)) }
 $record = $null
 if (-not $NoLock) {
