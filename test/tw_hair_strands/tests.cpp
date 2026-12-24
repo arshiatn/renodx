@@ -7,7 +7,7 @@
 // T1 the painted strands' direction against the field they were painted along. T2 walks over a tube in four texture patches against the
 // exact line. T3 the card's walk against a processor port of its rule. T4 the strips against NVIDIA's own library. T5 the round normal
 // against hers, the place, the radius, the way on. T6 how much stays bare. T7 fewer strands are the first of more. T8 the number and
-// the width. T9 odd meshes. Every planted fault must be caught; D3D12's debug layer says nothing.
+// the width. T9 odd meshes. T10 the outside of a hair drawn front and back. Every planted fault must be caught; D3D12's debug layer says nothing.
 // The bars were written before the first run.
 #include <algorithm>
 #include <array>
@@ -171,7 +171,7 @@ class Maker {
   }
 
   // Into `points` from strand `first_strand` on.
-  void Points(ID3D12Resource* walk, std::span<const HairCorner> corners, uint32_t strands, float width, float height, ID3D12Resource* points, uint32_t first_strand = 0) {
+  void Points(ID3D12Resource* walk, std::span<const HairCorner> corners, uint32_t strands, float width, float height, ID3D12Resource* points, uint32_t first_strand = 0, uint32_t first_corner = 0) {
     const Resource own_corners = Buffer(corners);
     const UINT places = std::max((first_strand + strands) * HAIR_POINTS, 1u);  // a view of nothing is none
     gpu_->Bind(&points_, {{"walk", {.resource = walk, .elements = places, .stride = 8}},
@@ -179,7 +179,7 @@ class Maker {
                           {"points", {.resource = points, .elements = places, .stride = 16}}});
     gpu_->Set(&points_, "Dispatch", "strands", strands);
     gpu_->Set(&points_, "Dispatch", "first_strand", first_strand);
-    gpu_->Set(&points_, "Dispatch", "first_corner", 0u);
+    gpu_->Set(&points_, "Dispatch", "first_corner", first_corner);
     gpu_->Set(&points_, "Dispatch", "width", width);
     gpu_->Set(&points_, "Dispatch", "height", height);
     stamp("points", true);
@@ -813,10 +813,12 @@ struct Met {
 };
 static_assert(sizeof(Met) == 68);
 
-void PartHits(const Tools& tools) {
+// `piece_length`: short pieces are no cone where one end's sphere holds the other's: of those only the normals are judged.
+void PartHits(const Tools& tools, double piece_length) {
   constexpr uint32_t STRANDS = 6700;
   constexpr uint32_t RAYS = 102400;
-  const std::vector<std::array<float, 4>> points = RandomPoints(STRANDS, 0.6, 3e-3, false);
+  const std::vector<std::array<float, 4>> points = RandomPoints(STRANDS, 0.6, piece_length, false);
+  const bool is_short = piece_length < 1e-3;
   const Resource point_buffer = tools.gpu->Upload(points.data(), points.size() * 16);
   const Strips strips = tools.good->Triangles(point_buffer.Get(), STRANDS, std::vector<uint32_t>(STRANDS));
   const RayScene scene(tools.gpu, strips, [](const char*, bool) {});
@@ -878,6 +880,7 @@ void PartHits(const Tools& tools) {
     std::array<size_t, 2> own_met = {};
     double radius_off = 0.;
     size_t tables_off = 0;
+    size_t not_one_long = 0;
     for (uint32_t number = 0; number < RAYS; ++number) {
       const Met& hit = met[number];
       if (hit.strip_triangle == UINT32_MAX) continue;
@@ -893,6 +896,7 @@ void PartHits(const Tools& tools) {
       const Vector place = Wide(hit.place.data());
       const double radius = std::lerp(double{points[point][3]}, double{points[point + 1][3]}, double{hit.share}) * 1.1107207345;
       radius_off = std::max(radius_off, std::abs((hit.radius / radius) - 1.));
+      not_one_long += std::abs(Length(normal) - 1.) <= 1e-4 ? 0 : 1;  // no number too
       const Vector lifted = place - (start + ((end - start) * hit.share));
       missed_cone += Dot(lifted, direction) > 0. ? 1 : 0;
       normals_right += Length(normal - Wide(hit.hers.data())) <= normal_bar ? 1 : 0;
@@ -932,18 +936,23 @@ void PartHits(const Tools& tools) {
 #else
     const double normal_right = 1.;
 #endif
-    const bool right = hits >= RAYS * 97ull / 100 && normal_right >= normal_share && share_of(missed_cone, hits) < 0.001 && share_of(places_right, hits) >= 0.99 && radius_off <= 1e-5
-                       && share_of(own_met[0], left[0]) < 0.001 && share_of(own_met[1], left[1]) < 0.001 && tables_off == 0;
-    Report(right != fault, std::format("T5 {}{} from {} m: {} hits; normals within {} of NVIDIA's {:.2f} %, round strand missed {:.3f} %, places on it {:.2f} %, radius {:.1e} off, own strips met: near side {:.3f} %, through {:.3f} %; {} texture places wrong",
-                                       fault ? "fault " : "", name, away, hits, normal_bar, 100. * normal_right, 100. * share_of(missed_cone, hits), 100. * share_of(places_right, hits), radius_off, 100. * share_of(own_met[0], left[0]), 100. * share_of(own_met[1], left[1]), tables_off));
+    const bool right = hits >= RAYS * 97ull / 100 && normal_right >= normal_share && not_one_long == 0 && radius_off <= 1e-5 && tables_off == 0
+                       && (is_short || (share_of(missed_cone, hits) < 0.001 && share_of(places_right, hits) >= 0.99 && share_of(own_met[0], left[0]) < 0.001 && share_of(own_met[1], left[1]) < 0.001));
+    Report(right != fault, std::format("T5 {}{} from {} m: {} hits; normals within {} of NVIDIA's {:.2f} %, round strand missed {:.3f} %, places on it {:.2f} %, radius {:.1e} off, own strips met: near side {:.3f} %, through {:.3f} %; {} texture places wrong, {} normals not one long",
+                                       fault ? "fault " : "", name, away, hits, normal_bar, 100. * normal_right, 100. * share_of(missed_cone, hits), 100. * share_of(places_right, hits), radius_off, 100. * share_of(own_met[0], left[0]), 100. * share_of(own_met[1], left[1]), tables_off, not_one_long));
   };
 #ifndef RTXCR_GEOMETRY
   std::printf("SKIPPED T5's normals: no RTXCR-Geometry-Library\n");
   ++skipped;
 #endif
+  const std::string file = "rt_hair_hit.hlsli";
+  if (is_short) {
+    run(tools.helper, 0.5, 1e-2, 0.98, "short pieces", false);
+    run(tools.Fault("no_cone", file, {{"abs(narrowing) < 1.f && ", ""}, {"normalize(((across + (across_way * way)) * cosine) + (hit.direction * (narrowing * (skin + (skin_way * way)))))", "(normalize(across + (across_way * way)) * cosine) + (hit.direction * narrowing)"}}), 0.5, 1e-2, 0.98, "a cone where there is none", true);
+    return;
+  }
   run(tools.helper, 0.5, 1e-3, 0.99, "hits", false);
   run(tools.helper, 10., 1e-2, 0.98, "hits", false);
-  const std::string file = "rt_hair_hit.hlsli";
   run(tools.Fault("bare_cone", file, {{"const float start_radius = start.w * HAIR_STORED_RADIUS;", "const float start_radius = start.w;"}, {"(start_radius - (end.w * HAIR_STORED_RADIUS))", "(start_radius - end.w)"}}), 0.5, 1e-3, 0.99, "the bare radius for the cone", true);
   const std::string lifted = "(normal * hit.radius);";
   run(tools.Fault("bare_place", file, {{lifted, "(normal * (hit.radius / HAIR_STORED_RADIUS));"}}), 0.5, 1e-3, 0.99, "the bare radius for the place", true);
@@ -1013,6 +1022,17 @@ void PartCover(const Tools& tools) {
     other += std::equal(read[1][place].begin(), read[1][place].begin() + 3, read[0][place].begin()) ? 0 : 1;
     same_radius += read[1][place][3] == read[0][place][3] ? 1 : 0;
   }
+  // A second mesh behind the first: its strands from 4,000 on, its corners behind 300 strange ones.
+  std::vector<HairCorner> behind(300, HairCorner{.place = {9.f, 9.f, 9.f}, .texture_place = {0.f, 0.f}, .normal = {1.f, 0.f, 0.f}});
+  std::ranges::copy(corners, std::back_inserter(behind));
+  const Resource moved_walk = tools.gpu->Buffer(uint64_t{14000} * HAIR_POINTS * 8);
+  tools.gpu->list->CopyBufferRegion(moved_walk.Get(), uint64_t{4000} * HAIR_POINTS * 8, walk.places.Get(), 0, uint64_t{10000} * HAIR_POINTS * 8);
+  tools.gpu->Finish();
+  const Resource moved = tools.gpu->Buffer(uint64_t{14000} * HAIR_POINTS * 16);
+  tools.good->Points(moved_walk.Get(), behind, 10000, 3e-4f, 0.004f, moved.Get(), 4000, 300);
+  const std::vector<std::array<uint32_t, 4>> second = tools.gpu->Read<std::array<uint32_t, 4>>(moved.Get(), size_t{14000} * HAIR_POINTS);
+  Report(std::equal(read[1].begin(), read[1].end(), second.begin() + (4000 * HAIR_POINTS)) && std::ranges::all_of(std::span(second).first(4000 * HAIR_POINTS), [](const std::array<uint32_t, 4>& point) { return point == std::array<uint32_t, 4>{}; }),
+         "T7 a second mesh behind the first: the same points");
   Report(other == 0 && same_radius == 0, std::format("T7 the first 10,000 of 45,000 strands: {} places other than the 10,000 run's, {} radii the same", other, same_radius));
 }
 
@@ -1127,6 +1147,82 @@ void PartOdd(const Tools& tools) {
   Report(MakeHairMesh(many, std::vector<uint8_t>(many.size() / 3, 1)).triangles.empty() && MakeHairMesh({}, {}).triangles.empty() && MakeHairMesh(single, std::vector<uint8_t>(1, 0)).triangles.empty()
              && once.area == area && once.triangles[0].area_end == UINT32_MAX && second.area == area && second.triangles[0].area_end == 0 && second.triangles[1].area_end == UINT32_MAX,
          "T9 too many triangles, none, none that may grow: no mesh; front and back: the first that may grow");
+}
+
+// T10. A head's hair (a cap with a lock down the neck) and beard, each drawn front and back as Attila's are: the strands stand on the
+// outside. A beard's middle is not the head's: the harder one.
+void PartHead(const Tools& tools) {
+  const auto patch = [](std::array<double, 2> around, const std::function<std::array<double, 2>(double)>& down, std::vector<HairCorner>* corners) {
+    constexpr uint32_t SQUARES = 24;
+    const Vector radii = {0.078, 0.115, 0.098};  // the head: to the ear, the crown, the face
+    const auto corner_at = [&](uint32_t x, uint32_t y) {
+      const double u = static_cast<double>(x) / SQUARES;
+      const double v = static_cast<double>(y) / SQUARES;
+      const double turn = std::lerp(around[0], around[1], u) * PI / 180.;  // 0: the face
+      const double fall = std::lerp(down(turn)[0], down(turn)[1], v) * PI / 180.;  // 0: the crown
+      const Vector way = {std::sin(fall) * std::sin(turn), std::cos(fall), std::sin(fall) * std::cos(turn)};
+      return HairCorner{.place = Narrow({way[0] * radii[0], way[1] * radii[1], way[2] * radii[2]}), .texture_place = {static_cast<float>(u), static_cast<float>(v)}, .normal = Narrow(Unit({way[0] / radii[0], way[1] / radii[1], way[2] / radii[2]}))};
+    };
+    for (uint32_t square = 0; square < SQUARES * SQUARES; ++square) {
+      const uint32_t x = square % SQUARES;
+      const uint32_t y = square / SQUARES;
+      for (const HairCorner& corner : {corner_at(x, y), corner_at(x, y + 1), corner_at(x + 1, y), corner_at(x + 1, y), corner_at(x, y + 1), corner_at(x + 1, y + 1)}) corners->push_back(corner);
+    }
+  };
+  std::vector<HairCorner> hair;
+  patch({-180., 180.}, [](double turn) { return std::array{6., 85. - (30. * std::cos(turn))}; }, &hair);
+  std::vector<HairCorner> lock = Sheet(8, 16, 0.08, 0.15, 0.);
+  for (HairCorner& corner : lock) {
+    corner.place = {corner.place[0] - 0.04f, -corner.place[1], -0.11f};
+    corner.normal = {0.f, 0.f, -1.f};
+  }
+  std::ranges::copy(lock, std::back_inserter(hair));
+  std::vector<HairCorner> beard;
+  patch({-100., 100.}, [](double) { return std::array{100., 150.}; }, &beard);
+
+  constexpr uint32_t STRANDS = 8192;
+  const Image image = White(256);
+  const Field field = {256, 256, std::vector<std::array<int16_t, 2>>(image.texels.size(), Stored(PI / 2.))};
+  for (const auto& [name, outside] : {std::pair{"hair", &hair}, std::pair{"beard", &beard}}) {
+    for (const bool inside_first : {true, false}) {
+      std::vector<HairCorner> both;
+      for (size_t first = 0; first < outside->size(); first += 3) {
+        for (const bool inside : {inside_first, !inside_first}) {
+          for (const size_t corner : inside ? std::array<size_t, 3>{0, 2, 1} : std::array<size_t, 3>{0, 1, 2}) {
+            both.push_back((*outside)[first + corner]);
+            for (float& axis : both.back().normal) axis = inside ? -axis : axis;
+          }
+        }
+      }
+      const auto run = [&](const auto& mesh, bool fault) {
+        size_t right = 0;
+        for (size_t number = 0; number < mesh.triangles.size(); ++number) {
+          const bool stands = mesh.triangles[number].area_end != (number == 0 ? 0u : mesh.triangles[number - 1].area_end);
+          right += stands == ((number % 2 == 1) == inside_first) ? 1 : 0;
+        }
+        const Walk walk = tools.good->Walks(mesh, both, image, field, 0.06f);
+        const Resource points = tools.gpu->Buffer(uint64_t{STRANDS} * HAIR_POINTS * 16);
+        tools.good->Points(walk.places.Get(), both, STRANDS, 1e-4f, 0.004f, points.Get());
+        const std::vector<std::array<float, 4>> read = tools.gpu->Read<std::array<float, 4>>(points.Get(), size_t{STRANDS} * HAIR_POINTS);
+        // The middle of each strand against the sheet there, on the outside's own normal. By the formula 6 to 8 % dip under it: the
+        // lowest ones, by their waves and by the rounding off.
+        size_t judged = 0;
+        size_t under = 0;
+        for (size_t strand = 0; strand < STRANDS; ++strand) {
+          if (WalkedShare(walk, strand) < 0.5) continue;
+          const size_t middle = (strand * HAIR_POINTS) + (HAIR_POINTS / 2);
+          const HairCorner& on = (*outside)[((walk.stored[middle][0] & 0xFFFF) / 2) * size_t{3}];
+          ++judged;
+          under += Dot(Wide(read[middle].data()) - PlaceOf(walk.stored[middle], both), Wide(on.normal.data())) < 0. ? 1 : 0;
+        }
+        const double share = static_cast<double>(under) / static_cast<double>(std::max<size_t>(judged, 1));
+        Report((right == mesh.triangles.size() && judged > STRANDS / 2 && share <= 0.10) != fault, std::format("T10 {}{}, {} first: {} of {} triangles as they should stand, {:.1f} % of {} strands under the sheet", fault ? "fault the first side stands: " : "", name, inside_first ? "the inside" : "the outside", right, mesh.triangles.size(), 100. * share, judged));
+      };
+      const std::vector<uint8_t> grows(both.size() / 3, 1);
+      run(MakeHairMesh(both, grows), false);
+      if (inside_first) run(fault_first_side::MakeHairMesh(both, grows), true);
+    }
+  }
 }
 
 // Without the debug layer: what each step takes for a mesh's 131,072 strands and for 2,000,000 pieces. Other jobs may run beside it.
@@ -1256,10 +1352,12 @@ int main(int argc, char** argv) {
   PartWalk(tools);
   PartPort(tools);
   PartStrips(tools);
-  PartHits(tools);
+  PartHits(tools, 3e-3);
+  PartHits(tools, 2e-5);
   PartCover(tools);
   PartNumber();
   PartOdd(tools);
+  PartHead(tools);
 
   size_t errors = 0;
   for (uint64_t index = 0; index < messages->GetNumStoredMessages(); ++index) {

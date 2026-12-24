@@ -21,7 +21,7 @@ RWStructuredBuffer<uint2> walk : register(u0);
 RWStructuredBuffer<HairBlock> blocks : register(u1);  // HAIR_STRANDS / HAIR_BLOCK
 
 cbuffer Dispatch : register(b0) {
-  float strand_length;  // the mean one is about as long
+  float strand_length;  // the mean one is about as long [OURS OP-319: 0.55 to 1.45 of it]
   float cut_off;        // rt_hair_direction.cs_6_5.hlsl's
 };
 
@@ -60,7 +60,7 @@ float4 Painted(Place place) {
   [unroll]
   for (uint corner = 0u; corner < 4u; ++corner) {
     const float2 offset = float2(corner & 1u, corner >> 1u);
-    const float2 direction = field.Load(uint3(fmod(first + offset + size, size), 0u));
+    const float2 direction = field.Load(uint3(uint2(first + offset + size) % uint2(size), 0u));
     const float2 weights = lerp(1.f - share, share, offset);
     mean += float3(direction, length(direction)) * (weights.x * weights.y);
   }

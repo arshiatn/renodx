@@ -35,7 +35,7 @@ RT_HAIR_UINT HAIR_PIECES = HAIR_POINTS - 1u;  // the straight pieces between the
 RT_HAIR_UINT HAIR_STEPS = 120u;             // of a walk, half of them each way from the seed: eight a piece
 RT_HAIR_UINT HAIR_MOST_TRIANGLES = 65535u;  // a walk's place has 16 bits for its triangle
 RT_HAIR_UINT HAIR_LEAST_TEXELS = 256u;      // the longer side of a texture that serves: a smaller one has no strands to read
-RT_HAIR_UINT HAIR_DIRECTION_STEPS = 22u;    // the dispatches that read a texture's direction
+RT_HAIR_UINT HAIR_DIRECTION_STEPS = 38u;    // the dispatches that read a texture's direction
 RT_HAIR_UINT HAIR_NO_NEIGHBOUR = 0xFFFFFFFFu;
 RT_HAIR_UINT HAIR_PIECE_CORNERS = 12u;      // two crossed strips, four triangles
 RT_HAIR_FLOAT HAIR_FULL_COVER = 3.f;        // covered area / hair area: e^-3 = 5 % stays bare
@@ -116,7 +116,7 @@ HairWalked HairUnpack(uint2 stored) {
   return walked;
 }
 
-// The share of its width a strand has at a stored place: thin at both ends, over 15 % of its length.
+// The share of its width a strand has at a stored place: thin at both ends [OURS OP-320: down to 0.3 over 15 % of its length].
 float HairThinness(uint place) { return 0.3f + (0.7f * min(1.f, float(min(place, HAIR_PIECES - place)) / (0.15f * float(HAIR_PIECES)))); }
 #endif
 

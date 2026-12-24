@@ -13,7 +13,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <set>
+#include <map>
+#include <numeric>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -57,9 +58,20 @@ inline HairMesh MakeHairMesh(std::span<const HairCorner> corners, std::span<cons
   std::vector<std::array<uint32_t, 3>> joined(count);  // each corner's number in `places`
   std::vector<Vector> faces(count);                    // unit normals
   std::vector<double> areas(count);
-  std::set<std::array<uint32_t, 3>> known;
-  std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> edges;  // its two places, the lower one first; 4 x triangle + corner opposite
-  double whole = 0.;
+  std::vector<uint8_t> stands(count);
+  std::map<std::array<uint32_t, 3>, uint32_t> known;       // the first triangle of these three places
+  std::vector<uint32_t> behind(count, HAIR_NO_NEIGHBOUR);  // of that one: the first after it whose normals look the other way
+  Vector middle = {};                                      // of all that may grow, x its area
+  double all_areas = 0.;
+  const auto up = [&](uint32_t number) {
+    Vector sum = {};
+    for (const HairCorner& corner : corners.subspan(size_t{number} * 3, 3)) sum = mix(sum, 1., Vector{corner.normal[0], corner.normal[1], corner.normal[2]}, 1.);
+    return sum;
+  };
+  const auto middle_of = [&](uint32_t number) {
+    const std::array<uint32_t, 3>& at = joined[number];
+    return mix(mix(places[at[0]], 1. / 3., places[at[1]], 1. / 3.), 1., places[at[2]], 1. / 3.);
+  };
   for (uint32_t number = 0; number < count; ++number) {
     const std::span<const HairCorner> own = corners.subspan(size_t{number} * 3, 3);
     const bool usable = grows[number] != 0 && std::ranges::all_of(own, [](const HairCorner& corner) {
@@ -95,27 +107,60 @@ inline HairMesh MakeHairMesh(std::span<const HairCorner> corners, std::span<cons
     const std::array<double, 2> texture_2 = {double{own[2].texture_place[0]} - own[0].texture_place[0], double{own[2].texture_place[1]} - own[0].texture_place[1]};
     const double texture_area = (texture_1[0] * texture_2[1]) - (texture_1[1] * texture_2[0]);
     if (at[0] == at[1] || at[1] == at[2] || at[2] == at[0] || doubled_area <= JOINED * JOINED || std::abs(texture_area) <= 1e-8) continue;
-    // Front and back drawn as two triangles: the first one stands for both.
-    std::array<uint32_t, 3> sorted = at;
-    std::ranges::sort(sorted);
-    if (!known.insert(sorted).second) continue;
-
     faces[number] = mix(face, 1. / doubled_area, face, 0.);
     areas[number] = doubled_area / 2.;
-    whole += areas[number];
     const double squared = doubled_area * doubled_area;
     HairTriangle& made = mesh.triangles[number];
     made.along_u = narrow(mix(edge_1, texture_2[1] / texture_area, edge_2, -texture_1[1] / texture_area));
     made.along_v = narrow(mix(edge_2, texture_1[0] / texture_area, edge_1, -texture_2[0] / texture_area));
     made.weight_1 = narrow(mix(edge_1, dot(edge_2, edge_2) / squared, edge_2, -dot(edge_1, edge_2) / squared));
     made.weight_2 = narrow(mix(edge_2, dot(edge_1, edge_1) / squared, edge_1, -dot(edge_1, edge_2) / squared));
+    for (size_t corner = 0; corner < 3; ++corner) made.texture_places[corner] = own[corner].texture_place;
+
+    middle = mix(middle, 1., middle_of(number), areas[number]);
+    all_areas += areas[number];
+    std::array<uint32_t, 3> sorted = at;
+    std::ranges::sort(sorted);
+    const auto [first, is_first] = known.try_emplace(sorted, number);
+    stands[number] = is_first ? 1 : 0;
+    if (!is_first && behind[first->second] == HAIR_NO_NEIGHBOUR && dot(up(first->second), up(number)) < 0.) behind[first->second] = number;
+  }
+
+  // Front and back drawn as two triangles: one stands for both, in a joined piece of such pairs always the same side: the one that looks
+  // away from the mesh's middle, for the strands are lifted along its normals [OURS OP-nnn: the game's hair caps begin with the inside].
+  if (all_areas <= 0.) return {};
+  std::vector<uint32_t> piece(places.size());
+  std::iota(piece.begin(), piece.end(), 0u);
+  const auto piece_of = [&](uint32_t place) {
+    while (piece[place] != place) place = piece[place] = piece[piece[place]];
+    return place;
+  };
+  std::vector<double> outwards(places.size());
+  for (uint32_t number = 0; number < count; ++number) {
+    if (behind[number] == HAIR_NO_NEIGHBOUR) continue;
+    for (const size_t corner : {1, 2}) piece[piece_of(joined[number][corner])] = piece_of(joined[number][0]);
+  }
+  for (uint32_t number = 0; number < count; ++number) {
+    if (behind[number] == HAIR_NO_NEIGHBOUR) continue;
+    outwards[piece_of(joined[number][0])] += areas[number] * dot(mix(up(number), 1., up(behind[number]), -1.), mix(middle_of(number), 1., middle, -1. / all_areas));
+  }
+  for (uint32_t number = 0; number < count; ++number) {
+    if (behind[number] != HAIR_NO_NEIGHBOUR && outwards[piece_of(joined[number][0])] < 0.) std::swap(stands[number], stands[behind[number]]);
+  }
+
+  double whole = 0.;
+  std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> edges;  // its two places, the lower one first; 4 x triangle + corner opposite
+  for (uint32_t number = 0; number < count; ++number) {
+    if (stands[number] == 0) {
+      areas[number] = 0.;
+      continue;
+    }
+    whole += areas[number];
     for (uint32_t corner = 0; corner < 3; ++corner) {
-      made.texture_places[corner] = own[corner].texture_place;
-      const auto [low, high] = std::minmax(at[(corner + 1) % 3], at[(corner + 2) % 3]);
+      const auto [low, high] = std::minmax(joined[number][(corner + 1) % 3], joined[number][(corner + 2) % 3]);
       edges.emplace_back(low, high, (number * 4) + corner);
     }
   }
-  if (whole <= 0.) return {};
 
   // Two triangles with an edge in common are neighbours, if neither has one there yet and they don't lie on each other.
   std::ranges::sort(edges);

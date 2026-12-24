@@ -8,9 +8,11 @@
 // The filter is HairCS 4.1's [PUB: arXiv 2609.16465, after Paris et al., "Capture of Hair Geometry from Multiple Images", SIGGRAPH
 // 2004]: grey, high-pass, the answer of a cosine and a sine Gabor filter in every direction; each texel keeps its own best one [PUB:
 // Chai et al., "Single-View Hair Modeling for Portrait Manipulation", SIGGRAPH 2012].
-// [OURS OP-319: the paper names no sizes: 16 directions, waves of 3, 5 and 8 texels, high-pass over 6, the mean over 2]
+// 32 directions as Chai et al. [OURS OP-319: HairCS names no sizes: waves of 3, 5 and 8 texels, bells half a wave wide and 1.8 x as long,
+// high-pass over 6 texels, the mean over 2].
 // HAIR_DIRECTION_STEPS dispatches (`number` 0, 1, ...) over the texture's largest loaded level, each after the one before.
-// `painting`: that level as mip 0, the numbers as stored (a view without sRGB): in linear light a tenth of the texels is 6 degrees off.
+// `painting`: that level as mip 0, the numbers as stored (a view without sRGB): in linear light the error at 90 % of the texels grows by
+// 6 degrees.
 
 #include "rt_hair_strands.h"
 
@@ -49,9 +51,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 along = float2(cos(angle), sin(angle));
     const int reach = int(ceil(3.f * ALONG * 0.5f * WAVES[2]));
     float2 answer[3] = {float2(0.f, 0.f), float2(0.f, 0.f), float2(0.f, 0.f)};
-    for (int y = -reach; y <= reach; ++y) {
-      for (int x = -reach; x <= reach; ++x) {
+    for (int y = 0; y <= reach; ++y) {
+      for (int x = (y == 0) ? 0 : -reach; x <= reach; ++x) {
+        // The texel and the one opposite: the cosine is the same there, the sine turned over.
         const float grey = picture[Wrapped(centre + float2(x, y), size)].x;
+        const float opposite = (x == 0 && y == 0) ? 0.f : picture[Wrapped(centre - float2(x, y), size)].x;
         const float2 place = float2(dot(along, float2(x, y)), (along.x * float(y)) - (along.y * float(x)));
         [unroll]
         for (uint wave = 0u; wave < 3u; ++wave) {
@@ -59,7 +63,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           const float2 distances = place / (bell * float2(ALONG, 1.f));
           float2 waves;
           sincos(HAIR_TAU * place.y / WAVES[wave], waves.y, waves.x);
-          answer[wave] += waves * (grey * exp(-0.5f * dot(distances, distances)) / (HAIR_TAU * ALONG * bell * bell));
+          answer[wave] += waves * float2(grey + opposite, grey - opposite) * (exp(-0.5f * dot(distances, distances)) / (HAIR_TAU * ALONG * bell * bell));
         }
       }
     }

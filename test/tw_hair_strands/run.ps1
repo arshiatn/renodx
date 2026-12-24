@@ -24,6 +24,8 @@ if ($Step -ne 'run') {
       @('std::vector<Vector> places;', 'std::vector<Vector> places; std::vector<std::array<float, 2>> texture_places;'),
       @('return dot(apart, apart) <= JOINED * JOINED;', 'return dot(apart, apart) <= JOINED * JOINED && texture_places[other.second] == own[corner].texture_place;'),
       @('places.push_back(place);', 'places.push_back(place); texture_places.push_back(own[corner].texture_place);'))
+    fault_first_side = @(
+      , @('std::swap(stands[number], stands[behind[number]]);', '{}'))
   }
   $text = "#pragma once`n"
   foreach ($fault in $faults.Keys) {

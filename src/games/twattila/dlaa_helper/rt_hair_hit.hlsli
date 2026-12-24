@@ -62,11 +62,12 @@ HairHit HairPiece(uint strip_triangle, float2 barycentrics, float3 ray_start, fl
   const float b = dot(across, across_way) - (skin * skin_way);
   const float c = dot(across, across) - (skin * skin);
   const float root = (b * b) - (a * c);
-  // No hit: the ray's own way, as hers.
+  // No hit, or no cone (a short piece whose one end's sphere holds the other's): the ray's own way, as hers.
   float3 normal = ray_direction;
-  if (root >= 0.f && abs(a) > 1e-12f) {
+  if (abs(narrowing) < 1.f && root >= 0.f && abs(a) > 1e-12f) {
     const float way = -(b + sqrt(root)) / a;
-    if (way + to_start >= 0.f) normal = (normalize(across + (across_way * way)) * cosine) + (hit.direction * narrowing);
+    // The skin's sign turns the part along the strand over behind the cone's tip.
+    if (way + to_start >= 0.f) normal = normalize(((across + (across_way * way)) * cosine) + (hit.direction * (narrowing * (skin + (skin_way * way)))));
   }
   hit.place = lerp(start.xyz, end.xyz, hit.share) + (normal * hit.radius);
   hit.normal = (dot(normal, ray_direction) > 0.f) ? -normal : normal;

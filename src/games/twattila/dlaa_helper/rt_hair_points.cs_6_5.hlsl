@@ -5,7 +5,8 @@
 
 // The strands where the mesh's corners are now (R-2955, R-2953), a strand a thread, each time they move: the walk's places on the
 // triangles, rounded off, then lifted off the sheet by a height of the strand's own [PUB: TressFX, GenerateFollowHairs' random
-// offset], 0 at both ends. Dispatch a mesh's kept strands / 64 groups, rounded up.
+// offset], 0 at both ends [OURS OP-319: the arch and its two waves; three passes to round off]. Dispatch a mesh's kept strands / 64
+// groups, rounded up.
 
 #include "rt_hair_strands.h"
 
