@@ -203,6 +203,10 @@ $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temp
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3', 'rt_pt_pair_spatial', $false),
                   @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR', 'rt_pt_final_colour', $false),
                   @('rt_pt_truth', '', 'rt_pt_truth', $false))
+# And its passes that keep a bounce point as a triangle of its body (rt_body_place.hlsli; RENODX_TW_TEST_PT_BODIES).
+foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $false))) {
+  $module_tests += , @($pass[0], "PT_BODY_POINTS=$(if ($env:RENODX_TW_TEST_PT_BODY_POINTS) { $env:RENODX_TW_TEST_PT_BODY_POINTS } else { 1 }) $($pass[1])", "$($pass[0])$(if ($pass[1]) { '_matched' })_bodies", $pass[2])
+}
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_RECORDER_BUILD) { $module_passes += $module_tests }
 foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }
@@ -230,7 +234,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
@@ -240,6 +244,10 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
+  # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
+  Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_place_bodies.h" -Vn RT_PLACE_BODIES "$PSScriptRoot\rt_place.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_body_links.h" -Vn RT_BODY_LINKS "$PSScriptRoot\rt_body_links.hlsl"
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"

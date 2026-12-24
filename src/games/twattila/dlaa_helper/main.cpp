@@ -2401,6 +2401,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       if (version >= 71) keep({shared->fg_haze});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
+      if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

@@ -38,7 +38,8 @@ namespace twattila::dlaa_bridge {
 // would read a set's end short.
 // v71: the finished picture's distortion field for frame generation, at the block's end (fg_haze).
 // v72 (R-2409): the late request's four textures and rows (rt_late_depth), at the block's end.
-constexpr uint32_t VERSION = 72;
+// v73 (R-2735): which of last frame's bodies each soldier and each moving thing is, at the block's end (rt_bodies_texture).
+constexpr uint32_t VERSION = 73;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -284,6 +285,9 @@ struct RtCompactDraw {
 // (a vertex not captured is NaN) or past 200 km is no pose: the helper builds the templates without it.
 constexpr uint32_t RT_SET_POSES_VERSION = 70;  // its own landing's number; a later one moves VERSION alone
 static_assert(VERSION >= RT_SET_POSES_VERSION);
+// From this one on the block holds the moving bodies' answers (rt_bodies_texture and what follows it).
+constexpr uint32_t RT_BODIES_VERSION = 73;  // its own landing's number; a later one moves VERSION alone
+static_assert(VERSION >= RT_BODIES_VERSION);
 struct RtClusterSet {
   uint64_t key = 0;
   uint32_t vertices = 0;  // a block's
@@ -1058,7 +1062,22 @@ struct Shared {
   // Which surfaces: each layer has a denoiser of its own [NV: RTXPT Sample.cpp:3598-3633]. RT_LATE_*.
   uint32_t rt_late_layer = 0;
   uint32_t rt_late_fill = 0;
+  // v73, the light that bounces off a moving body. The addon's: its answers which of last frame's bodies is which of this one's (a
+  // shared R32_UINT texture, dlaa_helper/rt_body_map.h BODY_ANSWERS_*; 0: none); its own number of the frame they are for, one higher
+  // each frame (0: none); the records its soldiers and its rigid things took in that frame and in the one before; and by placement,
+  // capture and compact draw above, its first instance's record (RT_NO_BODY: none).
+  uint64_t rt_bodies_texture = 0;
+  uint32_t rt_bodies_frame = 0;
+  uint32_t rt_soldier_records_now = 0;
+  uint32_t rt_soldier_records_last = 0;
+  uint32_t rt_rigid_records_now = 0;
+  uint32_t rt_rigid_records_last = 0;
+  uint32_t rt_placement_bodies[RT_PLACEMENTS] = {};
+  uint32_t rt_capture_bodies[RT_CAPTURES] = {};
+  uint32_t rt_compact_bodies[RT_COMPACT_DRAWS] = {};
+  uint32_t rt_bodies_end = 0;  // the block ends on 8 bytes
 };
+constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
@@ -1068,7 +1087,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 72) return sizeof(Shared);
+  if (version >= 73) return sizeof(Shared);
+  if (version >= 72) return offsetof(Shared, rt_bodies_texture);
   if (version >= 71) return offsetof(Shared, rt_late_depth);
   if (version >= 69) return offsetof(Shared, fg_haze);  // v70: no bytes
   if (version >= 68) return offsetof(Shared, fsr_masks);
@@ -1139,7 +1159,9 @@ static_assert(SharedBytes(69) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t)
               "v71 starts right after v69's block in both builds");
 static_assert(SharedBytes(71) == offsetof(Shared, fg_haze_end) + sizeof(uint32_t),
               "v72 starts right after v71's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(72) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
+              "v73 starts right after v72's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_bodies_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

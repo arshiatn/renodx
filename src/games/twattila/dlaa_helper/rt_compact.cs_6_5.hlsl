@@ -13,11 +13,15 @@
 // InViewRange, or a unit's (RT_UNIT, no rows: its block's first vertex) past Units Ray Tracing Range: its clusters'
 // arguments marked in their last word (rt_sway.cs_6_5.hlsl leaves them out), its triangles not written (but its first
 // instance's: the set's micromap bake reads those UVs). SCENE_DROP (recorder builds' drop tool, rt_drop.cs_6_5.hlsl's far): the
-// swaying copies past `drop_far` metres of the camera left out the same way.
+// swaying copies past `drop_far` metres of the camera left out the same way. BODIES: a soldier's clusters are linked to his own of last
+// frame's scene (rt_body_map.h).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_compact.h -Vn RT_COMPACT.
 #define SCENE_GROUP 128
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
+#if defined(BODIES)
+#include "./rt_body_map.hlsli"
+#endif
 
 // The cluster sets: each its clusters (first vertex in the block, vertices, first triangle, triangles), then its
 // triangles (three bytes each: vertices of their cluster).
@@ -25,7 +29,8 @@ ByteAddressBuffer sets : register(t0);
 // Four per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
 // its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's atlas
 // slice | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
-// draw's instances' rows (four texels each; NO_ROWS: none).
+// draw's instances' rows (four texels each; NO_ROWS: none), with BODIES its first instance's record of the add-on's (BODY_NONE: none),
+// its set's number, and which of body_map's lists by record is this frame's.
 StructuredBuffer<uint4> draws : register(t8);
 // NVAPI's INSTANTIATE_TEMPLATE_ARGS (32 bytes each), then from `built_arguments` its TRIANGLE_CLUSTER_ARGS (64 bytes each).
 RWByteAddressBuffer cluster_args : register(u8);
@@ -143,6 +148,27 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners - desc.z * 3u));  // tests only
 #else
     position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners));
+#endif
+#if defined(BODIES)
+    // His cluster with this number last frame, where he was in the rays with the same set. One left out is in no list and has no
+    // past: a light kept on him then would be lit where nothing stands.
+    const uint3 body = draws[low * 4u + 3u].yzw;
+    if (body.x != BODY_NONE) {
+      const uint number = BODY_CLUSTER | cluster;
+      const uint record = body.x + instance;
+      const uint in_set = local - instance * draw.w;
+      body_map_out.Store(BodyPairAt(number) + 4u, BODY_NONE);
+      if (!left_out && record < BODY_SOLDIER_ROOM) {
+        if (in_set == 0u) {
+          body_map_out.Store2(BodySoldierAt(body.z, record), uint2(number, body.y));
+        }
+        const uint past = BodyAnswer(0u, record);
+        if (past != 0u && past <= BODY_SOLDIER_ROOM) {
+          const uint2 there = body_map_out.Load2(BodySoldierAt(1u - body.z, past - 1u));
+          if (there.x != BODY_NONE && there.y == body.y) BodyLink(there.x + in_set, number);
+        }
+      }
+    }
 #endif
   }
   const bool written = !left_out || instance == 0u;
