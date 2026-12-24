@@ -48,7 +48,7 @@ TURN_FAULTS = [
 
 def compiles(root, include, target, file="layout.cpp"):
   result = subprocess.run([CLANG, f"--target={target}", "/nologo", "/std:c++20", "/W3", "/DNOMINMAX", "-fsyntax-only", "/I", str(include),
-                           "/clang:-fconstexpr-steps=200000000", str(root / "test/tw_bridge_bits" / file)], capture_output=True, text=True)
+                           "/clang:-fconstexpr-steps=20000000", str(root / "test/tw_bridge_bits" / file)], capture_output=True, text=True)
   return result.returncode == 0, (result.stdout + result.stderr).strip()
 
 

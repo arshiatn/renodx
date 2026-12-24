@@ -1219,8 +1219,8 @@ struct PlacesTurn {
   constexpr uint32_t TakeWater(uint32_t count, uint32_t frame, bool kept) {
     const bool light_first = paths.texture != RT_PLACES_NONE && paths.frame == frame;
     reflect_last = (light_first ? paths_before : paths).Before(frame);
-    if (light_first && kept && water_kept && water.Before(frame) != RT_PLACES_NONE) {
-      reflect_last = water.texture;
+    if (light_first && kept && water_kept && water.frame + 1 == frame) {
+      reflect_last = water.texture;  // none, if its texture went
     }
     // Without a third texture one of the two goes, and what compares with it finds none.
     Take(count, {ground.texture, reflect_last});

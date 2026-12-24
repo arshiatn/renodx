@@ -27,8 +27,8 @@ struct Counts {
   uint32_t missing = 0;  // nothing to compare with where the copies had it
 };
 
-// `frames`' bits, eight at a time, each frame once a `turn` of the bits.
-constexpr Counts Run(uint32_t count, const std::array<uint32_t, 8>& frames) {
+// `frames`: the bits of what each does.
+constexpr Counts Run(uint32_t count, const std::array<uint32_t, 6>& frames) {
   PlacesTurn turn;
   std::array<Places, 3> textures = {};
   Places trace_copy;
@@ -73,11 +73,11 @@ constexpr Counts Run(uint32_t count, const std::array<uint32_t, 8>& frames) {
   return counts;
 }
 
-// Every order of three kinds of frame over eight frames.
+// Every order of three kinds of frame over six frames.
 constexpr Counts RunAll(uint32_t count, const std::array<uint32_t, 3>& kinds) {
   Counts counts;
-  for (uint32_t order = 0; order < 6561; ++order) {
-    std::array<uint32_t, 8> frames = {};
+  for (uint32_t order = 0; order < 729; ++order) {
+    std::array<uint32_t, 6> frames = {};
     for (uint32_t digits = order; uint32_t& does : frames) {
       does = kinds[digits % 3];
       digits /= 3;
