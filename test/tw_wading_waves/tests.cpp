@@ -11,11 +11,18 @@
 // T4 the waves are where they are: a sine of known slopes, the normal within .0045 of normalize(n + w (W - up)), >= 99.9 % of the pixels, five shaders.
 // T5 far pixels: eye 4 m up, 60 and 92 m away, waves of .6 m: error against the mean over the drawn pixel at most a third of level 0's.
 // T6 time: the same walk at 30, 60 and 120 frames a second: mean steepness within 3 %; time stopped: the same bits.
-// Planted faults, each must turn its test red: F1 the dent's rim left out (T1) | F2 the push not scaled by the way walked (T6) | F3 last frame's window
+// T7 who pushes, a made list: a man of 4 meshes, one of 11, one who stands, one who only turns, one without a past, one on a bridge, one 3 m under,
+//    a NaN, an infinite one, one set down 100 m away, a rider over his horse, one on x = 0, an old record behind a block's last: the man of 4, the
+//    man of 11, the horse and the one on x = 0 push once each; the push picture within 1e-6 of the same sum on the processor.
+// T9 the eye 105 m on and 3 m up since the map was drawn: the same four, the same picture round the new window.
+// Planted faults, each must turn its test red: F4 one who stands pushes (T7) | F6 every mesh pushes (T7) | F7 the map taken for this frame's (T9) | F1 the dent's rim left out (T1) | F2 the push not scaled by the way walked (T6) | F3 last frame's window
 // handed over as this frame's (T1) | F5 the push picture laid like the wrapped state (T2) | F8 level 0 only (T5) | F11 slopes x and z changed over (T4;
 // F11b in the step: T1) | F12b the fade ends at half the side (T2b) | F13 the water's time .1 s off (T0).
 // Then the pictures: 160 made men and 12 horses wade through the recorded river for 6 s, drawn by the game's plane shader (pictures.py).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder> <out>
+#include <limits>
+#include <span>
+
 #include "../tw_water_light/scene.hpp"
 
 #include "src/games/twattila/wading_waves.hpp"
@@ -488,6 +495,125 @@ void TimeTests() {
   }
 }
 
+struct Soldier {
+  std::array<float, 3> place;
+  std::array<float, 3> velocity;
+  uint32_t flags = 0x40000000u;  // soldier_past.hlsli SOLDIER_PLACED
+  UINT meshes = 1;
+};
+
+// T7 and T9: `Find` with `soldiers`, each mesh in a block of its own, over a map of level water `water` high drawn from `map_eye`, seen from `eye`.
+void PushersTests() {
+  constexpr uint32_t PLACED = 0x40000000u, STOOD = 0x80000000u;
+  constexpr float WATER = 1.f, BED = 0.5f, SECONDS = 1.f / 60.f;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float infinite = std::numeric_limits<float>::infinity();
+  const std::vector<Soldier> soldiers = {
+      {.place = {10.f, BED, 5.f}, .velocity = {1.4f, 0.f, 0.f}, .meshes = 4},
+      {.place = {10.6f, BED, 5.3f}, .velocity = {0.f, 0.f, 1.4f}, .meshes = 11},
+      {.place = {14.f, BED, 5.f}, .velocity = {5.f, 0.f, 2.f}},                               // a horse
+      {.place = {0.f, BED, -7.f}, .velocity = {-1.f, 0.f, 0.5f}},                             // on x = 0
+      {.place = {14.f, BED + 1.f, 5.f}, .velocity = {5.f, 0.f, 2.f}},                         // its rider
+      {.place = {20.f, BED, 5.f}, .velocity = {1.4f, 0.f, 0.f}, .flags = PLACED | STOOD},     // stands, the velocity he had
+      {.place = {22.f, BED, 5.f}, .velocity = {0.f, 0.f, 0.f}},                               // turns
+      {.place = {24.f, BED, 5.f}, .velocity = {1.4f, 0.f, 0.f}, .flags = 0},                  // no past
+      {.place = {26.f, 4.f, 5.f}, .velocity = {1.4f, 0.f, 0.f}},                              // on a bridge
+      {.place = {28.f, -2.f, 5.f}, .velocity = {1.4f, 0.f, 0.f}},                             // 3 m under
+      {.place = {nan, BED, 5.f}, .velocity = {1.4f, 0.f, 0.f}},
+      {.place = {30.f, BED, 5.f}, .velocity = {infinite, 0.f, 0.f}},
+      {.place = {32.f, BED, 5.f}, .velocity = {100.f / SECONDS, 0.f, 0.f}},                   // set down 100 m away
+  };
+  constexpr size_t PUSH = 4;  // the first four
+  constexpr UINT BLOCK = 64;
+  std::vector<std::array<uint32_t, 4>> blocks, records, states;
+  for (const auto& soldier : soldiers) {
+    for (UINT mesh = 0; mesh < soldier.meshes; ++mesh) {
+      blocks.push_back({mesh, 0, 0, 1});
+      for (UINT at = 0; at < BLOCK; ++at) {
+        // Behind the block's one record: old ones, each a man who walks.
+        const Soldier drawn = (at == 0) ? soldier : Soldier{.place = {40.f + static_cast<float>(at), BED, static_cast<float>(blocks.size())}, .velocity = {1.4f, 0.f, 0.f}};
+        for (size_t axis = 0; axis < 3; ++axis) records.push_back({0, 0, 0, std::bit_cast<uint32_t>(drawn.place[axis])});
+        records.push_back({});
+        states.push_back({std::bit_cast<uint32_t>(drawn.velocity[0]), std::bit_cast<uint32_t>(drawn.velocity[1]), std::bit_cast<uint32_t>(drawn.velocity[2]), drawn.flags});
+        states.push_back({});
+        states.push_back({});
+      }
+    }
+  }
+  const auto view = [](const std::vector<std::array<uint32_t, 4>>& texels) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(texels.size() * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data()};
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    view_desc.Buffer.NumElements = static_cast<UINT>(texels.size());
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> made;
+    Must(device->CreateBuffer(&desc, &data, buffer.GetAddressOf()), "a soldiers' buffer");
+    Must(device->CreateShaderResourceView(buffer.Get(), &view_desc, made.GetAddressOf()), "a soldiers' view");
+    return made;
+  };
+  const auto record_view = view(records), block_view = view(blocks), state_view = view(states);
+  const wading::SoldierViews views = {.records = record_view.Get(), .blocks = block_view.Get(), .states = state_view.Get(), .block_count = static_cast<UINT>(blocks.size()),
+                                      .time_step = SECONDS};
+  constexpr double SIDE = twattila::water_effects::WADING_WINDOW;
+  constexpr std::array<double, 3> MAP_EYE = {0., 171.6, 0.};
+  const std::vector<float> depths(size_t{wading::MAP_TEXELS} * wading::MAP_TEXELS, static_cast<float>(((WATER - MAP_EYE[1]) / wading::MAP_HEIGHTS) + 0.5));
+  const auto map_view = ViewOf(Texture(wading::MAP_TEXELS, wading::MAP_TEXELS, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depths.data(), wading::MAP_TEXELS * 4).Get());
+  const auto map_from = [&](const std::array<double, 3>& eye) {
+    return wading::HeightMap{.depths = map_view.Get(), .corner = {eye[0] - (SIDE / 2.), eye[2] - (SIDE / 2.)}, .side = SIDE, .eye_height = eye[1]};
+  };
+
+  // How many pushed, and the push picture's worst cell against the four's sum.
+  const auto look = [&](const wading::Size& size, const std::array<double, 3>& eye, const wading::HeightMap& map, const ComPtr<ID3D11ComputeShader>& who) {
+    auto field = MakeField(size);
+    wading::Pushers pushers;
+    if (!pushers.Make(device.Get())) {
+      std::printf("FAIL setup: the pushers\n");
+      std::exit(1);
+    }
+    if (who) pushers.who = who;
+    const auto window = field.OriginAt(eye[0], eye[2]);
+    context->ClearState();
+    pushers.Find(context.Get(), size, window, map, views);
+    field.Advance(context.Get(), eye[0], eye[2], SECONDS, pushers.places.Get(), pushers.arguments.Get());
+    const auto picture = Read<float>(field.pushes.Get());
+    const auto count = pushers.TakeCount(context.Get());  // Read waited for the card
+    double worst = 0.;
+    std::vector<double> sum(picture.size());
+    for (const auto& soldier : std::span(soldiers).first(PUSH)) {
+      const double x = (soldier.place[0] / double{size.metres}) - window[0];
+      const double z = (soldier.place[2] / double{size.metres}) - window[1];
+      const double push = wading::PushOf(std::hypot(soldier.velocity[0], soldier.velocity[2]) * SECONDS, size);
+      for (int v = static_cast<int>(z) - 6; v <= static_cast<int>(z) + 6; ++v) {
+        for (int u = static_cast<int>(x) - 6; u <= static_cast<int>(x) + 6; ++u) {
+          const double away = (((u + 0.5 - x) * (u + 0.5 - x)) + ((v + 0.5 - z) * (v + 0.5 - z))) / (1.5 * 1.5);
+          if (away < 9.) sum.at((size_t(v) * size.cells) + u) -= push * (std::exp(-2. * away) - (0.25 * std::exp(-0.5 * away)));
+        }
+      }
+    }
+    for (size_t cell = 0; cell < sum.size(); ++cell) worst = std::max(worst, std::abs(sum[cell] - picture[cell]));
+    return std::pair{count == PUSH && worst <= 1e-6, std::format("{} push, the picture off by {:.2e} at most", count ? static_cast<int>(*count) : -1, worst)};
+  };
+  const auto planted = [](const std::string& was, const std::string& now) {
+    const auto code = Planted("wading_waves_who.cs_5_0.hlsl", "cs_5_0", was, now);
+    ComPtr<ID3D11ComputeShader> shader;
+    Must(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()), "a planted fault");
+    return shader;
+  };
+  constexpr std::array<double, 3> MOVED_EYE = {105., 174.6, 0.};
+  for (const auto& size : {wading::WHOLE_SIZE, wading::SMALL_SIZE}) {
+    const auto [right, text] = look(size, MAP_EYE, map_from(MAP_EYE), nullptr);
+    Bar(right, std::format("T7 {} cells: {}", size.cells, text));
+    const auto [moved, moved_text] = look(size, MOVED_EYE, map_from(MAP_EYE), nullptr);
+    Bar(moved, std::format("T9 {} cells, the eye 105 m on: {}", size.cells, moved_text));
+  }
+  const auto [stood, stood_text] = look(wading::WHOLE_SIZE, MAP_EYE, map_from(MAP_EYE), planted("(state.w & (SOLDIER_PLACED | SOLDIER_STOOD)) != SOLDIER_PLACED", "(state.w & SOLDIER_PLACED) == 0u"));
+  Bar(!stood, "T7 planted fault F4 one who stands pushes, must be red: " + stood_text);
+  const auto [meshes, meshes_text] = look(wading::WHOLE_SIZE, MAP_EYE, map_from(MAP_EYE), planted("else if (first_of_place[cell] == id.x)", "else"));
+  Bar(!meshes, "T7 planted fault F6 every mesh pushes, must be red: " + meshes_text);
+  const auto [wrong_map, wrong_text] = look(wading::WHOLE_SIZE, MOVED_EYE, map_from(MOVED_EYE), nullptr);
+  Bar(!wrong_map, "T9 planted fault F7 the map taken for this frame's, must be red: " + wrong_text);
+}
+
 void RiverTests(const fs::path& game_shaders, const fs::path& river) {
   const auto camera = Load<float>(river / "camera.bin");
   const auto level = Load<float>(river / "level.bin");
@@ -601,6 +727,7 @@ int main(int argc, char** argv) {
   SeamTests();
   FadeTests();
   TimeTests();
+  PushersTests();
   ShaderTests(game_shaders);
   RiverTests(game_shaders, argv[4]);
   StepTests();
