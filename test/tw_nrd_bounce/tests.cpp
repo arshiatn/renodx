@@ -1,0 +1,870 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Light Bounce's screen-space trace denoised by NVIDIA's NRD inside the add-on (light_bounce_nrd.hpp BounceNrd, nrd/light_bounce_nrd*.hlsl), on a
+// D3D11 device of feature level 11_0 with the debug layer, over scene.hlsl's picture. Bars set before the first run.
+// P3  the pack: NRD takes one ray a pixel or the mean of several packed ones (NRD.hlsli REBLUR_FrontEnd_PackSh), the trace packs once, all 32
+//     sectors of its slices: its eight numbers against the mean of the 32 x slices packs of the same trace (run.ps1 makes it hand out one
+//     sector a pass), within 1e-3 of the texel's luminance, the distance within 1e-3. Also on the recorded frames given.
+// P3b the resolve's place: a flat wall whose texels hold a linear ramp: every pixel its own place's value, within 1e-3, at scale 1, 2 and 4.
+// D3  the resolve under the game's MSAA (4x, every sample the same) within 1 % of the single-sampled one, through BounceNrd.
+// G   the guides at every texel, the camera moving, turned and jittered: the view depth within 1e-3 of it, the world normal within 1e-3 (1 -
+//     cosine), the material id, the motion within 0.02 texels, a surface's own motion where it has one, the sky.
+// H   BounceNrd over 24 frames of a moving camera, one of them (12) without cameras, one (18) a cut:
+//     H1 no message of the debug layer; every number finite, not black; the denoised picture's mean within 10 % of the undenoised one's, its
+//        steps between neighbours at most half as large.
+//     H2 the frame without cameras is the trace's own light resolved, bit for bit.
+//     H3 what NRD is told (CommonSettings): the trace's grid as its rect and its textures, the frame's number, motion in texels of the rect; a
+//        restart at the first frame, after the one without cameras and at the cut, nowhere else.
+//     H4 the compute stage's bindings are the game's again.
+//     H5 the texels' light for Multi-Bounce: w the surface's distance within 1e-3, 0 in the sky; its mean within 25 % of the picture's.
+// tests.exe <folder of the .cso files> [folders of recorded frames]
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3d11sdklayers.h>
+#include <wrl/client.h>
+
+#include <DirectXPackedVector.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <span>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include <NRD.h>
+
+namespace {
+nrd::CommonSettings told;
+int told_count = 0;
+}  // namespace
+
+namespace nrd {
+inline Result KeepCommonSettings(Instance& instance, const CommonSettings& common) {
+  told = common;
+  ++told_count;
+  return SetCommonSettings(instance, common);
+}
+}  // namespace nrd
+#define SetCommonSettings KeepCommonSettings
+#include "light_bounce_nrd.hpp"
+#undef SetCommonSettings
+#include "light_bounce.h"
+#include "tw_device.hpp"
+
+using Microsoft::WRL::ComPtr;
+using twattila::light_bounce::BounceNrd;
+
+extern "C" __declspec(dllexport) const char* const NAME = "NRD in Light Bounce test";
+
+namespace {
+
+using Registers = std::array<std::array<float, 4>, 30>;  // camera_VS_PS c0-c29 (light_bounce.hlsli)
+using Size = std::array<uint32_t, 2>;
+constexpr DXGI_FORMAT FLOATS = DXGI_FORMAT_R32G32B32A32_FLOAT;
+constexpr Size RECORDED = {3840, 2160};
+
+std::string folder;
+bool all_passed = true;
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+ComPtr<ID3D11InfoQueue> messages;
+ComPtr<ID3D11VertexShader> full_screen;
+
+void Judge(const std::string& row, bool passed, const std::string& said) {
+  std::printf("%s %s: %s\n", passed ? "PASS" : "FAIL", row.c_str(), said.c_str());
+  all_passed = all_passed && passed;
+}
+
+template <typename... Values>
+std::string Text(const char* format, Values... values) {
+  std::array<char, 512> text = {};
+  std::snprintf(text.data(), text.size(), format, values...);
+  return text.data();
+}
+
+[[noreturn]] void Stop(const std::string& said) {
+  std::printf("SETUP FAILED: %s\n", said.c_str());
+  std::exit(2);
+}
+
+// Messages of the debug layer but for the plain information, the first ones printed, taken off.
+size_t Messages() {
+  size_t count = 0;
+  for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+    SIZE_T bytes = 0;
+    messages->GetMessage(index, nullptr, &bytes);
+    std::vector<uint8_t> data(bytes);
+    auto* const message = reinterpret_cast<D3D11_MESSAGE*>(data.data());
+    if (FAILED(messages->GetMessage(index, message, &bytes)) || message->Severity == D3D11_MESSAGE_SEVERITY_INFO) continue;
+    if (++count <= 5) std::printf("  debug layer: %s\n", message->pDescription);
+  }
+  messages->ClearStoredMessages();
+  return count;
+}
+
+std::vector<char> ReadFile(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+template <typename Shader>
+ComPtr<Shader> Load(const char* name) {
+  const std::vector<char> code = ReadFile(folder + "\\" + name + ".cso");
+  ComPtr<Shader> shader;
+  HRESULT made = E_FAIL;
+  if constexpr (std::is_same_v<Shader, ID3D11VertexShader>) {
+    made = device->CreateVertexShader(code.data(), code.size(), nullptr, shader.GetAddressOf());
+  } else if constexpr (std::is_same_v<Shader, ID3D11PixelShader>) {
+    made = device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf());
+  } else {
+    made = device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf());
+  }
+  if (FAILED(made)) Stop(std::string(name) + ".cso");
+  return shader;
+}
+
+struct Texture {
+  Size size = {};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> read;
+  ComPtr<ID3D11UnorderedAccessView> write;
+  std::vector<ComPtr<ID3D11RenderTargetView>> targets;  // each level's
+  std::vector<ComPtr<ID3D11ShaderResourceView>> levels;
+};
+
+Texture Make(const Size& size, DXGI_FORMAT format, UINT binds, UINT levels = 1, const void* data = nullptr, UINT row_bytes = 0, UINT samples = 1) {
+  Texture made = {.size = size};
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = size[0],
+      .Height = size[1],
+      .MipLevels = levels,
+      .ArraySize = 1,
+      .Format = format,
+      .SampleDesc = {.Count = samples},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = binds | D3D11_BIND_SHADER_RESOURCE,
+  };
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data, .SysMemPitch = row_bytes};
+  if (FAILED(device->CreateTexture2D(&desc, (data != nullptr) ? &init : nullptr, made.texture.GetAddressOf()))
+      || FAILED(device->CreateShaderResourceView(made.texture.Get(), nullptr, made.read.GetAddressOf()))
+      || ((binds & D3D11_BIND_UNORDERED_ACCESS) != 0 && FAILED(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, made.write.GetAddressOf())))) {
+    Stop(Text("a texture of format %d", format));
+  }
+  for (UINT level = 0; (binds & D3D11_BIND_RENDER_TARGET) != 0 && level < levels; ++level) {
+    D3D11_RENDER_TARGET_VIEW_DESC target = {.Format = format, .ViewDimension = (samples > 1) ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D};
+    if (samples == 1) target.Texture2D = {.MipSlice = level};
+    if (FAILED(device->CreateRenderTargetView(made.texture.Get(), &target, made.targets.emplace_back().GetAddressOf()))) Stop("a target");
+    if (samples > 1) continue;
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = level, .MipLevels = 1}};
+    if (FAILED(device->CreateShaderResourceView(made.texture.Get(), &view, made.levels.emplace_back().GetAddressOf()))) Stop("a level's view");
+  }
+  return made;
+}
+
+struct Constants {
+  ComPtr<ID3D11Buffer> buffer;
+
+  void Set(const void* data, UINT bytes) {
+    if (!buffer) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      if (FAILED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) Stop("a constant buffer");
+    }
+    context->UpdateSubresource(buffer.Get(), 0, nullptr, data, 0, 0);
+  }
+};
+Constants scene_constants;   // b0
+Constants lab_constants;     // b8
+Constants camera_constants;  // b11 (b10, last frame's, only Multi-Bounce reads)
+Constants bounce_constants;  // b12
+
+// Level 0's texels, four floats each: of a texture of floats or halves, or one float a texel.
+std::vector<std::array<float, 4>> ReadBack(ID3D11View* view) {
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Texture2D> staging;
+  D3D11_TEXTURE2D_DESC desc = {};
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(resource.As(&texture))) Stop("no texture to read");
+  texture->GetDesc(&desc);
+  desc.MipLevels = 1;
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) Stop("a staging texture");
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, nullptr);
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) Stop("a map");
+  std::vector<std::array<float, 4>> texels(size_t{desc.Width} * desc.Height);
+  for (size_t y = 0; y < desc.Height; ++y) {
+    const uint8_t* const row = static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch);
+    auto* const into = texels.data() + (y * desc.Width);
+    if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+      DirectX::PackedVector::XMConvertHalfToFloatStream(into->data(), sizeof(float), reinterpret_cast<const uint16_t*>(row), sizeof(uint16_t), size_t{desc.Width} * 4);
+    } else if (desc.Format == FLOATS) {
+      std::memcpy(into, row, desc.Width * sizeof(*into));
+    } else {
+      for (size_t x = 0; x < desc.Width; ++x) std::memcpy(into[x].data(), row + (x * sizeof(float)), sizeof(float));
+    }
+  }
+  context->Unmap(staging.Get(), 0);
+  return texels;
+}
+
+using Views = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
+
+// A full-screen triangle into `targets`, every other view slot empty and nothing bound after it.
+void DrawInto(ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>& targets, const Views& views, const Size& size, ID3D11BlendState* blend = nullptr,
+              float factor = 1.f) {
+  const std::array<float, 4> factors = {factor, factor, factor, factor};
+  const std::array<ID3D11Buffer*, 1> scene = {scene_constants.buffer.Get()};
+  const std::array<ID3D11Buffer*, 5> buffers = {lab_constants.buffer.Get(), nullptr, camera_constants.buffer.Get(), camera_constants.buffer.Get(), bounce_constants.buffer.Get()};
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(size[0]), .Height = static_cast<float>(size[1]), .MaxDepth = 1.f};
+  constexpr std::array<ID3D11ShaderResourceView*, 64> NO_VIEWS = {};
+  context->PSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+  context->OMSetBlendState(blend, factors.data(), 0xFFFFFFFFu);
+  for (const auto& [slot, view] : views) context->PSSetShaderResources(slot, 1, &view);
+  context->PSSetConstantBuffers(0, 1, scene.data());
+  context->PSSetConstantBuffers(8, static_cast<UINT>(buffers.size()), buffers.data());
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(full_screen.Get(), nullptr, 0);
+  context->PSSetShader(shader, nullptr, 0);
+  context->Draw(3, 0);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+  context->PSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+}
+
+// A compute pass by itself, as BounceNrd binds its own (b13: `guides`), nothing bound after it.
+void Dispatch(ID3D11ComputeShader* shader, const Views& views, const std::vector<ID3D11UnorderedAccessView*>& writes, const Size& size, ID3D11Buffer* guides = nullptr) {
+  const std::array<ID3D11Buffer*, 3> buffers = {camera_constants.buffer.Get(), bounce_constants.buffer.Get(), guides};
+  constexpr std::array<ID3D11ShaderResourceView*, 64> NO_VIEWS = {};
+  constexpr std::array<ID3D11UnorderedAccessView*, 4> NO_WRITES = {};
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data(), nullptr);
+  for (const auto& [slot, view] : views) context->CSSetShaderResources(slot, 1, &view);
+  context->CSSetConstantBuffers(0, 1, scene_constants.buffer.GetAddressOf());
+  context->CSSetConstantBuffers(11, static_cast<UINT>(buffers.size()), buffers.data());
+  context->CSSetShader(shader, nullptr, 0);
+  context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_WRITES.size()), NO_WRITES.data(), nullptr);
+  context->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+}
+
+ComPtr<ID3D11ComputeShader> Compute(std::span<const BYTE> code) {
+  ComPtr<ID3D11ComputeShader> shader;
+  if (FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) Stop("a pass of the add-on's");
+  return shader;
+}
+
+// A frame's camera: turned by `yaw` and `pitch` at `eye`, depth 1 the far plane; `jitter` in clip units a w, y up.
+struct Camera {
+  static constexpr float NEAR_PLANE = 0.1f;
+  static constexpr float FAR_PLANE = 1000.f;
+  std::array<std::array<float, 3>, 3> axes = {};  // right, up, forward
+  std::array<float, 3> eye = {};
+  std::array<float, 2> scale = {};
+  std::array<float, 2> jitter = {};
+};
+
+Camera CameraAt(const Size& view, float yaw, float pitch, const std::array<float, 3>& eye, const std::array<float, 2>& jitter) {
+  const std::array<float, 3> right = {std::cos(yaw), 0.f, -std::sin(yaw)};
+  const std::array<float, 3> forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+  const std::array<float, 3> up = {(forward[1] * right[2]) - (forward[2] * right[1]), (forward[2] * right[0]) - (forward[0] * right[2]),
+                                   (forward[0] * right[1]) - (forward[1] * right[0])};
+  return {.axes = {right, up, forward}, .eye = eye, .scale = {1.7f * static_cast<float>(view[1]) / static_cast<float>(view[0]), 1.7f}, .jitter = jitter};
+}
+
+// Frame `index` of the moving camera, its jitter within half a render pixel.
+Camera MovingCamera(const Size& view, uint32_t index) {
+  const auto time = static_cast<float>(index);
+  return CameraAt(view, 0.05f + (0.004f * time), 0.02f, {0.3f + (0.03f * time), 2.4f, 0.04f * time},
+                  {((static_cast<float>((index * 5) % 8) / 8.f) - 0.4f) / static_cast<float>(view[0]), ((static_cast<float>((index * 3) % 8) / 8.f) - 0.4f) / static_cast<float>(view[1])});
+}
+
+float Dot(const std::array<float, 3>& a, const std::array<float, 3>& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
+
+// Clip x, y, z, w of a place counted from `from`.
+std::array<std::array<float, 4>, 4> ClipRows(const Camera& camera, const std::array<float, 3>& from, bool jittered) {
+  constexpr float Q = Camera::FAR_PLANE / (Camera::FAR_PLANE - Camera::NEAR_PLANE);
+  const std::array<float, 3> away = {from[0] - camera.eye[0], from[1] - camera.eye[1], from[2] - camera.eye[2]};
+  const auto& [right, up, forward] = camera.axes;
+  std::array<std::array<float, 4>, 4> rows = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    rows[0][axis] = (camera.scale[0] * right[axis]) + (jittered ? (camera.jitter[0] * forward[axis]) : 0.f);
+    rows[1][axis] = (camera.scale[1] * up[axis]) + (jittered ? (camera.jitter[1] * forward[axis]) : 0.f);
+    rows[2][axis] = Q * forward[axis];
+    rows[3][axis] = forward[axis];
+  }
+  for (auto& row : rows) row[3] = Dot({row[0], row[1], row[2]}, away);
+  rows[2][3] -= Q * Camera::NEAR_PLANE;
+  return rows;
+}
+
+// A place counted from the eye, times w, of clip x, y, z over w.
+std::array<std::array<float, 4>, 4> InverseRows(const Camera& camera) {
+  constexpr float Q = Camera::FAR_PLANE / (Camera::FAR_PLANE - Camera::NEAR_PLANE);
+  std::array<std::array<float, 4>, 4> rows = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const float x = camera.axes[0][axis] / camera.scale[0];
+    const float y = camera.axes[1][axis] / camera.scale[1];
+    rows[axis] = {x, y, 0.f, camera.axes[2][axis] - (camera.jitter[0] * x) - (camera.jitter[1] * y)};
+  }
+  rows[3] = {0.f, 0.f, -1.f / (Q * Camera::NEAR_PLANE), 1.f / Camera::NEAR_PLANE};
+  return rows;
+}
+
+void SetViewport(const Size& view, Registers* registers) {
+  const std::array<float, 4> size = {static_cast<float>(view[0]), static_cast<float>(view[1]), 1.f / static_cast<float>(view[0]), 1.f / static_cast<float>(view[1])};
+  (*registers)[27] = size;
+  (*registers)[29] = size;
+}
+
+Registers RegistersOf(const Camera& camera, const Size& view) {
+  Registers made = {};
+  made[0] = {camera.eye[0], camera.eye[1], camera.eye[2], 0.f};
+  for (size_t row = 0; row < 3; ++row) {
+    const auto& axis = camera.axes[row];
+    made[1 + row] = {axis[0], axis[1], axis[2], -Dot(axis, camera.eye)};
+    made[13 + row] = {camera.axes[0][row], camera.axes[1][row], camera.axes[2][row], camera.eye[row]};
+  }
+  made[4][3] = 1.f;
+  made[16][3] = 1.f;
+  const Camera unturned = {.axes = {{{1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}}}, .scale = camera.scale, .jitter = camera.jitter};
+  std::ranges::copy(ClipRows(unturned, {}, true), made.begin() + 5);
+  std::ranges::copy(ClipRows(camera, {}, true), made.begin() + 9);
+  std::ranges::copy(InverseRows(unturned), made.begin() + 17);
+  SetViewport(view, &made);
+  return made;
+}
+
+LightBounceConstants BounceSettings(const Size& view, uint32_t scale, uint32_t frame, uint32_t slices) {
+  const Size grid = {(view[0] + scale - 1) / scale, (view[1] + scale - 1) / scale};
+  return {
+      .strength = 1.f,
+      .radius = 3.f,
+      .thickness = 0.15f,
+      .steps = 16.f,
+      .slices = static_cast<float>(slices),
+      .scale = static_cast<float>(scale),
+      .frame = static_cast<float>(frame),
+      .backface = 1.f,
+      .region_width = static_cast<float>(grid[0]),
+      .region_height = static_cast<float>(grid[1]),
+      .level0_width = static_cast<float>(grid[0]),
+      .texel_centre = -1.f,
+      .units_per_metre = 1.f,
+  };
+}
+
+// scene.hlsl's G-buffer.
+struct Drawn {
+  Texture light, normal, depth, stencil, motion;
+
+  explicit Drawn(const Size& view, UINT samples = 1)
+      : light(Make(view, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        normal(Make(view, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        depth(Make(view, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        stencil(Make(view, DXGI_FORMAT_R8G8_UINT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
+        motion(Make(view, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)) {}
+
+  void Draw(const Camera& now, const Camera& last, bool flat_wall) const {
+    static const ComPtr<ID3D11PixelShader> shader = Load<ID3D11PixelShader>("draw");
+    struct {
+      std::array<std::array<float, 4>, 3> now;
+      std::array<std::array<float, 4>, 3> last;
+      uint32_t flat_wall;
+      std::array<uint32_t, 3> padding;
+    } constants = {.flat_wall = flat_wall ? 1u : 0u};
+    const auto now_rows = ClipRows(now, {}, false);
+    const auto last_rows = ClipRows(last, {}, false);
+    constants.now = {now_rows[0], now_rows[1], now_rows[3]};
+    constants.last = {last_rows[0], last_rows[1], last_rows[3]};
+    scene_constants.Set(&constants, sizeof(constants));
+    DrawInto(shader.Get(), {light.targets[0].Get(), normal.targets[0].Get(), depth.targets[0].Get(), stencil.targets[0].Get(), motion.targets[0].Get()}, {}, light.size);
+  }
+};
+
+// The prepared light, the planes with their levels and the geometry, as light_bounce.hpp draws them.
+struct Prepared {
+  static constexpr UINT LEVELS = 5;
+  Texture light, geometry, planes;
+
+  explicit Prepared(const Size& grid)
+      : light(Make(grid, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET, LEVELS)),
+        geometry(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)),
+        planes(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)) {}
+
+  void Draw(ID3D11ShaderResourceView* game_light, ID3D11ShaderResourceView* normal, ID3D11ShaderResourceView* depth) const {
+    static const ComPtr<ID3D11PixelShader> prepare = Load<ID3D11PixelShader>("prepare");
+    static const ComPtr<ID3D11PixelShader> plane = Load<ID3D11PixelShader>("planes");
+    static const ComPtr<ID3D11PixelShader> level_below = Load<ID3D11PixelShader>("levels");
+    const Views inputs = {{40, game_light}, {42, normal}, {45, depth}};
+    DrawInto(prepare.Get(), {light.targets[0].Get(), geometry.targets[0].Get()}, inputs, light.size);
+    DrawInto(plane.Get(), {planes.targets[0].Get()}, inputs, light.size);
+    for (UINT level = 1; level < LEVELS; ++level) {
+      DrawInto(level_below.Get(), {light.targets[level].Get(), planes.targets[level].Get()}, {{46, light.levels[level - 1].Get()}, {47, planes.levels[level - 1].Get()}},
+               {std::max(light.size[0] >> level, 1u), std::max(light.size[1] >> level, 1u)});
+    }
+  }
+
+  // The trace's inputs.
+  Views Inputs() const { return {{46, light.read.Get()}, {47, planes.read.Get()}, {48, geometry.read.Get()}}; }
+};
+
+void Pack(const std::string& name, const Prepared& prepared, uint32_t slices) {
+  const Size grid = prepared.light.size;
+  ComPtr<ID3D11PixelShader> once;
+  if (FAILED(device->CreatePixelShader(__light_bounce_nrd_trace, sizeof(__light_bounce_nrd_trace), nullptr, once.GetAddressOf()))) Stop("the trace");
+  const ComPtr<ID3D11PixelShader> ray = Load<ID3D11PixelShader>("lab");
+  D3D11_BLEND_DESC sum = {};
+  sum.RenderTarget[0] = {
+      .BlendEnable = TRUE,
+      .SrcBlend = D3D11_BLEND_BLEND_FACTOR,
+      .DestBlend = D3D11_BLEND_ONE,
+      .BlendOp = D3D11_BLEND_OP_ADD,
+      .SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR,
+      .DestBlendAlpha = D3D11_BLEND_ONE,
+      .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL,
+  };
+  ComPtr<ID3D11BlendState> blend;
+  if (FAILED(device->CreateBlendState(&sum, blend.GetAddressOf()))) Stop("the sum's blend state");
+  std::array<Texture, 4> packs;  // the trace's two, the rays' mean's two
+  for (Texture& pack : packs) {
+    pack = Make(grid, FLOATS, D3D11_BIND_RENDER_TARGET);
+    constexpr std::array<float, 4> NOTHING = {};
+    context->ClearRenderTargetView(pack.targets[0].Get(), NOTHING.data());
+  }
+  DrawInto(once.Get(), {packs[0].targets[0].Get(), packs[1].targets[0].Get()}, prepared.Inputs(), grid);
+  for (uint32_t slice = 0; slice < slices; ++slice) {
+    for (uint32_t sector = 0; sector < 32; ++sector) {
+      const std::array<uint32_t, 4> lab_ray = {slice, sector, 0, 0};
+      lab_constants.Set(lab_ray.data(), sizeof(lab_ray));
+      DrawInto(ray.Get(), {packs[2].targets[0].Get(), packs[3].targets[0].Get()}, prepared.Inputs(), grid, blend.Get(), 1.f / static_cast<float>(32 * slices));
+    }
+  }
+  const std::array<std::vector<std::array<float, 4>>, 4> read = {ReadBack(packs[0].read.Get()), ReadBack(packs[1].read.Get()), ReadBack(packs[2].read.Get()),
+                                                                 ReadBack(packs[3].read.Get())};
+  double mean = 0.0;
+  size_t lit = 0;
+  for (const auto& texel : read[2]) {
+    mean += texel[0] / static_cast<double>(read[2].size());
+    lit += (texel[0] > 0.f) ? 1 : 0;
+  }
+  double worst_light = 0.0;
+  double worst_distance = 0.0;
+  for (size_t index = 0; index < read[0].size(); ++index) {
+    // A light under a millionth of the picture's is judged as that.
+    const double bar = std::max(double{read[2][index][0]}, 1.e-6 * mean);
+    for (size_t channel = 0; channel < 7; ++channel) {
+      const size_t pack = (channel < 3) ? 0 : 1;
+      const size_t at = (channel < 3) ? channel : (channel - 3);
+      const double apart = std::abs(double{read[pack][index][at]} - double{read[pack + 2][index][at]}) / bar;
+      worst_light = (apart <= worst_light) ? worst_light : apart;  // not a number: kept
+    }
+    const double apart = std::abs(double{read[0][index][3]} - double{read[2][index][3]});
+    worst_distance = (apart <= worst_distance) ? worst_distance : apart;
+  }
+  Judge("P3 " + name, lit * 10 > read[2].size() && worst_light <= 1.e-3 && worst_distance <= 1.e-3,
+        Text("%u rays a texel, %.3f of the texels lit (at least .1), mean luminance %.4g; the largest difference %.2e of the texel's (at most 1e-3), its distance %.2e (at most 1e-3)",
+             32 * slices, static_cast<double>(lit) / static_cast<double>(read[2].size()), mean, worst_light, worst_distance));
+}
+
+void P3(const std::vector<std::string>& frames) {
+  constexpr Size VIEW = {1920, 1080};
+  constexpr uint32_t SCALE = 2;
+  const Camera camera = MovingCamera(VIEW, 0);
+  const Registers registers = RegistersOf(camera, VIEW);
+  camera_constants.Set(registers.data(), sizeof(registers));
+  const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 7, 2);
+  bounce_constants.Set(&settings, sizeof(settings));
+  const Drawn drawn(VIEW);
+  drawn.Draw(camera, camera, false);
+  const Prepared prepared({VIEW[0] / SCALE, VIEW[1] / SCALE});
+  prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
+  Pack("own picture", prepared, 2);
+  for (const std::string& frame : frames) {
+    const std::string name = frame.substr(frame.find_last_of("\\/") + 1);
+    const auto camera_file = ReadFile(frame + "\\camera.bin");
+    const auto light_file = ReadFile(frame + "\\light.bin");
+    const auto normal_file = ReadFile(frame + "\\normal.bin");
+    const auto depth_file = ReadFile(frame + "\\depth.bin");
+    constexpr size_t PIXELS = size_t{RECORDED[0]} * RECORDED[1];
+    if (camera_file.size() != sizeof(Registers) || light_file.size() != PIXELS * 4 || normal_file.size() != PIXELS * 16 || depth_file.size() != PIXELS * 4) {
+      Judge("P3 " + name, false, "its files are not whole");
+      continue;
+    }
+    camera_constants.Set(camera_file.data(), sizeof(Registers));
+    const LightBounceConstants recorded = BounceSettings(RECORDED, SCALE, 7, 1);
+    bounce_constants.Set(&recorded, sizeof(recorded));
+    const Prepared from_file({RECORDED[0] / SCALE, RECORDED[1] / SCALE});
+    from_file.Draw(Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, light_file.data(), RECORDED[0] * 4).read.Get(),
+                   Make(RECORDED, FLOATS, 0, 1, normal_file.data(), RECORDED[0] * 16).read.Get(),
+                   Make(RECORDED, DXGI_FORMAT_R32_FLOAT, 0, 1, depth_file.data(), RECORDED[0] * 4).read.Get());
+    Pack(name, from_file, 1);
+  }
+}
+
+void P3b() {
+  constexpr Size VIEW = {640, 360};
+  const Camera camera = CameraAt(VIEW, 0.f, 0.f, {}, {});
+  const Registers registers = RegistersOf(camera, VIEW);
+  camera_constants.Set(registers.data(), sizeof(registers));
+  const Drawn drawn(VIEW);
+  drawn.Draw(camera, camera, true);
+  const ComPtr<ID3D11ComputeShader> resolve = Compute(__light_bounce_nrd_resolve);
+  for (const uint32_t scale : {1u, 2u, 4u}) {
+    const Size grid = {VIEW[0] / scale, VIEW[1] / scale};
+    const LightBounceConstants settings = BounceSettings(VIEW, scale, 0, 1);
+    bounce_constants.Set(&settings, sizeof(settings));
+    const auto ramp = [](size_t x, size_t y) { return 1.f + (0.002f * static_cast<float>(x)) + (0.001f * static_cast<float>(y)); };
+    // The same wall lit evenly and by the ramp: their ratio is the ramp, whatever the resolve makes of a light's direction.
+    std::array<std::vector<std::array<float, 4>>, 2> resolved;
+    for (size_t picture = 0; picture < resolved.size(); ++picture) {
+      std::vector<std::array<float, 4>> sh0(size_t{grid[0]} * grid[1]);
+      std::vector<std::array<float, 4>> sh1(sh0.size());
+      for (size_t index = 0; index < sh0.size(); ++index) {
+        const float light = (picture == 0) ? 1.f : ramp((index % grid[0]) * scale, (index / grid[0]) * scale);
+        sh0[index] = {light, 0.f, 0.f, 0.5f};
+        sh1[index] = {0.f, 0.f, -0.5f * light, 0.f};
+      }
+      const std::vector<float> view_z(sh0.size(), 10.f);
+      const Texture written = Make(VIEW, FLOATS, D3D11_BIND_UNORDERED_ACCESS);
+      Dispatch(resolve.Get(),
+               {{0, Make(grid, FLOATS, 0, 1, sh0.data(), grid[0] * 16).read.Get()},
+                {1, Make(grid, FLOATS, 0, 1, sh1.data(), grid[0] * 16).read.Get()},
+                {2, Make(grid, DXGI_FORMAT_R32_FLOAT, 0, 1, view_z.data(), grid[0] * 4).read.Get()},
+                {42, drawn.normal.read.Get()},
+                {45, drawn.depth.read.Get()}},
+               {written.write.Get()}, VIEW);
+      resolved[picture] = ReadBack(written.read.Get());
+    }
+    double worst = 0.0;
+    // Not the last block's pixels, past the last texel's place.
+    for (size_t y = 0; y < VIEW[1] - scale; ++y) {
+      for (size_t x = 0; x < VIEW[0] - scale; ++x) {
+        const size_t index = (y * VIEW[0]) + x;
+        const double apart = std::abs((double{resolved[1][index][1]} / double{resolved[0][index][1]} / ramp(x, y)) - 1.0);
+        worst = (apart <= worst) ? worst : apart;
+      }
+    }
+    Judge("P3b scale " + std::to_string(scale), worst <= 1.e-3, Text("a pixel's light is its own place's within %.2e (at most 1e-3)", worst));
+  }
+}
+
+twattila::frame_history::HistoryCameras CamerasOf(const Camera& now, const Camera& last) {
+  const auto flat = [](const std::array<std::array<float, 4>, 4>& rows) {
+    std::array<float, 16> made = {};
+    std::memcpy(made.data(), rows.data(), sizeof(made));
+    return made;
+  };
+  return {
+      .view_projection = flat(ClipRows(now, now.eye, false)),
+      .previous_view_projection = flat(ClipRows(last, now.eye, false)),
+      .inverse_view_projection = flat(InverseRows(now)),
+      .jitter = now.jitter,
+      .previous_jitter = last.jitter,
+  };
+}
+
+void G() {
+  constexpr Size VIEW = {1280, 720};
+  constexpr uint32_t SCALE = 2;
+  constexpr Size GRID = {VIEW[0] / SCALE, VIEW[1] / SCALE};
+  const Camera now = MovingCamera(VIEW, 9);
+  const Camera last = MovingCamera(VIEW, 8);
+  const Registers registers = RegistersOf(now, VIEW);
+  camera_constants.Set(registers.data(), sizeof(registers));
+  const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 0, 1);
+  bounce_constants.Set(&settings, sizeof(settings));
+  const Drawn drawn(VIEW);
+  drawn.Draw(now, last, false);
+  const Prepared prepared(GRID);
+  prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
+  // light_bounce_nrd_guides' b13.
+  const auto cameras = CamerasOf(now, last);
+  struct {
+    std::array<std::array<float, 16>, 3> cameras;
+    std::array<uint32_t, 4> screen_motion;
+  } constants = {.cameras = {cameras.view_projection, cameras.previous_view_projection, cameras.inverse_view_projection}, .screen_motion = {1}};
+  Constants guides;
+  guides.Set(&constants, sizeof(constants));
+  const Texture view_z = Make(GRID, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+  const Texture normal = Make(GRID, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_UNORDERED_ACCESS);
+  const Texture motion = Make(GRID, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+  const Texture judged = Make(GRID, FLOATS, D3D11_BIND_UNORDERED_ACCESS);
+  Dispatch(Compute(__light_bounce_nrd_guides).Get(), {{0, drawn.motion.read.Get()}, {3, drawn.stencil.read.Get()}, {47, prepared.geometry.read.Get()}},
+           {view_z.write.Get(), normal.write.Get(), motion.write.Get()}, GRID, guides.buffer.Get());
+  Dispatch(Load<ID3D11ComputeShader>("judge").Get(), {{0, view_z.read.Get()}, {1, normal.read.Get()}, {2, motion.read.Get()}}, {judged.write.Get()}, GRID);
+  std::array<double, 4> worst = {};
+  size_t sky = 0;
+  size_t surfaces = 0;
+  for (const auto& texel : ReadBack(judged.read.Get())) {
+    if (texel[0] < 0.f) {
+      ++sky;
+      continue;
+    }
+    ++surfaces;
+    for (size_t channel = 0; channel < worst.size(); ++channel) worst[channel] = (texel[channel] <= worst[channel]) ? worst[channel] : texel[channel];
+  }
+  Judge("G guides", sky > 1000 && surfaces > 1000 && worst[0] <= 1.e-3 && worst[1] <= 1.e-3 && worst[2] <= 0.01 && worst[3] <= 0.02,
+        Text("%zu surfaces, %zu of the sky; the largest difference: view depth %.2e (at most 1e-3), normal %.2e (1e-3), material %.2f (0), motion %.4f texels (.02)", surfaces, sky,
+             worst[0], worst[1], worst[2], worst[3]));
+}
+
+double Luminance(const std::array<float, 4>& light) { return (0.25 * light[0]) + (0.5 * light[1]) + (0.25 * light[2]); }
+
+// A picture's mean luminance, its mean step between neighbours in a row, and whether every number is one.
+struct Picture {
+  double mean = 0.0;
+  double step = 0.0;
+  bool finite = true;
+
+  Picture(const std::vector<std::array<float, 4>>& pixels, size_t width) {
+    for (size_t index = 0; index < pixels.size(); ++index) {
+      finite = finite && std::ranges::all_of(pixels[index], [](float value) { return std::isfinite(value); });
+      mean += Luminance(pixels[index]) / static_cast<double>(pixels.size());
+      if (index % width != 0) step += std::abs(Luminance(pixels[index]) - Luminance(pixels[index - 1])) / static_cast<double>(pixels.size());
+    }
+  }
+};
+
+// What is bound to the compute stage where BounceNrd binds its own.
+struct Bound {
+  ComPtr<ID3D11ComputeShader> shader;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 64> views;
+  std::array<ComPtr<ID3D11Buffer>, 14> constants;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 8> writes;
+  std::array<ComPtr<ID3D11SamplerState>, 4> samplers;
+
+  Bound() {
+    context->CSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+    for (UINT slot = 0; slot < views.size(); ++slot) context->CSGetShaderResources(slot, 1, views[slot].GetAddressOf());
+    for (UINT slot = 0; slot < constants.size(); ++slot) context->CSGetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+    for (UINT slot = 0; slot < writes.size(); ++slot) context->CSGetUnorderedAccessViews(slot, 1, writes[slot].GetAddressOf());
+    for (UINT slot = 0; slot < samplers.size(); ++slot) context->CSGetSamplers(slot, 1, samplers[slot].GetAddressOf());
+  }
+  bool operator==(const Bound&) const = default;
+};
+
+void H() {
+  constexpr Size VIEW = {1920, 1080};
+  constexpr uint32_t SCALE = 2;
+  constexpr Size GRID = {VIEW[0] / SCALE, VIEW[1] / SCALE};
+  constexpr uint32_t FRAMES = 24;
+  constexpr uint32_t WITHOUT_CAMERAS = 12;
+  constexpr uint32_t CUT = 18;
+  constexpr uint32_t FIRST_INDEX = 100;
+  Messages();
+  BounceNrd nrd;
+  std::string error;
+  if (!nrd.Create(device.Get(), VIEW, SCALE, &error)) return Judge("H1 setup", false, error);
+  nrd.SetFixedFrameMs(16.66f);
+  const Drawn drawn(VIEW);
+  const Prepared prepared(GRID);
+
+  // A game's bindings: something of its own in every slot.
+  const Texture game_view = Make({8, 8}, FLOATS, 0);
+  const Texture game_write = Make({8, 8}, FLOATS, D3D11_BIND_UNORDERED_ACCESS);
+  Constants game_constants;
+  constexpr std::array<float, 64> NUMBERS = {};
+  game_constants.Set(NUMBERS.data(), sizeof(NUMBERS));
+  const ComPtr<ID3D11ComputeShader> game_shader = Load<ID3D11ComputeShader>("judge");
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_ANISOTROPIC,
+                                           .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .MaxAnisotropy = 4,
+                                           .ComparisonFunc = D3D11_COMPARISON_NEVER};
+  ComPtr<ID3D11SamplerState> game_sampler;
+  if (FAILED(device->CreateSamplerState(&sampler_desc, game_sampler.GetAddressOf()))) Stop("a sampler");
+
+  bool told_right = true;
+  bool bindings_kept = true;
+  bool raw_kept = false;
+  for (uint32_t index = 0; index < FRAMES; ++index) {
+    const Camera now = MovingCamera(VIEW, index);
+    const Camera last = MovingCamera(VIEW, (index == 0) ? 0 : (index - 1));
+    const Registers registers = RegistersOf(now, VIEW);
+    camera_constants.Set(registers.data(), sizeof(registers));
+    const LightBounceConstants settings = BounceSettings(VIEW, SCALE, index, 1);
+    bounce_constants.Set(&settings, sizeof(settings));
+    drawn.Draw(now, last, false);
+    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
+    const auto targets = nrd.Targets();
+    DrawInto(nrd.Trace(), {targets[0], targets[1]}, prepared.Inputs(), GRID);
+
+    context->CSSetShader(game_shader.Get(), nullptr, 0);
+    for (UINT slot = 0; slot < 64; ++slot) context->CSSetShaderResources(slot, 1, game_view.read.GetAddressOf());
+    for (UINT slot = 0; slot < 14; ++slot) context->CSSetConstantBuffers(slot, 1, game_constants.buffer.GetAddressOf());
+    for (UINT slot = 0; slot < 4; ++slot) context->CSSetSamplers(slot, 1, game_sampler.GetAddressOf());
+    context->CSSetUnorderedAccessViews(1, 1, game_write.write.GetAddressOf(), nullptr);
+    const Bound before;
+    const auto cameras = CamerasOf(now, last);
+    BounceNrd::Frame frame = {
+        .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
+        .geometry = prepared.geometry.read.Get(),
+        .stencil = drawn.stencil.read.Get(),
+        .motion = {drawn.motion.read.Get(), nullptr, nullptr},
+        .camera = camera_constants.buffer.Get(),
+        .constants = bounce_constants.buffer.Get(),
+        .cameras = ((index == WITHOUT_CAMERAS) ? nullptr : &cameras),
+        .index = FIRST_INDEX + index,
+        .restart = index == CUT,
+        .texels = true,
+    };
+    const int told_before = told_count;
+    nrd.Draw(context.Get(), frame, &error);
+    bindings_kept = bindings_kept && before == Bound();
+    context->ClearState();
+    if (index == WITHOUT_CAMERAS) {
+      told_right = told_right && told_count == told_before;
+      // The trace's own light through the resolve by itself.
+      const auto resolved = ReadBack(nrd.Resolved().Get());
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> traced;
+      for (size_t target = 0; target < traced.size(); ++target) {
+        ComPtr<ID3D11Resource> resource;
+        targets[target]->GetResource(resource.GetAddressOf());
+        if (FAILED(device->CreateShaderResourceView(resource.Get(), nullptr, traced[target].GetAddressOf()))) Stop("the trace's view");
+      }
+      const Texture view_z = Make(GRID, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+      const Texture normal = Make(GRID, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_UNORDERED_ACCESS);
+      const Texture motion = Make(GRID, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+      const Texture alone = Make(VIEW, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+      Dispatch(Compute(__light_bounce_nrd_guides).Get(), {{47, prepared.geometry.read.Get()}}, {view_z.write.Get(), normal.write.Get(), motion.write.Get()}, GRID,
+               game_constants.buffer.Get());
+      Dispatch(Compute(__light_bounce_nrd_resolve).Get(),
+               {{0, traced[0].Get()}, {1, traced[1].Get()}, {2, view_z.read.Get()}, {42, drawn.normal.read.Get()}, {45, drawn.depth.read.Get()}}, {alone.write.Get()}, VIEW);
+      raw_kept = std::ranges::equal(resolved, ReadBack(alone.read.Get()));
+    } else {
+      const bool restarts = index == 0 || index == WITHOUT_CAMERAS + 1 || index == CUT;
+      const bool right = told_count == told_before + 1 && told.rectSize[0] == GRID[0] && told.rectSize[1] == GRID[1] && told.resourceSize[0] == GRID[0]
+                         && told.resourceSize[1] == GRID[1] && told.frameIndex == FIRST_INDEX + index && !told.isMotionVectorInWorldSpace
+                         && std::abs((told.motionVectorScale[0] * static_cast<float>(GRID[0])) - 1.f) < 1.e-5f && std::abs((told.motionVectorScale[1] * static_cast<float>(GRID[1])) - 1.f) < 1.e-5f
+                         && told.accumulationMode == (restarts ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE);
+      if (!right && told_right) {
+        std::printf("  frame %u: rect %u x %u in %u x %u, index %u, mode %d, motion x %g\n", index, told.rectSize[0], told.rectSize[1], told.resourceSize[0], told.resourceSize[1],
+                    told.frameIndex, static_cast<int>(told.accumulationMode), told.motionVectorScale[0]);
+      }
+      told_right = told_right && right;
+    }
+    if (index + 1 != FRAMES) continue;
+
+    const auto denoised_pixels = ReadBack(nrd.Resolved().Get());
+    const auto texels = ReadBack(nrd.Texels());
+    const auto depth = ReadBack(drawn.depth.read.Get());
+    frame.cameras = nullptr;
+    nrd.Draw(context.Get(), frame, &error);
+    context->ClearState();
+    const size_t said = Messages();
+    const Picture denoised(denoised_pixels, VIEW[0]);
+    const Picture raw(ReadBack(nrd.Resolved().Get()), VIEW[0]);
+    Judge("H1 the host", error.empty() && said == 0 && denoised.finite && denoised.mean > 1.e-4 && std::abs((denoised.mean / raw.mean) - 1.0) <= 0.1 && denoised.step <= 0.5 * raw.step,
+          Text("%u frames, %zu messages, '%s'; mean %.5f against %.5f undenoised (within .1), a neighbour's step %.6f against %.6f (at most half)", FRAMES, said, error.c_str(),
+               denoised.mean, raw.mean, denoised.step, raw.step));
+    double worst = 0.0;
+    size_t sky_wrong = 0;
+    double texel_mean = 0.0;
+    for (size_t at = 0; at < texels.size(); ++at) {
+      const size_t x = (at % GRID[0]) * SCALE;
+      const size_t y = (at / GRID[0]) * SCALE;
+      const float drawn_depth = depth[(y * VIEW[0]) + x][0];
+      if (drawn_depth == 1.f) {
+        sky_wrong += (texels[at] == std::array<float, 4>{}) ? 0 : 1;
+        continue;
+      }
+      const auto rows = InverseRows(now);
+      const std::array<float, 4> clip = {((static_cast<float>(x) + 0.5f) / VIEW[0] * 2.f) - 1.f, 1.f - ((static_cast<float>(y) + 0.5f) / VIEW[1] * 2.f), drawn_depth, 1.f};
+      std::array<float, 4> place = {};
+      for (size_t row = 0; row < 4; ++row) place[row] = Dot({rows[row][0], rows[row][1], rows[row][2]}, {clip[0], clip[1], clip[2]}) + rows[row][3];
+      const double distance = std::sqrt(Dot({place[0], place[1], place[2]}, {place[0], place[1], place[2]})) / place[3];
+      const double apart = std::abs((texels[at][3] / distance) - 1.0);
+      worst = (apart <= worst) ? worst : apart;
+      texel_mean += Luminance(texels[at]) / static_cast<double>(texels.size());
+    }
+    Judge("H5 the texels", worst <= 1.e-3 && sky_wrong == 0 && std::abs((texel_mean / denoised.mean) - 1.0) <= 0.25,
+          Text("the distance within %.2e (at most 1e-3), %zu of the sky not 0, mean %.5f against the picture's %.5f (within .25)", worst, sky_wrong, texel_mean, denoised.mean));
+  }
+  Judge("H2 no cameras", raw_kept, "the trace's own light resolved, bit for bit");
+  Judge("H3 told", told_right, "the grid, the frame's number, the motion's scale, three restarts");
+  Judge("H4 bindings", bindings_kept, "the compute stage's, after every frame");
+}
+
+void D3() {
+  constexpr Size VIEW = {1280, 720};
+  constexpr uint32_t SCALE = 2;
+  const Camera camera = MovingCamera(VIEW, 0);
+  const Registers registers = RegistersOf(camera, VIEW);
+  camera_constants.Set(registers.data(), sizeof(registers));
+  const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 0, 1);
+  bounce_constants.Set(&settings, sizeof(settings));
+  const Drawn single(VIEW);
+  const Drawn four(VIEW, 4);
+  single.Draw(camera, camera, false);
+  four.Draw(camera, camera, false);
+  const Prepared prepared({VIEW[0] / SCALE, VIEW[1] / SCALE});
+  prepared.Draw(single.light.read.Get(), single.normal.read.Get(), single.depth.read.Get());
+  BounceNrd nrd;
+  std::string error;
+  if (!nrd.Create(device.Get(), VIEW, SCALE, &error)) return Judge("D3 setup", false, error);
+  const auto targets = nrd.Targets();
+  DrawInto(nrd.Trace(), {targets[0], targets[1]}, prepared.Inputs(), prepared.light.size);
+  std::array<std::vector<std::array<float, 4>>, 2> resolved;
+  for (const bool msaa : {false, true}) {
+    const Drawn& drawn = (msaa ? four : single);
+    nrd.Draw(context.Get(),
+             {
+                 .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
+                 .geometry = prepared.geometry.read.Get(),
+                 .camera = camera_constants.buffer.Get(),
+                 .constants = bounce_constants.buffer.Get(),
+                 .msaa = msaa,
+             },
+             &error);
+    resolved[msaa ? 1 : 0] = ReadBack(nrd.Resolved().Get());
+  }
+  const double mean = Picture(resolved[0], VIEW[0]).mean;
+  double worst = 0.0;
+  for (size_t index = 0; index < resolved[0].size(); ++index) {
+    const double apart = std::abs(Luminance(resolved[1][index]) - Luminance(resolved[0][index])) / std::max(Luminance(resolved[0][index]), 1.e-3 * mean);
+    worst = (apart <= worst) ? worst : apart;
+  }
+  Judge("D3 msaa", mean > 1.e-4 && worst <= 0.01, Text("every pixel within %.2e of the single-sampled resolve's (at most .01), mean %.5f", worst, mean));
+}
+
+}  // namespace
+
+int main(int count, char** arguments) {
+  if (count < 2) return 2;
+  folder = arguments[1];
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;  // the Total War games' own
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  if (!adapter
+      || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                                  context.GetAddressOf()))
+      || FAILED(device.As(&messages))) {
+    Stop("no D3D11 device with the debug layer");
+  }
+  messages->SetMessageCountLimit(~UINT64{0});
+  full_screen = Load<ID3D11VertexShader>("vs");
+  P3({arguments + 2, arguments + count});
+  P3b();
+  G();
+  H();
+  D3();
+  std::printf("%s\n", all_passed ? "ALL PASS" : "FAILED");
+  return all_passed ? 0 : 1;
+}

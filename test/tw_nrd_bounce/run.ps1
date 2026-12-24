@@ -1,0 +1,130 @@
+# Light Bounce's screen-space trace through NVIDIA's NRD inside the add-on (tests.cpp): light_bounce_nrd.hpp and nrd\light_bounce_nrd*.hlsl. The
+# files as they are must pass; each of $mutants, one changed copy, must fail in its row. amd64, on the graphics card alone, under a shared
+# ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
+# -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -Frames: folders of recorded frames (camera, light,
+# normal and depth.bin at 3840 x 2160; commas between) for P3 beside its own picture. -Out: the programs' folder. -External: a checkout's external folder.
+param([string]$Bin = '', [string]$Nrd = '', [string]$MathLib = '', [string]$External = '', [string]$Out = '', [string]$Frames = '', [string]$Lock = '',
+      [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [switch]$NoMutants)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$addon = Join-Path $root 'src\games\twattila'
+if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_d3d11' }
+if ($MathLib -eq '') { $MathLib = Join-Path $root 'build\downloads\nrd\NRD\_Build\_deps\mathlib-src' }
+if ($External -eq '') { $External = Join-Path $root 'external' }
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_bounce' }
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+
+$hits = 'hit += countbits(fresh) * REBLUR_FrontEnd_CompressHitDist(delta_length, view_z, hit_parameters, 1.f);'
+# The row that must fail, the file, what it says, what the mutant says.
+$mutants = @(
+  @('P3', 'light_bounce_trace.hlsli', $hits, "if (dot(front, normal) > 0.f && dot(-front, source.normal) > 0.01f) $hits"),  # the distance counted after the back-face test
+  @('P3', 'light_bounce_trace.hlsli', 'direction += dot(light, NRD_LUMINANCE) * share * front;', 'direction += light.g * share * front;'),
+  @('P3b', 'nrd\light_bounce_nrd_resolve.hlsl', 'const float2 at = float2(pixel) / LB.scale;', 'const float2 at = max((float2(pixel) + 0.5f) / LB.scale - 0.5f, 0.f);'),  # the rays' place
+  @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(before.xy / before.w - now.xy / now.w)', '(now.xy / now.w - before.xy / before.w)'),
+  @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(moved / LB.scale)', 'moved'),
+  @('G', 'nrd\light_bounce_nrd_guides.hlsl', 'normalize(mul(texel.normal, (float3x3)inv_view))', 'texel.normal'),
+  @('H5', 'light_bounce_nrd.hpp', 'nullptr, frame.geometry};', 'frame.geometry, nullptr};'),  # the geometry one slot off
+  @('H2', 'light_bounce_nrd.hpp', '(denoised ? denoised_ : traced_)', 'denoised_'),  # no cameras: last frame's light again
+  @('H3', 'light_bounce_nrd.hpp', 'frame.index, frame.restart, grid_,', 'frame.index, frame.restart, {grid_[0] / 2, grid_[1] / 2},'),
+  @('H4', 'light_bounce_nrd.hpp', 'context->CSSetConstantBuffers(CAMERA_SLOT, static_cast<UINT>(game_constants.size()), game_constants.data());', ''),
+  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'length(LoadGeometry(texel.xy, 0u, 0u).position)', 't_sh0.Load(texel).w'),  # NRD's own alpha
+  @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_')
+)
+
+function Invoke-Fxc([string]$Tree, [string]$Target, [string]$Entry, [string]$Source, [string[]]$Output) {
+  & (Join-Path $Bin 'fxc.exe') /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T $Target /E $Entry /I $Tree /I "$Nrd\Shaders" /I $MathLib @Output $Source | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "$Source ($Entry) failed" }
+}
+
+function Set-Text([string]$Path, [object[]]$Swaps) {
+  $text = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
+  foreach ($swap in $Swaps) {
+    if ($text.Split([string[]]@($swap[0]), [StringSplitOptions]::None).Count -ne 2) { throw "$Path must say once: $($swap[0])" }
+    $text = $text.Replace($swap[0], $swap[1])
+  }
+  [IO.File]::WriteAllText($Path, $text)
+}
+
+function Copy-Tree([string]$Tree) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $Tree 'nrd') | Out-Null
+  Get-ChildItem -LiteralPath $addon -File | Where-Object { $_.Name -match '\.(hlsli?|h)$' -or $_.Name -eq 'light_bounce_nrd.hpp' } | Copy-Item -Destination $Tree
+  Get-ChildItem -LiteralPath (Join-Path $addon 'nrd') -File | Copy-Item -Destination (Join-Path $Tree 'nrd')
+}
+
+if (-not $NoCompile) {
+  # P3's own trace: one sector of one slice a pass (b8), its ray's light, direction and distance packed as NVIDIA packs a ray.
+  $lab = Join-Path $testBuild 'lab'
+  Copy-Tree $lab
+  $ray = '((slice == lab_ray.x) ? (1u << lab_ray.y) : 0u)'
+  Set-Text (Join-Path $lab 'light_bounce_trace.hlsli') @(
+    @('// With its levels (light_bounce_levels).', "cbuffer lab : register(b8) { uint2 lab_ray; }`n"),
+    @('uint fresh = covered & ~occluded;', "uint fresh = covered & ~occluded & $ray;"),
+    @('hit += countbits(~occluded) * miss;', "hit += countbits(~occluded & $ray) * miss;"),
+    @('bounce /= slices;', 'bounce *= (float)BITMASK_SECTORS;'),
+    @('direction /= slices;', 'direction *= (float)BITMASK_SECTORS;'),
+    @('hit /= BITMASK_SECTORS * slices;', '')
+  )
+  Invoke-Fxc $lab 'ps_5_0' 'main' "$lab\nrd\light_bounce_nrd_trace.hlsl" @('/Fo', "$testBuild\lab.cso")
+  foreach ($pass in @(@('vs', 'vs_5_0', 'light_bounce_vs.vs_5_0'), @('prepare', 'ps_5_0', 'light_bounce_prepare.ps_5_0'), @('planes', 'ps_5_0', 'light_bounce_planes.ps_5_0'), @('levels', 'ps_5_0', 'light_bounce_levels_texel.ps_5_0'))) {
+    & (Join-Path $Bin 'fxc.exe') /nologo /O3 /T $pass[1] /E main /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Fo "$testBuild\$($pass[0]).cso" "$addon\$($pass[2]).hlsl" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "$($pass[2]) failed" }
+  }
+  Invoke-Fxc $addon 'ps_5_0' 'draw' "$PSScriptRoot\scene.hlsl" @('/Fo', "$testBuild\draw.cso")
+  Invoke-Fxc $addon 'cs_5_0' 'judge' "$PSScriptRoot\scene.hlsl" @('/Fo', "$testBuild\judge.cso")
+
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $testBuild
+  $builds = @(, @('tests', @()))
+  if (-not $NoMutants) {
+    for ($i = 0; $i -lt $mutants.Count; ++$i) { $builds += , @("mutant_$i", $mutants[$i]) }
+  }
+  foreach ($build in $builds) {
+    $tree = Join-Path $testBuild $build[0]
+    Copy-Tree $tree
+    if ($build[1].Count -ne 0) {
+      $row, $file, $before, $after = $build[1]
+      Set-Text (Join-Path $tree $file) @(, @($before, $after))
+    }
+    foreach ($shader in Get-ChildItem -LiteralPath (Join-Path $tree 'nrd') -Filter '*.hlsl') {
+      Invoke-Fxc $tree $(if ($shader.BaseName.EndsWith('_trace')) { 'ps_5_0' } else { 'cs_5_0' }) 'main' $shader.FullName @('/Vn', "__$($shader.BaseName)", '/Fh', "$tree\nrd\$($shader.BaseName).h")
+    }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' '--target=x86_64-pc-windows-msvc' /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 '-Wno-deprecated-declarations' /DRENODX_NRD_D3D11=1 -I $tree "-imsvc$tree\nrd" -I $addon -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "-imsvc$External\reshade" "-imsvc$External\frozen\include" "-imsvc$External\Detours\include" "-imsvc$External\gtl\include" "$PSScriptRoot\tests.cpp" "/Fo:$($build[0]).obj" "/Fe:$($build[0]).exe" /link d3d11.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
+    if ($LASTEXITCODE -ne 0) { throw "tw_nrd_bounce: $($build[0]) failed" }
+  }
+}
+if ($CompileOnly) { return }
+
+Set-Location -LiteralPath $testBuild
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($NoLock) {
+  'The runs under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_bounce (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
+} else {
+  "No $lockModule`: the runs without the lock."
+}
+try {
+  & .\tests.exe $testBuild @($Frames.Split(',', [StringSplitOptions]::RemoveEmptyEntries))
+  $code = $LASTEXITCODE
+  $missed = 0
+  if (-not $NoMutants) {
+    for ($i = 0; $i -lt $mutants.Count; ++$i) {
+      $row, $file, $before, $after = $mutants[$i]
+      $said = @(& ".\mutant_$i.exe" $testBuild)
+      if ($LASTEXITCODE -ne 1 -or @($said | Where-Object { $_.StartsWith("FAIL $row ") }).Count -eq 0) {
+        ++$missed
+        "MUTANT NOT CAUGHT by $row`: $before -> $after"
+        $said
+      }
+    }
+    "$($mutants.Count) mutants, $missed not caught"
+  }
+  if ($code -ne 0 -or $missed -ne 0) { throw 'tw_nrd_bounce failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+}
+$global:LASTEXITCODE = 0

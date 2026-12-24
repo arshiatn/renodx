@@ -1,0 +1,118 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The picture of tests.cpp: a floor, a wall of bright and dark tiles, a box and the sky over the wall, as Attila's G-buffer holds a
+// surface, and what NRD must be told of it (judge). Included with the folder of light_bounce.hlsli and NRD's shaders.
+#include "light_bounce.hlsli"
+#include "motion.hlsli"
+#include "NRD.hlsli"
+
+cbuffer Scene : register(b0) {
+  float4 now_rows[3];   // clip x, y, w of a world place, without the jitter
+  float4 last_rows[3];  // last frame's
+  uint flat_wall;       // 1: a wall 10 m before the camera alone, facing it
+}
+
+// Pixels left of it have a motion of their own, over the depth they were drawn at.
+static const int OWN_COLUMNS = 64;
+static const float2 OWN_MOTION = float2(3.f, -2.f);
+
+struct Surface {
+  float3 place;
+  float3 normal;
+  float3 light;
+  bool sky;
+};
+
+Surface SurfaceAt(int2 pixel) {
+  const float3 seen = BounceViewPositionAt(pixel, 0.5f);
+  const float3 way = mul(seen / seen.z, (float3x3)inv_view);
+  float nearest = 1.e9f;
+  Surface surface = (Surface)0;
+  if (flat_wall != 0u) {
+    nearest = 10.f;
+    surface.normal = -float3(inv_view._m20, inv_view._m21, inv_view._m22);
+    surface.light = 1.f;
+  } else {
+    if (way.y < 0.f) {
+      nearest = -camera_position.y / way.y;
+      surface.normal = float3(0.f, 1.f, 0.f);
+      surface.light = 0.05f;
+    }
+    const float wall = (14.f - camera_position.z) / way.z;
+    const float3 wall_place = camera_position + wall * way;
+    if (wall > 0.f && wall < nearest && wall_place.y < 5.f) {
+      nearest = wall;
+      surface.normal = float3(0.f, 0.f, -1.f);
+      surface.light = ((int(floor(wall_place.x)) + int(floor(wall_place.y))) & 1) ? float3(2.f, 1.f, 0.5f) : float3(0.1f, 0.2f, 0.3f);
+    }
+    const float3 low = (float3(0.5f, 0.f, 7.f) - camera_position) / way;
+    const float3 high = (float3(2.5f, 2.f, 9.f) - camera_position) / way;
+    const float3 enters = min(low, high);
+    const float3 leaves = max(low, high);
+    const float enter = max(max(enters.x, enters.y), enters.z);
+    if (enter > 0.f && enter < min(min(leaves.x, leaves.y), leaves.z) && enter < nearest) {
+      nearest = enter;
+      surface.normal = float3(enters.x == enter, enters.y == enter, enters.z == enter) * -sign(way);
+      surface.light = float3(0.2f, 0.6f, 0.2f);
+    }
+  }
+  surface.sky = nearest > 1.e8f;
+  surface.place = camera_position + nearest * way;
+  return surface;
+}
+
+float DepthOf(Surface surface) {
+  const float4 clip = mul(float4(surface.place, 1.f), view_projection);
+  return surface.sky ? 1.f : (clip.z / clip.w);
+}
+
+struct Drawn {
+  float4 light : SV_Target0;    // R11G11B10_FLOAT
+  float4 normal : SV_Target1;   // channel 1
+  float depth : SV_Target2;     // channel 4
+  uint2 stencil : SV_Target3;   // R8G8_UINT, material_id.hpp Stencil's
+  uint2 motion : SV_Target4;    // object_motion.hpp Targets redrawn
+};
+
+Drawn draw(float4 position : SV_Position) {
+  const int2 pixel = int2(position.xy);
+  const Surface surface = SurfaceAt(pixel);
+  Drawn drawn;
+  drawn.depth = DepthOf(surface);
+  drawn.light = float4(surface.sky ? 5.f : surface.light, 0.f);
+  drawn.normal = float4(surface.normal * 0.5f + 0.5f, 0.f);
+  drawn.stencil = uint2(0u, 0x10u * ((uint(pixel.x) / 16u) % 3u));
+  drawn.motion = (pixel.x < OWN_COLUMNS && !surface.sky) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
+  return drawn;
+}
+
+Texture2D<float> t_view_z : register(t0);
+Texture2D<float4> t_normal_roughness : register(t1);
+Texture2D<float4> t_motion : register(t2);
+RWTexture2D<float4> judged : register(u0);
+
+// What light_bounce_nrd_guides wrote against this picture's own surface at the texel's top-left pixel: x the view depth's error (its
+// share), y the normal's (1 - cosine), z the material id's, w the motion's in texels. Negative x: the sky, rightly told.
+[numthreads(8, 8, 1)]
+void judge(uint3 id : SV_DispatchThreadID) {
+  const int2 pixel = int2(id.xy) * (int)LB.scale;
+  if (any(pixel >= int2(BounceViewportSize()))) return;
+  const Surface surface = SurfaceAt(pixel);
+  if (surface.sky) {
+    judged[id.xy] = (t_view_z[id.xy] == 1.0e7f && all(t_motion[id.xy].xy == 0.f)) ? float4(-1.f, 0.f, 0.f, 0.f) : 1.f;
+    return;
+  }
+  const float4 place = float4(surface.place, 1.f);
+  const float3 now = float3(dot(place, now_rows[0]), dot(place, now_rows[1]), dot(place, now_rows[2]));
+  const float3 last = float3(dot(place, last_rows[0]), dot(place, last_rows[1]), dot(place, last_rows[2]));
+  float2 moved = (last.xy / last.z - now.xy / now.z) * float2(0.5f, -0.5f) * BounceViewportSize();
+  if (pixel.x < OWN_COLUMNS) moved = OWN_MOTION;
+  float material;
+  const float3 normal = NRD_FrontEnd_UnpackNormalAndRoughness(t_normal_roughness[id.xy], material).xyz;
+  const uint mark = (uint(pixel.x) / 16u) % 3u;
+  judged[id.xy] = float4(abs(t_view_z[id.xy] / now.z - 1.f), 1.f - dot(normal, surface.normal), abs(material - ((mark == 0u) ? 0.f : (mark + 1.f))),
+                         length(t_motion[id.xy].xy - moved / LB.scale));
+}
