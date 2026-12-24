@@ -290,9 +290,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;
             bounce += light * share;
-            // The very sectors that take its light, run by run: each newly covered sector's own direction x its weight, as Skyrim
-            // Community Shaders' screen-space GI adds up the direction for NRD (its gi.cs.hlsl IntegrateBitfield; the light itself:
-            // Therrien, Levesque and Gilet 2023, Algorithm 1 line 23). Not the sample's whole arc x the share still fresh: with Auto
+            // The very sectors that take its light (Therrien, Levesque and Gilet 2023, Algorithm 1 line 23), run by run: the L1 moments
+            // (Ramamoorthi and Hanrahan 2001) integrated exactly over each run of newly covered sectors (bitmask_sh.hlsli
+            // BitmaskShIntegral). [A direction summed over the newly covered sectors too, for NRD, each at its middle and weighted by the
+            // normal's cosine: Skyrim Community Shaders' pull request 2573, diffuseGI.cs.hlsl IntegrateBitfield; GPL-3.0-or-later, the
+            // place alone is named, none of its text is here.] Not the sample's whole arc x the share still fresh: with Auto
             // Thickness an arc reaches back over what its occluder covers already, and the light came out 14 degrees off in a plain room.
             // An edge that BitmaskSectors rounds down to sector k lies anywhere from (k - jitter) / 32 to (k + 1 - jitter) / 32: its middle
             // (the lower end turned the light by half a sector, 2 degrees, away from the normal's side); the first from 0, the last to 1.

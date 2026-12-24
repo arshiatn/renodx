@@ -3264,7 +3264,7 @@ void ConfigureAddon() {
   });
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
-  // at this strength (0: today's, nothing traced for it; test/tw_thrones_ssr part I).
+  // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "PathTracedReflectionOcclusion",
       .binding = &path_reflection_occlusion,
