@@ -2259,7 +2259,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
   const D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO,
                                                .DepthFunc = D3D11_COMPARISON_ALWAYS};
-  // The game's own shaders get their stream output at their first capture (game_outputs).
+  // The game's own shaders get their stream output at their first capture (game_outputs); so does, in a clip-space game, a
+  // SceneShader::cascade_world cascade's capture version: it streams out through its cascade_keep, never by itself, and need not
+  // write the TEXCOORD0 asked for here (Shogun 2's RtCascadeLeaf: this failed, and all ray tracing with it).
   bool made = std::ranges::all_of(scene_shaders, [&](const SceneShader& shader) {
     auto& vertex_shader = objects.capture_shaders.emplace_back();
     auto& stream_output = objects.capture_outputs.emplace_back();
@@ -2300,7 +2302,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
         && (shader.cut_out_shader.empty()
             || (vertex(shader.cut_out_shader, &cut_out_shader, "the cut-out vertex shader")
                 && streamed(shader.cut_out_shader, corner, STRIDE, &cut_out_output, "the cut-out stream output")))
-        && (shader.capture_shader.empty()
+        && (shader.capture_shader.empty() || (clip_captures && shader.cascade_world)
             || (vertex(shader.capture_shader, &vertex_shader, "the capturing vertex shader")
                 && streamed(shader.capture_shader, corner, STRIDE, &stream_output, "the capture's stream output")))
         && (shader.rows_shader.empty()

@@ -13,6 +13,9 @@
 //    frames whose time, matrix or vertices alone changed, in the same buffers, each of its corners is where the game's vertex shader puts
 //    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both, two cloths of one buffer too. CONTROL: the two
 //    frames are apart.
+//    Every caster out of view that moves (TestOutOfView: SCENE_SHADERS' and the campaign's flags in a shadow map), through Capture: with
+//    a main view that sees nothing each corner is where its capture version puts it (tw_shogun2_shaders part 11: where the game's does),
+//    bit for bit; with one that sees everything each triangle is a point. A triangle with a faded card's corner (no number) is not judged.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
@@ -22,7 +25,7 @@
 //    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off or on the campaign map, 0xC3E0E939, the darker of the two) at every render pixel, nothing
 //    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
 // The D3D11 debug layer (where installed) stays silent.
-// tests.exe <the game's csos>
+// tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
 
 #include <d3d11_1.h>
@@ -149,7 +152,8 @@ ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code) {
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC input = {};
     reflection->GetInputParameterDesc(index, &input);
-    elements.push_back({input.SemanticName, input.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    const DXGI_FORMAT format = (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+    elements.push_back({input.SemanticName, input.SemanticIndex, format, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
   }
   ComPtr<ID3D11InputLayout> layout;
   device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), layout.GetAddressOf());
@@ -171,12 +175,12 @@ Values ReadBuffer(ID3D11Buffer* buffer, UINT first, UINT count) {
   return result;
 }
 
-// `count` outputs of `semantic` of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
+// `count` outputs of `semantic`, from its index `first` on, of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
 // layout made from the game's vertex shader `layout_code`.
 Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
-                 ID3D11Buffer* camera, ID3D11Buffer* motion) {
+                 ID3D11Buffer* camera, ID3D11Buffer* motion, UINT first = 0) {
   std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
-  for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = index, .ComponentCount = 4});
+  for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = first + index, .ComponentCount = 4});
   const UINT stride = count * 16;
   const auto corner_count = static_cast<UINT>(corners.size());
   const auto layout = CornerLayout(layout_code);
@@ -542,6 +546,100 @@ void TestWaving() {
   runtime.settings = {};
 }
 
+void TestOutOfView() {
+  constexpr UINT CORNERS = 3000;
+  std::mt19937 random(19);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  auto& runtime = core::runtime;
+  runtime.settings = {.sun_shadows = true, .sprite_shadows = true, .far_tree_shadows = true, .casters_out_of_view = true};
+  runtime.frame = 2000;
+  std::array<float, 256 * 4> constants = {};
+  for (auto& value : constants) value = spread(random);
+  const auto constant_buffer = Buffer(constants.data(), sizeof(constants), D3D11_BIND_CONSTANT_BUFFER);
+  // The soldiers' animation map: 256 bones, four instances.
+  constexpr UINT BONE_TEXELS = 256 * 3;
+  std::vector<std::array<float, 4>> bones(size_t{BONE_TEXELS} * 4);
+  for (auto& texel : bones) texel = {spread(random), spread(random), spread(random), spread(random)};
+  const auto animation_map = View(Texture(BONE_TEXELS, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, bones.data(), BONE_TEXELS * 16).Get());
+  // The sun's shadow map: four cascades.
+  const D3D11_TEXTURE2D_DESC map_desc = {
+      .Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 4, .Format = DXGI_FORMAT_D32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  ComPtr<ID3D11Texture2D> map;
+  device->CreateTexture2D(&map_desc, nullptr, map.GetAddressOf());
+  ComPtr<ID3D11DepthStencilView> map_view;
+  device->CreateDepthStencilView(map.Get(), nullptr, map_view.GetAddressOf());
+
+  std::vector<SceneShader> casters;
+  std::ranges::copy_if(rays::SCENE_SHADERS, std::back_inserter(casters), &SceneShader::cascade_world);
+  context->OMSetRenderTargets(0, nullptr, map_view.Get());
+  SceneShader flags = {.hash = 0x40E181C2u};
+  Check(rays::HOST.scene_draw(context.Get(), &flags), "out of view: the campaign's flags taken from the shadow map");
+  casters.push_back(flags);
+  Check(casters.size() == 14, "out of view: %zu moving casters", casters.size());
+  for (auto& shader : casters) {
+    shader.foliage = false;  // no mask here
+    std::vector<Corner> corners(CORNERS);
+    for (auto& corner : corners) {
+      for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3DReflect(shader.capture_shader.data(), shader.capture_shader.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+    D3D11_SHADER_DESC reflected = {};
+    reflection->GetDesc(&reflected);
+    for (UINT index = 0; index < reflected.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.ComponentType != D3D_REGISTER_COMPONENT_UINT32) continue;
+      for (auto& corner : corners) corner[input.Register].fill(std::bit_cast<float>(static_cast<uint32_t>(random() % 4)));  // the animation map's row
+    }
+    // RtCascadeLeaf's world, or the world alone (rt_outside_view's RT_LEAF, RT_WORLD).
+    const UINT world_index = (shader.cascade_keep.data() == std::span<const uint8_t>(__rt_outside_view_leaf).data()) ? 2 : 0;
+    context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
+    const auto places = StreamOut(shader.capture_shader, shader.capture_shader, "TEXCOORD", 1, corners, constant_buffer.Get(), nullptr, world_index);
+
+    const auto layout = CornerLayout(shader.capture_shader);
+    const auto vertex_buffer = Buffer(corners.data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
+    const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
+    const UINT stride = sizeof(Corner);
+    const UINT offset = 0;
+    context->IASetInputLayout(layout.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
+    context->VSSetConstantBuffers(0, static_cast<UINT>(slots.size()), slots.data());
+    context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
+    context->OMSetRenderTargets(0, nullptr, map_view.Get());
+    for (const bool seen : {false, true}) {
+      ++runtime.frame;
+      runtime.captures.clear();
+      runtime.slices.clear();
+      runtime.captured_keys.clear();
+      runtime.world_vertices = core::WORLD_BASE;
+      // Clip (0, 0, 0.5, 1) for every place, or (3, 0, 0.5, 1).
+      runtime.main_view_projection = {0.f, 0.f, 0.f, seen ? 0.f : 3.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.5f, 0.f, 0.f, 0.f, 1.f};
+      runtime.main_view_frame = runtime.frame - 1;  // the shadow maps come before the main view: the last frame's
+      action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+      core::Capture(command, shader);
+      const uint32_t taken = runtime.world_vertices - core::WORLD_BASE;
+      size_t judged = 0;
+      size_t apart = 0;
+      const auto captured = (taken == CORNERS) ? ReadBuffer(runtime.objects.captured.Get(), core::WORLD_BASE, CORNERS) : Values();
+      for (size_t first = 0; !captured.empty() && first < CORNERS; first += 3) {
+        const auto triangle = std::span(places).subspan(first, 3);
+        if (std::ranges::any_of(triangle, [](const auto& place) { return !std::isfinite(place[0]) || !std::isfinite(place[1]) || !std::isfinite(place[2]); })) continue;
+        for (size_t corner = 0; corner < 3; ++corner) {
+          ++judged;
+          apart += (std::memcmp(&captured[first + corner], &triangle[seen ? 0 : corner], 3 * sizeof(float)) != 0) ? 1 : 0;
+        }
+      }
+      Check(taken == CORNERS && judged >= CORNERS / 10 && apart == 0, "out of view: 0x%08X, %s: %u corners captured, %zu judged, %zu not where they belong", shader.hash,
+            seen ? "all in the view" : "none in the view", taken, judged, apart);
+    }
+    context->ClearState();
+  }
+  runtime.objects = {};
+  runtime.settings = {};
+}
+
 void TestCampaignTree() {
   const auto entry = std::ranges::find(rays::SCENE_SHADERS, 0xBBB96766u, &SceneShader::hash);
   if (entry == rays::SCENE_SHADERS.end()) {
@@ -711,7 +809,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   folder = argv[1];
-  HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
+  HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (argc > 2) ? 0 : D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
                                    device.GetAddressOf(), nullptr, context.GetAddressOf());
   if (FAILED(made)) {
     std::printf("no debug layer (0x%08lX)\n", made);
@@ -726,6 +824,7 @@ int main(int argc, char** argv) {
   TestMotion();
   TestScene();
   TestWaving();
+  TestOutOfView();
   TestSoldiers();
   TestCampaignTree();
   TestSunMask();
