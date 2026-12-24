@@ -5,7 +5,7 @@
 
 RWTexture2D<float4> picture_positions : register(u200);
 RWTexture2D<float4> picture_normals : register(u201);
-RWTexture2D<unorm float4> picture_albedo : register(u202);
+RWTexture2D<float4> picture_albedo : register(u202);
 RWTexture2D<unorm float> picture_roughness : register(u203);
 RWStructuredBuffer<float4> picture_rows : register(u204);
 

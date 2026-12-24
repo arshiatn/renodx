@@ -124,8 +124,8 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
          && abs(dot(a.diffuse_albedo, luminance) - dot(b.diffuse_albedo, luminance)) <= 0.25f;
 }
 
-// A material in two words, eight bits a field: the guides' own precision, so this frame's fields and the last frame's
-// copy of them are the same numbers.
+// A material in two words, eight bits a field: the roughness guide's own precision, and RAB_GetGBufferSurface rounds this
+// frame's base colour to them, so this frame's fields and the last frame's copy of them are the same numbers.
 uint2 PtPackMaterial(RAB_Material material) {
   const uint3 albedo = uint3(saturate(material.diffuse_albedo) * 255.f + 0.5f);
   const uint4 specular = uint4(saturate(float4(material.specular_f0, material.roughness)) * 255.f + 0.5f);
