@@ -963,7 +963,7 @@ class RtScene12 {
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
-      return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
+      return Fail(dlaa_bridge::NO_RAY_TRACING);
     }
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.

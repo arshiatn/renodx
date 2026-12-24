@@ -1269,6 +1269,9 @@ static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the wh
 static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_total) == 964976 && SharedBytes(46) == 964992,
               "version 46's recordings could not be read");
 
+// The helper's word (rt_status) where the graphics card or its driver has no DirectX Raytracing 1.1: no ray tracing on it, for good.
+constexpr const char* NO_RAY_TRACING = "Ray tracing needs a GPU and driver with DXR 1.1";
+
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.
 constexpr uint32_t HELPER_EXIT_DONE = 0;  // the game ended; a rescue: every fence signalled

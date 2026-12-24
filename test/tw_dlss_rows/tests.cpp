@@ -10,6 +10,9 @@
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
+// D7 (12-25) other cards. Without DXR 1.1 (the helper's NO_RAY_TRACING): no ray-traced effect asked for, one line under each of
+//    the four methods and no other reason beside it; with it no such line. DLSS refused: Ray Reconstruction counts as off,
+//    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -22,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "src/games/twattila/rt_scene.hpp"
@@ -45,9 +49,10 @@ static void Check(bool passed, const std::string& what) {
   failures += (passed ? 0 : 1);
 }
 
+static twattila::rt_scene::Sliders ray_sliders = {};
+
 static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bindings) {
   static feature::SssSliders shadows = {};
-  static twattila::rt_scene::Sliders rays = {};
   static float ssao_mode = 1.f;
   static float strength = 1.f;
   static float hierarchical = 0.f;
@@ -55,11 +60,11 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   std::vector<Setting*> settings;
   feature::AppendSss(&settings, &shadows);
   feature::AppendAa(&settings, sliders, true, true);
-  twattila::rt_scene::AppendSettings(&settings, &rays, sliders, true, true, feature::AA_SECTION, &strength);
+  twattila::rt_scene::AppendSettings(&settings, &ray_sliders, sliders, true, true, feature::AA_SECTION, &strength);
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
-  bindings.rt = &rays;
+  bindings.rt = &ray_sliders;
   bindings.ssao_mode = &ssao_mode;
   bindings.light_bounce_strength = &strength;
   bindings.ssr_hierarchical = &hierarchical;
@@ -178,6 +183,55 @@ int main() {
     is_shown = is_shown && (*ground)->is_visible();
   }
   Check(is_shown && (*ground)->section == page::AA_SECTION && more != attila.end() && ground < more, "D6 Sharper Ground: under Anti-Aliasing and Upscaling, always shown, above More Options");
+  // D7. More Options opened, as drawn.
+  imgui_function_table drawn = {};
+  drawn.PushStyleColor2 = [](ImGuiCol, const ImVec4&) {};
+  drawn.PopStyleColor = [](int) {};
+  drawn.TreeNodeEx = [](const char*, ImGuiTreeNodeFlags) { return true; };
+  imgui_function_table_instance() = &drawn;
+  const auto other_cards = Rows(&sliders, {.has_path_ambient = true, .unified = true});
+  for (Setting* const setting : other_cards) {
+    if (setting->label.starts_with("More Options")) setting->on_draw();
+  }
+  const auto lines = [&](const char* part) {
+    return std::ranges::count_if(other_cards, [&](const Setting* setting) { return setting->label.find(part) != std::string::npos && setting->is_visible(); });
+  };
+  ray_sliders.sun_shadows = ray_sliders.ambient_occlusion = ray_sliders.reflections = ray_sliders.path_ambient = ray_sliders.unified = 1.f;
+  ray_sliders.light_bounce = 2.f;
+  sliders.method = 6.f;
+  const auto asked = [&] {
+    const auto settings = twattila::rt_scene::SettingsOf(ray_sliders, sliders, 1.f);
+    return settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || settings.path_tracing || settings.reflections || settings.local_lights;
+  };
+  const bool asked_before = asked();
+  const auto refusals_before = lines("can't trace rays");
+  const auto reasons_before = lines("ReSTIR PT needs");
+  bridge.rays_refused = true;
+  Check(asked_before && refusals_before == 0 && reasons_before == 1, "D7 a card with rays: they are asked for, no line of a refusal");
+  Check(!asked() && lines("can't trace rays") == 4 && lines("ReSTIR PT needs") == 0,
+        "D7 a card without rays: none asked for, one line under each of the four methods and no other reason beside it");
+  bridge.rays_refused = false;
+  sliders.method = 5.f;
+  sliders.ray_reconstruction = 1.f;
+  const bool reconstructs = feature::Reconstructing(sliders);
+  const auto reasons_dlss = lines("DLSS can't start");
+  const Setting* const denoiser = find(other_cards, "RayTracingDenoiser");
+  const bool denoiser_before = denoiser != nullptr && denoiser->is_visible();
+  bridge.dlss_refused = true;
+  Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
+            && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
+        "D7 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
+  bridge.dlss_refused = false;
+  for (const auto& [vendor, name, shown] : {std::tuple{0x10DEu, "NVIDIA", true}, std::tuple{0x1002u, "AMD", false}, std::tuple{0x8086u, "Intel", false}}) {
+    bridge_api::gpu_vendor = vendor;
+    bool as_expected = true;
+    for (const char* const key : {"RayTracedGrassSway", "RayTracedSwayRange", "RayTracedOffScreenSway"}) {
+      const Setting* const row = find(other_cards, key);
+      as_expected = as_expected && row != nullptr && row->is_visible() == shown;
+    }
+    const Setting* const range = find(other_cards, "RayTracedGrassShadowRange");
+    Check(as_expected && range != nullptr && range->is_visible(), std::string("D7 the swaying shadows' rows on ") + name);
+  }
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

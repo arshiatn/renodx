@@ -242,7 +242,7 @@ inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_recons
 // trace for them, so they keep ray tracing off).
 // `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
 inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
-  const bool dlaa = feature_settings::Upscaling(aa);
+  const bool dlaa = feature_settings::Upscaling(aa) && !dlaa_bridge::RaysRefused();
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
                             && !screen_space_shadows::AmbientNotAsExpected();

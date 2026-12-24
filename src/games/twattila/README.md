@@ -1420,7 +1420,7 @@ Build: `cmake --build --preset clang-x86-release --target renodx-twattila.addon3
 Download: https://github.com/arshiatn/renodx/releases?q=twattila&expanded=true (Nexus blocks the zip; Steam Workshop takes only the game's .pack
 mods, not ReShade add-ons or the helper). Ray and path tracing: an upscaler (DLSS, FSR or XeSS) and NVIDIA RTX; fastest on
 RTX 40 and 50 with a current driver (DXR 1.2: their hardware speeds up Opacity Micromaps and Shader Execution Reordering).
-Experimental on AMD RX 6000 and newer and Intel Arc (DXR 1.1, the built-in denoisers, slower; never run on their drivers yet).
+Experimental on AMD RX 6000 and newer and Intel Arc (DXR 1.1, NVIDIA's NRD denoisers, slower; never run on their drivers yet).
 
 ## v140 (2026-11-05, WH3's batch 5; built, not run in game; renodx-tw-dlaa64.exe helper89, bridge v29: ship them together; no players' zip)
 

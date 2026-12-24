@@ -308,6 +308,8 @@ struct Bridge {
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
   // read by the settings' thread too).
   std::atomic<bool> dlss_refused = false;
+  // This graphics card or its driver has no DirectX Raytracing 1.1 (NO_RAY_TRACING): the settings run without rays (RaysRefused).
+  std::atomic<bool> rays_refused = false;
   // The colour last written into `color` is the light's square root (the upscaler's input for L, M, Ray Reconstruction): the
   // helper's paths square it back (RT_PATH_COLOR_SQUARE_ROOT).
   bool color_square_root = false;
@@ -2464,6 +2466,10 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
     renodx::utils::log::w("[Total War] DLSS could not start (", bridge.status, "): FSR runs in its place until the game restarts.");
   }
+  // Latched too: the word goes with the rays' requests, which end here.
+  if (bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with(NO_RAY_TRACING) && !bridge.rays_refused.exchange(true)) {
+    renodx::utils::log::w("[Total War] ", NO_RAY_TRACING, ": the effects without rays run in their place until the game restarts.");
+  }
   if (bridge.shared != nullptr) {
     // Ray tracing's counts change every frame: its line is logged when the part before ": " changes, else with Log Details
     // each minute.
@@ -2512,6 +2518,11 @@ inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.
 inline bool DlssRefused() {
   return bridge.dlss_refused.load(std::memory_order_relaxed);
+}
+
+// This graphics card or its driver can not trace rays: the settings run the effects without them.
+inline bool RaysRefused() {
+  return bridge.rays_refused.load(std::memory_order_relaxed);
 }
 
 // A present through frame generation (the frame and HUD-less frame written on `context` before this): the helper copies
