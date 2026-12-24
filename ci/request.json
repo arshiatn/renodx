@@ -1,30 +1,10 @@
 {
- "commit": "aa58a5b7adf3f84c89467045de8dcc21d7511006",
- "epoch": 1798151180,
- "asked": 1798151235,
+ "commit": "5f10ded144bab17a3a46be6b8b930308d34c87e3",
+ "epoch": 1798151301,
+ "asked": 1798151331,
  "jobs": [
   {
-   "target": "twpharaohdynasties",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x64"
-  },
-  {
-   "target": "twshogun2completeedition",
-   "arch": "x64"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x64"
-  },
-  {
-   "target": "twtroy",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer2",
+   "target": "twromeremastered",
    "arch": "x64"
   }
  ],
