@@ -70,6 +70,10 @@
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
+//   T-WAVES the same host, a row that waves (MotionShader::waves: Thrones' and Attila's banner): at rest, 120 frames, and carried at
+//           2 m/s from when it is seen moving, drawn again and in the game's own draw: in every frame the motion of the game's
+//           shader at both frames' times, rows and cameras, within 1e-3 px (the redraw's: and a step of its 16-bit floats).
+//           CONTROLS: this frame's time twice; the row's flag not read; a moving one not recorded.
 //   T-KEPT  (R-2372) the vertex stage's slots kept known through a run (object_motion.hpp kept_views): 35 draws a frame of soldiers,
 //           rigid objects, a leaf, a cloth and the ocean, between them the game's calls that change a slot (told through what Install
 //           registered, as ReShade tells them), another add-on's effects and the add-on's own binds that tell nothing: the motions,
@@ -246,6 +250,7 @@ struct Row {
   om::MotionKind kind = om::MotionKind::RIGID;
   std::string record = {};        // its record shader's stem (rigid rows: their own)
   uint8_t history_textures = 0;
+  bool waves = false;
 };
 static const Row RIGID_SM3 = {"rigid_sm3", "vs_4_0", 0x347F3DD9};
 static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
@@ -450,7 +455,7 @@ static void Start(Host* host, const Row& row, bool follows = true) {
   om::internal::targets_kept.store(false);
   om::internal::bindings_kept.store(false);
   host->rows[0] = {.hash = row.hash, .motion_shader = host->motion_code, .kind = row.kind, .record_shader = host->record_code,
-                   .history_textures = row.history_textures, .draw_shader = host->draw_code, .places_shader = host->places_code};
+                   .history_textures = row.history_textures, .draw_shader = host->draw_code, .places_shader = host->places_code, .waves = row.waves};
   om::internal::state.shaders = {.shaders = host->rows,
                                  .wind_pixel_shader = host->redraw_pixel_code,
                                  .unit_pixel_shader = host->redraw_pixel_code,
@@ -2559,6 +2564,132 @@ static void TestOldHost() {
   const std::string after = redraws(&past, &after_count);
   Check(after_count != before_count, "CONTROL T-OLD past_compute_shader set for it: the count must change (with the word nothing is drawn again: ruling V32)",
         std::format("{} redraws, words {}", after_count, after));
+}
+
+// ---------------------------------------------------------------------------------------------------------------- T-WAVES
+
+// The banner on a host without past_compute_shader, drawn again and in-draw, each frame's motion at a pixel against the game's
+// own shader: its three corners of this frame and of the last one, by stream output with the constants and rows of their frame.
+static void TestWaves() {
+  Row row = BANNER;
+  row.waves = true;
+  ComPtr<ID3D11PixelShader> whole_shader;
+  std::vector<uint8_t> whole_code = CompileText(R"(void main(float4 position : SV_Position, float4 world : TEXCOORD0, float4 uv : TEXCOORD1, float4 normal : TEXCOORD2,
+    out float4 a : SV_Target0, out float4 b : SV_Target1, out float4 c : SV_Target2) { a = float4(world.xyz, 1.f); b = uv; c = normal; })",
+                                                "a pixel shader without holes", "ps_4_0");
+  Require(SUCCEEDED(device->CreatePixelShader(whole_code.data(), whole_code.size(), nullptr, whole_shader.GetAddressOf())), "pixel shader");
+  std::swap(game_pixel_shader, whole_shader);
+  std::swap(game_pixel_code, whole_code);
+  using Corners = std::array<std::array<float, 4>, 3>;
+  constexpr float STEP = 1.f / 60.f;
+  constexpr int FRAMES = 120;
+  // A mesh first seen is recorded in its frames 0 and 1 and its flags are read three frames after that.
+  constexpr int SEEN_MOVING = 8;
+  // `carried`: 2 m/s. The frames whose motion is wrong or not there, the largest error, the largest motion.
+  const auto run = [&](Host* host, bool in_draw, bool carried, const std::string& name, bool must_fail) {
+    Start(host, row);
+    const auto quad = Quad(host->vertex_stride, 0.5f);
+    const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 1> POSITION = {{{.SemanticName = "SV_Position", .SemanticIndex = 0, .ComponentCount = 4}}};
+    constexpr UINT STRIDE = 16;
+    ComPtr<ID3D11GeometryShader> out;
+    Require(SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(host->game_code.data(), host->game_code.size(), POSITION.data(), 1, &STRIDE, 1,
+                                                                   D3D11_SO_NO_RASTERIZED_STREAM, nullptr, out.GetAddressOf())), "the game's position");
+    const auto streamed = MakeBuffer(sizeof(Corners), D3D11_BIND_STREAM_OUTPUT);
+    Corners before = {};
+    double largest = 0.0;
+    double motion = 0.0;
+    int wrong = 0;
+    int missing = 0;
+    int first_wrong = -1;
+    int drawn_there = 0;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(NearCamera(0), STEP);
+      const Rows rows = At(carried ? -2.0 + (2.0 * STEP * frame) : 0.0, 1.0, 0.0, 0.4);
+      const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
+      BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
+      constexpr UINT START = 0;
+      ID3D11Buffer* target = streamed.Get();
+      context->GSSetShader(out.Get(), nullptr, 0);
+      context->SOSetTargets(1, &target, &START);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      context->Draw(3, 0);
+      target = nullptr;
+      context->SOSetTargets(1, &target, &START);
+      context->GSSetShader(nullptr, nullptr, 0);
+      Corners now = {};
+      const auto bytes = ReadBuffer(streamed.Get(), sizeof(Corners));
+      std::memcpy(now.data(), bytes.data(), sizeof(Corners));
+      BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
+      Command command = MakeCommand(*host, 6, 1, 0);
+      bool draw_again = false;
+      drawn_there += (om::internal::DrawObjectMotion(command, &draw_again) ? 1 : 0);
+      context->DrawInstanced(6, 1, 0, 0);
+      if (draw_again) om::internal::DrawObjectMotion(command, nullptr);
+      EndFrame();
+      // The first triangle's middle pixel: its weights by its corners' places now, over their w.
+      std::array<std::array<double, 2>, 3> places = {};
+      for (size_t corner = 0; corner < 3; ++corner) {
+        places[corner] = {((static_cast<double>(now[corner][0]) / now[corner][3] * 0.5) + 0.5) * WIDTH, (0.5 - (static_cast<double>(now[corner][1]) / now[corner][3] * 0.5)) * HEIGHT};
+      }
+      const std::array<double, 2> pixel = {std::floor((places[0][0] + places[1][0] + places[2][0]) / 3.0), std::floor((places[0][1] + places[1][1] + places[2][1]) / 3.0)};
+      const auto area = [](const std::array<double, 2>& a, const std::array<double, 2>& b, const std::array<double, 2>& c) {
+        return ((b[0] - a[0]) * (c[1] - a[1])) - ((b[1] - a[1]) * (c[0] - a[0]));
+      };
+      const std::array<double, 2> center = {pixel[0] + 0.5, pixel[1] + 0.5};
+      const std::array<double, 3> weights = {area(center, places[1], places[2]) / now[0][3], area(places[0], center, places[2]) / now[1][3], area(places[0], places[1], center) / now[2][3]};
+      const auto place = [&](const Corners& corners) {
+        std::array<double, 4> clip = {};
+        for (size_t corner = 0; corner < 3; ++corner) {
+          for (size_t axis = 0; axis < 4; ++axis) clip[axis] += weights[corner] * corners[corner][axis];
+        }
+        return std::array{clip[0] / clip[3] * 0.5 * WIDTH, clip[1] / clip[3] * -0.5 * HEIGHT};
+      };
+      if (frame >= (carried ? SEEN_MOVING : 1)) {
+        const auto here = place(now);
+        const auto there = place(before);
+        const Texel texel = ReadWordsAt({pixel})[0];
+        const std::array<double, 2> expected = {there[0] - here[0], there[1] - here[1]};
+        const std::array<double, 2> stored = {texel.x, texel.y};
+        bool right = texel.word == 2;
+        missing += (right ? 0 : 1);
+        for (size_t axis = 0; axis < 2 && texel.word != 0; ++axis) {
+          const double error = std::abs(stored[axis] - expected[axis]);
+          // 1e-3 px, and for the redraw what its target cuts off (motion.hlsli MotionTexel): up to a step of a 16-bit float at that motion.
+          const double rounded = (in_draw ? 0.0 : std::ldexp(1.0, std::max(std::ilogb(std::max(std::abs(expected[axis]), 1e-9)), -14) - 10));
+          right = right && error <= 1e-3 + rounded;
+          largest = std::max(largest, error);
+          motion = std::max(motion, std::abs(expected[axis]));
+        }
+        if (!right) {
+          ++wrong;
+          first_wrong = (first_wrong < 0 ? frame : first_wrong);
+        }
+      }
+      before = now;
+    }
+    const bool good = wrong == 0 && motion > 0.1 && (in_draw ? drawn_there != 0 : drawn_there == 0);
+    Check(must_fail ? !good : good, name,
+          std::format("{} frames wrong (the first {}), {} without a motion, the largest error {:.2e} px (bar 1e-3), motion up to {:.2f} px, {} frames in the game's own draw", wrong,
+                      first_wrong, missing, largest, motion, drawn_there));
+  };
+  const int failures_before = failures;
+  for (const bool in_draw : {false, true}) {
+    const std::string way = (in_draw ? " in the game's own draw" : " drawn again");
+    Host host = MakeHost(row, false, in_draw);
+    run(&host, in_draw, false, "T-WAVES a banner at rest," + way, false);
+    run(&host, in_draw, true, "T-WAVES a banner carried at 2 m/s," + way, false);
+    if (!control_header.empty()) continue;
+    Host changed = MakeHost(row, false, in_draw, {{"  motion_time = motion_times.x;", "  motion_time = time_in_sec;"}});
+    run(&changed, in_draw, false, "CONTROL T-WAVES this frame's time twice must fail," + way, true);
+  }
+  if (!control_header.empty()) {
+    const bool caught = failures != failures_before;
+    failures = failures_before;
+    Check(caught, "CONTROL T-WAVES " + control_header + " must fail");
+  }
+  std::swap(game_pixel_shader, whole_shader);
+  std::swap(game_pixel_code, whole_code);
 }
 
 // Another API's command list in the same process (the frame generation's swap chain): nothing read from it, nothing let go.
@@ -5193,7 +5324,7 @@ int main(int argc, char** argv) try {
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
-      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
+      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"waves", TestWaves}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake},
