@@ -501,7 +501,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
 - With the game's **Shadows Off**, ray-traced sun shadows and Bend's contact shadows work (part 39).
 - **Skip the Shadow Maps** keeps the sun's shadow on every water (battle, campaign, lakes).
 - Smoke Shadows cover the lit particles of every Shadows setting.
-- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- One metre on the campaign map was one metre for the rays' lengths here; since then one map unit is 25 m (top of this file).
 - Motion vectors for weapons, shields, props, placed ropes and the units' floating banners.
 - The game's colour table is read where SDR reads it in HDR too (it was read darker below white; Warhammer II's way).
 - Ray Reconstruction's roughness is 1 - gloss, as Warhammer II's (it was the traced lobe's).

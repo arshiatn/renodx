@@ -255,6 +255,7 @@ template <uint32_t HASH, UINT SLOT>
 struct RaysShader {
   static constexpr uint32_t SHADER = HASH;
   static inline std::span<const uint8_t> code;
+  static inline Microsoft::WRL::ComPtr<ID3D11Device> made_on;  // ours' device
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> ours;
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;
 
@@ -271,9 +272,13 @@ struct RaysShader {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rays;
     native->PSGetShaderResources(SLOT, 1, rays.GetAddressOf());
     if (!rays) return {};
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    if (made_on != device) {
+      made_on = device;
+      ours.Reset();
+    }
     if (!ours) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
       if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, ours.GetAddressOf()))) return {};
       renodx::utils::log::i(std::format("[Total War] First run: {:08X} drawn with the rays (t{}).", HASH, SLOT));
     }
@@ -288,6 +293,7 @@ struct RaysShader {
   };
 
   static void OnDestroyDevice(reshade::api::device*) {
+    made_on.Reset();
     ours.Reset();
     game_shader.Reset();
   }
@@ -707,7 +713,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
@@ -1838,7 +1844,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     // The sprite soldiers (imposter vs40_main_gs: points its gs_main turns into cards; in no trace, level B): streamed out through
     // twattila/rt_capture_imposter_gs in place of gs_main (SceneShader::capture_geometry_shader), the card turned to the sun; only
     // the G-buffer draw (ps40_main_gbuffer 6D01619A: its t0's alpha the cut-out, from 0.376), as Sprite Soldier Shadows
-    // (Experimental, off). WARP against the game's bytes: test/tw_rays_captures (381E079E + 12D3A4BC, 883D12E7 + D6954DFC).
+    // (on by default). WARP against the game's bytes: test/tw_rays_captures (381E079E + 12D3A4BC, 883D12E7 + D6954DFC).
     {.hash = 0x381E079E, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
     {.hash = 0x883D12E7, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
 }};
@@ -2025,8 +2031,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                      "shadows and reflections. The rest at its default.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), GT-VBAO and GT-VBGI at their Recommended settings.\n"
                        "The rest of this page at its default.",
-    .rays_tooltip = "Ray-traced shadows, reflections and ambient occlusion, path-traced Global Illumination at my settings.\n"
-                    "The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
+    .rays_tooltip = "Ray-traced shadows and reflections, path-traced ambient occlusion and Global Illumination at my\n"
+                    "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
                       "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
@@ -2036,7 +2042,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
                   "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
                   "thin ones.\n"
-                  "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.",
+                  "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.\n"
+                  "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
+                  "turns it on below. Needs an upscaler.",
     .ao_paths_label = "Path-Traced (ReSTIR GI, Experimental)",
     .specular_occlusion_label = "Ray-Traced Specular Occlusion (Experimental)",
     .water_caustics_label = "Water Caustics (Experimental)",
