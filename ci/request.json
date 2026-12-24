@@ -1,18 +1,13 @@
 {
- "commit": "0a707bfedfe078122be614b55785cb201c8f15ab",
- "epoch": 1798142595,
- "asked": 1798144574,
+ "commit": "02ee7302b1a15567da3ae82fd1d788db6266f4f5",
+ "epoch": 1798144867,
+ "asked": 1798144875,
  "jobs": [
   {
-   "target": "tests",
+   "target": "talesofarise",
    "arch": "x64"
   }
  ],
- "rows": [
-  "bridge_bits",
-  "bridge_layout",
-  "bridge_old_block",
-  "playback_blocks"
- ],
+ "rows": [],
  "plants": []
 }
