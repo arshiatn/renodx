@@ -1049,6 +1049,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
+    // Blocks of requests that ran, for the next ones: a new 1.2 MB block for each cost 0.3 ms of fresh pages, a kept one's copy 0.02.
+    std::vector<std::unique_ptr<twattila::dlaa_bridge::Shared>> spare;
     std::array<bool, 5> ran = {};
     bool busy = false;
     bool stop = false;
@@ -1267,7 +1269,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     while (true) {
       rt_work.changed.wait(lock, [&] { return rt_work.stop || !rt_work.pending.empty(); });
       if (rt_work.pending.empty()) return;
-      const Work work = std::move(rt_work.pending.front());
+      Work work = std::move(rt_work.pending.front());
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
@@ -1275,6 +1277,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
+      rt_work.spare.push_back(std::move(work.shared));
       rt_work.busy = false;
       rt_work.changed.notify_all();
     }
@@ -2730,7 +2733,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::unique_lock lock(rt_work.mutex);
         pending_full = rt_work.pending.size() >= MAX_PENDING;
         if (rt_work.ran[kind(*shared)] && !pending_full && !replayable && !serial_requests) {
-          auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
+          if (rt_work.spare.empty()) {
+            rt_work.spare.push_back(std::make_unique<twattila::dlaa_bridge::Shared>());
+          }
+          auto copy = std::move(rt_work.spare.back());
+          rt_work.spare.pop_back();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
           rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared)});
