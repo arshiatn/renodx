@@ -1911,6 +1911,7 @@
 - [x] 12-24 01:4x: R-2849: merge texts for the cut-outs behind the moving bodies written (46 places, five faults cured on paper); one fresh reader checks Owner: coord.
 - [x] 12-24 01:5x: R-2958: both readers: the loss is proven, all 41 skin shaders right; leaves with the NRD denoiser keep the game's shadow; ready for a coder after merge23; R-2949: both readers YES WITH CHANGES; final texts being folded; coded only after ATN has seen the small fix Owner: coord.
 - [x] 12-24 01:5x: R-2509: step 7: both readers YES WITH CHANGES (after step N2; default on only when no blade meets itself); final texts being folded Owner: coord.
+- [x] 12-24 01:5x: R-2641: steps 3 + 4: both readers YES WITH CHANGES; final texts being folded; Intel's denoiser (NVIDIA's own renderer uses a copy of it); R-2950: first reader YES WITH CHANGES: glow place right in all 1,036 hair shaders, shadow place in 981 of 1,007 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
