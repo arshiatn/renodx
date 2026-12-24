@@ -1553,14 +1553,19 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     }
   }
   if (!objects.setup) return false;
-  if (objects.width == width && objects.height == height) return true;
-  objects.width = 0;
-  objects.depth_uav.Reset();
-  objects.depth_srv.Reset();
-  objects.occlusion_uav.Reset();
-  objects.occlusion_srv.Reset();
-  objects.soft_uav.Reset();
-  objects.soft_srv.Reset();
+  // Asked for once: textures that could not be made are asked for again at another size or on another device.
+  if (objects.width == width && objects.height == height) return objects.soft_srv != nullptr;
+  objects.width = width;
+  objects.height = height;
+  const auto release = [&objects] {
+    objects.depth_uav.Reset();
+    objects.depth_srv.Reset();
+    objects.occlusion_uav.Reset();
+    objects.occlusion_srv.Reset();
+    objects.soft_uav.Reset();
+    objects.soft_srv.Reset();
+  };
+  release();
   objects.debug_texture.Reset();
   objects.debug_uav.Reset();
   objects.penumbra_uav.Reset();
@@ -1573,11 +1578,10 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   if (!MakeTexture(device, width, height, DXGI_FORMAT_R32_FLOAT, &objects.depth_uav, &objects.depth_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.occlusion_uav, &objects.occlusion_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.soft_uav, &objects.soft_srv)) {
-    renodx::utils::log::w("[Total War] Screen-space shadows: could not create its textures (", width, " x ", height, ").");
+    renodx::utils::log::w("[Total War] Screen-space shadows: could not create its textures (", width, " x ", height, "): off at this size.");
+    release();
     return false;
   }
-  objects.width = width;
-  objects.height = height;
   return true;
 }
 

@@ -192,8 +192,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
 inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   auto& objects = runtime.objects;
   if (!PrepareDevice(device)) return false;
-  if (objects.width == width && objects.height == height) return true;
-  objects.width = 0;
+  // Asked for once, as the two below: what could not be made is asked for again at another size or on another device.
+  if (objects.width == width && objects.height == height) return objects.pyramid != nullptr;
+  objects.width = width;
+  objects.height = height;
   objects.pyramid.Reset();
   objects.level_views.clear();
   objects.level_uavs.clear();
@@ -227,15 +229,12 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
            && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), &uav, objects.level_uavs.emplace_back().GetAddressOf()));
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the depth pyramid (", width, " x ", height, ").");
+    renodx::utils::log::w("[Total War] Reflections: could not create the depth pyramid (", width, " x ", height, "): none at this size.");
     objects.pyramid.Reset();
     objects.level_views.clear();
     objects.level_uavs.clear();
-    return false;
   }
-  objects.width = width;
-  objects.height = height;
-  return true;
+  return made;
 }
 
 // This frame's pyramid from `depth_view`, the compute stage's bindings put back after.
@@ -271,7 +270,9 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
 // The hit target for a `width` x `height` reflection target; false: not available.
 inline bool PrepareHit(ID3D11Device* device, UINT width, UINT height) {
   auto& objects = runtime.objects;
-  if (objects.hit_rtv && objects.hit_width == width && objects.hit_height == height) return true;
+  if (objects.hit_width == width && objects.hit_height == height) return objects.hit_rtv != nullptr;
+  objects.hit_width = width;
+  objects.hit_height = height;
   objects.hit_rtv.Reset();
   objects.hit_srv.Reset();
   const D3D11_TEXTURE2D_DESC desc = {
@@ -288,12 +289,11 @@ inline bool PrepareHit(ID3D11Device* device, UINT width, UINT height) {
   if (FAILED(device->CreateTexture2D(&desc, nullptr, hit.GetAddressOf()))
       || FAILED(device->CreateShaderResourceView(hit.Get(), nullptr, objects.hit_srv.GetAddressOf()))
       || FAILED(device->CreateRenderTargetView(hit.Get(), nullptr, objects.hit_rtv.GetAddressOf()))) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the hit target (", width, " x ", height, ").");
+    renodx::utils::log::w("[Total War] Reflections: could not create the hit target (", width, " x ", height, "): none at this size.");
     objects.hit_rtv.Reset();
+    objects.hit_srv.Reset();
     return false;
   }
-  objects.hit_width = width;
-  objects.hit_height = height;
   // Not drawn anywhere yet this frame: the new texture is cleared before its first draw.
   runtime.cleared_frame = UINT64_MAX;
   return true;
@@ -304,15 +304,20 @@ inline bool PrepareResolve(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& des
   auto& objects = runtime.objects;
   if (!PrepareHit(device, desc.Width, desc.Height)) return false;
   if (objects.target_width == desc.Width && objects.target_height == desc.Height && objects.target_format == desc.Format) {
-    return true;
+    return objects.result != nullptr;
   }
-  objects.target_width = 0;
-  objects.reflection_copy.Reset();
-  objects.reflection_copy_srv.Reset();
-  objects.result.Reset();
-  objects.result_uav.Reset();
-  objects.histories = {};
-  objects.history_srvs = {};
+  objects.target_width = desc.Width;
+  objects.target_height = desc.Height;
+  objects.target_format = desc.Format;
+  const auto release = [&objects] {
+    objects.reflection_copy.Reset();
+    objects.reflection_copy_srv.Reset();
+    objects.result.Reset();
+    objects.result_uav.Reset();
+    objects.histories = {};
+    objects.history_srvs = {};
+  };
+  release();
   runtime.history_valid = false;
   const auto texture = [&](DXGI_FORMAT format, UINT bind, ComPtr<ID3D11Texture2D>* made) {
     const D3D11_TEXTURE2D_DESC texture_desc = {
@@ -338,14 +343,11 @@ inline bool PrepareResolve(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& des
                                                          objects.history_srvs[index].GetAddressOf()));
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the resolve's textures (format ",
-                          static_cast<int>(desc.Format), ").");
-    return false;
+    renodx::utils::log::w("[Total War] Reflections: could not create the resolve's textures (", desc.Width, " x ", desc.Height, ", format ",
+                          static_cast<int>(desc.Format), "): none at this size.");
+    release();
   }
-  objects.target_width = desc.Width;
-  objects.target_height = desc.Height;
-  objects.target_format = desc.Format;
-  return true;
+  return made;
 }
 
 // The reflection target `target` resolved (fill, denoiser) with the scene's depth and this frame's camera, the compute

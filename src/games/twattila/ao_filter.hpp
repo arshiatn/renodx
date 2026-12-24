@@ -152,7 +152,8 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   if (objects.failed) return false;
   const bool tile = runtime.tile.take != nullptr;
   const float scale = (tile ? runtime.tile.scale : 0.f);
-  if (objects.output.texture && objects.width == width && objects.height == height && objects.scale == scale) return true;
+  // Asked for once: textures that could not be made are asked for again at another size or on another device.
+  if (objects.width == width && objects.height == height && objects.scale == scale) return objects.output.texture != nullptr;
   objects.history = {};
   objects.output = {};
   objects.filtered = {};
@@ -180,8 +181,10 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     if (FAILED(device->CreateTexture2D((texture == &objects.output ? &desc : &ao_desc), nullptr, texture->texture.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(texture->texture.Get(), nullptr, texture->srv.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf()))) {
-      renodx::utils::log::w("[Total War] AO filter: could not create its textures (", width, " x ", height, ").");
+      renodx::utils::log::w("[Total War] AO filter: could not create its textures (", width, " x ", height, "): off at this size.");
+      objects.history = {};
       objects.output = {};
+      objects.filtered = {};
       return false;
     }
   }

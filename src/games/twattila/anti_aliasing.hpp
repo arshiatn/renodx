@@ -1564,7 +1564,8 @@ inline void ReleaseStorage() {
 // format of their own: a typeless target's would make all of it again at each of a frame's two callers.
 inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method method) {
   auto& objects = runtime.objects;
-  if (objects.width == width && objects.height == height && objects.method == method) return true;
+  // Asked for once: a set that could not be made is asked for again at another size or method, on another device, or once the method was off.
+  if (objects.width == width && objects.height == height && objects.method == method) return objects.result != nullptr;
   ReleaseStorage();
   // A texture with a float view (`uav` / `srv` null: no such view).
   const auto texture = [&](UINT texture_width, UINT texture_height, DXGI_FORMAT texture_format, DXGI_FORMAT view_format,
@@ -1661,13 +1662,13 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method me
            && buffer(4, 4, true, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, nullptr, &storage[6], &objects.cmaa2_arguments);
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, ").");
-    return false;
+    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): off at this size.");
+    ReleaseStorage();
   }
   objects.width = width;
   objects.height = height;
   objects.method = method;
-  return true;
+  return made;
 }
 
 // The scene's depth copied (`source`: the main view's depth-stencil buffer) for TAA / SMAA T2x; null: unusable.
