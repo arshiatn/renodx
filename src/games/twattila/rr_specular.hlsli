@@ -12,7 +12,9 @@
 // mirror is one exact ray): REF_REFLECT traces the same mirrors (rt_reference.cs_6_5.hlsl), so a compare cannot see this.
 static const float MIRROR_ROUGHNESS = 0.05f;  // smoother reflections are traced as mirrors (one ray, a delta lobe)
 
-static const float LEAST_REFLECT_ALPHA = 0.0064f;  // either lobe's narrowest (linear roughness 0.08)
+// Either lobe's narrowest (linear roughness 0.08). NVIDIA's is 0.0016, and below it a mirror [NV: RTXPT BxDF.hlsli:52-54, :741-742]:
+// R-2541 moves this one there.
+static const float LEAST_REFLECT_ALPHA = 0.0064f;
 
 // A reflection's GGX alpha by the G-buffer's roughness (1 - gloss): GGX as wide as the game's own lights' highlight on it
 // (a Gaussian whose share within 0.5 degrees is gloss^2); `squared_lobe` (Squared Lobe): roughness^2. The helper's

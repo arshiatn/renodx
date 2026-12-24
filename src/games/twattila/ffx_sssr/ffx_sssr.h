@@ -176,7 +176,7 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
     // RenoDX: test-only hook (R-690's G1): the distance against the hit's own texel; the sky test above stays at mip 1.
 #ifdef FFX_SSSR_VALIDATE_AT_MIP0
     float distance_z = FFX_SSSR_LoadDepth(texel_coords, 0);
-    // The sky in the hit's own texel is no hit either (NVIDIA's march, RTXPT SSRPasses.hlsl SSRCS, never stops on it).
+    // The sky in the hit's own texel is no hit either.
 #ifdef FFX_SSSR_INVERTED_DEPTH_RANGE
     if (distance_z == 0.0) {
 #else
