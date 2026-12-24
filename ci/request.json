@@ -1,17 +1,15 @@
 {
  "commit": "c1eb763d9be5a717af6703d43da5a601c263c3db",
  "epoch": 1798117745,
- "asked": 1798146031,
+ "asked": 1798146034,
  "jobs": [
   {
    "target": "tests",
-   "arch": "x64"
+   "arch": "x86"
   }
  ],
  "rows": [
-  "bounce_rr",
-  "campaign_screen",
-  "campaign_ranges"
+  "bounce_rr"
  ],
  "plants": []
 }
