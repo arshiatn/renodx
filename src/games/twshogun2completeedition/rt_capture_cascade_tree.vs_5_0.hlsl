@@ -33,7 +33,7 @@ RtCascadeLeaf main(
   float4 v7 : TEXCOORD0,
   float4 v8 : TEXCOORD1,
   float4 v9 : TEXCOORD2,
-  float4 v10 : TEXCOORD3,
+  float2 v10 : TEXCOORD3,
   float4 v11 : TEXCOORD4,
   float4 v12 : TEXCOORD5,
   float4 v13 : TEXCOORD6)

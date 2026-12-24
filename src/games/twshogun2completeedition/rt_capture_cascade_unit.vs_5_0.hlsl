@@ -45,7 +45,7 @@ Corner main(
   float4 v12 : TEXCOORD3,
   float4 v13 : TEXCOORD4,
   float4 v14 : TEXCOORD5,
-  uint4 v15 : TEXCOORD6)
+  uint v15 : TEXCOORD6)
 {
   // The game's blend: the first bone (v3.w) by v5.w, the second (v4.w) by the rest, each with its own position.
   const float3 local = (v5.w * Skinned(v3.w, v15.x, v0.xyz)) + ((1.f - v5.w) * Skinned(v4.w, v15.x, v1.xyz));
