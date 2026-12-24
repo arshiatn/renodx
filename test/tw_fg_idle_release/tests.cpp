@@ -12,19 +12,30 @@
 // S1 no error of Streamline in the helper's log (its warnings are printed, one line a kind).
 // Must fail M1: helpers built with RENODX_TW_CONTROL_DEFINES CONTROL_FG_RELEASE_NO_PRESENTS (300 MB stay) and
 // CONTROL_FG_RELEASE_NO_MARKERS (150 MB more than the right one).
-// tests.exe [child]: 0 passed, 1 failed, 2 not run (no frame generation here).
+// From DLSS's frame generation to FSR's or XeSS's while on (R-2919; main.cpp's open_generation), part `switch`; the
+// helper's memory is read here (Windows' counter of its process, the one its own lines show):
+// W1 FSR's (XeSS's) 14 s after the switch holds at most 144 MB (M1's bar) more than before DLSS's first start.
+// W2 DLSS again 5 s after the switch: no frame missed in 14 s, no release meanwhile, and at least half of the frames of as
+//    long a stretch before the switch (a release that goes on beside it stops it and makes its buffers again after each).
+// Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE.
+// tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
+#include <winternl.h>
 #include <d3d11_4.h>
+#include <d3dkmthk.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,7 +76,7 @@ std::vector<long> Numbers(const std::string& log, const std::string& line, const
 
 std::vector<long> Releases() { return Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", " -> "); }
 
-int Child() {
+int Child(bool switch_part) {
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwFgIdleRelease"};
   RegisterClassW(&window_class);
   const HWND window = CreateWindowExW(0, window_class.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, nullptr, nullptr, window_class.hInstance, nullptr);
@@ -77,6 +88,18 @@ int Child() {
     adapter->GetDesc1(&desc);
     if (desc.VendorId == 0x10DE) break;
   }
+  DXGI_ADAPTER_DESC1 adapter_desc = {};
+  adapter->GetDesc1(&adapter_desc);
+  D3DKMT_OPENADAPTERFROMLUID kernel_adapter = {.AdapterLuid = adapter_desc.AdapterLuid};
+  if (D3DKMTOpenAdapterFromLuid(&kernel_adapter) < 0) {
+    std::puts("NOT RUN: the adapter did not open for the memory counter");
+    return 2;
+  }
+  // The helper's video memory now, in MB (its own lines' counter); -1: not read.
+  const auto helper_memory = [&] {
+    D3DKMT_QUERYVIDEOMEMORYINFO info = {.hProcess = bridge_api::bridge.process, .hAdapter = kernel_adapter.hAdapter, .MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL};
+    return (D3DKMTQueryVideoMemoryInfo(&info) >= 0) ? static_cast<long>(info.CurrentUsage >> 20) : -1L;
+  };
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   if (window == nullptr || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
@@ -93,12 +116,13 @@ int Child() {
     std::printf("%s: %s\n", (passed ? "PASS" : "FAIL"), what.c_str());
     if (!passed) ++failures;
   };
+  uint32_t backend = bridge_api::FG_BACKEND_DLSS;  // frame generation's
   // One frame of the game: DLSS, then a present through frame generation when it is `on`. True: all of it answered.
   const auto frame = [&](bool on) {
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, (on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_UNKNOWN), false,
-                             bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS)) {
+                             bridge_api::UPSCALER_DLSS, backend)) {
       Sleep(FRAME_MS);
       return false;
     }
@@ -146,60 +170,133 @@ int Child() {
   }
   const long base = bases.back();
   std::printf("  before frame generation: %ld MB\n", base);
-  // On for 2 s: the presents answered from the first one on, or 0.
-  const auto on = [&](const std::string& when) {
-    const ULONGLONG started = GetTickCount64();
-    bool answered = false;
-    while (!answered && GetTickCount64() - started < 30000 && !bridge_api::FrameGenerationFailed()) answered = frame(true);
-    uint32_t missed = 0;
-    for (int count = 0; answered && count < 120; ++count) missed += (frame(true) ? 0u : 1u);
-    const uint32_t shown = bridge_api::FrameGenerationPresented() & 0xFFu;
-    check(answered && missed == 0 && !bridge_api::FrameGenerationFailed(),
-          std::format("B1 on {}: {} of 120 frames missed, {} shown a rendered frame ({})", when, missed, shown, bridge_api::FrameGenerationStatus()));
-    return answered && !bridge_api::FrameGenerationFailed();
-  };
-  if (!on("for the first time") && bridge_api::FrameGenerationFailed()) {
-    std::printf("NOT RUN: no frame generation here (%s)\n", bridge_api::FrameGenerationStatus().c_str());
-    bridge_api::Shutdown();
-    return 2;
+  if (!switch_part) {
+    // On for 2 s: the presents answered from the first one on, or 0.
+    const auto on = [&](const std::string& when) {
+      const ULONGLONG started = GetTickCount64();
+      bool answered = false;
+      while (!answered && GetTickCount64() - started < 30000 && !bridge_api::FrameGenerationFailed()) answered = frame(true);
+      uint32_t missed = 0;
+      for (int count = 0; answered && count < 120; ++count) missed += (frame(true) ? 0u : 1u);
+      const uint32_t shown = bridge_api::FrameGenerationPresented() & 0xFFu;
+      check(answered && missed == 0 && !bridge_api::FrameGenerationFailed(),
+            std::format("B1 on {}: {} of 120 frames missed, {} shown a rendered frame ({})", when, missed, shown, bridge_api::FrameGenerationStatus()));
+      return answered && !bridge_api::FrameGenerationFailed();
+    };
+    if (!on("for the first time") && bridge_api::FrameGenerationFailed()) {
+      std::printf("NOT RUN: no frame generation here (%s)\n", bridge_api::FrameGenerationStatus().c_str());
+      bridge_api::Shutdown();
+      return 2;
+    }
+    for (uint32_t cycle = 1; cycle <= CYCLES; ++cycle) {
+      const size_t before = Releases().size();
+      off();
+      const ULONGLONG stopped = GetTickCount64();
+      while (Releases().size() == before && GetTickCount64() - stopped < 22000) frame(false);
+      check(Releases().size() == before + 1, std::format("the release's line came {} ms after off", GetTickCount64() - stopped));
+      for (int count = 0; count < 30; ++count) frame(false);
+      on(std::format("again after release {}", cycle));
+    }
+    const std::vector<long> left = Releases();
+    if (left.size() == CYCLES) {
+      for (size_t index = 0; index < left.size(); ++index) std::printf("  left after release %zu: %ld MB\n", index + 1, left[index]);
+      std::printf("LEFT %ld MB over the memory before\n", left.front() - base);
+      check(left.front() - base <= 144, std::format("M1 the first release leaves {} MB over the memory before (at most 144)", left.front() - base));
+      const long rise = (left.back() - left.front()) / static_cast<long>(CYCLES - 1);
+      check(rise <= 69, std::format("M2 {} MB more each on and off (at most 69)", rise));
+    }
+    // On again before, between and after the release's two steps (about 2.2 s, the idle time here, and 12.3 s after off).
+    for (const DWORD idle : {1900, 2300, 7000, 12100, 13500}) {
+      off();
+      for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < idle;) frame(false);
+      const size_t released = Releases().size();
+      on(std::format("again {} ms after off (releases so far {})", idle, released));
+    }
+    // Its requests just stop while it is on (a loading screen, alt-tab): the set stays open and the window shown, both steps
+    // run at the helper's idle wakes.
+    const size_t released_before = Releases().size();
+    const ULONGLONG last_request = GetTickCount64();
+    while (Releases().size() == released_before && GetTickCount64() - last_request < 22000) {
+      MSG message;
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+      Sleep(FRAME_MS);
+    }
+    check(Releases().size() == released_before + 1, std::format("the release's line came {} ms after the last request, with it on", GetTickCount64() - last_request));
+    on("again after its requests just stopped");
+    // How long a step held up the game's next request (an answer later than 5 s turns DLSS off).
+    for (const long step : Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", "longest step ")) std::printf("  a release's longest step: %ld ms\n", step);
+  } else {
+    struct Stretch {
+      uint32_t frames = 0;
+      uint32_t missed = 0;
+      double per_second = 0.0;
+    };
+    // Frame generation of `name` for `ms` from its first answered present on. None: it did not start.
+    const auto stretch = [&](uint32_t name, DWORD ms) -> std::optional<Stretch> {
+      backend = name;
+      request.reset = true;
+      const ULONGLONG switched = GetTickCount64();
+      while (!frame(true)) {
+        if (GetTickCount64() - switched >= 30000 || (bridge_api::FrameGenerationBackend() == name && bridge_api::FrameGenerationFailed())) return std::nullopt;
+      }
+      Stretch run;
+      const ULONGLONG started = GetTickCount64();
+      while (GetTickCount64() - started < ms) {
+        ++run.frames;
+        run.missed += (frame(true) ? 0u : 1u);
+      }
+      run.per_second = run.frames * 1000.0 / static_cast<double>(GetTickCount64() - started);
+      std::printf("  %s for %lu ms: %u frames (%.1f a second), %u missed, helper %ld MB (%s)\n", bridge_api::FG_BACKEND_NAMES[name], ms, run.frames, run.per_second,
+                  run.missed, helper_memory(), bridge_api::FrameGenerationStatus().c_str());
+      return run;
+    };
+    constexpr const char* LET_GO = "Frame generation (DLSS) let its memory go";
+    // Else a counter that reads nothing would pass W1.
+    const long counted = helper_memory();
+    check(std::abs(counted - base) <= 144, std::format("W0 the counter reads {} MB, the helper's own line {}", counted, base));
+    // Each alone, before DLSS's first start.
+    std::array<long, 3> alone = {-1, -1, -1};
+    for (const uint32_t other : {bridge_api::FG_BACKEND_FSR, bridge_api::FG_BACKEND_XESS}) {
+      if (stretch(other, 14000)) {
+        alone[other] = helper_memory();
+      } else {
+        std::printf("NOT RUN: %s's frame generation does not start here (%s)\n", bridge_api::FG_BACKEND_NAMES[other], bridge_api::FrameGenerationStatus().c_str());
+      }
+    }
+    if (alone[bridge_api::FG_BACKEND_FSR] < 0 || !stretch(bridge_api::FG_BACKEND_DLSS, 2000)) {
+      std::printf("NOT RUN: no switch without both (%s)\n", bridge_api::FrameGenerationStatus().c_str());
+      bridge_api::Shutdown();
+      return 2;
+    }
+    // To XeSS from a release already begun (off for 3 s: its first step is done), to FSR from frame generation that is on.
+    for (const uint32_t other : {bridge_api::FG_BACKEND_FSR, bridge_api::FG_BACKEND_XESS}) {
+      const char* const name = bridge_api::FG_BACKEND_NAMES[other];
+      if (alone[other] < 0) continue;
+      const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      if (other == bridge_api::FG_BACKEND_XESS) {
+        check(stretch(bridge_api::FG_BACKEND_DLSS, 2000).has_value(), "DLSS again before XeSS");
+        off();
+        for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 3000;) frame(false);
+      }
+      check(stretch(other, 14000).has_value(), std::format("{} started after the switch", name));
+      const long over = helper_memory() - alone[other];
+      std::printf("SWITCH %s %ld MB over it alone\n", name, over);
+      check(over <= 144, std::format("W1 {} holds {} MB more than before DLSS's first start (at most 144)", name, over));
+      check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, std::format("W1 one line of DLSS's release beside {}", name));
+    }
+    const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
+    const std::optional<Stretch> between = stretch(bridge_api::FG_BACKEND_FSR, 5000);
+    const std::string log_before = ReadLog();
+    const std::optional<Stretch> again = stretch(bridge_api::FG_BACKEND_DLSS, 14000);
+    const std::string log_after = ReadLog();
+    check(before && between && again && again->missed == 0, std::format("W2 DLSS again 5 s after the switch: {} frames missed", (again ? static_cast<int>(again->missed) : -1)));
+    check(before && again && again->per_second >= before->per_second / 2.0,
+          std::format("W2 {:.1f} frames a second again, {:.1f} before (at least half)", (again ? again->per_second : 0.0), (before ? before->per_second : 0.0)));
+    check(Numbers(log_before, LET_GO, "memory now ").size() == Numbers(log_after, LET_GO, "memory now ").size(), "W2 no release while DLSS runs");
+    for (size_t at = log_after.find(LET_GO); at != std::string::npos; at = log_after.find(LET_GO, at + 1)) {
+      std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
+    }
   }
-  for (uint32_t cycle = 1; cycle <= CYCLES; ++cycle) {
-    const size_t before = Releases().size();
-    off();
-    const ULONGLONG stopped = GetTickCount64();
-    while (Releases().size() == before && GetTickCount64() - stopped < 22000) frame(false);
-    check(Releases().size() == before + 1, std::format("the release's line came {} ms after off", GetTickCount64() - stopped));
-    for (int count = 0; count < 30; ++count) frame(false);
-    on(std::format("again after release {}", cycle));
-  }
-  const std::vector<long> left = Releases();
-  if (left.size() == CYCLES) {
-    for (size_t index = 0; index < left.size(); ++index) std::printf("  left after release %zu: %ld MB\n", index + 1, left[index]);
-    std::printf("LEFT %ld MB over the memory before\n", left.front() - base);
-    check(left.front() - base <= 144, std::format("M1 the first release leaves {} MB over the memory before (at most 144)", left.front() - base));
-    const long rise = (left.back() - left.front()) / static_cast<long>(CYCLES - 1);
-    check(rise <= 69, std::format("M2 {} MB more each on and off (at most 69)", rise));
-  }
-  // On again before, between and after the release's two steps (about 2.2 s, the idle time here, and 12.3 s after off).
-  for (const DWORD idle : {1900, 2300, 7000, 12100, 13500}) {
-    off();
-    for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < idle;) frame(false);
-    const size_t released = Releases().size();
-    on(std::format("again {} ms after off (releases so far {})", idle, released));
-  }
-  // Its requests just stop while it is on (a loading screen, alt-tab): the set stays open and the window shown, both steps
-  // run at the helper's idle wakes.
-  const size_t released_before = Releases().size();
-  const ULONGLONG last_request = GetTickCount64();
-  while (Releases().size() == released_before && GetTickCount64() - last_request < 22000) {
-    MSG message;
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
-    Sleep(FRAME_MS);
-  }
-  check(Releases().size() == released_before + 1, std::format("the release's line came {} ms after the last request, with it on", GetTickCount64() - last_request));
-  on("again after its requests just stopped");
-  // How long a step held up the game's next request (an answer later than 5 s turns DLSS off).
-  for (const long step : Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", "longest step ")) std::printf("  a release's longest step: %ld ms\n", step);
   const std::string log = ReadLog();
   check(log.find("Present keeps failing") == std::string::npos && log.find("GPU reset") == std::string::npos && log.find("Fault ") == std::string::npos,
         "no failing present, no lost device, no fault in the helper's log");
@@ -220,7 +317,7 @@ int Child() {
   check(errors == 0, std::format("S1 {} errors of Streamline", errors));
   bridge_api::Shutdown();
   DestroyWindow(window);
-  std::printf("FG IDLE RELEASE: %s\n", (failures == 0) ? "ALL PASSED" : "FAILED");
+  std::printf("FG IDLE RELEASE (%s): %s\n", (switch_part ? "switch" : "idle"), (failures == 0) ? "ALL PASSED" : "FAILED");
   return (failures == 0) ? 0 : 1;
 }
 
@@ -228,7 +325,7 @@ int Child() {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc > 1 && std::strcmp(argv[1], "child") == 0) return Child();
+  if (argc > 2 && std::strcmp(argv[1], "child") == 0) return Child(std::strcmp(argv[2], "switch") == 0);
   // A desktop never shown: the child, its window, the helper and the helper's window live and end there.
   wchar_t desktop_name[] = L"renodx_tw_fg_idle_release";
   const HDESK desktop = CreateDesktopW(desktop_name, nullptr, nullptr, 0, GENERIC_ALL, nullptr);
@@ -241,23 +338,31 @@ int main(int argc, char** argv) {
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   // The helper's log is its folder's: this one's.
   SetCurrentDirectoryW(std::filesystem::path(path).parent_path().c_str());
-  DeleteFileA(LOG);
-  std::wstring command = L"\"" + path + L"\" child";
-  STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
-                          .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
-  PROCESS_INFORMATION child = {};
-  if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child) == FALSE) {
-    std::printf("NOT RUN: the child did not start (%lu)\n", GetLastError());
-    return 2;
+  // Each part with a helper of its own: both start from a process that has not run frame generation.
+  int result = 0;
+  for (const char* const part : {"idle", "switch"}) {
+    if (argc > 1 && std::strcmp(argv[1], part) != 0) continue;
+    DeleteFileA(LOG);
+    std::wstring command = L"\"" + path + L"\" child " + std::wstring(part, part + std::strlen(part));
+    STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
+                            .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
+    PROCESS_INFORMATION child = {};
+    if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child) == FALSE) {
+      std::printf("NOT RUN: the child did not start (%lu)\n", GetLastError());
+      return 2;
+    }
+    DWORD code = 1;
+    if (WaitForSingleObject(child.hProcess, 330000) != WAIT_OBJECT_0) {
+      std::puts("FAIL: the child still runs after 330 s: ended");
+      TerminateProcess(child.hProcess, 1);
+    }
+    GetExitCodeProcess(child.hProcess, &code);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    if (result != 1 && code != 0) {
+      result = static_cast<int>(code);
+    }
   }
-  DWORD code = 1;
-  if (WaitForSingleObject(child.hProcess, 330000) != WAIT_OBJECT_0) {
-    std::puts("FAIL: the child still runs after 330 s: ended");
-    TerminateProcess(child.hProcess, 1);
-  }
-  GetExitCodeProcess(child.hProcess, &code);
-  CloseHandle(child.hThread);
-  CloseHandle(child.hProcess);
   CloseDesktop(desktop);
-  return static_cast<int>(code);
+  return result;
 }

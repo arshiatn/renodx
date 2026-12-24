@@ -880,6 +880,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // DLSS's release under way (ReleaseIdle's two steps): the video memory before it, its longest step.
   std::optional<uint64_t> generation_memory_before;
   long long generation_release_ms = 0;
+  // DLSS's release under way while another backend runs (its first step at the switch): that step's time.
+  std::optional<long long> streamline_release_ms;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
   // answers this request without frame generation and ends at the next (end_for_fresh_helper), nothing of Streamline
@@ -1545,6 +1547,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     generation->Shutdown();
     generation = std::make_unique<twattila::dlaa_helper::FrameGeneration12>();
     streamline_used = false;
+    streamline_release_ms.reset();
   };
   const auto generation_status = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Status().c_str() : proxy_generation->Status().c_str();
@@ -1554,13 +1557,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   const auto generation_lost = [&] {
     return (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) ? generation->Lost() : proxy_generation->Lost();
-  };
-  const auto free_generation = [&] {
-    if (generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS) {
-      generation->FreeResources();
-    } else {
-      proxy_generation->FreeResources();
-    }
   };
   std::string generation_refusal;
   const auto open_generation = [&] {
@@ -1603,17 +1599,37 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const uint32_t backend = order[index];
       if (generation_refused[backend]) continue;
       // Another backend's window and swap chain gone first; its memory with them (FSR's or XeSS's chain still being made:
-      // parked, FreeResources would wait for it here).
+      // parked, FreeResources would wait for it here). DLSS's window is hidden here, its memory goes in ReleaseIdle's two
+      // steps, the second ten seconds later beside the other's frames (release_idle).
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FREES_AT_ONCE all at once, without Streamline's presents.
       if (generation_resources && generation_backend != backend) {
-        if (generation_backend != FG_BACKEND_DLSS && proxy_generation->Making()) {
+        if (generation_backend == FG_BACKEND_DLSS) {
+#if defined(CONTROL_FG_SWITCH_FREES_AT_ONCE)
+          generation->FreeResources();
+#else
+          const auto release_started = std::chrono::steady_clock::now();
+          if (!generation->ReleaseIdle()) {
+            streamline_release_ms = ms_since(release_started);
+          }
+#endif
+        } else if (proxy_generation->Making()) {
           new_proxy_generation();
         } else {
-          free_generation();
+          proxy_generation->FreeResources();
         }
       }
       generation_backend = backend;
       if (backend == FG_BACKEND_DLSS) {
         streamline_used = true;
+        // DLSS again before its second step: that release ends here, else it would stop the frame generation that is on after
+        // each present. What is still held goes with this backend's own release, or with the next switch.
+        // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_KEEPS_RELEASE goes on with it.
+#if !defined(CONTROL_FG_SWITCH_KEEPS_RELEASE)
+        if (streamline_release_ms) {
+          streamline_release_ms.reset();
+          generation_resources = true;
+        }
+#endif
         generation_open = generation->Initialize(adapter.Get(), folder) && generation->Open(*shared, version);
       } else {
         if (proxy_generation->Lost() || proxy_generation->Backend() != backend) {
@@ -1808,6 +1824,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_open = false;
       upscaler_live = false;
     }
+    // DLSS's second step while another backend runs, whatever that one does (open_generation began it).
+    if (streamline_release_ms) {
+      const auto started = std::chrono::steady_clock::now();
+      if (generation->ReleaseIdle()) {
+        ReShadeLogMessage(nullptr, 0,
+                          std::format("[TW DLAA helper] Frame generation (DLSS) let its memory go, another one runs (steps {} and {} ms; this "
+                                      "process's video memory now {} MB).",
+                                      *streamline_release_ms, ms_since(started), video_memory_mb())
+                              .c_str());
+        log_memory("DLSS's frame generation let go", false);
+        streamline_release_ms.reset();
+      }
+    }
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
     if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
@@ -1831,7 +1860,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = false;
         }
       } else {
-        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
+        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", [&] { proxy_generation->FreeResources(); });
         generation_resources = false;
       }
     }

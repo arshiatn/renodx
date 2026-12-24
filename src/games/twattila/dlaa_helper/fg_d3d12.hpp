@@ -681,9 +681,10 @@ class FrameGeneration12 {
     return SUCCEEDED(presented);
   }
 
-  // Off for long (main.cpp's IDLE_RELEASE): as NVIDIA's guide asks of a feature turned off in the settings, its resources
-  // freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601] (eRetainResourcesWhenOff keeps them through menus: MFG's video memory
-  // did not come back, ATN 2026-11-01), the window and swap chain gone too. The next present with it on makes them again.
+  // Off for long (main.cpp's IDLE_RELEASE), or another backend takes over (main.cpp's open_generation): as NVIDIA's guide
+  // asks of a feature turned off in the settings, its resources freed [NV: ProgrammingGuideDLSS_G.md 6.4 :596-601]
+  // (eRetainResourcesWhenOff keeps them through menus: MFG's video memory did not come back, ATN 2026-11-01), the window and
+  // swap chain gone too. The next present with it on makes them again.
   // Streamline stays: stopping it here (v126) left the helper silent at the first Ray Reconstruction + ray tracing start
   // after it (ATN's log, 2026-11-01). True: all let go; false: to be called again (step 2 ten seconds later).
   // Streamline frees only inside a present [NV: ProgrammingGuide.md 2.2.2.3 :375-379], what it copied of the inputs only once
@@ -717,8 +718,8 @@ class FrameGeneration12 {
     return true;
   }
 
-  // The same at once, without the presents that let Streamline free its copies: Streamline stops, another backend takes
-  // over, or its device or window is gone.
+  // The same at once, without the presents that let Streamline free its copies: Streamline stops, or its device or window
+  // is gone.
   void FreeResources() {
     FreeFeature();
     CloseChain();
