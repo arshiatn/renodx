@@ -53,6 +53,8 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
+- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+  shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
   puff's shadow is as thin as its picture now; it was three to four times too thick. Smoke no longer dims the glow of fires in
