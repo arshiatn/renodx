@@ -118,10 +118,12 @@ struct Form {
   bool near_reach = false;
   bool over_time = false;              // the pairs' own pass over time, with `time_defines`
   std::vector<std::string> time_defines;
+  bool fast = false;                   // the Fast preset's passes: no neighbours
   bool tenth_try = true;               // RTXDI's last try over time, whatever stands there
   bool colour = false;                 // R-2562
   bool restcv = false;                 // ReSTCV's colour in its place (row P-1; restcv.hpp), with `initial_defines` for the new paths
   std::vector<std::string> initial_defines;
+  std::vector<std::string> final_defines;  // the last pass's
   bool temporal_shadow_test = true;    // RTXDI's test before the temporal pass combines, which pairs need
   bool move_in_last_scene = false;     // a control: the pairs' shadow rays meet the box where it was
   std::vector<std::string> move_defines;  // the pair's moving pass's
@@ -177,7 +179,7 @@ class Stage {
     const bool shipped = form.setting == Setting::SHIPPED;
     chain.frame.arm = form.arm.value_or(shipped ? PtArm::SHIPPED : PtArm::UNBIASED);
     chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
-    chain.frame.lean = false;
+    chain.frame.lean = form.fast;
     chain.frame.bounces = view.bounces;
     chain.even_hits = true;
     chain.object_normals = true;
@@ -190,6 +192,10 @@ class Stage {
     if (form.colour) {
       chain.final_defines = {"PT_COLOUR"};
     }
+    if (form.restcv && form.fast) {
+      chain.final_defines.emplace_back("PT_RESTCV");
+    }
+    chain.final_defines.insert(chain.final_defines.end(), form.final_defines.begin(), form.final_defines.end());
     float variance = 0.f;
     float own_weight = 0.f;
     chain.change = [&form, shipped, &own_weight](PtConstants* constants) {

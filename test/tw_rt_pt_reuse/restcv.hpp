@@ -5,8 +5,8 @@
 
 // ReSTCV's colour beside the neighbours in pairs (row P-1; rt_pt_restcv.hlsli) on the test picture: V-0 the new path's whole light,
 // V-1b the colour over time and over the neighbours against ReSTCV's own lines worked out here from what the passes read, V-2 that the
-// paths kept do not change with it, V-6 that no history is an unlike surface's. Each with faults that must be caught. V-1 (the light) is
-// reuse_judge.py's, from tests.cpp.
+// paths kept do not change with it, V-6 that no history is an unlike surface's, V-7 the Fast preset, which has no neighbours. Each with
+// faults that must be caught. V-1 (the light) is reuse_judge.py's, from tests.cpp.
 // OverTime, OverNeighbours and OwnWeight follow ReSTCV (Zhong Shi, Cunhao Wu, Lifan Wu, Kun Xu, SIGGRAPH Conference Papers 2026;
 // https://github.com/Hercier/ReSTCV, commit 2fa972eca; CC BY 4.0, changed: written for this test's read-backs; its base BSD-3, NVIDIA:
 // both notices in rt_pt_restcv.hlsli).
@@ -49,6 +49,7 @@ class RestcvTest {
     WholeLight(view);
     for (const View& of : {view, steady}) Colours(of);
     LikeSurfaces(fast);
+    WithoutNeighbours(view);
     SamePaths(steady);
   }
 
@@ -301,6 +302,49 @@ class RestcvTest {
       off += (constants.restirPT.temporalResampling.enableFallbackSampling == expected) ? 0 : 1;
     }
     Check(off == 0, std::format("V-6: {} words of path reuse have the wrong tenth try", off));
+  }
+
+  // V-7: without a neighbours' pass the colour over time is what the pixel shows and what the next frame reads as last frame's. In the
+  // setting without RTXDI's swap to the new path. The control leaves last frame's slice as it was.
+  // src: ReSTCV ReSTIRPTPass.cpp:821-824, TemporalReuse.cs.slang:387-401.
+  void WithoutNeighbours(const View& view) {
+    for (const bool control : {false, true}) {
+      Form form = ColourForm(true, Setting::UNBIASED);
+      form.fast = true;
+      if (control) {
+        form.final_defines = {"MUTANT_RESTCV_FAST_NOT_KEPT"};
+      }
+      size_t lit = 0;
+      size_t not_kept = 0;
+      size_t neighbours = 0;  // frames whose neighbours' pass ran
+      Verdict shown;
+      const bool ran = stage_->Play(view, form, 0, 4, [&](uint32_t, Chain* chain) {
+        neighbours += twattila::dlaa_helper::PtPassesOf(chain->Constants().restirPT).spatial ? 1 : 0;
+        const std::vector<Colour32> slices = Slices();
+        const std::vector<Row4> positions = picture_->Positions();
+        const std::vector<Row4> bounce = picture_->Bounce();
+        if (!chain->Pass(PairTest::UNITS, {"PAIR_COLOURS"})) return false;
+        const auto base_colours = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->rows_.Get(), uint64_t{PICTURE_PIXELS} * 16));
+        std::vector<Colour> expected(PICTURE_PIXELS);
+        std::vector<Colour32> picture(PICTURE_PIXELS);
+        std::vector<bool> asked(PICTURE_PIXELS);
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          picture[pixel] = {bounce[pixel][0], bounce[pixel][1], bounce[pixel][2]};
+          const Row4& base = base_colours[pixel];
+          asked[pixel] = positions[pixel][3] > 0.f && base[0] > 0.f && base[1] > 0.f && base[2] > 0.f;
+          for (size_t channel = 0; channel < 3 && asked[pixel]; ++channel) expected[pixel][channel] = double{slices[pixel][channel]} / base[channel];
+          if (Scalar(slices[pixel]) == 0.) continue;
+          ++lit;
+          not_kept += (slices[PICTURE_PIXELS + pixel] != slices[pixel]) ? 1 : 0;
+        }
+        Compare(expected, picture.data(), asked, &shown);
+        return true;
+      });
+      if (!ran) return Check(false, "V-7: the passes");
+      Check(neighbours == 0 && lit > 10'000 && shown.judged > 10'000 && shown.off == 0 && (control ? not_kept * 2 > lit : not_kept == 0),
+            std::format("V-7 without neighbours{}: {} of {} lit colours are not kept for the next frame, {} of {} pixels do not show theirs within 1e-4 (worst {:.2g})",
+                        control ? " control MUTANT_RESTCV_FAST_NOT_KEPT" : "", not_kept, lit, shown.off, shown.judged, shown.worst));
+    }
   }
 
   // The colour after the pass over time. `here`: last frame's kept path in this pixel x its density change; `there`: the new path in

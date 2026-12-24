@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The estimators (this file and the PT_RESTCV lines of rt_pt_pair_temporal.hlsl and rt_pt_pair_spatial.hlsl) are a changed
+ * The estimators (this file and the PT_RESTCV lines of rt_pt_pair_temporal.hlsl, rt_pt_pair_spatial.hlsl and rt_pt_final.hlsl) are a changed
  * port of ReSTCV: "Spatio-Temporal Control Variates with ReSTIR for Real-Time Rendering", Zhong Shi, Cunhao Wu, Lifan Wu, Kun Xu,
  * SIGGRAPH Conference Papers 2026, https://doi.org/10.1145/3799902.3811113. Its own lines (https://github.com/Hercier/ReSTCV, commit
  * 2fa972eca) are licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); changed: written for RTXDI's reservoirs and
@@ -35,7 +35,8 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESTCV_HLSLI_
 
 // Two slices with fixed jobs, like the reservoirs' slots 0 and 1: 0 this frame's (rt_pt_initial.hlsl: the new path's whole light, then
-// rt_pt_pair_temporal.hlsl: F after last frame's), 1 F after the neighbours, which the next frame reads as last frame's. No swap: F
+// rt_pt_pair_temporal.hlsl: F after last frame's), 1 F after the neighbours, which the next frame reads as last frame's; without
+// their pass (the Fast preset) rt_pt_final.hlsl copies slice 0 there. No swap: F
 // and the reservoir it is corrected with are of the same moment.
 RWStructuredBuffer<float3> pt_restcv : register(u163);
 uint PtRestcvPlace(uint2 pixel, uint slice) { return (slice * bounce_height + pixel.y) * bounce_width + pixel.x; }

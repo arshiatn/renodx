@@ -464,6 +464,7 @@
 #include "rt_pt_pair_shift_omm.h"
 #include "rt_pt_pair_spatial.h"
 #include "rt_pt_pair_spatial_colour.h"
+#include "rt_pt_final_restcv.h"
 #include "rt_pt_pair_spatial_restcv.h"
 #include "rt_pt_pair_temporal.h"
 #include "rt_pt_pair_temporal_omm.h"
@@ -6416,7 +6417,7 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
                            PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_PAIR_TEMPORAL, PT_FINAL_COLOUR, PT_TRUTH_SUM,
-                           PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_KERNEL_COUNT };
+                           PT_INITIAL_RESTCV, PT_PAIR_TEMPORAL_RESTCV, PT_PAIR_SPATIAL_RESTCV, PT_FINAL_RESTCV, PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
 #endif
@@ -6439,6 +6440,7 @@ class RtScene12 {
       {.stem = "rt_pt_initial_restcv", .code = RT_PT_INITIAL_RESTCV, .code_omm = RT_PT_INITIAL_RESTCV_OMM},
       {.stem = "rt_pt_pair_temporal_restcv", .code = RT_PT_PAIR_TEMPORAL_RESTCV, .code_omm = RT_PT_PAIR_TEMPORAL_RESTCV_OMM},
       {.stem = "rt_pt_pair_spatial_restcv", .code = RT_PT_PAIR_SPATIAL_RESTCV},
+      {.stem = "rt_pt_final_restcv", .code = RT_PT_FINAL_RESTCV},
 #endif
   }};
 #endif
@@ -9249,6 +9251,7 @@ class RtScene12 {
           const bool restcv = pt_frame.reuse.restcv;
           const PtKernel over_time = (restcv ? PT_PAIR_TEMPORAL_RESTCV : PT_PAIR_TEMPORAL);
           const PtKernel weighed = (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL);
+          const PtKernel unpaired = (restcv ? PT_FINAL_RESTCV : PT_FINAL);  // the Fast preset's
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", (restcv ? PT_INITIAL_RESTCV : PT_INITIAL), 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? over_time : PT_TEMPORAL), 8},
@@ -9257,7 +9260,7 @@ class RtScene12 {
                                                               {paired, L"ReSTIR PT pairs weighed", (restcv ? PT_PAIR_SPATIAL_RESTCV : weighed), 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
-                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : PT_FINAL), 8},
+                                                              {true, L"ReSTIR PT final", ((paired && pt_frame.reuse.colour) ? PT_FINAL_COLOUR : unpaired), 8},
                                                               // The held frames alone: one request, so one sub-pixel offset.
                                                               {pt_truth_ && playback_.held_frames != 0, L"ReSTIR PT truth", PT_TRUTH_SUM, 8}}) {
 #else
