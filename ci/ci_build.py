@@ -1,4 +1,6 @@
-"""The steps of the ci_builds workflow: plan, tools, externals, build. Results are lines that start with "CI|"."""
+"""The steps of the ci_builds workflow: plan, tools, externals, build. Results are lines that start with "CI|".
+
+A step always exits 0, so that a red build is text and not a failed run: whoever asked reads the RESULT or BROKEN line."""
 import concurrent.futures
 import glob
 import hashlib
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -162,7 +165,7 @@ def build():
     def run(name, *args, **more):
         start = time.time()
         p = subprocess.run([os.path.join(TOOLS, 'cmake', 'bin', 'cmake.exe'), *args], cwd=SRC, env=env | more, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding='utf-8', errors='replace')
+                           text=True, encoding='utf-8', errors='replace', timeout=50 * 60)
         lines = [line.replace(SRC + os.sep, '').replace(SRC.replace('\\', '/') + '/', '') for line in p.stdout.splitlines()]
         log.append(lines)
         say('TIME', name, round(time.time() - start))
@@ -197,7 +200,10 @@ def build():
         code = 1
     say('ADDON', os.path.getsize(addon), sha256(addon)) if code == 0 else None
     say('RESULT', target, arch, code, len(errors), shaders)
-    sys.exit(1 if code else 0)
 
 
-{'plan': plan, 'tools': tools, 'externals': externals, 'build': build}[sys.argv[1]]()
+try:
+    {'plan': plan, 'tools': tools, 'externals': externals, 'build': build}[sys.argv[1]]()
+except (Exception, SystemExit) as e:
+    traceback.print_exc()
+    say('BROKEN', sys.argv[1], type(e).__name__, str(e).replace('\n', ' ')[:400])

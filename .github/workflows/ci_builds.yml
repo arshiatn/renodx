@@ -1,5 +1,5 @@
 # Builds the add-ons named in ci/request.json from a commit of this repository and prints the result as text.
-# Nothing is uploaded or released.
+# Nothing is uploaded or released. A build error is a line of the log, not a failed run.
 name: ci_builds
 
 on:
@@ -31,14 +31,22 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python -I ci/ci/ci_build.py plan
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tools
           key: tools-${{ hashFiles('ci/ci/tools.json') }}
       - run: python -I ci/ci/ci_build.py tools
+      - if: steps.cache.outputs.cache-hit != 'true' && hashFiles('tools/done') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools
+          key: tools-${{ hashFiles('ci/ci/tools.json') }}
 
   build:
     needs: plan
+    if: needs.plan.outputs.matrix != ''
+    continue-on-error: true
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
