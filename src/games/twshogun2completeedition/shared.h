@@ -128,10 +128,9 @@ struct ShaderInjectData {
   // 1 the game's) and Water Caustics (the bed's light x 1 + caustics x this; 0 off). Rows WaterClarity / WaterCaustics.
   float water_clarity;
   float water_caustics;
-  // autoexposure00: Attila's Modded Auto Exposure (its keys): 1 each metered luma at most the last frame's exposure's luma x
-  // 2^stops (isolated highlights weigh less; the picture's brightness untouched), 0 the game's.
+  // autoexposure00: Attila's Modded Auto Exposure (its key): 1 each metered luma at most the luminance NVIDIA's tone mapper
+  // shows as white (isolated highlights weigh less; the picture's brightness untouched), 0 the game's.
   float auto_exposure_highlight_protection;
-  float auto_exposure_highlight_headroom_stops;
   float indicator_brightness;  // indicator00-02 in HDR: Attila's Unit/Building Indicator Brightness (some_indicators), 1 the game's
   float ssao_frame;  // GT-VBAO's noise as Attila's code (twattila/ambient_noise.hlsli AmbientNoise): 0 the tile, still
   // Attila's SSS Softness (render pixels, 0 off; screen_space_shadows.hpp) and Debug View (0 off, 1 Bend's shadows as the

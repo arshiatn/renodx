@@ -43,8 +43,7 @@ struct ShaderInjectData {
 
   // Auto-exposure controls are appended so every existing injection offset
   // remains unchanged.
-  float auto_exposure_highlight_protection;     // 0: stock, 1: protected
-  float auto_exposure_highlight_headroom_stops; // 1 - 4 seems to work fine
+  float auto_exposure_highlight_protection;  // Modded Auto Exposure: 0 the game's, 1 on
 
   float lensflare;
 
@@ -191,7 +190,6 @@ struct ShaderInjectData {
 
 // For the modded auto exposure
 #define AutoExposureHighlightProtection     SI.auto_exposure_highlight_protection
-#define AutoExposureHighlightHeadroomStops  SI.auto_exposure_highlight_headroom_stops
 
 // FOR VFX AND EXTRA STUFF
 #define HDR                       SI.hdr

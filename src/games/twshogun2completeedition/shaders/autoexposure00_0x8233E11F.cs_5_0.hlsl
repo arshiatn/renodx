@@ -4,9 +4,10 @@
 // full-size texture (SI.render_scale_x / y, captured from the 3D passes' viewports), but placed its points and crosses
 // over the whole texture: they are placed in the rendered part (at full size the same as the game's, but that a cross
 // reaching past the left or top edge stops there: the game counts the texels outside as black).
-// Modded Auto Exposure (Experimental, Attila's rows) [OURS: the game's cross metering has no official form]: the game meters the mean luma along its crosses, so the sun, fires and
-// sparks on a cross darken the whole picture. With it on each sample counts at most the luma the last frame's exposure was
-// set for (2^target / brightness^2, the inverse of its target) x 2^stops; the picture itself is untouched. Off: the game's.
+// Modded Auto Exposure (Experimental, Attila's row): the game meters the mean luma along its crosses, so the sun, fires and
+// sparks on a cross darken the whole picture. With it on each sample counts at most the luminance NVIDIA's tone mapper shows
+// as white here (twattila/exposure_shown_white.cs) [NV: Donut tonemapping_ps.hlsl ConvertToLDR]; the picture itself is
+// untouched. Off: the game's.
 #include "../shared.h"
 
 #define MAX_FOCAL_POINTS 32
@@ -37,6 +38,7 @@ cbuffer Auto_exposure_cb : register(b1)
 }
 
 Texture2D<float4> t_light_accumulation : register(t0);
+Texture2D<float> t_shown_white : register(t1);  // unbound (0): the game's exposure
 RWStructuredBuffer<Auto_exposure_output> g_auto_exposure_output_buffer : register(u0);
 
 groupshared float focal_samples[MAX_FOCAL_POINTS];
@@ -54,11 +56,8 @@ void main(uint3 dispatch_thread_id : SV_DispatchThreadID)
     const int radius = int(round(g_focal_cross_radius * render_scale.x));
 
     const int2 focal_point = floor(g_focal_points[dispatch_thread_id.x] * image_size);
-    // Read before thread 0 writes this frame's (after the barrier below).
-    const float prev_brightness = g_auto_exposure_output_buffer[0].tone_mapper_brightness;
-    const bool capped = SI.auto_exposure_highlight_protection > 0.f && prev_brightness > 0.000001f;
-    const float luma_cap = exp2(g_target_exposure + clamp(SI.auto_exposure_highlight_headroom_stops, 1.f, 8.f))
-                           / (prev_brightness * prev_brightness);
+    const float luma_cap = t_shown_white.Load(int3(0, 0, 0));
+    const bool capped = SI.auto_exposure_highlight_protection > 0.f && luma_cap > 0.f;
     float average_luma = 0.0;
     float num_samples = 0;
     for (int i = max(0, focal_point.x - radius); i <= min(image_size.x - 1, focal_point.x + radius); ++i)
