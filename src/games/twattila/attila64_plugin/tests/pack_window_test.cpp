@@ -308,8 +308,10 @@ ATTILA64_GAME_CALL void* GameMalloc(uint64_t size, uint32_t /*heap*/) noexcept {
 ATTILA64_GAME_CALL void GameFree(void* freed) noexcept { std::free(freed); }
 ATTILA64_GAME_CALL uint32_t TextureRows(const Page* page) noexcept { return page->rows; }
 ATTILA64_GAME_CALL void* DeviceTexture(Page* page) noexcept { return &page->device; }
+const Page* mapped = nullptr;
 ATTILA64_GAME_CALL bool Map(Page::Device* device, void* /*context*/, uint32_t, uint32_t, void** data, uint32_t* pitch) noexcept {
   if (seen.fills++ == refuse_at) return false;
+  mapped = device->page;
   if (stand_in_works) std::ranges::fill(device->page->bones, GARBAGE);
   *data = device->page->bones.data();
   *pitch = ROW_BONES * sizeof(uint32_t);
@@ -325,6 +327,8 @@ ATTILA64_GAME_CALL void UploadBody(uint8_t* closure, void* /*range*/) noexcept {
                           At<uint32_t>(cache, pack_rows::CACHE_RECORDS + 4));
   uint32_t row = NONE;
   for (const pack_rows::Record& record : records) {
+    // Nothing is written past the texture's end; the part is counted as wrong when it is drawn.
+    if ((size_t{record.row} * ROW_BONES) + record.used + POSE_BONES > mapped->bones.size()) continue;
     uint32_t* const row_bones = bones + (size_t{record.row} * ROW_BONES);
     if (flag && record.row != row) std::fill_n(row_bones, ROW_BONES, CLEARED);
     row = record.row;
@@ -348,6 +352,10 @@ ATTILA64_GAME_CALL void DrawParts(uint8_t* node, void* /*state*/, const FakeView
     const auto place = static_cast<uint32_t>(*reinterpret_cast<const float*>(part + pack_rows::PART_PLACE));
     const auto pose = static_cast<uint32_t>(*reinterpret_cast<const uintptr_t*>(part + pack_rows::PART_ANIMATION));
     if (texture >= At<uint32_t>(node + NODE_CACHE, pack_rows::CACHE_TEXTURE_COUNT)) {
+      ++seen.wrong;
+      continue;
+    }
+    if ((place / 3) + POSE_BONES > pages[texture]->bones.size()) {
       ++seen.wrong;
       continue;
     }
@@ -693,26 +701,36 @@ void TestFlagged() {
           for (const bool first : {true, false}) {
             for (const bool thread_known : {true, false}) {
               for (const bool wide : {false, true}) {
+                const bool whole_list = !drawn_only || !thread_known;
                 // With the whole list in the first pack the flagged view has no pack of its own.
-                if (!first && !wide && (!drawn_only || !thread_known)) continue;
+                if (!first && !wide && whole_list) continue;
+                // Behind the wide pose the game's own row never ends. Of a list for several textures, picking's poses
+                // then go past the last one's end: the game's result is the measure there, the hook adds nothing.
+                const bool past_end = wide && whole_list && picking && parts > 512 * ROW_BONES / POSE_BONES;
                 Scenes scenes;
                 scenes.push_back(MakeOwnPoses(parts, picking));
                 if (wide) {
                   At<uint32_t>(&scenes[0]->poses[(parts - 1) * POSE_BYTES], pack_rows::ANIMATION_BONES) = ROW_BONES + 1;
                 }
+                Pass pass = {{.name = (wide ? PICTURE : BAKE)}};
+                // The sun map's list alone is in the window then.
+                if (!first) pass.insert(pass.begin(), ViewCall{.name = MAP_2});
+                Seen game;
+                if (past_end) {
+                  Begin(scenes, {.game = true});
+                  game = Play(pass);
+                }
                 Begin(scenes, {.drawn_only = drawn_only, .soldier_pack = soldier_pack});
                 if (!thread_known) {
                   battle_core::state.drawing_tid = NOBODY;
                 }
-                Pass pass = {{.name = (wide ? PICTURE : BAKE)}};
-                // The sun map's list alone is in the window then.
-                if (!first) pass.insert(pass.begin(), ViewCall{.name = MAP_2});
                 bool right = true;
                 bool alone = true;
                 for (uint32_t frame = 0; frame < 2; ++frame) {
                   if (!first) pack_window::state.nodes = {};  // a first frame again: nothing was drawn before
                   const Seen run = Play(pass);
-                  right = right && Right(pass, run);
+                  right = right && (past_end ? game.wrong != 0 && run.wrong == game.wrong && run.draws == game.draws
+                                             : Right(pass, run));
                   alone = alone && run.crowded == 0;
                 }
                 Expect(right, "flagged: the view's own range, each part once with its own bones, nothing from behind it");
@@ -789,6 +807,9 @@ void StartFlagged(const wchar_t* game_file) {
   const Child child = RunChild(L"\"" + std::wstring(game_file) + L"\" flagged", 30);
   Expect(child.started, "flagged: the child process starts");
   Expect(child.ended, "flagged: every flagged pack ends");
+  if (child.ended && child.code != 0) {
+    std::printf("  flagged: the child process's exit code %#lx\n", child.code);
+  }
   Expect(!child.ended || child.code == 0, "flagged: the child process's checks");
 }
 

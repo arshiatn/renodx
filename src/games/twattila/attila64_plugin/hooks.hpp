@@ -593,7 +593,8 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // `flag` packs one animation a row and clears the row first (the far soldiers' pictures). The game's loop then never
 // takes the last part when its animation is not in the texture yet: the row after the first is the end of a call with one
 // part left, and the view's own loop repeats that call for ever. The same without the flag for an animation wider than a
-// row. Parts of other lists behind it have hidden this so far. Such a call gets a list of its own with the part in it
+// row (the largest of the game and the mods we know takes 241 bones of a row's 256; a new mod's could take more). Parts
+// of other lists behind it have hidden this so far. Such a call gets a list of its own with the part in it
 // twice, as the game's lists hold parts twice too: the animation has one row, both entries its place. On any thread and
 // with the view draw's hook out as well: the picking lists behind the part are empty then too. [OURS OP-350: a fault in
 // the game's own loop, no published cure.]

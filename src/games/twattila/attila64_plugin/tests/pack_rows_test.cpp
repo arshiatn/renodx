@@ -117,6 +117,11 @@ void UploadRecords(uint8_t* cache) noexcept {
 }
 ATTILA64_GAME_CALL void UploadBody(uint8_t* closure, void* /*range*/) noexcept { UploadRecords(At<uint8_t*>(closure, 8)); }
 
+// The bones an animation takes.
+uint32_t ReferenceNeed(const uint8_t* animation) noexcept {
+  const auto bones = *reinterpret_cast<const uint32_t*>(animation + 4);
+  return bones + ((*reinterpret_cast<const uint64_t*>(animation + 0x10) != 0) ? (bones / 12) + 1 : 0);
+}
 // The game's function, its push and its two loops in C++, for a run without the game's file.
 ATTILA64_GAME_CALL void ReferencePush(uint32_t* records, const uint8_t* record) noexcept {
   if (records[1] >= records[0]) {
@@ -143,8 +148,7 @@ ATTILA64_GAME_CALL bool ReferencePack(uint8_t* cache, void* /*context*/, bool fl
     uint32_t place = At<uint32_t>(animation, 0x20);
     if (At<uint32_t>(animation, 0x18) != At<uint32_t>(cache, 0x30) || At<uint32_t>(animation, 0x1c) == NONE
         || At<uint32_t>(animation, 0x1c) != texture || place == NONE) {
-      const uint32_t bones = At<uint32_t>(animation, 4);
-      const uint32_t need = bones + ((At<uint64_t>(animation, 0x10) != 0) ? (bones / 12) + 1 : 0);
+      const uint32_t need = ReferenceNeed(animation);
       if (need > At<uint32_t>(cache, 0x10) - used || flag) {
         if (++row == limit) break;
         used = 0;
@@ -207,6 +211,26 @@ ATTILA64_GAME_CALL void ReferencePrepare(uint8_t* node, void* context, bool flag
                       At<uint32_t>(node, NODE_LIST + 4));
   }
   At<uint8_t>(node, NODE_PREPARED) = 1;
+}
+
+// The referee's side of the hook's cure for a call's one part whose animation is wider than a row: the game leaves it
+// out, so the game's function gets a list with the part in it twice. It stands behind the hook, in front of the game's.
+bool cure_last_part = false;
+PackFn uncured_pack = nullptr;
+ATTILA64_GAME_CALL bool RefereePack(void* cache, void* context, bool flag, void* list, uint32_t texture, uint32_t* cursor,
+                                    uint32_t end, uint32_t* written) noexcept {
+  if (cure_last_part && end - *cursor == 1) {
+    uint8_t* const part = At<uint8_t**>(list, 8)[*cursor];
+    if (ReferenceNeed(At<uint8_t*>(part, 0x70)) > At<uint32_t>(cache, 0x10)) {
+      std::array<uint8_t*, 2> parts = {part, part};
+      std::array<uint64_t, 2> twice = {(uint64_t{2} << 32) | 2, reinterpret_cast<uint64_t>(parts.data())};
+      uint32_t taken = 0;
+      const bool result = uncured_pack(cache, context, flag, twice.data(), texture, &taken, 2, written);
+      *cursor += taken / 2;
+      return result;
+    }
+  }
+  return uncured_pack(cache, context, flag, list, texture, cursor, end, written);
 }
 
 struct View {
@@ -373,7 +397,9 @@ Result Run(const World& world, Who who) {
     // The hook's own cures (pack_window.hpp) are on for ours here and off in the views' loops below, where it would end
     // a flagged pack that the game leaves one part short.
     pack_window::state.on.store(who == WHO_OURS);
+    cure_last_part = who == WHO_GAME;
     reinterpret_cast<PrepareFn>(GAME_PREPARE)(world.node, nullptr, false);
+    cure_last_part = false;
     pack_window::state.on.store(false);
     // The one place where ours is not the game: after a refused map the hook empties the window, which the game leaves
     // open. The referee gets the empty one.
@@ -1177,12 +1203,14 @@ void TestKeep() {
   Expect(same, "keep: a new frame's call gathers again, also when the last frame placed nothing");
 }
 
-// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back.
+// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back. In every
+// second round of one part alone, whose animation is wider than a row: the hook's cure packs it, the game would not.
 void TestNested() {
   std::mt19937 random(37);
   bool same = true;
+  bool cured = true;
   uint32_t nested = 0;
-  for (uint32_t round = 0; round < 20; ++round) {
+  for (uint32_t round = 0; round < 40; ++round) {
     World world = MakeWorld({.parts = 6000, .animations = 600, .textures = 2}, &random);
     if (world.list_count < 5000) continue;
     ++nested;
@@ -1193,12 +1221,20 @@ void TestNested() {
     world.nested_at = 0;
     world.nested_first = 0;
     world.nested_texture = 0;  // the frame's own call is in texture 1
+    const bool last_part = round % 2 == 1;
+    if (last_part) {
+      world.nested_first = world.list_count - 1;
+      Edit(&world, [&] { At<uint32_t>(At<uint8_t*>(ListOf(world)[world.nested_first], 0x70), ANIMATION_BONES_AT) = 400; });
+    }
     const Result game = Run(world, WHO_GAME);
-    Set({.keep = round % 2 == 0});
+    // An upload of its own: the part was packed.
+    cured = cured && (!last_part || game.uploads == 2);
+    Set({.keep = round % 4 < 2});
     slow = {.point = pack_rows::PAUSE_WRITE, .block = static_cast<uint32_t>(round % 4), .microseconds = 5000, .sleeps = true};
     same = same && game == Run(world, WHO_OURS);
   }
-  Expect(same && nested >= 5, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+  Expect(same && nested >= 10, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+  Expect(cured, "nested: one part whose animation is wider than a row is packed");
 }
 
 // Enter and leave: a helper that read `open` just before main shut the job. It has shown its flag by then, so main waits for it: the
@@ -1535,7 +1571,9 @@ int wmain(int argc, wchar_t** argv) {
   node_clears::state.help = &pack_rows::Help;
   node_clears::StartPool(api);
   pack_rows::state.check = true;
-  pack_rows::Start(reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]), api);
+  uncured_pack = reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]);
+  pack_rows::Start(uncured_pack, api);
+  originals[LABEL_PACK_ENTRY] = reinterpret_cast<void*>(&RefereePack);
   Expect(node_clears::state.pool_threads >= 2 && LineWith("pack rows: on, ") && LineWith(", wait arm 2, check"),
          "the pool is up, the row's line");
   if (node_clears::state.pool_threads == 0) return failures + 1;
