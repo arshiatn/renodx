@@ -140,7 +140,8 @@ struct State {
   LastPlace* last = nullptr;  // SOLDIER_COUNT_MAX of them
   // The TLS slot of the submit open on a thread (OpenSubmit), below TLS_MINIMUM_AVAILABLE.
   uint32_t submit_slot = TLS_OUT_OF_INDEXES;
-  // The rigid parts' two sites are in (main.cpp): a refused one leaves its stub in, and its handler then does nothing.
+  // The rigid parts' two sites are in (main.cpp; the test arm INI_SOLDIER_ID_RIGID alone): a refused one leaves its stub
+  // in, and its handler then does nothing.
   bool rigid_parts = false;
 };
 static State state;

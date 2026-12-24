@@ -789,6 +789,10 @@ inline constexpr int POSE_MULTIPLY_DEFAULT = 1;
 // order they were taken). Not for a timed start.
 inline constexpr wchar_t INI_SOLDIER_ID_LOG[] = L"SoldierIdLog";
 inline constexpr wchar_t SOLDIER_ID_LOG_FILE[] = L"renodx_attila64_soldier_rows.bin";
+// A test arm, in [Attila64Plugin] and never written by the add-on: exactly 1, with ROW_SOLDIER_ID in, has the rigid
+// parts' two sites (weapons, shields, a crew's engine) written too, and their keys in the table. Without it they keep the
+// game's bytes: nobody looks a rigid object up by its soldier, its last place is found by its place (motion_past.hlsli).
+inline constexpr wchar_t INI_SOLDIER_ID_RIGID[] = L"SoldierIdRigid";
 inline constexpr std::array<char, 4> SOLDIER_LOG_MAGIC = {'R', 'S', 'I', 'R'};
 inline constexpr uint32_t SOLDIER_LOG_VERSION = 2;
 inline constexpr uint32_t SOLDIER_LOG_FRAMES = 600;

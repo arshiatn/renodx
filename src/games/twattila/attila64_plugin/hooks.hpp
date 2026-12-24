@@ -2428,7 +2428,8 @@ inline constexpr auto RIGID_PART_ADDS = std::to_array<uint64_t>(
 // Where the final rows stand in the rigid model add's frame, from the game's rsp at both sites.
 inline constexpr uintptr_t RIGID_PART_ROWS = 0x250;
 
-// ROW_SOLDIER_ID: a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
+// ROW_SOLDIER_ID with its test arm INI_SOLDIER_ID_RIGID (without it both sites keep the game's bytes: nobody reads the
+// rigid parts' keys): a rigid part of a model is added. The rigid model add hands each of its meshes the rows it computed
 // for that mesh (the model's, by the part's override or the mesh's pivot); both sites stand right before those two
 // calls: the mesh in rdi, its class's add in rax, the 12 final row floats at the game's rsp + RIGID_PART_ROWS (the call
 // hands them over in rdx). Called only inside a soldier's submit on this thread (its gate, MID_SITE_GATES), so they are
