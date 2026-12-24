@@ -147,7 +147,7 @@ $faults = @(foreach ($mutant in $tested) {
 & $exe @given translate
 if ($LASTEXITCODE -ne 0) { throw 'NRD front: the shaders'' translation failed' }
 foreach ($fault in $faults) { $null = & $exe @given translate @($fault.Arguments) }  # one that doesn't compile says so in its run
-$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note } })
+$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments + $_.Row; Note = $_.Note } })
 $missed = 0
 $index = -1
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
