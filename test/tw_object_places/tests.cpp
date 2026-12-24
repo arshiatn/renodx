@@ -155,6 +155,7 @@ struct Object {
   uint32_t passes = 1;            // the picture's passes that draw it
   bool cut_out = false;           // by a mask, its cut-off the picture's own in the picture, the shadow maps' in them
   uint32_t run = 1;               // instances of one draw without rows of their own, all at its place
+  uint32_t stray = 0;             // drawn without indices while index buffer 1 or 2 is still bound (0: with indices)
   bool written = false;  // its constants as they are now
   ComPtr<ID3D11Buffer> constants;
   uint32_t number = UINT32_MAX;
@@ -472,6 +473,7 @@ class Game {
     std::iota(indices.begin(), indices.begin() + CORNERS, uint16_t{0});
     std::iota(indices.begin() + SECTION_INDEX, indices.end(), uint16_t{SECTION_VERTEX});
     index_buffer_ = Buffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
+    other_indices_ = Buffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
     view_ = Dynamic((unreal_ ? 4096 : 256), D3D11_BIND_CONSTANT_BUFFER);
     light_view_ = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
     loose_ = Loose(4096);
@@ -575,6 +577,10 @@ class Game {
     context_->UpdateSubresource(vertex_buffers_[0].Get(), 0, &box, reinterpret_cast<const uint8_t*>(corners.data()) + first, 0, 0);
     core::internal::OnIndexWrite(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[0].Get())}, first, end - first, core::internal::INDEX_UPDATE);
   }
+  // The game writes into Unreal's buffer of `mesh` (ReShade's event alone: the bytes come with Freed).
+  void Rewritten(UINT mesh) {
+    core::internal::OnIndexWrite(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[mesh].Get())}, 0, CORNERS * 12, core::internal::INDEX_UPDATE);
+  }
   // Unreal's buffer of `mesh` is destroyed, and another made at its address holds what the mesh is now.
   void Freed(UINT mesh) {
     core::internal::OnDestroyMeshBuffer(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[mesh].Get())});
@@ -645,7 +651,14 @@ class Game {
       static const core::MaskLimit CUT_OFF = core::LimitAt(0.4f);
       if (object.cut_out) CutOut(&shader, &CUT_OFF);
       const uint32_t read = core::internal::runtime.object_report.read;
-      for (uint32_t pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
+      if (object.stray != 0) {
+        action::CommandContext<action::DrawArguments> plain = {.cmd_list = &cmd_list_, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+        context_->IASetIndexBuffer((object.stray == 1 ? index_buffer_ : other_indices_).Get(), DXGI_FORMAT_R16_UINT, 0);
+        core::internal::Capture(plain, shader);
+        context_->IASetIndexBuffer(index_buffer_.Get(), DXGI_FORMAT_R16_UINT, 0);
+      } else {
+        for (uint32_t pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
+      }
       const uint32_t things = core::internal::runtime.object_report.read - read;
       CHECK(things == 0 || things == joined * object.passes);
       for (size_t instance = 0; instance < joined; ++instance) {
@@ -1060,6 +1073,7 @@ class Game {
   ComPtr<ID3D11DepthStencilView> depth_;
   std::vector<ComPtr<ID3D11Buffer>> vertex_buffers_;
   ComPtr<ID3D11Buffer> index_buffer_;
+  ComPtr<ID3D11Buffer> other_indices_;
   ComPtr<ID3D11ShaderResourceView> mask_;
   ComPtr<ID3D11Buffer> view_;
   ComPtr<ID3D11Buffer> loose_;
@@ -1246,6 +1260,18 @@ void Most(Game* game) {
     const size_t left = game->judge.things.size();
     Tell(game, "B5", std::to_string(things) + " things, " + std::to_string(drawn) + " drawn: " + std::to_string(left) + " left", after, worst.bad == 0 && left == static_cast<size_t>(stay ? things : drawn));
   }
+  // The same limit in a frame that asks for no trace.
+  Begin(game, CRY_OWN);
+  for (int index = 0; index < 10'000; ++index) {
+    game->Add({.name = "one of many", .mesh = static_cast<UINT>(index % 5), .place = {static_cast<float>(index % 100) * 3.f, static_cast<float>(index / 100) * 3.f, 0.f}});
+  }
+  Stand(game, 3);
+  for (size_t index = 100; index < game->objects.size(); ++index) game->objects[index].drawn = false;
+  game->traced = false;
+  game->Frame();
+  game->traced = true;
+  const size_t kept = core::internal::runtime.things.Count();
+  Tell(game, "B5", "10,000 things, 100 drawn in a frame without a trace: " + std::to_string(kept) + " left", {}, kept == 100);
 }
 
 // B6: pieces round one point.
@@ -1339,8 +1365,10 @@ void ViewTest() {
     const double tan_half_up = uniform(0.2, 0.6);
     const double near_plane = (round % 2 == 0 ? 1.0 : 0.3);
     const bool far_first = round % 4 >= 2;
-    View view = MakeView(at, yaw, pitch, tan_half_up, 16.0 / 9.0, near_plane, round % 3 == 0 ? 600.0 : 8000.0, far_first);
-    if (round % 5 < 2) {
+    const double far_plane = (round % 3 == 0 ? 600.0 : 8000.0);
+    const bool endless = round % 5 < 2;
+    View view = MakeView(at, yaw, pitch, tan_half_up, 16.0 / 9.0, near_plane, far_plane, far_first);
+    if (endless) {
       // Without a far plane: depth 1 - near / w, or near / w.
       for (size_t column = 0; column < 4; ++column) view.rows[8 + column] = (far_first ? 0.f : view.rows[12 + column]);
       view.rows[11] += static_cast<float>(far_first ? near_plane : -near_plane);
@@ -1372,10 +1400,23 @@ void ViewTest() {
       ++asked;
       in_view += gone ? 1 : 0;
       if (holds == gone) continue;
-      // On the edge: within 0.1 % of its size, or within what the two sums of floats may differ by: each rounds at most ten times (the camera
-      // out of the rows: five; the middle: five) by half a step at the largest coordinate, on three axes.
-      const double largest = std::hypot(at[0], at[1], at[2]) + std::hypot(desc.rows[3] - at[0], desc.rows[7] - at[1], desc.rows[11] - at[2]);
-      const double steps = 2.0 * 10.0 * 0.5 * std::numeric_limits<float>::epsilon() * std::sqrt(3.0) * largest;
+      // On the edge: where the exact answer changes when the box grows and shrinks by 0.1 %, or by as much as the wrong one of the two float sums
+      // may be off (both do the same; each compiler joins products and sums its own way). To first order, in half steps u = 2^-24, the view's
+      // rows at right angles, r, u, d its axes:
+      // - a cross product's component is off by 2 u of its two lengths, the determinant (a dot product with one) by 2 sqrt(3) + 3 < 6.5 u;
+      // - the camera out of three crosses times three offsets (each offset the camera's way along an axis, together at most sqrt(3) c for a camera
+      //   c from the origin): (2 cross + 1 product + 2 sums) sqrt(3) + 6.5 determinant + 1 division < 16.2 u c a component;
+      // - the box's middle less the camera: 5 sums and a product, 6 u of c + d (d: from the camera to the box's far end). Together < 22.2 u (c + d)
+      //   a component, sqrt(3) times that in all; along a separating axis a dot product, 3 sqrt(3) u d, and the box's reach, < 16 u d;
+      // - a side's bound, 0 by right, is an edge of the view times the side's normal times the far distance f. The edge (1, 1.07 and 0.6 along
+      //   the axes at the widest view, length 1.58) is off by (2 cross + 2 sums) sqrt(3) 2.67 + 7.5 x 1.58 < 30.4 u, the normal by 1.6 u, their
+      //   dot product by 3 sqrt(3) 1.58 < 8.3 u: 40.3 u f. Without a far plane f is the 1,000 km of the code: 2.4 m at most (b8_error: 0.2 m seen).
+      // Not counted: the far plane's own place when the depth is 1 there (1 - slope cancels), and crossed edges, whose axis is up to 3.2 times
+      // too short: a difference by them stays red.
+      constexpr double HALF_STEP = 0.5 * std::numeric_limits<float>::epsilon();
+      const double end = std::sqrt(3.0) * 2.0 * 70.0;  // B8's boxes reach 70 m from their origin on an axis, twice as large at most
+      const double way = std::hypot(at[0], at[1], at[2]) + std::hypot(desc.rows[3] - at[0], desc.rows[7] - at[1], desc.rows[11] - at[2]) + end;
+      const double steps = HALF_STEP * ((((22.2 * std::sqrt(3.0)) + 21.2) * way) + (40.3 * (endless ? 1e6 : far_plane)));
       double half = std::numeric_limits<double>::max();
       for (size_t axis = 0; axis < 3; ++axis) half = std::min(half, (double{box.high[axis]} - box.low[axis]) * 0.5 * std::hypot(desc.rows[axis], desc.rows[4 + axis], desc.rows[8 + axis]));
       const double room = std::max(0.001, steps / half);
@@ -1449,6 +1490,15 @@ void Written(Game* game) {
   const Worst beside = Stand(game, 4);
   Tell(game, "B10", "the vertex buffer written behind a mesh whose twin is unseen: the twin stays", beside, game->Holds(twin));
   mesh_shift = {};
+  // The same while the frame's room is full: the six it was written beside stand there, the section in its shape before.
+  scene();
+  mesh_shift[SECTION] = 0.4f;
+  game->WriteCorners(SECTION_VERTEX * 12, CORNERS * 12);
+  const Worst full = Run(game, 3, [](uint32_t) { core::internal::runtime.mesh_budget.room = 0; });
+  const Worst after = Stand(game, 4);
+  Tell(game, "B10", "the same while the frame's room is full: each stands in its shape before", after,
+       full.missing == TRIANGLES && full.extra == TRIANGLES && full.still == 0 && after.still == 7);
+  mesh_shift = {};
   constexpr size_t CRATE = 3;
   const auto taken_again = [&] {
     mesh_shift = {};
@@ -1487,6 +1537,24 @@ void Written(Game* game) {
   test_scene.refuse = false;
   Run(game, 3, away);
   Tell(game, "B10", "its captures are refused until the view turns away", {}, game->SceneSize() == TRIANGLES && game->Holds(CRATE));
+  mesh_shift = {};
+  // Written, then gone before it is drawn again: another mesh is at its address, and nothing of the old one stays in the new one's shape.
+  Begin(game, UE_421);
+  game->strict = false;
+  game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+  const size_t barrel = game->Add({.name = "an old barrel", .mesh = 4, .place = {4.f, 6.f, 0.f}});
+  const size_t barrel_behind = game->Add({.name = "an old barrel behind the camera", .mesh = 4, .place = {0.f, -64.f, 0.f}});
+  Stand(game, 4);
+  game->objects[barrel_behind].drawn = false;
+  Stand(game, 4);
+  const bool stood = game->Holds(barrel_behind);
+  game->Remove(barrel);
+  mesh_shift[4] = 0.4f;
+  game->Rewritten(4);
+  game->Freed(4);
+  game->Add({.name = "a new thing at the barrels' address", .mesh = 4, .place = {8.f, 9.f, 0.f}});
+  const Worst replaced = Stand(game, 4);
+  Tell(game, "B10", "a mesh's buffer written, then gone, another's at its address: its unseen thing goes", replaced, stood && !game->Holds(barrel_behind));
   mesh_shift = {};
   // A new mesh's first requests are refused, and one of its two things isn't drawn any more in the frame that is taken.
   Begin(game, CRY_ONE);
@@ -1540,6 +1608,14 @@ void Unread(Game* game) {
     game->by_base = false;
     Tell(game, "B11", std::string(NAMES[style]) + ", two meshes by their base vertex alone", based, based.still == 2);
   }
+
+  // Without indices: the index buffer that an earlier draw left bound is no part of the mesh.
+  Begin(game, CRY_OWN);
+  game->strict = true;
+  game->Add({.name = "a wall without indices", .mesh = 1, .place = {-4.f, 0.f, 0.f}, .stray = 1});
+  game->Add({.name = "a second one behind another draw's index buffer", .mesh = 1, .place = {4.f, 0.f, 0.f}, .stray = 2});
+  const Worst unindexed = Stand(game, 10);
+  Tell(game, "B11", "two walls drawn without indices, two index buffers still bound: one mesh", unindexed, unindexed.still == 1);
 
   // A run of instances without rows: told by its buffers, the helper keeps it for 300 frames.
   Begin(game, CRY_OWN);

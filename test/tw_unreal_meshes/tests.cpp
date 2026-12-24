@@ -24,7 +24,7 @@
 //       rtx_camera.cpp:126-128]. Faults: 25 m (test_fault 3); a turn that counts (test_fault 4).
 //   B11 placed groups (one of seven, one of a single instance) beside two things told by their matrix (Host::object_engine, object_places.hpp),
 //       in one request: each once where it stands; out of view and not drawn both kinds stay; a thing not drawn in view goes alone; a cut
-//       takes all. Fault: a group of one taken by its object's matrix (test_fault 6).
+//       takes all; a frame without the bridge's textures (it could not make them) isn't traced. Fault: a group of one taken by its object's matrix (test_fault 6).
 //   S1  the game's shaders, views, constants (with their ranges) and stream targets are back after each Capture. Fault: b12 and b13
 //       put back without their ranges (test_fault 5).
 // tests.exe <folder with the games' .cso files>...
@@ -552,14 +552,28 @@ class Game {
     std::vector<place_card::Desc> scene;
     std::vector<place_card::Rows> stands;  // as `scene`: where each stands, its transform times its mesh's build rows
   };
-  Sent Trace(const place_card::View& view, const Vector& position) {
+  static core::Camera CameraOf(const place_card::View& view, const Vector& position) {
     core::Camera camera = {.view_projection = view.rows,
                            .inverse_view_projection = {0.01f, 0.f, 0.f, static_cast<float>(-0.01 * PRE_VIEW[0]), 0.f, 0.01f, 0.f, static_cast<float>(-0.01 * PRE_VIEW[1]), 0.f, 0.f,
                                                        0.01f, static_cast<float>(-0.01 * PRE_VIEW[2]), 0.f, 0.f, 0.f, 1.f},
                            .position = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])}};
-    auto& runtime = core::internal::runtime;
     camera.relative_inverse = camera.inverse_view_projection;  // the clip space is centimetres, w 1: nothing to divide by
-    core::Trace(context_.Get(), nullptr, camera);
+    return camera;
+  }
+  // As dlaa_bridge's Prepare leaves it when a set of textures could not be made (release_prepared): none there, no size, `ray_tracing` as it was.
+  [[nodiscard]] bool TracesWithoutTextures(const place_card::View& view, const Vector& position) {
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto textures = std::exchange(bridge.rt_vertices, {});
+    const auto width = std::exchange(bridge.width, 0);
+    const bool traced = core::Trace(context_.Get(), nullptr, CameraOf(view, position));
+    bridge.rt_vertices = std::move(textures);
+    bridge.width = width;
+    Present();
+    return traced;
+  }
+  Sent Trace(const place_card::View& view, const Vector& position) {
+    auto& runtime = core::internal::runtime;
+    core::Trace(context_.Get(), nullptr, CameraOf(view, position));
     {
       const std::unique_lock lock(runtime.mutex);
       REQUIRE(runtime.traced_frame == runtime.frame);
@@ -1138,12 +1152,17 @@ int main(int argc, char** argv) {
     if (std::string note = wrong(game.Trace(ahead, eye), "one thing not drawn in view", true, {1, 0}); !note.empty()) return note;
     const Vector there = {eye[0] + 3.1, eye[1], eye[2]};
     game.Trace(Endless(there, 60.0), there);
-    return wrong(game.Trace(Endless(there, 60.0), there), "after a cut", false, {0, 0});
+    if (std::string note = wrong(game.Trace(Endless(there, 60.0), there), "after a cut", false, {0, 0}); !note.empty()) return note;
+    game.Install(unreal, &places::UNREAL_4_21);
+    game.Tell(rock);
+    rocks();
+    for (const auto& thing : things) game.Draw(thing);
+    return (game.TracesWithoutTextures(ahead, eye) ? "traced without the bridge's textures" : "");
   };
 #ifndef UNREAL_FAULTS
   {
     const std::string note = beside();
-    Bar("B11", note.empty(), note.empty() ? "a group of 7, a group of 1 and two things in one request: each once, kept out of view, gone in view and at a cut" : note);
+    Bar("B11", note.empty(), note.empty() ? "a group of 7, a group of 1 and two things in one request: each once, kept out of view, gone in view and at a cut; without the bridge's textures no trace" : note);
   }
   const std::array<size_t, 3> wrong_steps = {levels(unreal, WALKING), levels(unreal, STANDING), levels(unreal, TURNING)};
   Bar("A4", wrong_steps == std::array<size_t, 3>{}, std::format("steps without exactly one level: walking {}, standing {}, turning {} of 201", wrong_steps[0], wrong_steps[1], wrong_steps[2]));
