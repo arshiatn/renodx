@@ -64,6 +64,7 @@ struct Case {
   bool tiles = false;          // b9 z: TILE_ROW, tile (0, 0)'s list in `list`
   uint32_t list = 0xFFFFFF00u;  // tile (0, 0)'s first word: light indices a byte each
   std::array<float, 3> traced_light = {0.f, 0.f, 0.f};  // b9 light 0 (metres; the drawn light sits at 0)
+  float traced_reach = 1.f;    // its reach (metres; the drawn light's is 1, as b9 light 1's)
   float metal = 0.5f;          // the G-buffer's
   float base_colour = 0.5f;
 };
@@ -159,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
       const auto attenuation = constant({0.f, 0.f, test.game_shadow, 0.f});
       // b9 as rt_local_lights.hlsli declares it: 128 positions, the count word, 128 colours.
       std::vector<std::array<float, 4>> lights(257, {0.f, 0.f, 0.f, 0.f});
-      lights[0] = {test.traced_light[0], test.traced_light[1], test.traced_light[2], 1.f};
+      lights[0] = {test.traced_light[0], test.traced_light[1], test.traced_light[2], test.traced_reach};
       lights[1] = {0.f, 0.f, 0.f, 1.f};
       const std::array<uint32_t, 4> count_word = {test.count, 0u, test.tiles ? TILE_ROW : 0u, test.ratio};
       std::memcpy(lights[128].data(), count_word.data(), 16);
@@ -243,6 +244,8 @@ int wmain(int argc, wchar_t** argv) {
         {{.name = "ratio: 0.25 = the game's map at 0.5", .mask = true, .pixel_word = quarter, .ratio = 1u}, &game_half},
         {{.name = "ratio: own bits (top bit), lit", .game_shadow = 0.f, .mask = true, .pixel_word = 0x80000001u, .ratio = 1u}, &game_lit},
         {{.name = "ratio: own bits (top bit), blocked", .mask = true, .pixel_word = 0x80000000u, .ratio = 1u}, &game_blocked},
+        {{.name = "bits: another lamp in the lantern, its reach over before this pixel (its bit lit)", .mask = true, .pixel_word = 1u, .count = 2,
+          .traced_reach = 0.25f}, &game_blocked},
     };
     int failed = 0;
     for (const auto& expect : expects) {
