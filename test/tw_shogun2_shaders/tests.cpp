@@ -3951,7 +3951,7 @@ class Glow {
     return Constants(registers.data(), sizeof(registers));
   }
 
-  // One full-target draw into RGBA16F targets, `targets` of them.
+  // One full-target draw into the game's targets: RGBA16F, a second one (the water's normal) R8_UNORM.
   std::vector<ComPtr<ID3D11Texture2D>> Draw(ID3D11PixelShader* shader, const std::vector<ID3D11ShaderResourceView*>& views,
                                             const std::vector<ID3D11Buffer*>& buffers, ID3D11Buffer* injection, UINT width, UINT height,
                                             UINT targets = 1) const {
@@ -3959,7 +3959,8 @@ class Glow {
     std::vector<ComPtr<ID3D11RenderTargetView>> target_views(targets);
     std::vector<ID3D11RenderTargetView*> bound;
     for (UINT index = 0; index < targets; ++index) {
-      textures.push_back(Texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE));
+      textures.push_back(Texture(width, height, index == 0 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8_UNORM, nullptr, 0,
+                                 D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE));
       device->CreateRenderTargetView(textures.back().Get(), nullptr, target_views[index].GetAddressOf());
       bound.push_back(target_views[index].Get());
     }
@@ -3997,19 +3998,21 @@ class Glow {
     return Draw(shader, {source}, {camera_.Get(), Constants(texel.data(), sizeof(texel)).Get()}, injection, WIDTH / 4, HEIGHT / 4)[0];
   }
 
-  ComPtr<ID3D11Texture2D> Flare(const GlowPass& pass, ID3D11ShaderResourceView* glow, ID3D11Buffer* injection, float bloom_amount) const {
-    const std::array<float, 4> amounts = {0.f, 0.f, bloom_amount, 0.03f};
+  ComPtr<ID3D11Texture2D> Flare(const GlowPass& pass, ID3D11ShaderResourceView* glow, ID3D11Buffer* injection, float bloom_amount,
+                                float ghost_amount) const {
+    const std::array<float, 4> amounts = {0.f, 0.f, bloom_amount, ghost_amount};
     return Draw(pass.flare.Get(), {glow}, {Constants(amounts.data(), sizeof(amounts)).Get()}, injection, WIDTH / 4, HEIGHT / 4)[0];
   }
 
-  // The whole chain: what the tone mapper adds to the scene (bloom_amount 0.1 in most battles).
-  ComPtr<ID3D11Texture2D> Chain(const GlowPass& pass, ID3D11ShaderResourceView* scene, ID3D11Buffer* injection, float bloom_amount = 0.1f) const {
+  // The whole chain: what the tone mapper adds to the scene (a battle's amounts: 0.1, its ghosts 0.03).
+  ComPtr<ID3D11Texture2D> Chain(const GlowPass& pass, ID3D11ShaderResourceView* scene, ID3D11Buffer* injection, float bloom_amount = 0.1f,
+                                float ghost_amount = 0.03f) const {
     const auto bright = Bright(pass, scene, injection);
     const auto small = Draw(downsample_.Get(), {Srv(bright.Get()).Get()}, {camera_.Get(), Taps(WIDTH / 2, HEIGHT / 2).Get()}, nullptr, WIDTH / 4,
                             HEIGHT / 4)[0];
     const auto down = Blur(pass.blur_down.Get(), Srv(small.Get()).Get(), injection);
     const auto across = Blur(pass.blur_across.Get(), Srv(down.Get()).Get(), injection);
-    return Flare(pass, Srv(across.Get()).Get(), injection, bloom_amount);
+    return Flare(pass, Srv(across.Get()).Get(), injection, bloom_amount, ghost_amount);
   }
 
   // The water's copy: o0 (the light and the water's depth) and o1 (the normal).
@@ -4098,10 +4101,15 @@ static void TestGlow(const std::string& games, const std::string& folder) {
     return texels;
   };
   const auto differing = [](const ComPtr<ID3D11Texture2D>& a, const ComPtr<ID3D11Texture2D>& b) {
-    const auto first = Read(a.Get(), 8);
-    const auto second = Read(b.Get(), 8);
+    D3D11_TEXTURE2D_DESC desc = {};
+    a->GetDesc(&desc);
+    const UINT texel_bytes = (desc.Format == DXGI_FORMAT_R8_UNORM) ? 1 : 8;
+    const auto first = Read(a.Get(), texel_bytes);
+    const auto second = Read(b.Get(), texel_bytes);
     size_t texels = 0;
-    for (size_t at = 0; at < first.size(); at += 8) texels += (std::memcmp(first.data() + at, second.data() + at, 8) != 0) ? 1 : 0;
+    for (size_t at = 0; at < first.size(); at += texel_bytes) {
+      texels += (std::memcmp(first.data() + at, second.data() + at, texel_bytes) != 0) ? 1 : 0;
+    }
     return texels;
   };
   const auto luminance = [](const std::array<float, 4>& colour) {
@@ -4124,7 +4132,7 @@ static void TestGlow(const std::string& games, const std::string& folder) {
   const auto each = [&](const GlowPass& pass, ID3D11Buffer* injection) {
     std::vector<ComPtr<ID3D11Texture2D>> outputs = {
         glow.Bright(pass, big_noise.Get(), injection), glow.Blur(pass.blur_down.Get(), small_noise.Get(), injection),
-        glow.Blur(pass.blur_across.Get(), small_noise.Get(), injection), glow.Flare(pass, small_noise.Get(), injection, 0.1f)};
+        glow.Blur(pass.blur_across.Get(), small_noise.Get(), injection), glow.Flare(pass, small_noise.Get(), injection, 0.1f, 0.03f)};
     std::ranges::move(glow.Refraction(pass, big_noise.Get(), normals.Get(), injection), std::back_inserter(outputs));
     return outputs;
   };
@@ -4217,10 +4225,11 @@ static void TestGlow(const std::string& games, const std::string& folder) {
                                      {"a campfire at 1", disc({1.f, 0.35f, 0.08f}, 20.f)}, {"a torch at 5", disc({5.f, 1.8f, 0.4f}, 8.f)},
                                      {"an evening sky", sky({1.6f, 1.1f, 0.7f})}, {"a day sky", sky({0.7f, 0.9f, 1.2f})}};
   for (const auto& [name, view] : scenes) {
-    const auto game_values = values(glow.Chain(glow.game, view.Get(), nullptr));
+    // The glow without its ghosts.
+    const auto game_values = values(glow.Chain(glow.game, view.Get(), nullptr, 0.1f, 0.f));
     const auto game_ghosts = values(glow.Chain(glow.game, view.Get(), nullptr, 0.f));
     for (const float mode : {1.f, 2.f, 3.f}) {
-      const auto our_values = values(glow.Chain(ours, view.Get(), settings(mode).Get()));
+      const auto our_values = values(glow.Chain(ours, view.Get(), settings(mode).Get(), 0.1f, 0.f));
       size_t darker = 0;
       float brightest = 0.f, brightest_game = 0.f;
       for (size_t index = 0; index < our_values.size(); ++index) {
