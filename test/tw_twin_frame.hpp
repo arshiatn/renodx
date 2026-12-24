@@ -198,7 +198,7 @@ static Difference Compare(const std::vector<Texel>& a, const std::vector<Texel>&
   return difference;
 }
 
-static void StartDevice() {
+static void StartDevice(UINT flags = 0) {
   // A crash is a line and an end: Windows' own handling kept the program's file open.
   SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* pointers) -> LONG {
     std::printf("FAIL crash 0x%08lX at %p (the program at %p)\n", pointers->ExceptionRecord->ExceptionCode, pointers->ExceptionRecord->ExceptionAddress, static_cast<void*>(GetModuleHandleW(nullptr)));
@@ -210,7 +210,7 @@ static void StartDevice() {
   REQUIRE(adapter != nullptr);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
   ComPtr<ID3D11DeviceContext> plain;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, plain.GetAddressOf())));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, plain.GetAddressOf())));
   REQUIRE(SUCCEEDED(plain.As(&context)));
   mock_device.native = device;
   mock_list.owner = &mock_device;

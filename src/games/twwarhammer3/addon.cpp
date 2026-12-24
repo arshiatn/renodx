@@ -1671,12 +1671,17 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
           .code = __##value,                                                                                  \
           .on_replace = &twwarhammer3::depth_of_field::Replaces,                                              \
           .on_draw = [](auto* cmd_list) {                                                                     \
+            const auto kept = twwarhammer3::taa_dlss::KeptDofLayers();                                        \
+            if (kept == nullptr) {                                                                            \
+              /* a blur without its split in this frame: the share would be an older one's */                 \
+              shader_injection.dof_input_share_x = 0.f;                                                       \
+              shader_injection.dof_input_share_y = 0.f;                                                       \
+            }                                                                                                 \
             return twwarhammer3::depth_of_field::OnDispatch(                                                  \
                 reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()),                               \
                 std::as_bytes(std::span(&shader_injection, 1)), SHADER_INJECTION_SLOT,                        \
                 {shader_injection.render_scale_x, shader_injection.render_scale_y},                           \
-                (shader_injection.dof_input_share_x != 0.f ? twwarhammer3::taa_dlss::KeptDofLayers()          \
-                                                           : nullptr).Get()); },                              \
+                kept.Get()); },                                                                               \
           .on_drawn = [](auto* cmd_list) {                                                                    \
             twwarhammer3::depth_of_field::OnDispatched(                                                       \
                 reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())); },                           \

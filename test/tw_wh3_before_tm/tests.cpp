@@ -28,8 +28,26 @@
 // H7 The motion is the game's velocity x (-0.5, 0.5) x the render size, bit for bit as with the upscaler after the tone mapper; so is
 //    the sharpening's share. Ray Reconstruction's particle layer: layer.rgb + (1 - layer.a) x colour is the picture with its particles
 //    within 1 / 1024, its depth of field guide the brightness the blur added. The Motion Debug View colours a moving object in its place.
+//
+// DLSS Before Depth of Field: the depth of field's passes in front of the TAA (`Frame::dof`), our shaders and hooks around the game's
+// counts; the passes the add-on only looks at (the motion fill, the battle fog, the particles' composite) are bound, not drawn. Parts:
+// s0     (prints only) hashes of frames with the row off, at 100, 67 and 50 %: the same lines come from this file built with
+//        RENODX_TW_TEST_BASE around the tree and the three shaders before the row.
+// place  P0 One evaluation a frame, in front of the depth of field; none there without the motion fill, without the background's blur, with
+//        DLSS Input on After below 100 %; none at all without a TAA.
+// blur   H8 The blurred picture at 100, 67 and 50 % is the one of the same shaders over the display's size with a share of 1, on the same
+//        picture and kept layers: 1 / 1023, every pixel, with and without the second blur in the first one's place.
+// flags  H9 The TAA's flags, depth and its output's alpha are those without us, bit for bit, over 8 frames; its colour is the blurred
+//        picture. H12 Below 100 % the scene's target is afterwards what it was before the depth of field, and 0 beside it.
+// end    H5's bar, with nothing out of focus.
+// edge   E1 A sharp shape before a field blurred by 11 pixels, 96 frames, the camera's 16 places: at its edge the last 32 differ by at most
+//        .02 (standard deviation); E1f the same with the fog's blur, alone and with the depth of field; E1b their mean is off the right picture
+//        by at most .056 / .068 / .094 at 100 / 67 / 50 %, and a spear of 2.2 pixels keeps .78 / .74 / .68 of its contrast.
+// donut  E2 The kept layers after 8 moving frames are those of NVIDIA Donut's own taa_cs.hlsl (RENODX_TW_TEST_DONUT: the SDK's folder; read
+//        when the test runs) fed with this file's numbers: 1 / 1023, every pixel, all four. The layers are the game's formula's.
 
 #include <d3d11_4.h>
+#include <d3d11sdklayers.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -45,6 +63,7 @@
 #include <format>
 #include <functional>
 #include <map>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -340,7 +359,7 @@ static Chain MakeChain(UINT width, UINT height, UINT source_width, UINT source_h
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(chain.flags.texture.Get(), &flags_srv, chain.flags_srv.GetAddressOf())));
   chain.emissive = Make(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_SHADER_RESOURCE, emissive.data(), WIDTH * 4);
   chain.colour = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND, colour.data(), WIDTH * sizeof(Texel));
-  chain.velocity = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE, velocity.data(), WIDTH * 4);
+  chain.velocity = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, TEXTURE, velocity.data(), WIDTH * 4);
   chain.moment = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, moment.data(), WIDTH * 4);
   chain.last_moment = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, last_moment.data(), WIDTH * 4);
   for (Made* made : {&chain.output, &chain.history, &chain.bright, &chain.screen}) *made = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
@@ -383,6 +402,81 @@ static Chain MakeChain(UINT width, UINT height, UINT source_width, UINT source_h
   return chain;
 }
 
+// ---- The depth of field in front of the TAA
+constexpr uint32_t FILL_SHADER = 0xD409F9B5;       // target 0: the velocity
+constexpr uint32_t FOG_SHADER = 0x34719E09;        // target 1: the fog's blur
+constexpr uint32_t COMPOSITE_SHADER = 0x43606BB8;  // t0: the particles' zeroth moment
+constexpr uint32_t SPLIT_SHADER = 0x2A0D335C;
+constexpr uint32_t BACKGROUND_SHADER = 0xC7EBC4DD;
+constexpr uint32_t FOREGROUND_SHADER = 0x6307144B;
+constexpr float KERNEL = 13.f;  // a size of 1 is a radius of 11.25 pixels at the display's
+
+struct Focus {
+  float near_max, near_depth, far_depth, far_max;
+};
+constexpr Focus BOTH_SIDES = {.2f, .4f, .62f, .9f};
+constexpr Focus NOTHING = {-2.f, -1.f, 2.f, 3.f};
+
+struct Dof {
+  Made scene;  // what the game draws into the scene's target: the render size's corner
+  Made fog_blur, distortion, foreground_size, background_size, sharp, layer;
+  std::vector<ComPtr<ID3D11Texture2D>> depths;  // one, or one for each of the camera's places
+  ComPtr<ID3D11UnorderedAccessView> focus;
+  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11Buffer> kernel;
+};
+
+static void Upload(const Made& made, const D3D11_BOX& box, const void* data, UINT texel_bytes) {
+  context->UpdateSubresource(made.texture.Get(), 0, &box, data, (box.right - box.left) * texel_bytes, 0);
+}
+
+// Beside the render size's corner the velocity, the fog's blur and the distortion hold what no pass may read. `fog`: x and y in the corner.
+static Dof MakeDof(const Chain& chain, const Focus& focus, std::array<float, 2> fog) {
+  Dof dof;
+  const std::vector<Texel> rubbish(size_t{WIDTH} * HEIGHT, Texel{ToHalf(.9f), ToHalf(1.f), ToHalf(.5f), 0});
+  const std::vector<std::array<uint16_t, 2>> wrong(size_t{WIDTH} * HEIGHT, {ToHalf(.5f), ToHalf(1.f)});
+  const D3D11_BOX corner = {.right = chain.width, .bottom = chain.height, .back = 1};
+  dof.scene = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+  context->CopyResource(dof.scene.texture.Get(), chain.colour.texture.Get());
+  dof.distortion = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND, rubbish.data(), WIDTH * sizeof(Texel));
+  const std::vector<Texel> none(size_t{chain.width} * chain.height);
+  Upload(dof.distortion, corner, none.data(), sizeof(Texel));
+  dof.fog_blur = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, SCENE_BIND, wrong.data(), WIDTH * 4);
+  const std::vector<std::array<uint16_t, 2>> sizes(none.size(), {ToHalf(fog[0]), ToHalf(fog[1])});
+  Upload(dof.fog_blur, corner, sizes.data(), 4);
+  for (const D3D11_BOX& beside : {D3D11_BOX{.left = chain.width, .right = WIDTH, .bottom = HEIGHT, .back = 1}, D3D11_BOX{.top = chain.height, .right = chain.width, .bottom = HEIGHT, .back = 1}}) {
+    if (beside.left < beside.right && beside.top < beside.bottom) Upload(chain.velocity, beside, wrong.data(), 4);
+  }
+  for (Made* made : {&dof.foreground_size, &dof.background_size}) *made = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, SCENE_BIND);
+  for (Made* made : {&dof.sharp, &dof.layer}) *made = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+  dof.depths = {chain.scene_depth.texture};
+  const std::array<float, 6> info = {0.f, 0.f, focus.near_depth, focus.near_max, focus.far_depth, focus.far_max};
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(info), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(info)};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = info.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), nullptr, dof.focus.GetAddressOf())));
+  dof.constants = Constants(std::vector<float>(size_t{38} * 4, 0.f));
+  dof.kernel = Constants({KERNEL, 0.f, 0.f, 0.f});
+  return dof;
+}
+
+// The camera's places within a pixel: 2 x 2 of them, the game's 16 (HaltonPlace), or none.
+enum class Places : uint8_t { FOUR, HALTON, NONE };
+// Where in its pixel frame `number` looks, from the middle, in render pixels, y down; the picture moves the other way.
+static std::array<double, 2> HaltonPlace(uint32_t number) {
+  std::array<double, 2> result = {-.5, -.5};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const uint32_t base = static_cast<uint32_t>(axis) + 2;
+    double step = 1.;
+    for (uint32_t index = (number % 16) + 1; index != 0; index /= base) {
+      step /= base;
+      result[axis] += step * (index % base);
+    }
+  }
+  return result;
+}
+
 struct Frame {
   uint32_t taa = TAA_SHADER;
   bool known_guides = true;    // the TAA's flags and depth are the chain's own (H1: the same at every size)
@@ -397,6 +491,14 @@ struct Frame {
   bool second_luts = true;
   float bloom = .6f;
   float brightness = 1.1f;
+  const Dof* dof = nullptr;  // the depth of field in front of the TAA
+  bool motion_fill = true;
+  bool background = true;  // its background's blur
+  bool taa_pass = true;
+  Places places = Places::FOUR;
+  std::function<void()> at_split = nullptr;     // right behind the depth of field's split
+  std::function<void()> at_blurred = nullptr;   // ... its last blur
+  std::function<void()> at_resolved = nullptr;  // ... the TAA and all its hooks
 };
 
 struct Bound {
@@ -448,6 +550,9 @@ struct Command {
   std::map<UINT, ComPtr<ID3D11Buffer>> buffers;
   std::array<UINT, 2> groups = {};  // not 0: a dispatch
   std::function<void()> after = nullptr;  // right behind the game's own command
+  bool dof = false;       // one of the depth of field's three
+  bool stand_in = false;  // bound for the add-on to look at, not drawn
+  ID3D11RenderTargetView* second_target = nullptr;
 };
 
 static uint32_t state_changes = 0;
@@ -465,6 +570,7 @@ static void Run(const Command& command) {
     context->CSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
   }
   context->PSSetConstantBuffers(SHADER_INJECTION_SLOT, 1, world.injection.GetAddressOf());
+  if (command.dof) context->CSSetConstantBuffers(SHADER_INJECTION_SLOT, 1, world.injection.GetAddressOf());
   std::array<ID3D11SamplerState*, 8> samplers;
   samplers.fill(world.sampler.Get());
   context->PSSetSamplers(0, 8, samplers.data());
@@ -481,10 +587,20 @@ static void Run(const Command& command) {
     context->RSSetState(world.raster.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(marker ? world.marker.Get() : world.screen.Get(), nullptr, 0);
-    context->OMSetRenderTargets(command.target != nullptr ? 1 : 0, &command.target, command.depth);
+    const std::array<ID3D11RenderTargetView*, 2> targets = {command.target, command.second_target};
+    context->OMSetRenderTargets(command.second_target != nullptr ? 2 : (command.target != nullptr ? 1 : 0), targets.data(), command.depth);
     context->OMSetDepthStencilState(marker ? world.test_depth.Get() : (command.depth != nullptr ? world.write_depth.Get() : world.no_depth.Get()), 0);
     if (marker) context->OMSetBlendState(world.blend.Get(), nullptr, 0xFFFFFFFF);
     for (const auto& [slot, view] : command.inputs) context->PSSetShaderResources(slot, 1, &view);
+  }
+  if (command.stand_in) {
+#ifndef RENODX_TW_TEST_BASE
+    const Bound bound = ReadBound();
+    actions::CommandContext<actions::DrawArguments> looked_at = {.cmd_list = &game_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = command.shader};
+    place::OnDofPass(looked_at);
+    if (!(ReadBound() == bound) && state_changes++ < 5) std::printf("  the state changed at 0x%08X\n", command.shader);
+#endif
+    return;
   }
   const Shader& shader = Get(command.shader, compute);
   context->CSSetShader(shader.compute.Get(), nullptr, 0);
@@ -503,7 +619,13 @@ static void Run(const Command& command) {
   std::array<float, (sizeof(ShaderInjectData) + 15) / 16 * 4> values = {};
   std::memcpy(values.data(), &shader_injection, sizeof(shader_injection));
   context->UpdateSubresource(world.injection.Get(), 0, nullptr, values.data(), 0, 0);
-  if (drawn && compute) context->Dispatch(command.groups[0], command.groups[1], 1);
+  if (command.dof) {
+    if (hooked && custom->second.on_replace != nullptr) CHECK("setup", custom->second.on_replace(&game_list));
+#ifndef RENODX_TW_TEST_BASE
+    place::OnDofPass(dispatch);  // behind the shader's own hook, as in the game
+#endif
+  }
+  if (drawn && compute) context->Dispatch(dispatch.arguments.group_count_x, dispatch.arguments.group_count_y, 1);
   if (drawn && !compute) context->DrawInstanced(marker ? MARKER_CORNERS : 3, marker ? 2 : 1, 0, 0);
   if (command.after != nullptr) command.after();
   if (hooked && custom->second.on_drawn != nullptr) custom->second.on_drawn(&game_list);
@@ -538,7 +660,11 @@ static void UploadCamera(const Chain& chain, const Frame& frame, bool jittered) 
   row(39, {width, height, 1.f / width, 1.f / height});
   row(41, {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT});
   c[47 * 4] = width / WIDTH;
-  if (jittered) {
+  if (jittered && frame.places == Places::HALTON) {
+    const auto at = HaltonPlace(frame_number);
+    c[place::CAMERA_JITTER] = static_cast<float>(-2. * at[0]) / width;
+    c[place::CAMERA_JITTER + 1] = static_cast<float>(2. * at[1]) / height;
+  } else if (jittered && frame.places == Places::FOUR) {
     c[place::CAMERA_JITTER] = ((frame_number % 2 == 0) ? .5f : -.4f) / width;
     c[place::CAMERA_JITTER + 1] = ((frame_number % 3 == 0) ? .6f : -.3f) / height;
   }
@@ -556,6 +682,30 @@ static void UploadCamera(const Chain& chain, const Frame& frame, bool jittered) 
   context->Unmap(chain.camera.Get(), 0);
 }
 
+// The frame's passes up to the depth of field's end. `moment`: this frame's particles.
+static void PlayDepthOfField(const Chain& chain, const Frame& frame, const ComPtr<ID3D11Buffer>& camera, const Made& moment) {
+  const Dof& dof = *frame.dof;
+  const std::array<UINT, 2> render = {chain.width, chain.height};
+  const D3D11_BOX corner = {.right = chain.width, .bottom = chain.height, .back = 1};
+  context->CopySubresourceRegion(chain.colour.texture.Get(), 0, 0, 0, 0, dof.scene.texture.Get(), 0, &corner);
+  context->CopyResource(chain.depth.texture.Get(), dof.depths[frame_number % dof.depths.size()].Get());
+  if (frame.motion_fill) Run({.shader = FILL_SHADER, .target = chain.velocity.rtv.Get(), .viewport = render, .stand_in = true});
+  Run({.shader = COMPOSITE_SHADER, .inputs = {{0, moment.srv.Get()}}, .target = chain.colour.rtv.Get(), .viewport = render, .stand_in = true});
+  Run({.shader = FOG_SHADER, .target = chain.colour.rtv.Get(), .viewport = render, .stand_in = true, .second_target = dof.fog_blur.rtv.Get()});
+  const std::array<UINT, 2> groups = {(chain.width + 31) / 32, (chain.height + 31) / 32};
+  Run({.shader = SPLIT_SHADER,
+       .inputs = {{0, chain.depth.srv.Get()}, {1, dof.distortion.srv.Get()}, {2, world.white.srv.Get()}, {3, chain.colour.srv.Get()}},
+       .outputs = {{0, dof.focus.Get()}, {1, dof.foreground_size.uav.Get()}, {2, dof.background_size.uav.Get()}, {3, dof.sharp.uav.Get()}, {4, dof.layer.uav.Get()}},
+       .buffers = {{0, camera}, {1, dof.constants}},
+       .groups = groups,
+       .after = frame.at_split,
+       .dof = true});
+  if (frame.background) {
+    Run({.shader = BACKGROUND_SHADER, .inputs = {{0, dof.layer.srv.Get()}, {1, dof.background_size.srv.Get()}, {2, dof.fog_blur.srv.Get()}}, .outputs = {{0, dof.sharp.uav.Get()}}, .buffers = {{0, dof.kernel}}, .groups = groups, .dof = true});
+  }
+  Run({.shader = FOREGROUND_SHADER, .inputs = {{0, dof.sharp.srv.Get()}, {1, dof.foreground_size.srv.Get()}, {2, dof.fog_blur.srv.Get()}}, .outputs = {{0, chain.colour.uav.Get()}}, .buffers = {{0, dof.kernel}}, .groups = groups, .after = frame.at_blurred, .dof = true});
+}
+
 // A frame of the game's passes on `chain`; its finished picture is in chain.screen.
 static void Play(Chain& chain, const Frame& frame) {
   const auto whole = [](int value) { return std::bit_cast<float>(value); };
@@ -566,9 +716,14 @@ static void Play(Chain& chain, const Frame& frame) {
   const ComPtr<ID3D11Buffer>& camera = frame.updated_camera ? chain.camera_updated : chain.camera;
   UploadCamera(chain, frame, true);
   if (frame.sky) render_scale::Set(share_x, share_y);
-  Run({.shader = frame.taa,
-       .inputs = {{0, chain.depth.srv.Get()}, {1, chain.moment.srv.Get()}, {2, chain.velocity.srv.Get()}, {3, chain.history.srv.Get()}, {4, chain.colour.srv.Get()},
-                  {5, chain.resolved_known.srv.Get()}, {6, chain.last_moment.srv.Get()}, {7, chain.velocity.srv.Get()}},
+  // The game writes its particles' moments by turns into two textures.
+  const bool swapped = frame.dof != nullptr && frame_number % 2 != 0;
+  const Made& moment = (swapped ? chain.last_moment : chain.moment);
+  const Made& last_moment = (swapped ? chain.moment : chain.last_moment);
+  if (frame.dof != nullptr) PlayDepthOfField(chain, frame, camera, moment);
+  if (frame.taa_pass) Run({.shader = frame.taa,
+       .inputs = {{0, chain.depth.srv.Get()}, {1, moment.srv.Get()}, {2, chain.velocity.srv.Get()}, {3, chain.history.srv.Get()}, {4, chain.colour.srv.Get()},
+                  {5, chain.resolved_known.srv.Get()}, {6, last_moment.srv.Get()}, {7, chain.velocity.srv.Get()}},
        .outputs = {{0, chain.flags_target.Get()}, {1, chain.output.uav.Get()}, {2, chain.resolved.uav.Get()}},
        .buffers = {{0, camera}},
        .groups = {(chain.width + 7) / 8, (chain.height + 7) / 8},
@@ -582,6 +737,7 @@ static void Play(Chain& chain, const Frame& frame) {
          context->CSSetUnorderedAccessViews(0, 1, chain.flags_target.GetAddressOf(), nullptr);
          context->CSSetUnorderedAccessViews(2, 1, chain.resolved.uav.GetAddressOf(), nullptr);
        }});
+  if (frame.at_resolved != nullptr) frame.at_resolved();
   Run({.shader = STRETCH_SHADER, .inputs = {{0, chain.resolved.srv.Get()}}, .depth = chain.depth.target.Get(), .viewport = render, .buffers = {{0, Constants({1.f, 0.f, 0.f, 0.f})}}});
   if (!place::OnCopyResource(&game_list, {reinterpret_cast<uint64_t>(chain.output.texture.Get())}, {reinterpret_cast<uint64_t>(chain.history.texture.Get())})) {
     context->CopyResource(chain.history.texture.Get(), chain.output.texture.Get());
@@ -840,6 +996,7 @@ struct Size {
   UINT height;
 };
 constexpr std::array<Size, 3> SIZES = {{{1920, 1080}, {2572, 1446}, {3802, 2138}}};
+constexpr std::array<Size, 3> DOF_SIZES = {{{WIDTH, HEIGHT}, {2572, 1446}, {1920, 1080}}};
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 3);
@@ -847,7 +1004,8 @@ int main(int argc, char** argv) {
   picture_folder = argv[2];
   const auto asked = [&](std::string_view part) { return std::ranges::find(argv + 3, argv + argc, part, [](const char* text) { return std::string_view(text); }) != argv + argc; };
   const auto wanted = [&](std::string_view part) { return argc < 4 || asked(part); };
-  StartDevice();
+  const bool debug_messages = std::getenv("RENODX_TW_TEST_DEBUG") != nullptr;
+  StartDevice(debug_messages ? D3D11_CREATE_DEVICE_DEBUG : 0);
   game_device.native = device;
   game_list.owner = &game_device;
   game_list.native = mock_list.native;
@@ -1328,6 +1486,572 @@ int main(int argc, char** argv) {
         CHECK("H5", pictures[0] == pictures[1]);
       }
     }
+  }
+
+#ifdef RENODX_TW_TEST_BASE
+  constexpr bool BASE = true;
+#else
+  constexpr bool BASE = false;
+#endif
+  if (asked("s0") || BASE) {
+    // The row off: hashes only, compared with those of the build before.
+    shader_injection.dof = 1.f;
+    SetPicture(4.f);
+    for (const Size size : DOF_SIZES) {
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      const Dof dof = MakeDof(chain, BOTH_SIDES, {.2f, 0.f});
+      for (const Upscaler upscaler : {Upscaler::NONE, Upscaler::L}) {
+        Pick(upscaler);
+        Forget();
+        ClearHistory(chain);
+        frame_number = 4000;
+        for (int index = 0; index < 5; ++index) play(chain, {.known_guides = false, .dof = &dof});
+        std::printf("S0 %ux%u %s: %016llx %016llx %016llx %016llx %016llx\n", size.width, size.height, upscaler == Upscaler::NONE ? "none" : "L", Hash(chain.colour.texture.Get(), 8), Hash(chain.output.texture.Get(), 8),
+                    Hash(chain.history.texture.Get(), 8), Hash(chain.flags.texture.Get(), 4), Hash(chain.screen.texture.Get(), 8));
+      }
+    }
+  }
+
+#ifndef RENODX_TW_TEST_BASE
+  const auto before_dof = [&](bool on) {
+    dlss::before_dof_row = on ? 1.f : 0.f;
+    shader_injection.dof = 1.f;
+    SetPicture(4.f);
+    context->CopyResource(bridge.output.texture.Get(), world.known.texture.Get());
+  };
+  const auto ran_before = [&] { return place::state.dof_frame + 1 == place::state.frame; };  // behind Present
+
+  if (asked("place")) {
+    before_dof(true);
+    for (const Size size : DOF_SIZES) {
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      const Dof dof = MakeDof(chain, BOTH_SIDES, {.2f, 0.f});
+      struct Case {
+        const char* name;
+        Frame frame;
+        float row;
+        uint32_t evaluations;
+        bool before;
+      };
+      const bool scaled = size.width != WIDTH;
+      for (const Case& one : std::to_array<Case>({{"a normal frame", {.dof = &dof}, 0.f, 1, true},
+                                                  {"without the motion fill", {.dof = &dof, .motion_fill = false}, 0.f, 1, false},
+                                                  {"without the background's blur", {.dof = &dof, .background = false}, 0.f, 1, false},
+                                                  {"DLSS Input on After", {.dof = &dof}, 1.f, 1, !scaled},
+                                                  {"without a TAA", {.dof = &dof, .taa_pass = false}, 0.f, 0, false}})) {
+        Pick(Upscaler::L, one.row);
+        Forget();
+        ClearHistory(chain);
+        state_changes = 0;
+        // A normal start, so that only the frame's own lack can keep the place away.
+        for (int index = 0; index < 4; ++index) play(chain, {.dof = &dof});
+        for (int index = 0; index < 2; ++index) play(chain, one.frame);
+        const uint32_t before = evaluations.load();
+        play(chain, one.frame);
+        const uint32_t counted = evaluations.load() - before;
+        std::printf("P0 %ux%u, %s: %u evaluations (want %u), in front of the depth of field %d (want %d), %u commands left another state (want 0)\n", size.width, size.height, one.name, counted, one.evaluations,
+                    ran_before() ? 1 : 0, one.before ? 1 : 0, state_changes);
+        CHECK("P0", counted == one.evaluations && ran_before() == one.before && state_changes == 0);
+      }
+    }
+  }
+
+  if (asked("blur")) {
+    before_dof(true);
+    for (const Size size : DOF_SIZES) {
+      for (const float second : {0.f, 1.f}) {
+        Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+        const Dof dof = MakeDof(chain, BOTH_SIDES, {.2f, second});
+        const Made kept = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+        const Made blurred = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+        const Frame frame = {.dof = &dof, .places = Places::NONE, .at_blurred = [&] {
+                               ComPtr<ID3D11UnorderedAccessView> none;
+                               context->CSSetUnorderedAccessViews(0, 1, none.GetAddressOf(), nullptr);
+                               context->CopyResource(blurred.texture.Get(), chain.colour.texture.Get());
+                               const auto& own = place::state.objects.before_dof;
+                               if (own.kept[own.kept_now].texture) context->CopyResource(kept.texture.Get(), own.kept[own.kept_now].texture.Get());
+                               context->CSSetUnorderedAccessViews(0, 1, chain.colour.uav.GetAddressOf(), nullptr);
+                             }};
+        Pick(Upscaler::L);
+        Forget();
+        ClearHistory(chain);
+        for (int index = 0; index < 5; ++index) play(chain, frame);
+        CHECK("setup", ran_before());
+        // The same three over the display's size.
+        const Made distortion = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+        const std::vector<std::array<uint16_t, 2>> sizes(size_t{WIDTH} * HEIGHT, {ToHalf(.7f), ToHalf(second)});
+        const Made fog_blur = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE, sizes.data(), WIDTH * 4);
+        const Made result = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+        shader_injection.dof_input_share_x = 1.f;
+        shader_injection.dof_input_share_y = 1.f;
+        render_scale::Set(1.f, 1.f);
+        std::vector<float> values((sizeof(ShaderInjectData) + 15) / 16 * 4, 0.f);
+        std::memcpy(values.data(), &shader_injection, sizeof(shader_injection));
+        const auto injection = Constants(values);
+        const auto pass = [&](uint32_t hash, const std::vector<ID3D11ShaderResourceView*>& inputs, const std::vector<ID3D11UnorderedAccessView*>& outputs) {
+          namespace blurs = twwarhammer3::depth_of_field;
+          const bool blur = hash != SPLIT_SHADER;
+          context->ClearState();
+          context->CSSetShader(Get(hash, true).compute.Get(), nullptr, 0);
+          context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+          context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+          context->CSSetSamplers(0, 1, world.sampler.GetAddressOf());
+          context->CSSetConstantBuffers(0, 1, blur ? dof.kernel.GetAddressOf() : chain.camera_updated.GetAddressOf());
+          context->CSSetConstantBuffers(1, 1, dof.constants.GetAddressOf());
+          context->CSSetConstantBuffers(SHADER_INJECTION_SLOT, 1, injection.GetAddressOf());
+          if (blur) {
+            blurs::OnDispatch(context.Get(), std::as_bytes(std::span(&shader_injection, 1)), SHADER_INJECTION_SLOT, {1.f, 1.f}, kept.srv.Get());
+            CHECK("setup", blurs::Replaces(nullptr));
+          }
+          context->Dispatch(WIDTH / 32, (HEIGHT + 31) / 32, 1);
+          if (blur) blurs::OnDispatched(context.Get());
+          context->ClearState();
+        };
+        pass(SPLIT_SHADER, {chain.scene_depth.srv.Get(), distortion.srv.Get(), world.white.srv.Get(), world.known.srv.Get(), kept.srv.Get()},
+             {dof.focus.Get(), dof.foreground_size.uav.Get(), dof.background_size.uav.Get(), dof.sharp.uav.Get(), dof.layer.uav.Get()});
+        pass(BACKGROUND_SHADER, {dof.layer.srv.Get(), dof.background_size.srv.Get(), fog_blur.srv.Get()}, {dof.sharp.uav.Get()});
+        pass(FOREGROUND_SHADER, {dof.sharp.srv.Get(), dof.foreground_size.srv.Get(), fog_blur.srv.Get()}, {result.uav.Get()});
+        shader_injection.dof_input_share_x = 0.f;
+        shader_injection.dof_input_share_y = 0.f;
+        render_scale::Set(0.f, 0.f);
+        const auto want = Halves(result.texture.Get());
+        const Difference off = Compare(Halves(blurred.texture.Get()), want);
+        const Difference blur = Compare(want, world.known_texels);
+        std::printf("H8 %ux%u, the second blur %s: worst %.6f (bar %.6f), %zu values past it between (%zu, %zu) and (%zu, %zu); the blur changes %zu values (want many)\n", size.width, size.height,
+                    second != 0.f ? "in its place" : "beside it", off.worst, 1. / 1023., off.past, off.box[0], off.box[1], off.box[2], off.box[3], blur.past);
+        CHECK("H8", off.worst <= 1. / 1023. && blur.past > 1000000);
+      }
+    }
+  }
+
+  if (asked("flags")) {
+    for (const Size size : DOF_SIZES) {
+      const bool scaled = size.width != WIDTH;
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      const Dof dof = MakeDof(chain, BOTH_SIDES, {.2f, 0.f});
+      struct Taken {
+        uint64_t flags, depth;
+        std::vector<uint16_t> alpha;
+      };
+      const auto wanted_scene = Halves(dof.scene.texture.Get());
+      std::array<std::vector<Taken>, 2> taken;
+      size_t scene_wrong = 0;
+      size_t beside_wrong = 0;
+      double colour_off = 0.;
+      for (const bool ours : {false, true}) {
+        before_dof(ours);
+        std::vector<Texel> blurred;
+        const Frame frame = {.known_guides = false, .markers = false, .dof = &dof, .at_blurred = [&] {
+                               if (ours) blurred = Halves(chain.colour.texture.Get());
+                             }, .at_resolved = [&] {
+                               const auto output = Halves(chain.output.texture.Get());
+                               Taken one = {.flags = Hash(chain.flags.texture.Get(), 4), .depth = Hash(chain.resolved.texture.Get(), 4)};
+                               for (UINT y = 0; y < size.height; ++y) {
+                                 for (UINT x = 0; x < size.width; ++x) one.alpha.push_back(output[(size_t{y} * WIDTH) + x][3]);
+                               }
+                               taken[ours ? 1 : 0].push_back(std::move(one));
+                               if (!ours || place::state.dof_frame != place::state.frame) return;
+                               colour_off = std::max(colour_off, Compare(output, blurred).worst);
+                               if (!scaled) return;
+                               const auto scene = Halves(chain.colour.texture.Get());
+                               for (size_t index = 0; index < scene.size(); ++index) {
+                                 const bool corner = index % WIDTH < size.width && index / WIDTH < size.height;
+                                 if (corner) {
+                                   scene_wrong += (scene[index] != wanted_scene[index]) ? 1 : 0;
+                                 } else {
+                                   beside_wrong += (scene[index] != Texel{}) ? 1 : 0;
+                                 }
+                               }
+                             }};
+        Pick(ours ? Upscaler::L : Upscaler::NONE);
+        Forget();
+        ClearHistory(chain);
+        frame_number = 5000;
+        for (int index = 0; index < 8; ++index) play(chain, frame);
+        CHECK("setup", ran_before() == ours);
+      }
+      size_t flags = 0;
+      size_t depth = 0;
+      size_t alpha = 0;
+      size_t masked = 0;
+      for (size_t index = 0; index < taken[0].size(); ++index) {
+        flags += (taken[0][index].flags != taken[1][index].flags) ? 1 : 0;
+        depth += (taken[0][index].depth != taken[1][index].depth) ? 1 : 0;
+        for (size_t texel = 0; texel < taken[0][index].alpha.size(); ++texel) {
+          alpha += (taken[0][index].alpha[texel] != taken[1][index].alpha[texel]) ? 1 : 0;
+          masked += (taken[0][index].alpha[texel] > 0x8000u) ? 1 : 0;
+        }
+      }
+      std::printf("H9 %ux%u: of 8 frames %zu have other flags, %zu another depth; %zu alphas differ (want 0 0 0; %zu are below 0); the output's colour is off the blurred picture by %.6f\n", size.width, size.height, flags, depth, alpha,
+                  masked, colour_off);
+      CHECK("H9", flags == 0 && depth == 0 && alpha == 0 && colour_off <= 1. / 1023.);
+      if (!scaled) continue;
+      std::printf("H12 %ux%u: %zu texels of the scene's target are not the picture before the depth of field, %zu beside it are not 0 (want 0 0)\n", size.width, size.height, scene_wrong, beside_wrong);
+      CHECK("H12", scene_wrong == 0 && beside_wrong == 0);
+    }
+  }
+
+  if (asked("end")) {
+    for (const size_t which : {0, 1}) {
+      const Size size = SIZES[which];
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      const Dof dof = MakeDof(chain, NOTHING, {0.f, 0.f});
+      constexpr size_t GOOD = 8;
+      constexpr size_t STOPPED = 9;
+      const auto sequence = [&](bool ours) {
+        before_dof(ours);
+        Pick(ours ? Upscaler::L : Upscaler::NONE);
+        Forget();
+        ClearHistory(chain);
+        frame_number = 1000;
+        std::vector<uint64_t> pictures;
+        for (size_t index = 0; index < GOOD + STOPPED; ++index) {
+          if (index == GOOD) {
+            CHECK("setup", ran_before() == ours);
+            answer.store(0);
+          }
+          play(chain, {.known_guides = false, .bloom = 0.f, .dof = &dof});
+          pictures.push_back(Hash(chain.screen.texture.Get(), 8));
+        }
+        answer.store(1);
+        return pictures;
+      };
+      const auto game = sequence(false);
+      const auto ours = sequence(true);
+      size_t same = 0;
+      for (size_t index = GOOD; index < ours.size(); ++index) same += (ours[index] == game[index]) ? 1 : 0;
+      std::printf("H5 in front of the depth of field, %ux%u: the first frame is the game's %d (want 1), one with the upscaler not %d (want 1), %zu of %zu after its end are\n", size.width, size.height, ours[0] == game[0] ? 1 : 0,
+                  ours[GOOD - 1] != game[GOOD - 1] ? 1 : 0, same, STOPPED);
+      CHECK("H5", ours[0] == game[0] && ours[GOOD - 1] != game[GOOD - 1] && same == STOPPED);
+    }
+  }
+
+  if (asked("edge")) {
+    // The shape, in display pixels: a helmet, a leaning spear of 2.2 pixels, a post with a bar.
+    constexpr int WIDE = 320;
+    constexpr int HIGH = 192;
+    constexpr int MARGIN = 16;
+    constexpr float SHAPE = .08f;
+    constexpr double RADIUS = 11.25;
+    const auto inside = [](double x, double y) {
+      x -= MARGIN;
+      y -= MARGIN;
+      if (y >= 170.) return false;
+      const double across = (x - 90.) / 46.3;
+      const double down = (y - 100.) / 71.7;
+      return (across * across) + (down * down) < 1. || (std::abs(x - 170.3 - (.31 * (y - 80.))) < 1.1 && y > 18.) || (std::abs(x - 215.6) < 4.2 && y > 40.)
+             || (std::abs(y - 52.4) < .9 && x > 200. && x < 250.);
+    };
+    constexpr size_t COUNT = size_t{WIDE} * HIGH;
+    std::vector<double> coverage(COUNT);
+    std::vector<double> far_field(COUNT);
+    uint32_t noise = 3;
+    std::vector<Texel> texels(size_t{WIDTH} * HEIGHT, Texel{ToHalf(1.f), ToHalf(1.f), ToHalf(1.f), ToHalf(1.f)});
+    for (int y = 0; y < HIGH; ++y) {
+      for (int x = 0; x < WIDE; ++x) {
+        const size_t index = (size_t{static_cast<size_t>(y)} * WIDE) + x;
+        for (int part = 0; part < 64; ++part) coverage[index] += inside(x + (((part % 8) + .5) / 8.), y + (((part / 8) + .5) / 8.)) ? 1. / 64. : 0.;
+        noise = (noise * 1664525u) + 1013904223u;
+        far_field[index] = .9 + (std::sin((x - MARGIN) * .7) * std::cos((y - MARGIN) * .9) > .6 ? .8 : 0.) + (.3 * (noise >> 8u) / 16777216.);
+        const uint16_t value = ToHalf(static_cast<float>((coverage[index] * SHAPE) + ((1. - coverage[index]) * far_field[index])));
+        texels[(static_cast<size_t>(y) * WIDTH) + x] = {value, value, value, ToHalf(1.f)};
+      }
+    }
+    const Made still = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), WIDTH * sizeof(Texel));
+    // The right picture: the far field alone blurred over the disc, the shape in front of it by its coverage.
+    std::vector<double> blurred_field(COUNT, 1.);
+    std::vector<double> right(COUNT);
+    const double radius = std::sqrt((RADIUS * RADIUS) + (1. / 3.));
+    std::array<std::array<double, 25>, 25> weights = {};
+    for (int part = 0; part < 25 * 25 * 64; ++part) {
+      const int column = part % 200;
+      const int row = part / 200;
+      const double dx = ((column + .5) / 8.) - 12.5;
+      const double dy = ((row + .5) / 8.) - 12.5;
+      weights[row / 8][column / 8] += ((dx * dx) + (dy * dy) < radius * radius) ? 1. : 0.;
+    }
+    std::vector<uint8_t> band(COUNT);
+    for (int y = 0; y < HIGH; ++y) {
+      for (int x = 0; x < WIDE; ++x) {
+        const size_t index = (static_cast<size_t>(y) * WIDE) + x;
+        double sum = 0.;
+        double weight = 0.;
+        for (int row = -12; row <= 12; ++row) {
+          for (int column = -12; column <= 12; ++column) {
+            if (y + row < 0 || y + row >= HIGH || x + column < 0 || x + column >= WIDE) continue;
+            const size_t other = (static_cast<size_t>(y + row) * WIDE) + (x + column);
+            const double part = weights[row + 12][column + 12] * (1. - coverage[other]);
+            sum += part * far_field[other];
+            weight += part;
+          }
+        }
+        if (weight > 0.) blurred_field[index] = sum / weight;
+        right[index] = (coverage[index] * SHAPE) + ((1. - coverage[index]) * blurred_field[index]);
+        band[index] = (coverage[index] > 0. && coverage[index] < 1.) ? 1 : 0;
+      }
+    }
+    for (int turn = 0; turn < 2; ++turn) {
+      const auto last = band;
+      for (int y = 1; y < HIGH - 1; ++y) {
+        for (int x = 1; x < WIDE - 1; ++x) {
+          const size_t index = (static_cast<size_t>(y) * WIDE) + x;
+          band[index] = last[index] | last[index - 1] | last[index + 1] | last[index - WIDE] | last[index + WIDE];
+        }
+      }
+    }
+    D3D11_TEXTURE2D_DESC staging_desc = {.Width = WIDE, .Height = HIGH, .MipLevels = 1, .ArraySize = 1, .Format = HALF_FORMAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf())));
+    constexpr std::array<double, 3> OFF_BARS = {.056, .068, .094};
+    constexpr std::array<double, 3> SPEAR_BARS = {.78, .74, .68};
+    for (size_t which = 0; which < DOF_SIZES.size(); ++which) {
+      const Size size = DOF_SIZES[which];
+      const std::array<double, 2> share = {static_cast<double>(size.width) / WIDTH, static_cast<double>(size.height) / HEIGHT};
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height, {.object_only = true});
+      // The camera's 16 places: whether a render pixel sees the shape.
+      std::vector<Depth> depths;
+      std::array<std::vector<uint8_t>, 16> seen;
+      const UINT render_wide = static_cast<UINT>(std::ceil(WIDE * share[0]));
+      const UINT render_high = static_cast<UINT>(std::ceil(HIGH * share[1]));
+      for (uint32_t number = 0; number < 16; ++number) {
+        const auto jitter = HaltonPlace(number);
+        std::vector<uint32_t> depth(size_t{WIDTH} * HEIGHT, static_cast<uint32_t>(.9 * 16777215.));
+        for (UINT y = 0; y < render_high; ++y) {
+          for (UINT x = 0; x < render_wide; ++x) {
+            const bool shape = inside((x + .5 + jitter[0]) / share[0], (y + .5 + jitter[1]) / share[1]);
+            seen[number].push_back(shape ? 1 : 0);
+            if (shape) depth[(size_t{y} * WIDTH) + x] = static_cast<uint32_t>(.3 * 16777215.);
+          }
+        }
+        depths.push_back(MakeDepth(depth));
+      }
+      struct Case {
+        const char* bar;
+        const char* name;
+        Focus focus;
+        float fog;
+      };
+      for (const Case& one : std::to_array<Case>({{"E1", "the depth of field", {-2.f, -1.f, .5f, .55f}, 0.f}, {"E1f", "the fog's blur alone", NOTHING, .3f}, {"E1f", "both", {-2.f, -1.f, .5f, .55f}, .3f}})) {
+        before_dof(true);
+        context->CopyResource(bridge.output.texture.Get(), still.texture.Get());
+        Dof dof = MakeDof(chain, one.focus, {one.fog, 0.f});
+        dof.depths.clear();
+        for (const Depth& depth : depths) dof.depths.push_back(depth.texture);
+        std::vector<double> sum(COUNT);
+        std::vector<double> squares(COUNT);
+        int index = 0;
+        constexpr int FRAMES = 96;
+        constexpr int LAST = 32;
+        const Frame frame = {.markers = false, .bloom = 0.f, .dof = &dof, .places = Places::HALTON, .at_blurred = [&] {
+                               if (index < FRAMES - LAST) return;
+                               const D3D11_BOX box = {.right = WIDE, .bottom = HIGH, .back = 1};
+                               context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, chain.colour.texture.Get(), 0, &box);
+                               D3D11_MAPPED_SUBRESOURCE mapped = {};
+                               REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+                               for (size_t texel = 0; texel < COUNT; ++texel) {
+                                 uint16_t half = 0;
+                                 std::memcpy(&half, static_cast<const std::byte*>(mapped.pData) + ((texel / WIDE) * mapped.RowPitch) + ((texel % WIDE) * sizeof(Texel)), 2);
+                                 const double value = FromHalf(half);
+                                 sum[texel] += value / LAST;
+                                 squares[texel] += value * value / LAST;
+                               }
+                               context->Unmap(staging.Get(), 0);
+                             }};
+        Pick(Upscaler::L);
+        Forget();
+        ClearHistory(chain);
+        frame_number = 6400;
+        for (; index < FRAMES; ++index) {
+          std::vector<std::array<uint16_t, 2>> fog;
+          for (const uint8_t shape : seen[frame_number % 16]) fog.push_back({ToHalf(shape != 0 ? 0.f : one.fog), 0});
+          Upload(dof.fog_blur, {.right = render_wide, .bottom = render_high, .back = 1}, fog.data(), 4);
+          play(chain, frame);
+        }
+        CHECK("setup", ran_before());
+        double flicker = 0.;
+        double off = 0.;
+        double contrast = 0.;
+        size_t band_count = 0;
+        size_t spear_count = 0;
+        for (int y = MARGIN; y < MARGIN + 160; ++y) {
+          for (int x = MARGIN; x < MARGIN + 288; ++x) {
+            const size_t texel = (static_cast<size_t>(y) * WIDE) + x;
+            if (band[texel] != 0) {
+              flicker += std::sqrt(std::max(0., squares[texel] - (sum[texel] * sum[texel])));
+              off += std::abs(sum[texel] - right[texel]);
+              ++band_count;
+            }
+            const double across = x - MARGIN + .5;
+            const double down = y - MARGIN + .5;
+            if (std::abs(across - 170.3 - (.31 * (down - 80.))) < 1.1 && y - MARGIN > 20 && y - MARGIN < 150) {
+              contrast += (blurred_field[texel] - sum[texel]) / (blurred_field[texel] - SHAPE);
+              ++spear_count;
+            }
+          }
+        }
+        flicker /= static_cast<double>(band_count);
+        off /= static_cast<double>(band_count);
+        contrast /= static_cast<double>(spear_count);
+        std::printf("%s %ux%u, %s: the edge's %zu pixels differ by %.4f from frame to frame (bar .02)\n", one.bar, size.width, size.height, one.name, band_count, flicker);
+        CHECK(one.bar, flicker <= .02);
+        if (one.fog != 0.f) continue;
+        std::printf("E1b %ux%u: off the right picture by %.4f (bar %.3f), the spear keeps %.2f of its contrast (bar %.2f)\n", size.width, size.height, off, OFF_BARS[which], contrast, SPEAR_BARS[which]);
+        CHECK("E1b", off <= OFF_BARS[which] && contrast >= SPEAR_BARS[which]);
+        SavePicture(Halves(chain.output.texture.Get()), std::format("edge_{}", size.width));
+      }
+    }
+  }
+
+  if (asked("donut")) {
+    const char* folder = std::getenv("RENODX_TW_TEST_DONUT");
+    REQUIRE(folder != nullptr);
+    const auto text = [&](const char* file) {
+      const auto bytes = ReadFile(std::filesystem::path(folder) / file);
+      REQUIRE(!bytes.empty());
+      std::string result(bytes.begin(), bytes.end());
+      std::erase(result, '\r');
+      return result;
+    };
+    std::string source = text("shaders/passes/taa_cs.hlsl");
+    const auto replace = [&](std::string_view from, std::string_view to) {
+      const size_t at = source.find(from);
+      REQUIRE(at != std::string::npos && source.find(from, at + 1) == std::string::npos);
+      source.replace(at, from.size(), to);
+    };
+    replace("#include <donut/shaders/taa_cb.h>", text("include/donut/shaders/taa_cb.h"));
+    replace("#include <donut/shaders/binding_helpers.hlsli>", "#define VK_IMAGE_FORMAT(format)");
+    // Without its curve (the layers are no light), whole pixels by floor, the layer's channels: what ours changes, and nothing else.
+    replace("image = pow(N, pq_m2);", "image = max(image, 0.0);");
+    replace("int2(OutputToInput(i_groupIdx * int2(GROUP_X, GROUP_Y)) - 1)", "int2(floor(OutputToInput(i_groupIdx * int2(GROUP_X, GROUP_Y)) - 1))");
+    replace("t_UnfilteredRT[globalID].rgb", "t_UnfilteredRT[globalID].LAYERS");
+    std::array<ComPtr<ID3D11ComputeShader>, 2> filters;
+    for (size_t which = 0; which < 2; ++which) {
+      const auto code = Compile(std::format("#define USE_CATMULL_ROM_FILTER 1\n#define LAYERS {}\n{}", which == 0 ? "rgb" : "aaa", source).c_str(), "cs_5_0");
+      REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, filters[which].GetAddressOf())));
+    }
+    ComPtr<ID3D11SamplerState> border;
+    const D3D11_SAMPLER_DESC border_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_BORDER, .AddressV = D3D11_TEXTURE_ADDRESS_BORDER, .AddressW = D3D11_TEXTURE_ADDRESS_BORDER, .MaxLOD = D3D11_FLOAT32_MAX};
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&border_desc, border.GetAddressOf())));
+    for (const auto& [size, trails] : std::to_array<std::pair<Size, bool>>({{DOF_SIZES[0], false}, {DOF_SIZES[1], true}, {DOF_SIZES[2], false}})) {
+      before_dof(true);
+      dlss::particle_smear_row = trails ? 1.f : 0.f;
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      const Dof dof = MakeDof(chain, BOTH_SIDES, {0.f, 0.f});
+      const size_t render_count = size_t{size.width} * size.height;
+      std::vector<std::array<uint16_t, 2>> fog(render_count);
+      for (size_t index = 0; index < render_count; ++index) fog[index] = {ToHalf(.25f + (.25f * std::sin(static_cast<float>(index % size.width) * .31f))), 0};
+      Upload(dof.fog_blur, {.right = size.width, .bottom = size.height, .back = 1}, fog.data(), 4);
+      // The game's velocity in Donut's units, in a texture that ends with the render size.
+      std::vector<std::array<float, 2>> motion(render_count);
+      UINT width = 0;
+      UINT height = 0;
+      const auto velocity = ReadBack(chain.velocity.texture.Get(), 4, &width, &height);
+      const auto depth = ReadBack(chain.scene_depth.texture.Get(), 4, &width, &height);
+      std::vector<std::array<float, 4>> want_layers(render_count);
+      for (size_t index = 0; index < render_count; ++index) {
+        const size_t texel = ((index / size.width) * WIDTH) + (index % size.width);
+        std::array<uint16_t, 2> halves = {};
+        std::memcpy(halves.data(), &velocity[texel * 4], 4);
+        motion[index] = {FromHalf(halves[0]) * -.5f * static_cast<float>(size.width), FromHalf(halves[1]) * .5f * static_cast<float>(size.height)};
+        uint32_t raw = 0;
+        std::memcpy(&raw, &depth[texel * 4], 4);
+        const float place_depth = static_cast<float>(raw & 0xFFFFFFu) / 16777215.f;
+        const auto smooth = [](float t) {
+          t = std::clamp(t, 0.f, 1.f);
+          return t * t * (3.f - (2.f * t));
+        };
+        const float blur = std::max(1.f - smooth((place_depth - BOTH_SIDES.near_max) / (BOTH_SIDES.near_depth - BOTH_SIDES.near_max)), smooth((place_depth - BOTH_SIDES.far_depth) / (BOTH_SIDES.far_max - BOTH_SIDES.far_depth)));
+        const bool front = place_depth < BOTH_SIDES.near_depth;
+        const bool back = !front && !(place_depth < BOTH_SIDES.far_depth);
+        want_layers[index] = {back ? blur : 0.f, front ? blur : 0.f, back ? 1.f : 0.f, FromHalf(fog[index][0])};
+      }
+      const Made motion_texture = Make(size.width, size.height, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_SHADER_RESOURCE, motion.data(), size.width * 8);
+      std::array<std::array<Made, 2>, 2> feedback;
+      const Made unused = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+      for (auto& pair : feedback) {
+        for (Made& made : pair) made = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
+      }
+      size_t filtered = 0;
+      const auto donut = [&] {
+        if (place::state.dof_frame != place::state.frame) return;
+        const auto jitter = HaltonPlace(frame_number);
+        const float w = static_cast<float>(size.width);
+        const float h = static_cast<float>(size.height);
+        constexpr float W = WIDTH;
+        constexpr float H = HEIGHT;
+        std::vector<float> constants(16, 0.f);
+        constants.insert(constants.end(), {0.f, 0.f, w, h, 0.f, 0.f, W, H, static_cast<float>(-jitter[0]), static_cast<float>(-jitter[1]), 1.f / W, 1.f / H, w / W, h / H, W / w, H / h,
+                                           1.f, filtered == 0 ? 1.f : .1f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f});
+        const auto buffer = Constants(constants);
+        for (size_t which = 0; which < 2; ++which) {
+          context->ClearState();
+          const std::array<ID3D11ShaderResourceView*, 3> inputs = {place::state.objects.before_dof.layers.srv.Get(), motion_texture.srv.Get(), feedback[which][filtered % 2].srv.Get()};
+          const std::array<ID3D11UnorderedAccessView*, 2> outputs = {unused.uav.Get(), feedback[which][(filtered + 1) % 2].uav.Get()};
+          context->CSSetShader(filters[which].Get(), nullptr, 0);
+          context->CSSetShaderResources(0, 3, inputs.data());
+          context->CSSetSamplers(0, 1, border.GetAddressOf());
+          context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+          context->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
+          context->Dispatch((WIDTH + 15) / 16, (HEIGHT + 15) / 16, 1);
+        }
+        context->ClearState();
+        ++filtered;
+      };
+      Pick(Upscaler::L);
+      Forget();
+      ClearHistory(chain);
+      frame_number = 7000;
+      std::vector<Texel> kept;
+      std::vector<Texel> layers;
+      for (int index = 0; index < 12 && filtered < 8; ++index) {
+        // Behind the frame's TAA: this pass leaves no state of its own.
+        play(chain, {.markers = false, .dof = &dof, .places = Places::HALTON, .at_resolved = [&] {
+                       donut();
+                       if (filtered != 8) return;
+                       const auto& own = place::state.objects.before_dof;
+                       kept = Halves(own.kept[own.kept_now].texture.Get());
+                       layers = Halves(own.layers.texture.Get());
+                     }});
+      }
+      REQUIRE(!kept.empty());
+      double layers_off = 0.;
+      for (size_t index = 0; index < render_count; ++index) {
+        for (size_t channel = 0; channel < 4; ++channel) layers_off = std::max(layers_off, std::abs(double{FromHalf(layers[index][channel])} - want_layers[index][channel]));
+      }
+      const auto sizes = Halves(feedback[0][0].texture.Get());
+      const auto fogs = Halves(feedback[1][0].texture.Get());
+      std::array<double, 4> worst = {};
+      size_t past = 0;
+      for (size_t index = 0; index < kept.size(); ++index) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const double off = std::abs(double{FromHalf(kept[index][channel])} - FromHalf(channel == 3 ? fogs[index][0] : sizes[index][channel]));
+          worst[channel] = std::max(worst[channel], off);
+          past += off > 1. / 1023. ? 1 : 0;
+        }
+      }
+      std::printf("E2 %ux%u, particle trails %d: the layers are off the game's formula by %.6f, after %zu frames the kept ones off Donut's by %.6f %.6f %.6f %.6f, %zu values past %.6f (want 0)\n", size.width, size.height, trails ? 1 : 0, layers_off,
+                  filtered, worst[0], worst[1], worst[2], worst[3], past, 1. / 1023.);
+      CHECK("E2", layers_off <= 1. / 1023. && past == 0);
+      dlss::particle_smear_row = 0.f;
+    }
+  }
+  dlss::before_dof_row = 0.f;
+#endif
+
+  if (debug_messages) {
+    ComPtr<ID3D11InfoQueue> queue;
+    REQUIRE(SUCCEEDED(device.As(&queue)));
+    size_t errors = 0;
+    for (UINT64 index = 0; index < queue->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      queue->GetMessage(index, nullptr, &bytes);
+      std::vector<std::byte> storage(bytes);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+      if (FAILED(queue->GetMessage(index, message, &bytes)) || message->Severity > D3D11_MESSAGE_SEVERITY_ERROR) continue;
+      if (errors++ < 10) std::printf("  debug layer: %s\n", message->pDescription);
+    }
+    std::printf("the debug layer has %zu errors (want 0)\n", errors);
+    CHECK("debug layer", errors == 0);
   }
 
   std::printf("private memory %.2f GB at its peak\n%s, %d failure(s)\n", tw_test::PrivateGb(true), failures == 0 ? "PASS" : "FAIL", failures);
