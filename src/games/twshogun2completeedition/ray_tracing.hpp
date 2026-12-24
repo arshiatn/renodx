@@ -877,6 +877,12 @@ inline void Update(twattila::rt_scene::Settings settings) {
     }
     internal::state.settings = settings;
     ++internal::state.frame;
+    if (!(settings.reflections && settings.water_reflections)) {
+      // The rows turned off: the water's textures and the game's buffers its draws hold let go (made again when they are on).
+      internal::state.water = {};
+      internal::state.water_draws.clear();
+      internal::state.water_draw_count = 0;
+    }
   }
   twattila::rt_scene::Update(settings);
 }
