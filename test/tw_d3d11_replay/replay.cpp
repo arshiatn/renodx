@@ -2213,7 +2213,13 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     std::memcpy(&traced, trace_constants.data(), sizeof(traced));
     if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
   }
-  if (Value(event, "bounce.directional") != 0.0 && Value(event, "bounce.ray_traced") != 0.0) return {.why = "Directional with rays set"};
+  // Directional Light Bounce after a frame the rays traced: the prepare took the top-left's normal, the replay takes the block's.
+  if (const auto prepare_constants = Bytes(frame, event, "bounce.constants_prepare");
+      Value(event, "bounce.directional") != 0.0 && prepare_constants.size() == sizeof(LightBounceConstants)) {
+    LightBounceConstants prepared = {};
+    std::memcpy(&prepared, prepare_constants.data(), sizeof(prepared));
+    if (prepared.directional == 0.f) return {.why = "Directional, the rays traced the frame before"};
+  }
   // A held frame's draw (rt_core TraceLightBounce `held`): it shows the last frame's bounce, from rays.
   const uint64_t held_frame = event["values"].value("bounce.held_frame", UINT64_MAX);
   if (held_frame == Counter(event, "bounce.frame")) return {.why = "a held frame's draw: the replay has no rays"};
