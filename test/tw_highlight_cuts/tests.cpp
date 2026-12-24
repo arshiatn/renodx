@@ -7,7 +7,9 @@
 //             to 0 .. P here, in Rendering Mode SDR as it is.
 //          3. Flat patches of 600 nits and of (900, 300, 40) nits at a 1000 nit peak: within 1 % (the game's own: 203 at most).
 //          4. Wide-gamut reds (negative green and blue): a flat one keeps its three numbers within 1 %; between two of them no
-//             pixel leaves their range by more than 1e-5 (no green, so AMD's weights must not sharpen).
+//             pixel leaves their range (no green, so AMD's weights must not sharpen) by more than AMD's fast reciprocal is wrong at
+//             most: the sum of the weights is divided out with it, so a flat picture leaves its value by as much. (The first
+//             form of this row, 1e-5, asked for an exact division, which neither AMD's filter nor the game has.)
 // WEB      1. Random materials, textures and cameras: ours cut to 0 .. 1 here is the game's to the bit, at least a tenth of the numbers
 //             above 1 and a tenth between 0 and 1.
 //          2. The orange, yellow and lime of the game's material files at full strength: each keeps its red to green ratio within
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -291,15 +294,21 @@ int JudgeUpscaler(const Shader& game, const Shader& ours, bool is_scaled, bool i
   const Color bright_red = encode({200.f, -8.f, -2.f});
   const Color dark_red = encode({60.f, -2.4f, -0.6f});
   const Picture edge = Upscale(ours.as_shipped.Get(), vertex.Get(), is_scaled, Halves(is_scaled, bright_red, dark_red), display);
+  // APrxMedRcpF1() of ffx_a.h: its error repeats with each power of two.
+  float reciprocal_error = 0.f;
+  for (float value = 1.f; value < 2.f; value += 1.f / 65536.f) {
+    const float first = std::bit_cast<float>(0x7EF19FFFu - std::bit_cast<uint32_t>(value));
+    reciprocal_error = std::max(reciprocal_error, std::abs((first * ((-first * value) + 2.f) * value) - 1.f));
+  }
   float outside = 0.f;
   for (UINT x = 4; x < WIDTH - 4; ++x) {
     for (size_t channel = 0; channel < 3; ++channel) {
       const float value = edge[(((size_t{HEIGHT / 2} * WIDTH) + x) * 4) + channel];
       const auto [lowest, highest] = std::minmax(bright_red[channel], dark_red[channel]);
-      outside = std::max({outside, lowest - value, value - highest});
+      outside = std::max(outside, std::max(lowest - value, value - highest) / std::max(std::abs(lowest), std::abs(highest)));
     }
   }
-  failed += Row(is_printed, outside <= 1e-5f, Text("  4 an edge between two wide-gamut reds: %.2g outside their range", outside));
+  failed += Row(is_printed, outside <= reciprocal_error + 1e-5f, Text("  4 an edge between two wide-gamut reds: %.2g of their numbers outside their range, AMD's reciprocal is up to %.2g wrong", outside, reciprocal_error));
   return failed;
 }
 
@@ -411,6 +420,10 @@ WebScene RandomWeb(uint32_t seed) {
     float* parameters = &scene.materials[material * PARAMETERS];
     for (const size_t index : {GLOBAL_MASK_ON, DEPTH_FADE_SWITCH, NORMAL_FADE_IN_OUT, VFX_MESH_ALPHA}) parameters[index] = between(0.f, 1.f);
     parameters[PIXEL_DEPTH_FADE] = between(0.5f, 8.f);
+    // As bright as the game's material files: colours up to 3, both strengths 2.
+    for (size_t index = COLOR_END; index < COLOR_STRENGTH; ++index) parameters[index] = between(0.f, 3.f);
+    parameters[COLOR_STRENGTH] = 2.f;
+    parameters[TOTAL_ALPHA_STRENGTH] = 2.f;
   }
   for (auto& corner : scene.corners) {
     for (size_t row = 0; row < 7; ++row) {
@@ -431,6 +444,7 @@ WebScene RandomWeb(uint32_t seed) {
 int JudgeWeb(const Shader& game, const Shader& ours, bool is_printed) {
   constexpr uint32_t SCENES = 24;
   int unequal = 0;
+  float written = 0.f;
   float shipped = 0.f;
   size_t above = 0;
   size_t between = 0;
@@ -450,12 +464,14 @@ int JudgeWeb(const Shader& game, const Shader& ours, bool is_printed) {
       return picture;
     };
     const Picture expected = DrawWeb(game.as_written.Get(), scene);
-    unequal += (LargestDifference(cut(ours.as_written.Get(), true), expected) == 0.f ? 0 : 1);
+    const float difference = LargestDifference(cut(ours.as_written.Get(), true), expected);
+    unequal += (difference == 0.f ? 0 : 1);
+    written = std::max(written, difference);
     shipped = std::max(shipped, LargestDifference(cut(ours.as_shipped.Get(), false), DrawWeb(game.as_shipped.Get(), scene)));
   }
   int failed = Row(is_printed, unequal == 0 && shipped <= 1e-4f && above * 10 >= numbers && between * 10 >= numbers,
-                   Text("  1 %d of %u scenes not the game's to the bit after the cut, as shipped %.2g apart; %.0f %% of the numbers above 1, %.0f %% between 0 and 1", unequal, SCENES,
-                        shipped, 100.0 * static_cast<double>(above) / static_cast<double>(numbers), 100.0 * static_cast<double>(between) / static_cast<double>(numbers)));
+                   Text("  1 %d of %u scenes not the game's to the bit after the cut (%.2g apart), as shipped %.2g apart; %.0f %% of the numbers above 1, %.0f %% between 0 and 1", unequal, SCENES,
+                        written, shipped, 100.0 * static_cast<double>(above) / static_cast<double>(numbers), 100.0 * static_cast<double>(between) / static_cast<double>(numbers)));
   struct Line {
     const char* name;
     Color color;

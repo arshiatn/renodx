@@ -92,8 +92,10 @@ void main(
   const float edge_fade = pow(abs(1.f - abs(facing)), material.sp_normal_fade_power);
   float3 web = (material.sp_depth_fade_switch * (depth_fade - 1.f) + 1.f) * (material.sp_normal_fade_in_out * (facing_fade - edge_fade) + edge_fade);
 
-  const float3 mask_b = t_xml_Mask_B.Sample(s_xml_sampler, (time_in_sec * material.sp_Mask_B_pan + float2(v3.x, v3.y + v8.z + 0.5f)) * material.sp_Mask_B_tiling).xyz;
-  const float3 mask_a = t_xml_Mask_A.Sample(s_xml_sampler, (time_in_sec * material.sp_Mask_A_pan + float2(v3.x, v3.y + v8.z)) * material.sp_Mask_A_tiling).xyz;
+  const float2 mask_uv = float2(0.f, v8.z) + v3.xy;
+  const float2 mask_b_uv = mask_uv + float2(0.f, 0.5f);
+  const float3 mask_b = t_xml_Mask_B.Sample(s_xml_sampler, (time_in_sec * material.sp_Mask_B_pan + mask_b_uv) * material.sp_Mask_B_tiling).xyz;
+  const float3 mask_a = t_xml_Mask_A.Sample(s_xml_sampler, (time_in_sec * material.sp_Mask_A_pan + mask_uv) * material.sp_Mask_A_tiling).xyz;
   web *= (mask_a + mask_b) * 0.5f + (mask_a * mask_a + mask_b * mask_b);
   web *= material.sp_total_alpha_strength;
   web = material.sp_vfx_mesh_alpha * (web * (floor(v7.w) * 0.001f) - web) + web;
