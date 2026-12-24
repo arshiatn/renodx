@@ -27,7 +27,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   RtxdiPackTexel(id.xy);
 }
 #else
-void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex
+#if defined(PATH_SUB_SAMPLING)
+          , uint3 group : SV_GroupID
+#endif
+) {
 #if defined(UNSEEN_IN_GROUP) && !defined(MUTANT_D2_SLOT_UNSET)
   group_slot = index;
 #endif
@@ -40,6 +44,9 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
 #elif defined(PATH_PROBE)
   PathTraceTexel(id.xy);
   ProbeTexel(id.xy);
+#elif defined(PATH_SUB_SAMPLING)
+  // A group's 64 threads in one line, the launch of RTXPT's ray generation shader [NV: AdaptiveSampling.cpp:98-107].
+  PathTraceTexel(SubSampled() ? uint2(group.x * 64u + index, group.y) : id.xy);
 #else
   PathTraceTexel(id.xy);
 #endif

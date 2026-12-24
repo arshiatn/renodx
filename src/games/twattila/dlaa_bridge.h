@@ -252,6 +252,9 @@ constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
 // maxRayLength]. [OURS OP-284: the bits' numbers and the three stops]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
+// (Attila 64's, helpers with RTXPT's preset table; older ones ignore it) The Light Bounce's own paths under Ray Reconstruction
+// take the share of the pixels that trace a frame and the first ray's numbers from the DLSS mode, as RTXPT's presets do.
+constexpr uint32_t RT_RESTIR_PRESET_PATHS = 65536;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

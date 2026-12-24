@@ -319,6 +319,7 @@ struct Settings {
   // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
+  bool preset_paths = false;        // dlaa_bridge.h RT_RESTIR_PRESET_PATHS, where Ray Reconstruction gets the picture before the tone mapper
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
@@ -2021,8 +2022,8 @@ inline bool UnifiedAsked() {
 // battles (R-2614). ReSTIR PT brings its own reuse (where it can not run the helper leaves the bit out: rt_d3d12.hpp pt_alone), and
 // the Experimental rows that read the shared samples keep them.
 // Not RTXPT whole yet: its firefly filter is missing (on there, threshold 0.10: SampleUI.h:272-273, PathTracerHelpers.hlsli:187-205;
-// R-2780), it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from low-discrepancy
-// numbers (SampleUI.h:241; ours are white, R-1819).
+// R-2780). Its three quarters of the pixels (SampleUI.h:165, :231) and its first directions from low-discrepancy numbers
+// (SampleUI.h:241) are Settings::preset_paths, off until their picture has been looked at.
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
@@ -6284,7 +6285,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.unified_ask_frame == runtime.frame)
                                     ? (dlaa_bridge::RT_RESTIR_UNIFIED | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
-                                    : 0u))
+                                    : 0u)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                             | ((runtime.settings.preset_paths && !shares && ReconstructionExpected(runtime.settings)) ? dlaa_bridge::RT_RESTIR_PRESET_PATHS : 0u)
+#endif
+                                 )
                           : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);

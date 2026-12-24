@@ -246,8 +246,15 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
                             && !screen_space_shadows::AmbientNotAsExpected();
-  const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
+  const anti_aliasing::Settings aa_settings = feature_settings::AaSettings(aa);
+  const bool ray_reconstruction = aa_settings.ray_reconstruction;
   const bool unified = UnifiedOn(sliders, path_ambient, ray_reconstruction);
+  // Fewer paths than pixels, as NVIDIA's presets (a look key, no page row; read once): ReShade.ini [Total War] PathsByDlssMode=1.
+  static const bool paths_by_dlss_mode = [] {
+    int value = 0;
+    reshade::get_config_value(nullptr, "Total War", "PathsByDlssMode", value);
+    return value == 1;
+  }();
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
   // traces more rays instead, each from its own spot of it. Match Output: those of the output pixels it stands for (at most
   // 8), as many on screen as at DLAA (ATN: RR Performance's 1080p rays looked noisy at 4K).
@@ -373,6 +380,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .nrd = sliders.denoiser != 0.f,
       .faster_ao = sliders.faster_ao != 0.f,
       .ray_reconstruction = ray_reconstruction,
+      // Before the tone mapper, RTXPT's place: behind its curve the untraced pixels and the others' scale no longer meet in the mean.
+      .preset_paths = paths_by_dlss_mode && ray_reconstruction && anti_aliasing::internal::BeforeToneMap(aa_settings),
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,

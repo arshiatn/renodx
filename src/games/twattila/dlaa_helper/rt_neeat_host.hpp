@@ -72,14 +72,25 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
 // [OURS OP-045: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
-// Every pixel traces, NVIDIA's rule beside ReSTIR GI: its presets' share of traced pixels (SampleUI.cpp:54-83 SubSamp) counts
-// without ReSTIR alone [NV: SampleUI.h:165].
+// The paths' own two columns, read where nothing is shared (rt_d3d12.hpp, PathConstants::sub_sampling): `traced`, the share of the
+// pixels that trace a frame, without ReSTIR alone [NV: SampleUI.h:165]; beside it every pixel does. RTXPT's scale in x and y and how
+// many of those pixels trace: three quarters, or half [NV: SampleUI.cpp:54-88 SubSamp, SampleUI.h:166-168]. `even_first_ray`: the
+// first direction by its Sobol numbers, else white ones [NV: SampleUI.cpp:54-88 LDSampler].
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
   float firefly_filter;
+  std::array<uint32_t, 3> traced = {1, 1, 1};
+  bool even_first_ray = false;
 };
-inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3, 2, 0.2f}, {5, 1, 0.1f}, {3, 1, 0.05f}, {3, 1, 0.01f}, {3, 2, 0.2f}}};
+inline constexpr std::array<uint32_t, 3> THREE_QUARTERS_TRACED = {2, 2, 3};
+inline constexpr std::array<uint32_t, 3> HALF_TRACED = {2, 1, 1};
+inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f, THREE_QUARTERS_TRACED, true},
+                                                                {3, 2, 0.2f, THREE_QUARTERS_TRACED, true},
+                                                                {5, 1, 0.1f, THREE_QUARTERS_TRACED, true},
+                                                                {3, 1, 0.05f, HALF_TRACED, false},
+                                                                {3, 1, 0.01f, HALF_TRACED, false},
+                                                                {3, 2, 0.2f, THREE_QUARTERS_TRACED, true}}};
 static_assert(NEEAT_PICKS.size() == dlaa_bridge::RENDER_SIZES_MODES);
 inline constexpr float SHARC_FIREFLY_FILTER = 0.5f;
 

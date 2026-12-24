@@ -44,7 +44,9 @@ cbuffer Paths : register(b3) {
 // rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. No register of their own: the root signature has no word left.
   float neeat_firefly_threshold;
   float neeat_firefly_training;
-  uint paths_free_60;  // a free word of the shared layout
+  // Fewer paths than pixels under Ray Reconstruction (rt_sub_sampling.hlsli): NVIDIA's scale, x | y << 8, and the pixels of it that trace
+  // << 16; 0: every pixel. Bit 24 (SUB_SAMPLING_EVEN_FIRST_RAY): the first direction by NVIDIA's even numbers (rt_first_ray.hlsli).
+  uint sub_sampling;
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
   // The Light Bounce's paths at every second pixel under NVIDIA's denoiser: RTXDI's checkerboard field, Black's (1 in odd frames, 2 in
   // even ones of the number NRD gets), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].

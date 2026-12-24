@@ -8798,6 +8798,9 @@ class RtScene12 {
         constants.bounce_field = ((reflections && gi_frame_ == frame) ? gi_field_ : bounce_field);
         light_field = bounce_field;
         const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
+        // The paths' launch, in threads and in groups of 8 x 8.
+        std::array<uint32_t, 2> paths_launch = {paths_width, shared.rt_bounce_height};
+        std::array<uint32_t, 2> paths_groups = {(paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8};
         if (gi_rtxdi) {
           constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
         }
@@ -8822,6 +8825,71 @@ class RtScene12 {
         if (neeat_paths) {
           constants.neeat_firefly_threshold = neeat_thresholds_[0];
           constants.neeat_firefly_training = neeat_thresholds_[1];
+        }
+        // RTXPT's presets for the pixels' own paths under Ray Reconstruction (NEEAT_PICKS `traced`, `even_first_ray`), only as RTXPT has
+        // them: one path a pixel [NV: SubSampling.h:28], no reservoirs, for the bounce or for the torches [NV: SampleUI.h:165]. NEE-AT's
+        // torches at the first surfaces hold none.
+        if (path_traced) {
+          std::string said;
+          if ((restir_flags & dlaa_bridge::RT_RESTIR_PRESET_PATHS) != 0) {
+            // The builds that know the word: those of one ray a pixel.
+            const bool sorted = !sharc && path_ser_.general && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+            const bool one_ray_built = (sorted ? path_ser_.one != nullptr : (sharc ? sharc_path_one_pipeline_ : path_one_pipeline_) != nullptr);
+            for (const auto& [off, word] : std::initializer_list<std::pair<bool, const char*>>{
+                     {(requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0, "no Ray Reconstruction"},
+                     {reuse, "ReSTIR GI"},
+                     {pt_module || unified_gi, "ReSTIR PT"},
+                     {di_decided_frame_ == frame && neeat_frame_ != frame, "the torches' reservoirs"},
+                     {nrd_light || rrg_runs, "another denoiser"},
+                     {constants.samples != 1, "several rays a pixel"},
+                     {shared.rt_bounce_scale > 1 || shared.rt_bounce_width != width || shared.rt_bounce_height != height, "the bounce's size"},
+                     {probe_frame || test_rows, "a test"},
+                     {!one_ray_built, "no build of one ray"}}) {
+              if (off) {
+                said = std::format("at every pixel: {}", word);
+                break;
+              }
+            }
+            if (said.empty()) {
+              const NeeatPickCounts& preset = NEEAT_PICKS[NeeatMode(shared, version)];
+              std::array<uint32_t, 3> traced = preset.traced;
+              bool even_first_ray = preset.even_first_ray;
+#if defined(RENODX_RECORDER)
+              // RENODX_TW_TEST_SUB_SAMPLING=<0 every pixel, 1 a quarter, 2 half, 3 three quarters> and RENODX_TW_TEST_FIRST_RAY=<0, 1>
+              // (tests): over the preset's.
+              static const auto [test_share, test_first_ray] = [] {
+                const auto digit = [](const wchar_t* variable) {
+                  std::array<wchar_t, 4> value = {};
+                  return (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 1) ? static_cast<uint32_t>(value[0] - L'0') : UINT32_MAX;
+                };
+                return std::pair{digit(L"RENODX_TW_TEST_SUB_SAMPLING"), digit(L"RENODX_TW_TEST_FIRST_RAY")};
+              }();
+              constexpr std::array<std::array<uint32_t, 3>, 4> SHARES = {{{1, 1, 1}, {2, 2, 1}, HALF_TRACED, THREE_QUARTERS_TRACED}};
+              if (test_share < SHARES.size()) {
+                traced = SHARES[test_share];
+              }
+              if (test_first_ray <= 1) {
+                even_first_ray = test_first_ray != 0;
+              }
+#endif
+              const uint32_t pixels = traced[0] * traced[1];
+              if (traced[2] != pixels) {
+                constants.sub_sampling = traced[0] | (traced[1] << 8) | (traced[2] << 16);
+                // One line of threads for each block of 8 x 8 pixels [NV: AdaptiveSampling.cpp:98-107].
+                paths_launch = {(shared.rt_bounce_width + 7) / 8 * (64 * traced[2] / pixels), (shared.rt_bounce_height + 7) / 8};
+                paths_groups = {(paths_launch[0] + 63) / 64, paths_launch[1]};
+              }
+              if (even_first_ray) {
+                constants.sub_sampling |= SUB_SAMPLING_EVEN_FIRST_RAY;
+              }
+              said = std::format("{}, the first ray's numbers {}", (traced[2] == pixels ? "at every pixel" : std::format("at {} of {} pixels", traced[2], pixels)),
+                                 (even_first_ray ? "even" : "white"));
+            }
+          }
+          if (said != paths_said_) {
+            paths_said_ = said;
+            slow_report_ += std::format("{}[TW ray tracing] Paths by the DLSS mode: {}.", (slow_report_.empty() ? "" : "\n"), (said.empty() ? "off" : said));
+          }
         }
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
@@ -9540,7 +9608,7 @@ class RtScene12 {
         } else if (path_traced && sharc) {
           list->SetPipelineState(path_state);
           set_light_size(shared.rt_light_size);
-          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          list->Dispatch(paths_groups[0], paths_groups[1], 1);
           set_light_size(carried_light_size);
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
@@ -9557,14 +9625,14 @@ class RtScene12 {
           const D3D12_DISPATCH_RAYS_DESC rays = {
               .RayGenerationShaderRecord = {.StartAddress = ser_paths->table->GetGPUVirtualAddress() + record,
                                             .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
-              .Width = paths_width,
-              .Height = shared.rt_bounce_height,
+              .Width = paths_launch[0],
+              .Height = paths_launch[1],
               .Depth = 1,
           };
           list->DispatchRays(&rays);
         } else if (path_traced) {
           list->SetPipelineState(unified_gi ? gi_state(path_state) : path_state);
-          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          list->Dispatch(paths_groups[0], paths_groups[1], 1);
         } else if (fills_cache) {
           Mark(list, L"bounce");
           list->SetPipelineState(bounce_pipeline);
@@ -11478,6 +11546,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT = 1u << 21;
   static constexpr uint32_t LIGHTS_NEEAT_CANDIDATES_SHIFT = 16;
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
+  static constexpr uint32_t SUB_SAMPLING_EVEN_FIRST_RAY = 1u << 24;  // PathConstants::sub_sampling's (rt_path.hlsli)
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -11512,7 +11581,7 @@ class RtScene12 {
     // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame; RecordNeeat): 0 = no filter.
     float neeat_firefly_threshold = 0.f;
     float neeat_firefly_training = 0.f;
-    uint32_t free_60 = 0;
+    uint32_t sub_sampling = 0;  // rt_camera.hlsli: scale x | y << 8 | traced << 16, bit 24 the even first direction
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
     uint32_t bounce_field = 0;  // rt_camera.hlsli
     uint32_t free_63 = 0;
@@ -11525,7 +11594,7 @@ class RtScene12 {
     std::array<float, 4> jitter_words = {};
   };
   static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
-                && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236
+                && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236 && offsetof(PathConstants, sub_sampling) == 240
                 && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248 && sizeof(PathConstants) == 352);
   static constexpr uint64_t PATHS_BYTES = 512;  // its room: a constant buffer's 256-byte multiple
   // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
@@ -24902,6 +24971,7 @@ class RtScene12 {
   bool gi_views_written_ = false;           // the table names these resources
   uint64_t gi_refused_bytes_ = UINT64_MAX;  // the reservoirs there was no memory for (Close: tried again)
   uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
+  std::string paths_said_;                  // RT_RESTIR_PRESET_PATHS' last log line; empty: not asked
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
   uint32_t gi_field_ = 0;  // its checkerboard field, 0: every pixel
