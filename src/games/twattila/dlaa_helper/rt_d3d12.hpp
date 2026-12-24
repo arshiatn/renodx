@@ -3002,6 +3002,9 @@ class RtScene12 {
     unified_gi_frame_ = UINT32_MAX;
     unified_gi_reasons_ = 0;
     torch_irradiance_.Reset();
+    // The next set's sun texture is new and empty: the frame's first trace, before the sun's draw, would write the torches' light
+    // without the game's scale (rt_scene.hlsli's fallback 1). It waits for the set's first paths, as after a start.
+    torch_light_frame_ = UINT32_MAX;
     regir_cells_.Reset();
     light_pdf_.Reset();
     lights_all_.Reset();
@@ -7914,7 +7917,9 @@ class RtScene12 {
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && !whole_outputs && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
         if (denoised_light) flags |= PATH_NRD;
-        if (reflections && !whole_outputs && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
+        if (reflections && !whole_outputs && specular_history_valid_ && specular_frame_ + 1 == frame && (unified_events_ & UNIFIED_EVENT_CUT) == 0) {
+          flags |= PATH_SPECULAR_HISTORY;
+        }
         // Reflection Reuse from ReSTIR GI (v19): this frame's reservoirs (the Light Bounce's request before this one used set
         // reuse_parity_ then and turned it).
         if (reflections && version >= 19 && (requested & dlaa_bridge::RT_REFLECTIONS_REUSE) != 0 && reuse_frame_ == frame) {
