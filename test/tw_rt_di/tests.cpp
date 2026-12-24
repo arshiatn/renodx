@@ -3856,8 +3856,12 @@ int main(int argc, char** argv) {
           asked_pixels.push_back(pixel);
         }
       }
+      if (asked.empty()) {
+        std::printf("23: no asked pixel has a light\n");
+        return false;
+      }
       std::vector<Float4> samples;
-      if (asked.empty() || !probe(probe_shader({L"PROBE_SPHERE"}), asked, RECONSTRUCTED, &samples)) return false;
+      if (!probe(probe_shader({L"PROBE_SPHERE"}), asked, RECONSTRUCTED, &samples)) return false;
       found->read = samples.size();
       for (size_t index = 0; index < samples.size(); ++index) {
         const std::array<float, 4>& position = positions[asked_pixels[index]];
@@ -3908,12 +3912,11 @@ int main(int argc, char** argv) {
       failures += caught ? 0 : 1;
     }
 
-    // Real torches in the battle fog (rt_battle_fog.hlsli's texels), dimmer: no pair value may pass 65504 at an F0 of 0.01. The metres and
+    // Real torches in the battle fog (rt_battle_fog.hlsli's texels), a twentieth of the light by their reach: no pair value may pass 65504 at an
+    // F0 of 0.01, and a colour under 1 / 255 with the scale would give no light at all (torch_falloff.hlsli TorchGivesLight). The metres and
     // Lambert's light are not judged: a real torch's ray starts elsewhere, and `lambert` has no fog.
     std::ranges::fill(kinds, 0x08080808u);  // RT_LIGHT_REAL, a byte a light
-    for (uint32_t light = 0; light < LIGHTS; ++light) {
-      for (size_t channel = 0; channel < 3; ++channel) colours[light][channel] *= 0.05f;
-    }
+    for (auto& light : lights) light[3] = 0.9f;
     auto foggy = sun;
     foggy[10] = {0.f, 0.f, 0.f, 100.f};
     foggy[11] = {0.5f, 0.02f, 0.f, 0.9f};
