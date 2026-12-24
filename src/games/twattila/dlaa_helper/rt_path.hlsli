@@ -1489,6 +1489,13 @@ float3 OpenSky(float3 normal) {
   return AmbientCube(cube_normal) * sun[uint2(4, 0)].w;
 }
 
+// The game's ambient on a surface facing `normal`, in its place where Path-Traced Ambient took it away: OpenSky, of no view, as
+// KeptShade, which stands in without the game's cube [NV: RTXGI-DDGI ProbeTraceRGS.hlsl:199, the indirect light at a ray's hit
+// by the hit's own normal].
+float3 AmbientAt(float3 normal) {
+  return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
+}
+
 // The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
@@ -1528,7 +1535,7 @@ float3 ScreenSky(float3 world, float3 normal) {
     const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)];
     if (kept.w > 0.f) return kept.rgb;
   }
-  return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
+  return AmbientAt(normal);
 }
 
 // With Path-Traced Ambient and the game's sun light (SunLightGiven) the light a surface the screen shows at `pixel` sends
@@ -1606,9 +1613,9 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
 #endif
       light_there = SeenDiffuseLight(pixel, hit, hit_normal, albedo, uint4(asuint(hit_key.xy), asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS));
     } else {
-      // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x the kept
-      // shade (as an unseen surface's) in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
-      light_there = screen_light + albedo * KeptShade();
+      // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x that ambient
+      // in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
+      light_there = screen_light + albedo * AmbientAt(hit_normal);
     }
     return true;
   }
