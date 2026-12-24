@@ -3,8 +3,10 @@
 // A8_UNORM, the luma as large as the video, U and V (w + 1) / 2 by (h + 1) / 2, random values 0 to 255.
 // The bars, set before any number:
 // 1. Off: every pixel of every video size the shader's before the row, to the bit, at every setting that reaches this shader.
-// 2. On: the sizes that are BT.601 (below HD; Barbarian Invasion's intro) to the bit as before the row; the BT.709 ones
-//    within 1 code value (1 / 255) of the sum made here from BT.709's own Kr and Kb.
+// 2. On: the sizes that are limited BT.601 (below HD; Barbarian Invasion's intro) to the bit as before the row; the BT.709
+//    ones and the seven wonders' (full-range BT.601) within 1 code value (1 / 255) of the sum made here from the standard's
+//    own Kr and Kb; at every setting within 1 code value of the shader before the row fed the same colours as limited BT.601
+//    numbers.
 // 3. The shader before the row is the game's picture within 1 code value (what Off gives back).
 // The programs run as written for the bits (refactoringAllowed cleared, as test/tw_romer_auto_exposure: the driver may join the
 // operations of one and not of the other); as shipped, 1 and 2 hold within 1e-5.
@@ -63,29 +65,33 @@ void main(uint id : SV_VertexID, out float4 position : SV_Position, out float4 c
 }
 )";
 
+enum class Coding { BT601, BT709, BT601_FULL_RANGE };
+
 struct Video {
   UINT width;
   UINT height;
-  bool is_bt709;
+  Coding coding;
   const char* name;
 };
 
-// The game's own sizes, then each side of the rule's two borders and the neighbours of its one exception.
-constexpr std::array<Video, 14> VIDEOS = {{
-    {1920, 1080, true, "main menu, intros"},
-    {1600, 780, true, "films"},
-    {2560, 1080, true, "films"},
-    {718, 320, false, "the seven wonders"},
-    {320, 240, false, "small films"},
-    {3840, 1620, false, "Barbarian Invasion's intro"},
-    {1280, 200, true, "width at the border"},
-    {1279, 576, false, "both below the border"},
-    {640, 577, true, "height past the border"},
-    {640, 576, false, "height at the border"},
-    {3840, 2160, true, "4K"},
-    {3200, 1350, true, "3200 wide"},
-    {3840, 1618, true, "beside the exception's height"},
-    {3838, 1620, true, "beside the exception's width"},
+// The game's own sizes, then each side of the rule's two borders and the neighbours of its two exceptions.
+constexpr std::array<Video, 16> VIDEOS = {{
+    {1920, 1080, Coding::BT709, "main menu, intros"},
+    {1600, 780, Coding::BT709, "films"},
+    {2560, 1080, Coding::BT709, "films"},
+    {718, 320, Coding::BT601_FULL_RANGE, "the seven wonders"},
+    {320, 240, Coding::BT601, "small films"},
+    {3840, 1620, Coding::BT601, "Barbarian Invasion's intro"},
+    {1280, 200, Coding::BT709, "width at the border"},
+    {1279, 576, Coding::BT601, "both below the border"},
+    {640, 577, Coding::BT709, "height past the border"},
+    {640, 576, Coding::BT601, "height at the border"},
+    {3840, 2160, Coding::BT709, "4K"},
+    {3200, 1350, Coding::BT709, "3200 wide"},
+    {3840, 1618, Coding::BT709, "beside the exception's height"},
+    {3838, 1620, Coding::BT709, "beside the exception's width"},
+    {717, 320, Coding::BT601, "beside the wonders' width"},
+    {718, 319, Coding::BT601, "beside the wonders' height"},
 }};
 
 struct Settings {
@@ -109,6 +115,7 @@ constexpr std::array<Settings, 4> SETTINGS = {{
 struct Planes {
   std::array<std::vector<uint8_t>, 3> texels;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> exact_views;  // WIDTH x HEIGHT: ExactPicture as limited BT.601 numbers
   UINT chroma_width;
   UINT chroma_height;
 };
@@ -152,23 +159,28 @@ float LargestDifference(const Picture& a, const Picture& b) {
   return largest;
 }
 
-// BT.709's limited range picture times the vertex colour, clamped, from Kr and Kb.
-Picture ExactBt709(const Planes& planes, const Video& video) {
-  constexpr double KR = 0.2126;
-  constexpr double KB = 0.0722;
-  constexpr double KG = 1.0 - KR - KB;
+// The video's picture times the vertex colour, clamped, from its standard's Kr and Kb and its range.
+Picture ExactPicture(const Planes& planes, const Video& video) {
+  const bool is_bt709 = video.coding == Coding::BT709;
+  const bool is_full_range = video.coding == Coding::BT601_FULL_RANGE;
+  const double kr = (is_bt709 ? 0.2126 : 0.299);
+  const double kb = (is_bt709 ? 0.0722 : 0.114);
+  const double kg = 1.0 - kr - kb;
+  const double luma_black = (is_full_range ? 0.0 : 16.0);
+  const double luma_range = (is_full_range ? 255.0 : 219.0);
+  const double chroma_range = (is_full_range ? 255.0 : 224.0);
   Picture picture(static_cast<size_t>(WIDTH) * HEIGHT * 4);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const auto chroma_x = static_cast<size_t>((x + 0.5) * planes.chroma_width / video.width);
       const auto chroma_y = static_cast<size_t>((y + 0.5) * planes.chroma_height / video.height);
       const size_t chroma_index = (chroma_y * planes.chroma_width) + chroma_x;
-      const double luma = (planes.texels[0][(static_cast<size_t>(y) * video.width) + x] - 16.0) / 219.0;
-      const double cb = (planes.texels[1][chroma_index] - 128.0) / 224.0;
-      const double cr = (planes.texels[2][chroma_index] - 128.0) / 224.0;
-      const double red = luma + (2.0 * (1.0 - KR) * cr);
-      const double blue = luma + (2.0 * (1.0 - KB) * cb);
-      const std::array<double, 4> color = {red, (luma - (KR * red) - (KB * blue)) / KG, blue, 1.0};
+      const double luma = (planes.texels[0][(static_cast<size_t>(y) * video.width) + x] - luma_black) / luma_range;
+      const double cb = (planes.texels[1][chroma_index] - 128.0) / chroma_range;
+      const double cr = (planes.texels[2][chroma_index] - 128.0) / chroma_range;
+      const double red = luma + (2.0 * (1.0 - kr) * cr);
+      const double blue = luma + (2.0 * (1.0 - kb) * cb);
+      const std::array<double, 4> color = {red, (luma - (kr * red) - (kb * blue)) / kg, blue, 1.0};
       for (size_t channel = 0; channel < 4; ++channel) {
         picture[(((static_cast<size_t>(y) * WIDTH) + x) * 4) + channel] =
             static_cast<float>(std::clamp(color[channel] * VERTEX_COLOR[channel], 0.0, 1.0));
@@ -240,10 +252,37 @@ int main(int argc, char** argv) {
       REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf())));
       REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planes.views[plane].GetAddressOf())));
     }
+    if (video.coding != Coding::BT601) {
+      const Picture exact = ExactPicture(planes, video);
+      std::array<Picture, 3> numbers;
+      for (Picture& plane : numbers) plane.resize(exact.size());
+      for (size_t texel = 0; texel < exact.size(); texel += 4) {
+        const double red = exact[texel] / VERTEX_COLOR[0];
+        const double blue = exact[texel + 2] / VERTEX_COLOR[2];
+        const double luma = (0.299 * red) + (0.587 * exact[texel + 1] / VERTEX_COLOR[1]) + (0.114 * blue);
+        numbers[0][texel + 3] = static_cast<float>((16.0 + (219.0 * luma)) / 255.0);
+        numbers[1][texel + 3] = static_cast<float>((128.0 + (224.0 * (blue - luma) / 1.772)) / 255.0);
+        numbers[2][texel + 3] = static_cast<float>((128.0 + (224.0 * (red - luma) / 1.402)) / 255.0);
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH,
+                                         .Height = HEIGHT,
+                                         .MipLevels = 1,
+                                         .ArraySize = 1,
+                                         .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT,
+                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      for (size_t plane = 0; plane < numbers.size(); ++plane) {
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = numbers[plane].data(), .SysMemPitch = WIDTH * 4 * sizeof(float)};
+        ComPtr<ID3D11Texture2D> texture;
+        REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf())));
+        REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planes.exact_views[plane].GetAddressOf())));
+      }
+    }
     all_planes.push_back(std::move(planes));
   }
 
-  const auto draw = [&](ID3D11PixelShader* shader, size_t video, const Settings& settings, bool is_on) {
+  const auto draw = [&](ID3D11PixelShader* shader, size_t video, const Settings& settings, bool is_on, bool is_exact = false) {
     ShaderInjectData injection = {};
     injection.peak_white_nits = 1000.f;
     injection.diffuse_white_nits = 203.f;
@@ -257,8 +296,8 @@ int main(int argc, char** argv) {
     std::vector<float> injection_floats((sizeof(injection) + 15) / 16 * 4);
     std::memcpy(injection_floats.data(), &injection, sizeof(injection));
     const auto injection_buffer = Constants(injection_floats.data(), static_cast<UINT>(injection_floats.size() * sizeof(float)));
-    const std::array<float, 8> vertex_constants = {static_cast<float>(WIDTH) / static_cast<float>(VIDEOS[video].width),
-                                                   static_cast<float>(HEIGHT) / static_cast<float>(VIDEOS[video].height), 0.f, 0.f,
+    const std::array<float, 8> vertex_constants = {is_exact ? 1.f : static_cast<float>(WIDTH) / static_cast<float>(VIDEOS[video].width),
+                                                   is_exact ? 1.f : static_cast<float>(HEIGHT) / static_cast<float>(VIDEOS[video].height), 0.f, 0.f,
                                                    VERTEX_COLOR[0], VERTEX_COLOR[1], VERTEX_COLOR[2], VERTEX_COLOR[3]};
     const auto vertex_buffer = Constants(vertex_constants.data(), sizeof(vertex_constants));
     context->ClearState();
@@ -270,7 +309,7 @@ int main(int argc, char** argv) {
     context->VSSetConstantBuffers(0, 1, vertex_buffer.GetAddressOf());
     context->PSSetShader(shader, nullptr, 0);
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
-    const auto& views = all_planes[video].views;
+    const auto& views = (is_exact ? all_planes[video].exact_views : all_planes[video].views);
     const std::array<ID3D11ShaderResourceView*, 3> inputs = {views[0].Get(), views[1].Get(), views[2].Get()};
     context->PSSetShaderResources(0, 3, inputs.data());
     context->PSSetSamplers(5, 1, sampler.GetAddressOf());
@@ -302,7 +341,7 @@ int main(int argc, char** argv) {
         const Picture off = draw(after.as_written.Get(), video, settings, false);
         off_unequal += (std::memcmp(off.data(), today.data(), today.size() * sizeof(float)) != 0) ? 1 : 0;
         off_shipped = std::max(off_shipped, LargestDifference(draw(after.as_shipped.Get(), video, settings, false), today_shipped));
-        if (!size.is_bt709) {
+        if (size.coding == Coding::BT601) {
           const Picture on = draw(after.as_written.Get(), video, settings, true);
           on_unequal += (std::memcmp(on.data(), today.data(), today.size() * sizeof(float)) != 0) ? 1 : 0;
           on_shipped = std::max(on_shipped, LargestDifference(draw(after.as_shipped.Get(), video, settings, true), today_shipped));
@@ -312,18 +351,23 @@ int main(int argc, char** argv) {
       bool is_on_right = on_unequal == 0 && on_shipped <= 1e-5f;
       float from_exact = 0.f;
       float from_today = 0.f;
-      if (size.is_bt709) {
+      if (size.coding != Coding::BT601) {
         const Picture on = draw(after.as_shipped.Get(), video, SETTINGS[0], true);
-        from_exact = LargestDifference(on, ExactBt709(all_planes[video], size));
+        from_exact = LargestDifference(on, ExactPicture(all_planes[video], size));
         from_today = LargestDifference(on, draw(before.as_shipped.Get(), video, SETTINGS[0], false));
+        for (const Settings& settings : SETTINGS) {
+          from_exact = std::max(from_exact, LargestDifference(draw(after.as_shipped.Get(), video, settings, true),
+                                                              draw(before.as_shipped.Get(), video, settings, false, true)));
+        }
         is_on_right = from_exact <= CODE_VALUE;
       }
       failed += (is_off_right ? 0 : 1) + (is_on_right ? 0 : 1);
       if (!is_printed) continue;
       std::printf("%4ux%-4u %-31s Off: %d of %zu settings not to the bit, as shipped %.2g apart: %s\n", size.width, size.height, size.name,
                   off_unequal, SETTINGS.size(), off_shipped, is_off_right ? "ok" : "FAIL");
-      if (size.is_bt709) {
-        std::printf("%42s On: %.4f code values from BT.709 (%.1f from the picture before the row): %s\n", "", from_exact / CODE_VALUE, from_today / CODE_VALUE,
+      if (size.coding != Coding::BT601) {
+        std::printf("%42s On, all settings: %.4f code values from %s (%.1f from the picture before the row): %s\n", "", from_exact / CODE_VALUE,
+                    (size.coding == Coding::BT709 ? "BT.709" : "full-range BT.601"), from_today / CODE_VALUE,
                     is_on_right ? "ok" : "FAIL");
       } else {
         std::printf("%42s On, BT.601: %d of %zu settings not to the bit, as shipped %.2g apart: %s\n", "", on_unequal, SETTINGS.size(), on_shipped,

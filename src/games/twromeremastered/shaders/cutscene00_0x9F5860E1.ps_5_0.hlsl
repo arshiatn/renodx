@@ -1,7 +1,8 @@
 // ---- Created with 3Dmigoto v1.3.16 on Thu Sep 24 04:50:57 2026
 
 // ROME REMASTERED cutscene00 - video (the main menu's moving background too), limited-range YUV -> RGB x vertex colour.
-// The game decodes every video as BT.601; Correct Video Colors: the BT.709 videos as BT.709.
+// The game decodes every video as limited-range BT.601; Correct Video Colors: the BT.709 videos as BT.709, the seven
+// wonders' as full range.
 // Stock has no clamp; the YUV maths overshoots below 0 and above 1, which the UNORM
 // target used to hide. Video is mastered for a 2.2 screen; scene paper white.
 
@@ -36,9 +37,19 @@ void main(
   t0.GetDimensions(video_size.x, video_size.y);
   const bool is_bt709 = (video_size.x >= 1280u || video_size.y > 576u) && !(video_size.x == 3840u && video_size.y == 1620u);
   // V to red, V to green, U to green, U to blue.
-  const float4 chroma = ((SI.video_bt709 != 0.f && is_bt709)
-                             ? float4(1.79274107f, 0.532909329f, 0.213248614f, 2.11240179f)
-                             : float4(1.59602678f, 0.812967658f, 0.391762286f, 2.01723218f));
+  float4 chroma = float4(1.59602678f, 0.812967658f, 0.391762286f, 2.01723218f);
+  float luma_black = 0.0627451017f;
+  float luma_gain = 1.16438353f;
+  if (SI.video_bt709 != 0.f) {
+    if (is_bt709) {
+      chroma = float4(1.79274107f, 0.532909329f, 0.213248614f, 2.11240179f);
+    } else if (video_size.x == 718u && video_size.y == 320u) {
+      // The seven wonders' films are marked limited but hold BT.601 at full range, black at 0 and white at 255 (OP-333).
+      chroma = float4(1.402f, 0.714136f, 0.344136f, 1.772f);
+      luma_black = 0.f;
+      luma_gain = 1.f;
+    }
+  }
 
   r0.x = t2.Sample(s5_s, v2.xy).w;
   r0.x = -0.501960814 + r0.x;
@@ -48,10 +59,10 @@ void main(
   r0.y = r0.z * chroma.z + r0.y;
   r0.z = chroma.w * r0.z;
   r0.w = t0.Sample(s5_s, v2.xy).w;
-  r0.w = -0.0627451017 + r0.w;
-  r1.y = r0.w * 1.16438353 + -r0.y;
-  r1.x = r0.w * 1.16438353 + r0.x;
-  r1.z = r0.w * 1.16438353 + r0.z;
+  r0.w = -luma_black + r0.w;
+  r1.y = r0.w * luma_gain + -r0.y;
+  r1.x = r0.w * luma_gain + r0.x;
+  r1.z = r0.w * luma_gain + r0.z;
   o0.xyz = v1.xyz * r1.xyz;
   o0.w = v1.w;
 

@@ -1252,7 +1252,8 @@ void BuildRuntimeData() {
         .label = "Correct Video Colors",
         .section = "Extra",
         .tooltip = "Shows the videos and the main menu's background in the colors they were made in:\n"
-                   "reds and oranges are a little brighter. Off: the game's own, slightly wrong colors.",
+                   "reds and oranges are a little brighter, the wonders' films keep their dark and bright detail.\n"
+                   "Off: the game's own, slightly wrong colors.",
     },
     new renodx::utils::settings::Setting{
         .key = "video_autohdr",

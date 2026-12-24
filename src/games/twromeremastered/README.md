@@ -17,7 +17,9 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
   In game: a day and a night battle at 100% and 50%, a fire close by (heat haze), the row at all three choices: the same
   brightness, no flicker in bright spots; the interface where it was.
 - New: **Correct Video Colors** (Extra), on. The game shows its HD videos and the main menu's moving background with the color
-  numbers of old SD video (BT.601); their files are BT.709. Reds and oranges are a little brighter now, greys stay. Off: as the game.
+  numbers of old SD video (BT.601); their files are BT.709. Reds and oranges are a little brighter now, greys stay.
+  The films of the seven wonders hold full-range brightness, the game reads them as limited: their shadows are no longer black,
+  their skies no longer white. Off: as the game.
   In game: the main menu, the row on and off: the soldier's plume and cloak change, the white columns don't.
 - New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
   as gamma 2.0 shows it, lighter shadows; highlights stay.

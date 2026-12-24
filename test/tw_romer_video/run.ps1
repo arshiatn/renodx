@@ -41,6 +41,7 @@ if ((Get-FileHash $embedded).Hash -ne (Get-FileHash $afterCso).Hash) { throw "Bu
 
 $bt709 = 'float4(1.79274107f, 0.532909329f, 0.213248614f, 2.11240179f)'
 $bt601 = 'float4(1.59602678f, 0.812967658f, 0.391762286f, 2.01723218f)'
+$fullRange = 'float4(1.402f, 0.714136f, 0.344136f, 1.772f)'
 $faults = [ordered]@{
   fault1_numbers_swapped   = @(@($bt709, 'NUMBERS'), @($bt601, $bt709), @('NUMBERS', $bt601))
   fault2_u_and_v_swapped   = @(@('t2.Sample(', 'PLANE('), @('t1.Sample(', 't2.Sample('), @('PLANE(', 't1.Sample('))
@@ -48,7 +49,13 @@ $faults = [ordered]@{
   fault4_no_exception      = @(, @(' && !(video_size.x == 3840u && video_size.y == 1620u)', ''))
   fault5_wide_exception    = @(, @('(video_size.x == 3840u && video_size.y == 1620u)', '(video_size.x >= 3200u)'))
   fault6_height_left_out   = @(, @(' || video_size.y > 576u', ''))
-  fault7_row_not_read      = @(, @('SI.video_bt709 != 0.f && ', ''))
+  fault7_row_not_read      = @(, @('if (SI.video_bt709 != 0.f)', 'if (true)'))
+  fault8_dead_in_hdr       = @(, @('if (SI.video_bt709 != 0.f)', 'if (SI.video_bt709 != 0.f && HDR < 1.f)'))
+  fault9_black_kept        = @(, @('luma_black = 0.f;', ''))
+  fault10_luma_gain_kept   = @(, @('luma_gain = 1.f;', ''))
+  fault11_chroma_gain_kept = @(, @($fullRange, $bt601))
+  fault12_any_width        = @(, @('video_size.x == 718u && ', ''))
+  fault13_any_height       = @(, @(' && video_size.y == 320u', ''))
 }
 $text = [IO.File]::ReadAllText($source)
 $faultCsos = foreach ($name in $faults.Keys) {
