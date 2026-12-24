@@ -301,7 +301,7 @@ void BuildRuntimeData() {
       },
       LightPictureShader(0x91EC6207, OnReflectionPass),    // its blur, horizontal
       LightPictureShader(0x3222F1EF, OnReflectionPass),    // its blur, vertical, with 60 % of the last frame
-      LightPictureShader(0x1408A232, OnReflectionPass),    // to 1/8 and 1/32 size for rough floors, horizontal
+      LightPictureShader(0x1408A232, OnReflectionPass),    // to the two small sizes for rough floors, horizontal
       LightPictureShader(0xCD0979EF, OnReflectionPass),    // vertical
       LightPictureShader(0x3672E8C3, OnSkyLightPass<0>),   // half-size copy of the far sky's light (lighting00-05's target 4)
       LightPictureShader(0xA5AFEAB4, OnStageRadialBlur),   // its bleed over near plants

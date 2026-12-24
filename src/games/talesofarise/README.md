@@ -4,6 +4,9 @@
 
 - Fixed: with the upscaler off and frame generation off, the video memory of the add-on's DLSS, FSR or XeSS is given back. Before,
   it stayed taken until the game was restarted. (Not run in game.)
+- Fixed: lamps, flames and bright stone mirrored in water and on shiny floors keep their brightness and colour, and dark mirror
+  images have no 8-bit steps; a bright far sky that bleeds over near plants keeps its brightness too. At 4K about 200 MB more
+  video memory, about 100 MB more where the sky bleeds. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -78,6 +81,9 @@ The game's gamma option (tonemapper `pow(cb0[50].w)`) is kept: in HDR on the val
 | `video00`-`video04` (`0x295C50DE`, `0x3474E3BC`, `0x5E300F3E`, `0xCB3E2B7E`, `0x83CC60FD`) | Opaque CriWare Sofdec videos in UMG materials (Y/U/V planes, BT.601 limited; 01/02 with a UV region, 02/03 with a faded look; 04 without vertex colour). Shown at Paper White instead of UI; HDR: Video AutoHDR (ITM; "Video Highlights" until v17) + Video Dithering, from Ryse. Alpha videos (15 UI-effect materials, 4 on 3D meshes) stay stock at UI brightness. |
 | `motionblur00`-`motionblur11` (`0x87FBD5AE`, `0x0C04E57A`, `0x14168103`, `0x15EED702`, `0x361FB737`, `0x3A6B3A7B`, `0x521A2C2A`, `0x5622A37F`, `0x579514E7`, `0x5D770744`, `0x68A6E6C5`, `0x78A0D210`) | UE 4.21's motion blur filters, pixel shader path (15-51 samples; the 12 compute twins only run with `r.MotionBlur.PreferCompute`). **Motion Blur** slider (v14, SDR and HDR; Advanced only since v18): the velocity scale `cb0[28].y` and maximum length `cb0[28].w` times its value. WARP vs stock: identical at 1 (max diff 0, 6 random input sets); 0 removes the blur. |
 | FXAA `0x8533AF0C`, copies `0x75751BBD` / `0xE6551133`, SMAA blending `0xE462919A` | Stock; they only switch their render target to the FP16 clone. FXAA and the copies write the post-tonemap frame in Expeditions: Rome (same engine shaders); SMAA's position unverified. |
+
+| `reflection00` (`0xB81E220D`) and stock `0x91EC6207`, `0x3222F1EF`, `0x1408A232`, `0xCD0979EF` | Bandai's screen-space reflection for water and shiny floors (`FScreenSpaceLocalReflectionTO14CS`, its strength-weighted blurs, the second with 60 % of the last frame). RGBA8 pictures, cut at 1.43 of the scene's light: they switch to FP16 clones (`light_pictures.hpp`). `reflection00` is the game's, its result kept from 0 to the largest half float: a negative channel (`SSRColorSaturation_TO14` above 1) or a NaN would stay in that history. No clamp of small bright lamps, as in the game. |
+| `lighting00`-`lighting05` target 4, stock `0x3672E8C3`, `0xA5AFEAB4` | The far sky's light x 0.5, its half-size copy and `FDeferredStageRadialBlurPassTO14PS`, which bleeds it over near plants (added in `grading00`, x 1.3). RGBA8, cut at 2: FP16 clones while the blur's strength (`cb0[28].x`, read back) is above 0. |
 
 Post-tonemap targets (B8G8R8A8 / R8G8B8A8 / R10G10B10A2 at back-buffer aspect) use hot-swap FP16 clones
 (view cloning); only targets written by the passes above switch. UE4 caches D3D state, so the proxy restores it
