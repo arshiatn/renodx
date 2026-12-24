@@ -2904,8 +2904,8 @@ int main(int argc, char** argv) {
       const char* from = nullptr;
       const char* to = nullptr;
     };
-    constexpr const char* SOLID = "return SunSeenConservative(surface.sun_origin, light_sample.direction, surface.at_place);";
-    constexpr const char* SOLID_LAST = "return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, at_place, last_scene);";
+    constexpr const char* SOLID = "return SunSeenConservative(surface.sun_origin, light_sample.direction, surface.face);";
+    constexpr const char* SOLID_LAST = "return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, face, last_scene);";
     // The exact ray in the solid one's place (cards block it).
     const std::string exact_ray = "RayDesc ray; ray.Origin = START; ray.Direction = light_sample.direction; ray.TMin = 0.f; ray.TMax = 1.0e4f; "
                                   "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, NO_GRASS_SMOKE, ray); "
@@ -3011,8 +3011,8 @@ int main(int argc, char** argv) {
       uint32_t ignored = 0;
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the target", "{}"), 0.f, &ignored, nullptr, &weighed_last));
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the light's point", "{}"), 0.f, &ignored, nullptr, &placed_last));
-      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, at_place, last_scene);",
-                                     "return DiVisible(previous.origin, light_sample.position, at_place, last_scene);"),
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, face, last_scene);",
+                                     "return DiVisible(previous.origin, light_sample.position, face, last_scene);"),
                          0.f, &moved_blind, &torch_blind));
       bool part28 = moved_still == 0 && moved_still_low == 0 && moved_coming == 81 && moved_creeping == 81 && moved_by_length != 81;
       std::printf("%s 28 of 81 pixels %u and %u moved on a still body (must be 0), %u on one that comes toward the sun (81), %u on one that comes 3 mm, its starts 80 "
@@ -3037,7 +3037,7 @@ int main(int argc, char** argv) {
                     "whose loss is RTXPT's and Remix's without last frame's scene)%s\n", passed ? "PASS" : "FAIL", torches, say(now).c_str());
       }
       std::array<Shader, 4> last_start = shipped;
-      last_start[1] = with_mutant(shipped[1], BRIDGE, SOLID_LAST, "return SunSeenConservative(previous.sun_origin, light_sample.direction, previous.at_place);");
+      last_start[1] = with_mutant(shipped[1], BRIDGE, SOLID_LAST, "return SunSeenConservative(previous.sun_origin, light_sample.direction, previous.face);");
       Found flickers;
       CHECK(measure(0, last_start, set_for(0), &flickers));
       const bool caught = flickers.noise[OPEN] > 0.02;
@@ -3265,7 +3265,7 @@ int main(int argc, char** argv) {
       CHECK(passes_board(sun_ray, false, DI_LAST_SCENE, &found[1]));
       CHECK(passes_board(sun_ray, false, 0, &found[2]));
       CHECK(passes_board(with_mutant(sun_ray, L"rt_sun_light.hlsli", "RAY_FLAG_CULL_NON_OPAQUE) solid;", "RAY_FLAG_FORCE_OPAQUE) solid;"), true, DI_LAST_SCENE, &planted[0]));
-      CHECK(passes_board(with_mutant(sun_ray, BRIDGE, "light_sample.direction, at_place, last_scene)", "light_sample.direction, false)"), false, DI_LAST_SCENE, &planted[1]));
+      CHECK(passes_board(with_mutant(sun_ray, BRIDGE, "light_sample.direction, face, last_scene)", "light_sample.direction, face)"), false, DI_LAST_SCENE, &planted[1]));
       CHECK(passes_board(with_mutant(sun_ray, BRIDGE, "last_place ? previous.sun_origin : current.sun_origin", "current.sun_origin"), false, DI_LAST_SCENE, &planted[2]));
       const bool part29 = found == std::array{1.f, 0.f, 1.f} && planted == std::array{0.f, 1.f, 1.f};
       std::printf("%s 29 the sun's bias ray in the last trace's scene passes its cloth %g, its solid board %g, without the flag %g (1, 0, 1); mutants: cloth taken as "

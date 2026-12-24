@@ -1966,7 +1966,7 @@ int main(int argc, char** argv) {
        "GiSampleVisible(surface, sample_position)", 21},
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
        "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 15},
-      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 15},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position, NO_DRAWN_FACE)", "gi_today.moved", 15},
       {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 22},
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",

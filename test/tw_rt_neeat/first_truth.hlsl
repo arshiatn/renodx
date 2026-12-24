@@ -33,7 +33,7 @@ void Truth(uint3 id : SV_DispatchThreadID) {
       const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
       const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, first.surface.position).Position : lamp.place.xyz;
       const float3 arriving = DiLight(first.surface.texel, first.surface.position, lamp, aim);
-      if (any(arriving > 0.f) && DiVisible(origin, aim)) seen += arriving;
+      if (any(arriving > 0.f) && DiVisible(origin, aim, NO_DRAWN_FACE)) seen += arriving;
     }
     light += seen / (float)(side * side);
   }

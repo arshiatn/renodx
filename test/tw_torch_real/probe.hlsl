@@ -103,7 +103,7 @@ void Wall(uint3 id : SV_DispatchThreadID) {
   float chance;
   [loop]
   for (uint ray = 0u; ray < 256u; ++ray) {
-    seen += DiVisible(origin, LightPoint(surface, lights[index].xyz, light_size, (float2(ray % 16u, ray / 16u) + 0.5f) / 16.f, true, chance)) ? 1.f : 0.f;
+    seen += DiVisible(origin, LightPoint(surface, lights[index].xyz, light_size, (float2(ray % 16u, ray / 16u) + 0.5f) / 16.f, true, chance), NO_DRAWN_FACE) ? 1.f : 0.f;
   }
   float3 direction;
   float light_distance;
