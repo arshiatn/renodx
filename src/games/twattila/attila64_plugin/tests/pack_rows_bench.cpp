@@ -228,7 +228,7 @@ void NoteJoin() {
 }
 void CopyRecords() {
   constexpr uint32_t CHUNK = 32;
-  const uint8_t* cache = army.node.data() + pack_rows::NODE_CACHE;
+  const uint8_t* cache = army.node.data() + pack_window::NODE_CACHE;
   const uint32_t count = *reinterpret_cast<const uint32_t*>(cache + 0x24);
   const auto* records = *reinterpret_cast<const pack_rows::Record* const*>(cache + 0x28);
   for (;;) {
@@ -333,7 +333,7 @@ void SetArm(const Arm& arm) {
     }
   }
   pack_rows::times = {};
-  uint8_t* cache = army.node.data() + pack_rows::NODE_CACHE;
+  uint8_t* cache = army.node.data() + pack_window::NODE_CACHE;
   At<uint32_t>(cache, 0x30) = 7;  // the same generation and first texture for every arm
   At<uint32_t>(cache, 0x34) = 0;
   At<uint8_t>(army.node.data(), 0xd70) = 0;
@@ -351,7 +351,7 @@ void RunFrame(Arm* arm, uint64_t* hash) {
   uint64_t cursors = cursor;
   if (army.rest_first < army.count) {
     cursor = std::max(cursor, army.rest_first);
-    reinterpret_cast<ViewLoopFn>(GAME_VIEW_LOOP)(army.node.data() + pack_rows::NODE_CACHE, nullptr, false,
+    reinterpret_cast<ViewLoopFn>(GAME_VIEW_LOOP)(army.node.data() + pack_window::NODE_CACHE, nullptr, false,
                                                  army.node.data() + 0x140, &cursor, army.count);
     cursors = (cursors << 32) | cursor;
   }
@@ -436,7 +436,7 @@ int BenchShort(std::vector<Arm> arms, uint32_t frames, uint32_t seed) {
       const uint32_t end = cursor + SIZES[size];
       uint32_t written = 0;
       const double start = Microseconds();
-      reinterpret_cast<PackFn>(GAME_PACK)(army.node.data() + pack_rows::NODE_CACHE, nullptr, false, army.node.data() + 0x140,
+      reinterpret_cast<PackFn>(GAME_PACK)(army.node.data() + pack_window::NODE_CACHE, nullptr, false, army.node.data() + 0x140,
                                           0, &cursor, end, &written);
       if (frame >= WARM_FRAMES) times[arm][size].push_back(Microseconds() - start - upload_us);
     }
@@ -586,7 +586,7 @@ int wmain(int argc, wchar_t** argv) {
   At<uint32_t>(node, 0x11c) = 1;
   At<uint32_t>(node, 0x140) = At<uint32_t>(node, 0x144) = army.count;
   At<uint8_t**>(node, 0x148) = army.list.data();
-  uint8_t* cache = node + pack_rows::NODE_CACHE;
+  uint8_t* cache = node + pack_window::NODE_CACHE;
   At<uint32_t>(cache, 0) = At<uint32_t>(cache, 4) = TEXTURES;
   At<uint8_t**>(cache, 8) = army.textures.data();
   for (uint32_t index = 0; index < TEXTURES; ++index) {

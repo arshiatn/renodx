@@ -74,6 +74,7 @@
 #include "./reflex.hpp"
 #include "./rt_light_table.hpp"
 #include "./rt_material_forms.h"
+#include "./soldier_reach.hpp"
 #include "./unreal_meshes.hpp"
 #include "./vertex_fetch.hpp"
 
@@ -745,7 +746,7 @@ namespace internal {
 
 constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;
 // What is captured every frame, at most (it was full in a large battle with grass: what did not fit changed every frame,
-// grass and units' shadows pulsed, ATN 2026-10-28): units, grass and the rest at most MAX_UNIT_VERTICES (grass at most
+// grass and units' shadows pulsed, ATN 2026-10-28): units, grass and the rest at most MaxUnitVertices (grass at most
 // its share of them), so the terrain keeps the rest. Doubled with the transfer texture (half the soldiers' draws
 // were left out: holes in their shadows, ATN 2026-10-28); grass 4M (3.5M drawn in ATN's battle: what fit changed as the
 // view did, flickering grass shadows).
@@ -755,6 +756,8 @@ constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_T
 // the terrain, banners) keeps a quarter. Grass takes half the helper's alpha-tested corners (16M on GPUs over 20 GB, 4x
 // the 4M that left ~70M grass vertices a frame out), swaying leaves the rest.
 constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
+constexpr uint32_t MAX_UNIT_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3;
+constexpr uint32_t MAX_UNIT_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3;
 // A game streaming out clip-space positions with placed meshes (Warhammer III): their world-space triangles and rows take the
 // captured buffer's top, a frame's new meshes at most these, and go right after the clip-space vertices at the trace
 // (rt_vertices must not unproject them; a mesh not yet in stays out until a later frame).
@@ -1412,6 +1415,9 @@ struct Runtime {
   uint32_t unit_vertices = 0;   // of them the units' (skinned soldiers and horses), their triangles and clusters
   uint32_t unit_triangles = 0;
   uint32_t unit_clusters = 0;
+  uint32_t unit_corners = 0;      // and their alpha-tested corners (beards, fur), of tree_share
+  bool dynamic_left_out = false;  // a moving draw but grass (its share is its own) found no room
+  std::optional<soldier_reach::Room> unit_room;  // the last frame's (UnitRoom)
   uint32_t grass_vertices = 0;  // and grass's (its swaying copies' with rows: placed grass)
   // The helper's alpha-tested corners a frame: grass's share, and the swaying leaves' with the soldiers' cut-outs (Update).
   uint32_t grass_share = dlaa_bridge::RT_DYNAMIC_UVS / 4;
@@ -1814,6 +1820,9 @@ static bool grass_layouts_registered = false;  // a listed shader is placed gras
 static std::unordered_map<uint64_t, std::vector<std::array<uint8_t, 2>>> pixel_samplers;
 static bool clip_captures = false;  // the scene shaders stream out their SV_Position
 static bool world_captures = false;  // and some are placed (or SceneShader::cascade_world, or sun cards): those in world space (WORLD_BASE)
+// The units' part of a frame's vertices (with a world part the clip-space texels end at WORLD_BASE): a quarter stays for the
+// ground and the walls.
+inline UINT MaxUnitVertices() { return (world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3; }
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
@@ -3653,10 +3662,9 @@ void Capture(Context& command, const SceneShader& shader) {
           runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS,
           shader.grass && runtime.grass_vertices + (triangles * 3) > runtime.grass_share,
           unit
-              // (With a world part the clip-space texels end at WORLD_BASE: a quarter of those stays for the ground and the walls.)
-              && (runtime.unit_vertices + texels > (world_captures ? WORLD_BASE : MAX_DYNAMIC_VERTICES) / 4 * 3
-                  || runtime.unit_triangles + triangles > dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3
-                  || runtime.unit_clusters + clusters > dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3),
+              && (runtime.unit_vertices + texels > MaxUnitVertices()
+                  || runtime.unit_triangles + triangles > MAX_UNIT_TRIANGLES
+                  || runtime.unit_clusters + clusters > MAX_UNIT_CLUSTERS),
       };
       full_share = static_cast<size_t>(std::ranges::find(full, true) - full.begin());
     }
@@ -3798,6 +3806,7 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
+    runtime.dynamic_left_out = runtime.dynamic_left_out || full_share != MISSING_GRASS_SHARE;
     runtime.costs.left_out += texels;
     runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
     count_scene(full_share);
@@ -4063,6 +4072,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if (room_answer != SCENE_IN) {
     if (dynamic) {
+      // A soldier the lists or the corners had no place for is left out as one past a share is (Soldiers Out of View).
+      runtime.dynamic_left_out = runtime.dynamic_left_out || unit;
       runtime.costs.no_room += texels;
       count_scene(room_answer);
     } else {
@@ -4849,7 +4860,10 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.unit_vertices += texels;
       runtime.unit_triangles += triangles;
       runtime.unit_clusters += clusters;
-      if (cut_out) runtime.tree_corners += triangles * 3;
+      if (cut_out) {
+        runtime.tree_corners += triangles * 3;
+        runtime.unit_corners += triangles * 3;
+      }
     }
     if (shader.grass) {
       runtime.grass_vertices += triangles * 3;
@@ -7555,10 +7569,33 @@ inline void Update(const Settings& settings) {
   runtime.captured_vertices = 0;
   runtime.world_vertices = internal::WORLD_BASE;
   runtime.tessellated_draws = 0;
+  runtime.unit_room.reset();
+  if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
+    runtime.unit_room = {
+        // Past the alpha-tested corners' share a soldier in the picture turns solid (Capture): a limit of the units' like the
+        // others. The share of the frame that ended: before the next one's below.
+        .share = std::max(soldier_reach::FullestShare({.vertices = runtime.unit_vertices,
+                                                       .triangles = runtime.unit_triangles,
+                                                       .clusters = runtime.unit_clusters},
+                                                      {.vertices = internal::MaxUnitVertices(),
+                                                       .triangles = internal::MAX_UNIT_TRIANGLES,
+                                                       .clusters = internal::MAX_UNIT_CLUSTERS}),
+                          static_cast<float>(runtime.unit_corners) / static_cast<float>(runtime.tree_share)),
+        .total = soldier_reach::FullestShare({.vertices = runtime.dynamic_vertices,
+                                              .triangles = runtime.dynamic_triangles,
+                                              .clusters = runtime.dynamic_clusters},
+                                             {.vertices = internal::MAX_DYNAMIC_VERTICES,
+                                              .triangles = dlaa_bridge::RT_DYNAMIC_TRIANGLES,
+                                              .clusters = dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
+        .left_out = runtime.dynamic_left_out,
+    };
+  }
+  runtime.dynamic_left_out = false;
   runtime.dynamic_vertices = 0;
   runtime.unit_vertices = 0;
   runtime.unit_triangles = 0;
   runtime.unit_clusters = 0;
+  runtime.unit_corners = 0;
   runtime.grass_vertices = 0;
   // The last frame's cards, sprite soldiers and smoke keep their room: the helper serves the compact draws (grass, leaves) first, and
   // past the room a card is a solid board and the smoke is left out, while grass and leaves stand still there. Of what they leave, each
@@ -7751,6 +7788,13 @@ inline void StartProfile() {
   profile.left_out = runtime.costs.left_out;
   profile.no_room = runtime.costs.no_room;
   renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", profile.path.string(), "; the game's memory: ", internal::GameMemory(), ".");
+}
+
+// After a present's Update: how full the soldiers' room in the ray scene was in the frame that ended; none while the rays do
+// not run.
+inline std::optional<soldier_reach::Room> UnitRoom() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.unit_room;
 }
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).
