@@ -8,7 +8,8 @@
 // PICTURE_SHINE): roughness 0, 0.05, 0.3 and 0.88 with F0 0.04 on a base colour of 0.5 and with F0 1 alone, one with its normal turned
 // by 30 degrees, a dark one. In a closed room whose walls give a light of 1 (rt_path.hlsli's furnace), and on open ground under two
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
-// planted faults: the matte sky given to both lobes, F0 read without its gamma, the preset's cut on a dark tile.
+// planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, F0 read without its gamma, the preset's cut
+// on a dark tile.
 
 #pragma once
 
@@ -50,6 +51,7 @@ class ShineTest {
     Judge({.name = "a closed room, Game's Look", .room = true, .whole = false});
     Judge({.name = "open ground under two skies"});
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
+    Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_APART"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
     NothingMet();
@@ -83,9 +85,32 @@ class ShineTest {
 
   static double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
 
-  // STEPS x STEPS half vectors spaced by the facets' own density; the matte part as many directions spaced by the cosine. The ground's
+  // The normal the lobes stand about: the drawn one, or where the eye's mirror about it would go under the ground, the one between it and
+  // the ground's own whose mirror just clears the ground (by 0.01, at most 0.98 of the eye's height), found by halving.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/RaytracedGBuffer.hlsl:79, :99 getBentNormal; arXiv 1705.01263 A.3.
+  static Vector LobeNormalOf(const Vector& drawn, const Vector& view) {
+    const auto between = [&](double share) {
+      Vector normal = {share * drawn[0], 1. + (share * (drawn[1] - 1.)), share * drawn[2]};
+      const double length = std::sqrt(Dot(normal, normal));
+      for (double& part : normal) part /= length;
+      return normal;
+    };
+    const auto clears = [&](const Vector& normal) { return (2. * Dot(normal, view) * normal[1]) - view[1] >= std::min(0.98 * view[1], 0.01); };
+    if (clears(drawn)) return drawn;
+    double low = 0.;
+    double high = 1.;
+    for (int halving = 0; halving < 40; ++halving) {
+      const double middle = (low + high) / 2.;
+      (clears(between(middle)) ? low : high) = middle;
+    }
+    return between(low);
+  }
+
+  // STEPS x STEPS half vectors spaced by the facets' own density, closer toward the grazing ones, where the lobe bends most (evenly
+  // spaced, 100 x 100 were 0.14 % over at F0 1 and roughness 0.3); the matte part as many directions spaced by the cosine. The ground's
   // plane lets nothing through from below. RTXPT's lobe (material_shine.hlsli), written again from its papers.
-  static Sent SentBy(const Vector& normal, const Vector& view, double roughness, double f0, uint32_t steps) {
+  static Sent SentBy(const Vector& drawn, const Vector& view, double roughness, double f0, uint32_t steps) {
+    const Vector normal = LobeNormalOf(drawn, view);
     const Vector other = (std::abs(normal[0]) < 0.9) ? Vector{1., 0., 0.} : Vector{0., 0., 1.};
     Vector across = {(normal[1] * other[2]) - (normal[2] * other[1]), (normal[2] * other[0]) - (normal[0] * other[2]), (normal[0] * other[1]) - (normal[1] * other[0])};
     const double length = std::sqrt(Dot(across, across));
@@ -101,11 +126,13 @@ class ShineTest {
     Sent sent;
     double whole_lobe = 0.;
     for (uint32_t row = 0; row < steps; ++row) {
-      const double share = (row + 0.5) / steps;
+      const double rest = 1. - ((row + 0.5) / steps);
+      const double share = 1. - (rest * rest);
+      const double part = 2. * rest;  // of the shares, this row's
       for (uint32_t column = 0; column < steps; ++column) {
         const double angle = (column + 0.5) * 2. * 3.14159265358979 / steps;
         const double matte_sine = std::sqrt(share);
-        sent.matte += (height({matte_sine * std::cos(angle), matte_sine * std::sin(angle), std::sqrt(1. - share)}) > 0.) ? 1. : 0.;
+        sent.matte += (height({matte_sine * std::cos(angle), matte_sine * std::sin(angle), rest}) > 0.) ? part : 0.;
         if (mirror) continue;
         const double facet = std::sqrt((1. - share) / (1. + (((alpha * alpha) - 1.) * share)));
         const double sine = std::sqrt(std::max(1. - (facet * facet), 0.));
@@ -113,7 +140,7 @@ class ShineTest {
         const double v_dot_h = Dot(v, h);
         const Vector l = {(2. * v_dot_h * h[0]) - v[0], (2. * v_dot_h * h[1]) - v[1], (2. * v_dot_h * h[2]) - v[2]};
         if (v_dot_h <= 0. || l[2] < 1e-6) continue;
-        const double weight = v_dot_h / ((1. + masking(v[2]) + masking(l[2])) * v[2] * facet);
+        const double weight = part * v_dot_h / ((1. + masking(v[2]) + masking(l[2])) * v[2] * facet);
         whole_lobe += weight;
         if (height(l) <= 0.) continue;
         sent.shine += weight * bounces * fresnel(v_dot_h);
@@ -199,6 +226,8 @@ class ShineTest {
     const PictureCamera last = CameraAt(FRAMES - 1);
     size_t stray = 0;    // light in the shine of a pixel without one, or a wrong share
     size_t lengths = 0;  // wrong hit distances
+    size_t none = 0;     // the distance 0, no light: every draw fell under the ground or the lobe's horizon, no ray left
+    std::string first_wrong;
     double farthest = 0.;
     const uint32_t most = at.mutant.empty() ? 640 : 16;
     uint32_t seeds = 0;
@@ -251,16 +280,23 @@ class ShineTest {
           shine[region] += reflection[pixel][1];
         }
         stray += (positions[pixel][3] > 0.f && (reflection[pixel][3] != (at.whole ? 2.f : 1.f) || (own >= GROUND && reflection[pixel][1] != 0.f))) ? 1 : 0;
-        if (!at.room) {
-          lengths += (distances[pixel] != 65504.f) ? 1 : 0;
+        const auto wrong = [&] {
+          ++lengths;
+          if (first_wrong.empty()) first_wrong = std::format(" (the first {}, tile {}, light {} and {})", distances[pixel], own, bounce[pixel][1], reflection[pixel][1]);
+        };
+        // NVIDIA's distance where no ray left is 0 too: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:296.
+        if (distances[pixel] == 0.f && own < TILES && own != MIRROR && bounce[pixel][1] == 0.f && reflection[pixel][1] == 0.f) {
+          ++none;
+        } else if (!at.room) {
+          if (distances[pixel] != 65504.f) wrong();
         } else if (own == MIRROR) {
           // Up from the ground along the eye's mirror: to the ceiling or a wall. The ray leaves millimetres off the ground.
           const Row4& from = positions[pixel];
           const Vector way = {double{from[0]} - last.eye[0], double{last.eye[1]} - from[1], double{from[2]} - last.eye[2]};
           const double expected = std::sqrt(Dot(way, way)) * std::min({6. / way[1], (way[0] > 0. ? 8. - from[0] : -8. - from[0]) / way[0], (10. - from[2]) / way[2]});
           farthest = std::max(farthest, std::abs((distances[pixel] / expected) - 1.));
-        } else {
-          lengths += (distances[pixel] > 0.f && distances[pixel] < 23.f) ? 0 : 1;
+        } else if (!(distances[pixel] > 0.f && distances[pixel] < 23.f)) {
+          wrong();
         }
       }
       for (size_t region = 0; region < REGIONS; ++region) {
@@ -299,6 +335,9 @@ class ShineTest {
         if (at.mutant == "MUTANT_SHINE_SKY_MATTE" && shine) {
           ++looked_at;
           caught += (std::abs(share - 0.5) <= 0.02 + (3. * error)) ? 1 : 0;
+        } else if (at.mutant == "MUTANT_SHINE_SKY_APART" && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
+          ++looked_at;
+          caught += (share - (3. * error) > 1. + LIMIT) ? 1 : 0;
         } else if (at.mutant == "MUTANT_F0_NO_GAMMA" && shine && region >= STEEP) {
           ++looked_at;
           caught += (share > 3.) ? 1 : 0;
@@ -310,7 +349,7 @@ class ShineTest {
     }
     if (!at.mutant.empty()) return Check(caught == looked_at && looked_at > 0, std::format("{} is seen in {} of {} places: Shine, {}", at.mutant, caught, looked_at, at.name));
     Check(stray == 0, std::format("Shine, {}: {} pixels with a wrong mark, or with shine on the matte ground", at.name, stray));
-    Check(lengths == 0 && farthest < 0.01, std::format("Shine, {}: {} wrong hit distances; the mirror's off by at most {:.1e} of itself", at.name, lengths, farthest));
+    Check(lengths == 0 && farthest < 0.01, std::format("Shine, {}: {} wrong hit distances{}, {} pixels without a ray; the mirror's off by at most {:.1e} of itself", at.name, lengths, first_wrong, none, farthest));
   }
 
   // Where the camera sees the sky: no shine, no mark, and Ray Reconstruction's distance for nothing.
