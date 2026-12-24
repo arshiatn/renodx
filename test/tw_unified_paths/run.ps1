@@ -57,8 +57,8 @@ $mutants = @(
      Edit = 'if (tw_unified_mutant != 17 && frame_history::MainViewport(native)) { anti_aliasing::NoteMainCamera(camera.Get());' },
   @{ N = 18; Gate = 4; File = 'rt_scene.hpp'; What = 'the cut not told at the sun draw'; Anchor = "draw.camera_slot, 1, camera.GetAddressOf());`n    anti_aliasing::NoteMainCamera(camera.Get());"
      Edit = 'draw.camera_slot, 1, camera.GetAddressOf()); if (tw_unified_mutant != 18) anti_aliasing::NoteMainCamera(camera.Get());' },
-  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'a told cut told again'; Anchor = 'camera_cut::untold_cut.store(false, std::memory_order_relaxed);'
-     Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(false, std::memory_order_relaxed);' },
+  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'a told cut told again'; Anchor = 'camera_cut::untold_cut.store(!counts, std::memory_order_relaxed);'
+     Edit = 'if (tw_unified_mutant != 19) camera_cut::untold_cut.store(!counts && tw_unified_mutant != 43, std::memory_order_relaxed);' },
   @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET'
      Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20) ? dlaa_bridge::RT_DI_RESET' },
   @{ N = 43; Gate = 3; File = 'rt_core.hpp'; What = 'a refused trace takes the cut'; Anchor = "if (traced) {`n    if (tw_unified_mutant != 19)"
