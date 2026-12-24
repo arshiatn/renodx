@@ -12,8 +12,8 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Fault: the test built over ray_tracing.hpp with one line
-# broken, it must fail (replaced, sky, twice, bare: with -AntiAliasing, tests.cpp 12d and 12e; binding, row, register: with -Light, h;
+# (sprites.cpp), likewise. -Fault: the test built over the add-on's headers with one line
+# broken, it must fail (replaced, sky, twice, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, scissor: with -Sprites, s5, s7, s2, s8, s6). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
@@ -32,7 +32,7 @@ param(
   [switch]$Options,
   [switch]$Light,
   [switch]$Sprites,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -110,14 +110,14 @@ $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
-        { $_ -in 'replaced', 'sky', 'twice', 'bare' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
 if ($RunOnly) { $tests = @() }
 if ($Fault -and -not $RunOnly) {
-  # The broken header before the tree's in the search order; what it includes beside itself, by the path from the root.
+  # The add-on's headers with the line broken, before the tree's in the search order; what they include beside themselves, by the path from the root.
   $from, $to = switch ($Fault) {
     'replaced' { '(replaced ? 1u : 0u)', '0u' }
     'sky' { 'cube[3] = 2.f;', 'cube[3] = 0.f;' }
@@ -131,13 +131,19 @@ if ($Fault -and -not $RunOnly) {
     'gate' { 'const bool layer = hands_normal && ', 'const bool layer = SceneWanted() && hands_normal && ' }
     'scissor' { "          bridge::EndPass(host, kept);`n        } else {`n          fail(`"the atlas's empty", "          bridge::EndPass(host, kept);`n          host->SetRenderTarget(0, kept.targets[0].Get());`n          host->SetViewport(&kept.viewport);`n        } else {`n          fail(`"the atlas's empty" }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
+    'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
+    'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
   }
-  $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\ruse\ray_tracing.hpp')).Replace("`r`n", "`n")
-  if ($source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count -ne 2) { throw "The planted fault's line is not in ray_tracing.hpp once: $from" }
-  $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
   $faultRoot = Join-Path $testBuild "fault_$Fault"
   New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
-  [System.IO.File]::WriteAllText((Join-Path $faultRoot 'src\games\ruse\ray_tracing.hpp'), $source)
+  $places = 0
+  foreach ($header in 'ray_tracing.hpp', 'bridge.hpp', 'bridge_replay.hpp') {
+    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\ruse\$header")).Replace("`r`n", "`n")
+    $places += $source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count - 1
+    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
+    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\ruse\$header"), $source)
+  }
+  if ($places -ne 1) { throw "The planted fault's line is in the add-on's headers $places times, not once: $from" }
   $faultInclude = @('/I', $faultRoot)
 }
 $renderSize = @()

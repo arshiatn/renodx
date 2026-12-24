@@ -1081,7 +1081,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
 
   const std::array<IDirect3DSurface9*, 1> mask_target = {mask_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> shaded = {state.visibility.host.Get()};
-  if (visibility != nullptr && state.replace_maps != 0.f) {
+  if (visibility != nullptr && state.replace_maps != 0.f && state.objects) {
     // The rays x the game's shadow maps, which hold the forests' sprites alone then (SkipsShadowMapDraw): the pre-pass
     // (0x8588D239) writes only their term into the mask's red. A frame without a trace keeps the game's.
     bridge::DrawQuad(host, mask_target, state.shadows.Get(), shaded, {},

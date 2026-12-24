@@ -10,7 +10,9 @@
 // A bar is an interval: the wanted value with every input at both ends of its rounding. Half an 8-bit step for each time a
 // texel was rounded on its way (the layer's write, 0x5734E57E where alpha is below 1, each level); where ours reads another
 // texture than the reference (s13), D3D9's 8-bit filter weights too: 1 / 256 of the texels' spread for each of u, v and the
-// level. No percent.
+// level. No percent. The guides are 32-bit floats, so the albedo ours read is known too: every copy is also judged exactly, the game's
+// own card less (1 - x) x ambient x that albedo, plus its light, within the shaders' floats. The leaves are judged by that alone
+// (their interval is printed): the game's own two blended atlases lie up to 2.2 steps from each other's sum there.
 // s1. The light's texel neutral, with and without the layers: the game's pixels, equal bits.
 // s2. x 0, light D: dec(ours) = dec(C0) + dec(A0) x D. The stripes (size 1): the same sum with the test's own colour for A0, which
 //     this model's draw does not weigh by its alpha (A0 itself has the atlas's clear colour taken off there).
@@ -718,8 +720,11 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
       size_t looked = 0;
       size_t outside = 0;
       double worst = 0;
+      size_t inexact = 0;
+      double worst_inexact = 0;
       over(look, copy, [&](size_t index, double texel_x, double texel_y) {
-        if (coverage_of(ours, index) < KILLED + 0.02) return;
+        const double covered = coverage_of(ours, index);
+        if (covered < KILLED + 0.02) return;
         for (size_t channel = 0; channel < 3; ++channel) {
           const double weights = 3.0 / 256.0 * spread_of(finest, texel_x, texel_y, reach, channel);
           const double base_off = (2.0 * game_step) + ((1.0 - x) * AMBIENT[channel] * (our_step + weights)) + ARITHMETIC;
@@ -731,13 +736,25 @@ float4 main() : COLOR0 { return tex2Dlod(reflection, float4(0.5, 0.5, 0, 0)); })
           const double high = Encode(Decode(wanted_base + base_off) + (Decode(wanted_albedo + albedo_off) * added)) + ARITHMETIC;
           const double value = own_colour(ours, index, channel, look.haze);
           ++looked;
+          const double layer = ours.albedo[index][channel] - (ground_of(GROUND_ALBEDO, channel) * (1.0 - covered));
+          const double exact = Encode(Decode(own_colour(references.whole.at(look), index, channel, look.haze) - ((1.0 - x) * AMBIENT[channel] * layer)) + (Decode(layer) * added));
+          if (!(std::abs(value - exact) <= ARITHMETIC)) {  // a NaN is outside
+            ++inexact;
+            worst_inexact = std::max(worst_inexact, (std::abs(value - exact) - ARITHMETIC) * 255.0);
+          }
           if (value >= low && value <= high) continue;  // a NaN is outside
           ++outside;
           worst = std::max(worst, std::max(low - value, value - high) * 255.0);
         }
       });
-      judge(letter + " " + COPY_NAMES[copy],
-            std::format("size {}, {}, bias {:.1f}, haze {:.1f}", look.size, look.anisotropic ? "anisotropic" : "linear", look.bias, look.haze), looked, outside, worst);
+      const std::string name = letter + " " + COPY_NAMES[copy];
+      const std::string what = std::format("size {}, {}, bias {:.1f}, haze {:.1f}", look.size, look.anisotropic ? "anisotropic" : "linear", look.bias, look.haze);
+      judge(name, what + ", exact", looked, inexact, worst_inexact);
+      if (COPY_SHADERS[copy].leaves) {
+        std::printf("  %s %s, the game's two atlases: %zu of %zu outside, worst %.3g (not judged)\n", name.c_str(), what.c_str(), outside, looked, worst);
+      } else {
+        judge(name, what, looked, outside, worst);
+      }
     }
   };
 

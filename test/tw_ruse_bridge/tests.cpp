@@ -446,11 +446,17 @@ int main(int argc, char** argv) {
                           {POST_DEPTH});
   bridge::OnDraw(&command_list, 0);
   state.depth_stencil = POST_DEPTH;
-  bridge::OnFinalPost(&command_list, true);
+  bridge::OnFinalPost(&command_list, true, state.frame);
   CHECK(!bridge::IsSceneDraw());
   state.depth_stencil = scene_depth_handle;
-  bridge::OnFinalPost(&command_list, true);
+  bridge::OnFinalPost(&command_list, true, state.frame);
   CHECK(state.post_depth == POST_DEPTH && bridge::IsSceneDraw());
+  // Final posts without a camera pass (the game's lowest shader quality): the red line from the 60th on, gone with the next one.
+  CHECK(state.frames_without_camera == 0);
+  for (int post = 0; post < 60; ++post) bridge::OnFinalPost(&command_list, true, state.frame - 1);
+  CHECK(state.frames_without_camera == 60);
+  bridge::OnFinalPost(&command_list, true, state.frame);
+  CHECK(state.frames_without_camera == 0);
   bridge::OnDestroyDepthView(&host_device, {POST_DEPTH});
   CHECK(state.post_depth == 0);
   state.viewport_is_frame_sized = false;
@@ -1830,7 +1836,7 @@ int main(int argc, char** argv) {
     };
     stamp_after(bridge::CAMERA_PASS);
     stamp_after(bridge::BLOOM);
-    bridge::OnFinalPost(&command_list, true);
+    bridge::OnFinalPost(&command_list, true, state.frame);
     int presents = 0;
     while (!state.pass_timing.answered && presents < 200) {
       bridge::WaitHost(host);  // the frame's work submitted, as a present would
@@ -2079,7 +2085,7 @@ int main(int argc, char** argv) {
         host->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_COLORVALUE(0.5f, 0.5f, 0.5f, 1.f), 1.f, 0);
         // In the game both run inside its scene (the UI draw's event): StretchRect there.
         host->BeginScene();
-        bridge::OnFinalPost(&command_list, true);
+        bridge::OnFinalPost(&command_list, true, state.frame);
         bridge::KeepHudless(host);
         host->EndScene();
         bridge::OnPresent(host);
@@ -2532,6 +2538,30 @@ int main(int argc, char** argv) {
         CHECK(count.object_alpha_wrong == 0 && count.object_shadowed * 10 >= expected_shadowed * 9);
       }
 
+      // Rays Replace Shadow Maps without the object shadows, whose shaders leave the maps' casters out: it does nothing, the ground
+      // keeps the darker of the two, never both multiplied (they part in the sun's soft edge).
+      rays.replace_maps = 1.f;
+      rays.objects = false;
+      size_t edge = 0;
+      size_t unlike_darker = 0;
+      bool played = false;
+      for (const ULONGLONG began = GetTickCount64(); !played && GetTickCount64() - began < 60000;) {
+        played = play_frame();
+        if (!played) Sleep(1);
+      }
+      if (played) {
+        const std::vector<uint8_t> shaded = ReadHost(host, mask_surface.Get(), 4);
+        const std::vector<uint8_t> sun = ReadHost(host, rays.visibility.host_surface.Get(), 4);
+        for (size_t index = 0; index < expected.size(); ++index) {
+          const float seen = 255.f * Float(sun, index);
+          edge += (seen > 25.f && seen < 230.f) ? 1 : 0;
+          unlike_darker += (std::abs(static_cast<float>(shaded[(index * 4) + 2]) - std::min(seen, 128.f)) <= 1.f) ? 0 : 1;
+        }
+      }
+      std::printf("Rays Replace Shadow Maps without the object shadows: %zu pixels in the soft edge, %zu not the darker of the two\n", edge, unlike_darker);
+      CHECK(edge > 100 && unlike_darker == 0);
+      rays.objects = true;
+
       // 12b. The CPU's steps a frame at the game's scene draw count.
       rays.replace_maps = 0.f;
       constexpr int TILE_ROWS = 43;
@@ -2678,14 +2708,14 @@ int main(int argc, char** argv) {
       // subtends x its plane's normal . the ground's]; what lies there sends back between `sent[0]` and `sent[1]` of the ambient (a
       // surface the screen doesn't show, the plateau's underside: 0 to 1), so there the light has two ends. The bar, written before the run: 4 %, NRD's half
       // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history). One picture's
-      // median is noisy (the wall's foot, one build, four runs: 0.956 to 0.965), so it is the mean of eight pictures, a history apart, within
-      // the bar + 3 of its standard errors; those stay below 0.5 %.
+      // median is noisy (the wall's foot, three programs with the same light: 0.956 to 0.965), so it is the mean of eight pictures, a history apart, within
+      // the bar + 3 of its standard errors; those stay below 0.25 %.
       const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, const std::array<double, 2>& sent, const auto& judged) {
         constexpr int SETTLED_FRAMES = 200;
         constexpr int HISTORY_FRAMES = 40;
         constexpr size_t PICTURES = 8;
         constexpr double BAR = 0.04;
-        constexpr double MOST_ERROR = 0.005;
+        constexpr double MOST_ERROR = 0.0025;
         const ULONGLONG began = GetTickCount64();
         int settled = 0;
         std::vector<std::vector<uint8_t>> bounces;

@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
         };
         const auto post = [&](bool taken_there) {
           pass("post", post_target, post_depth, on_back_buffer ? display_width : width, on_back_buffer ? display_height : height, taken_there);
-          bridge::OnFinalPost(&command_list, on_back_buffer);
+          bridge::OnFinalPost(&command_list, on_back_buffer, bridge::state.frame);
         };
         if (menu) {
           post(false);

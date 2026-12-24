@@ -116,6 +116,8 @@ struct State {
   // off: that pass is its own): the red line in the Anti-Aliasing section.
   uint32_t frames_without_bloom = 0;
   uint32_t frames_without_result = 0;  // the bloom came, the upscaler gave nothing
+  // Final posts in a row without the camera pass before them (the game's lowest shader quality draws no ground pre-pass).
+  uint32_t frames_without_camera = 0;
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
   // The game's own bias of each sampler as it last set it (SamplerBias), those it was seen setting (the device is asked for
   // the others; a pure device, D3DCREATE_PUREDEVICE as the game's, needn't answer: 0, D3D9's default), whether they are
@@ -930,8 +932,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // The final post's draw: its depth (unless the scene's own); with frame generation its target, the back buffer's clone
 // the swap chain mod binds in the game's back buffer's place, as the device holds it. Under the Render size reduction it
 // draws into a small target of the game's instead, which has no depth: the main pass's is still bound, and must stay a
-// scene depth (OnFinalPostDrawn gives frame generation its picture then).
-inline void OnFinalPost(reshade::api::command_list* cmd_list, bool on_back_buffer) {
+// scene depth (OnFinalPostDrawn gives frame generation its picture then). `camera_frame`: the frame of the last camera pass.
+inline void OnFinalPost(reshade::api::command_list* cmd_list, bool on_back_buffer, uint32_t camera_frame) {
+  state.frames_without_camera = (camera_frame == state.frame ? 0 : (state.frames_without_camera + 1));
   StampPass(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()), FINAL_POST);
   if (!on_back_buffer) return;
   if (state.depth_stencil != state.scene_depth) {

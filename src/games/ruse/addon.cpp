@@ -951,8 +951,9 @@ void BuildRuntimeData() {
   // the display's size.
   for (const uint32_t post : {0x232EB5DFu, 0x2D5EFDE2u, 0x44550114u, 0x7E93D12Fu, 0xC3EBA3CAu, 0xFB692F37u, 0x0106B253u}) {
     custom_shaders[post].on_draw = [](reshade::api::command_list* cmd_list) {
-      ruse::bridge::state.hdr_param = ruse::bridge::state.pixel_registers[44];
-      ruse::bridge::OnFinalPost(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list));
+      auto& bridge = ruse::bridge::state;
+      bridge.hdr_param = bridge.pixel_registers[44];
+      ruse::bridge::OnFinalPost(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list), ruse::ray_tracing::state.camera_frame);
       return OnFrameShaderDraw(cmd_list);
     };
     custom_shaders[post].on_drawn = [](reshade::api::command_list* cmd_list) {
@@ -1418,7 +1419,8 @@ void ConfigureAddon() {
           .label = "No RT/PT (Recommended)",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections off (restart the game).",
+          .tooltip = "Ray-traced shadows and ambient occlusion off, light bounce and water reflections off (also the\n"
+                     "screen-space ones). Restart the game.",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_OFF);
           },
@@ -1527,7 +1529,8 @@ void ConfigureAddon() {
           .tint = 0xFF5050,
           .is_visible = [mode] {
             const auto& bridge = ruse::bridge::state;
-            return bridge.enabled && mode->GetValue() != 0.f && bridge.width < bridge.display_width && bridge.frames_without_result >= 60;
+            return bridge.enabled && bridge.frames_without_camera < 60 && mode->GetValue() != 0.f
+                   && bridge.width < bridge.display_width && bridge.frames_without_result >= 60;
           },
       });
     }
@@ -1539,10 +1542,15 @@ void ConfigureAddon() {
     game_options.emplace_back(setting, GameOption{.option_keys = {"MainRTAA"}, .values = {1.f, 1.f, 1.f}, .needs_helper = true});
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "No anti-aliasing and no ray tracing now: turn on the in-game HDR setting.",
+        .label = "No anti-aliasing and no ray tracing now: set the in-game shader quality above its lowest step\n"
+                 "and turn on the in-game HDR setting.",
         .section = AA_SECTION,
         .tint = 0xFF5050,
-        .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.frames_without_bloom >= 60; },
+        .is_visible = [] {
+          const auto& bridge = ruse::bridge::state;
+          return bridge.enabled && bridge.game_samples == 0
+                 && (bridge.frames_without_bloom >= 60 || bridge.frames_without_camera >= 60);
+        },
     });
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -1754,7 +1762,7 @@ void ConfigureAddon() {
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
     // The object shaders with the rays' visibility in place of their shadow-map factor (each proved the game's with its
-    // alpha at 0, and free of the shadow map at 1).
+    // alpha at 1, and free of the shadow map at 0).
     ruse::ray_tracing::state.objects = ruse::ray_tracing::state.ground && setting->GetValue() != 0.f;
     if (ruse::ray_tracing::state.objects) {
       for (const auto& [hash, code] : ruse::ray_tracing::OBJECT_SHADOW_SHADERS) {
@@ -1772,8 +1780,9 @@ void ConfigureAddon() {
       .section = SHADOWS_SECTION,
       .tooltip = "On: the ray-traced shadows in place of the game's shadow maps (less GPU time).\n"
                  "The game's shadow maps still draw the forests' shadows.\n"
-                 "Off: both, the darker of the two (no shadow of the game's is lost).",
-      .is_enabled = [] { return ruse::ray_tracing::state.ground; },
+                 "Off: both, the darker of the two (no shadow of the game's is lost).\n"
+                 "Needs Ray-Traced Object Shadows.",
+      .is_enabled = [] { return ruse::ray_tracing::state.objects; },
   });
   // The map table: over this eye height the game's shadows (ATN reads the table's height from ReShade.log).
   settings.push_back(new renodx::utils::settings::Setting{
@@ -1806,9 +1815,10 @@ void ConfigureAddon() {
       .label = "Ground Debug View",
       .section = SHADOWS_SECTION,
       .tooltip = "Shows what the ground's shadow and ambient occlusion rows made this frame (black: shadowed or occluded;\n"
-                 "magenta: nothing made). Ambient Occlusion: all black under the Path-Traced Light Bounce.",
+                 "magenta: nothing made). Ambient Occlusion: all black under the Path-Traced Light Bounce.\n"
+                 "Needs Anti-Aliasing at DLSS, FSR or XeSS.",
       .labels = {"Off", "Ground Shadow Mask", "Sun Visibility", "Ambient Occlusion"},
-      .is_enabled = [] { return ruse::ray_tracing::Shading(); },
+      .is_enabled = [] { return ruse::ray_tracing::Shading() && ruse::bridge::state.enabled; },
   });
   // Attila's row (live): the helper leaves out the moving replayed draws (the replay's compact ones, rt_core's units)
   // past the range (metres: bridge.hpp HELPER_METRES).
@@ -1821,7 +1831,7 @@ void ConfigureAddon() {
       .tooltip = "Units farther than this are left out of the ray tracing (their shadows there are a few pixels):\n"
                  "faster in big battles. 0 m: all units.",
       .min = 0.f,
-      .max = 600.f,
+      .max = 5000.f,
       .format = "%.0f m",
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });
@@ -1903,7 +1913,8 @@ void ConfigureAddon() {
         .tooltip = "GT-VBAO ambient occlusion on the ground: softly darker in hollows, at the foot of slopes and around buildings,\n"
                    "units and trees (costs GPU time). Without Anti-Aliasing at DLSS, FSR or XeSS: hollows and slopes alone.\n"
                    "The ray-traced ground ambient occlusion replaces it where it runs.\n"
-                   "Needs the in-game anti-aliasing at 1x. Restart after changing this setting.",
+                   "Needs the in-game anti-aliasing at 1x and shader quality above its lowest step.\n"
+                   "Restart after changing this setting.",
         .labels = {"Off", "On"},
         .is_global = true,
     };

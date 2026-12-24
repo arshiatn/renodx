@@ -5,9 +5,6 @@ FP16 clone of its 8-bit back buffer and presents it through a DX11 HDR swap chai
 HDR setting on: that path renders the 10-bit scene with bloom that the final post (`0x232EB5DF` and its permutations)
 tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips at 1.
 
-If a GPU reset removes the proxy's DX11 device, the proxy stays off for the rest of the session: one error line in
-ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Restart the game for HDR.
-
 ## Rendering modes
 
 | Mode | Behaviour |
@@ -33,13 +30,14 @@ until a restart.
 
 Settings Mode: Simple, Advanced, Graphics 1 of 2, Graphics 2 of 2 (About on every page).
 
-- **Graphics 1 of 2** (Attila's sections, every row Experimental, off, restart): Ray Tracing (RT/PT and No RT/PT, the
+- **Graphics 1 of 2** (Attila's sections; the features Experimental, off, for the next start): Ray Tracing (RT/PT and No RT/PT, the
   red full-download line without the helper, Readable Scene Depth and Scene Replay for tests), Anti-Aliasing and
   Upscaling, Shadows, Ambient Occlusion, Global Illumination, Reflections and Water.
 - **Graphics 2 of 2**: Shadow Map Size, Sprite Resolution, Sprite Anti-Aliasing and Detail Distance write the game's own
   `Option.ini` ([advanced_video]: ShadowRTSize, ImposteurTextureSize, ImposteurRTAA / ImposteurShadowRTAA,
   LevelBuild_*) above its menu, at each start (the game reads the file before its device and writes it only when its
-  options menu applies); Game's gives the game's value back (kept in ReShade.ini [RUSE Option.ini]).
+  options menu applies); Game's gives the game's value back (kept in ReShade.ini [RUSE Option.ini]). Before removing the
+  add-on: these rows, Upscaling Mode and Anti-Aliasing at Game's once, or the game keeps our values.
 - **Output** (Advanced): Output, Wait for Each Frame Copy (the proxy's two GPU idle waits, on as shipped), Frame Trace
   and Trace One Frame (`renodx_trace_now` next to the exe works too).
 
@@ -55,6 +53,11 @@ vertex shaders) or c192-c195 (the 48 skinned ones, after their bones: tanks, sol
 `clip`, each proved in the shader's own bytecode (`ru_vs_transpile.py`). GPU Sync waits on shared fences instead
 of the CPU, at the anti-aliasing and at the trace point's two hand-overs (bridge.hpp HandToProxy / HandToHost). The GPU's vendor comes from the proxy's device: off NVIDIA's GPUs the row lists Game's / FSR / XeSS, and a
 saved DLSS runs (and is saved) as XeSS on Intel's, else FSR (one log line).
+
+The game's shader quality at its lowest step draws no shadow maps, no ground pre-pass and no camera pass, into an 8-bit
+scene target: no anti-aliasing, rays or ground rows then (a red line says so), and HDR may band. A change of resolution,
+window mode, V-Sync, water or shader quality, HDR or 64-bit shadows in its menu ends its D3D9 device and makes a new one
+(it never calls Reset); everything here starts again with it.
 
 The game may draw its scene smaller than the screen: its menu's Render size reduction (`Option.ini` MainRTDivider: 1,
 1.414, 1.73, 2) or Upscaling Mode (Option.ini too, for the next start: DLAA 100 %, Ultra Quality 77 %, Quality 66.7 %,
@@ -95,7 +98,7 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 | Row | What it does |
 |---|---|
 | Ray-Traced Ground Shadows | The traced sun visibility with the game's shadow-map term in the ground mask, the darker of the two (the pre-pass `0x8588D239` writes only that term into the red of the mask the 204 terrain shaders read by screen position). A frame without a trace keeps the game's. |
-| Ray-Traced Object Shadows | 642 object pixel shaders, patched in their bytecode (`ru_scene_patches.py`): after their shadow-map factor's off-map select, `cmp rD, -rT.w, rD, rT.x` with s15 the visibility (its alpha 1: the rays in place of the factor, where they found the sun blocked; an alpha-0 texel when untraced: the game's). Moving units are a frame late (last frame's main depth reprojected). |
+| Ray-Traced Object Shadows | 642 object pixel shaders, patched in their bytecode (`ru_scene_patches.py`): after their shadow-map factor's off-map select, `mad rD, rT.w, rD, rT.x` with s15 the visibility (alpha 0: the rays in place of the factor, where they found the sun blocked; alpha 1, x 0 when untraced: the game's; alpha the visibility, x 0: the two multiplied). Moving units are a frame late (last frame's main depth reprojected). |
 | Screen-Space Ground Shadows | Bend Studio's march with the game's shadow maps (the darker of the two in the ground mask). Off under the ground rays. Its IgnoreEdgePixels on (Bend's advice for large flat surfaces): far ground's row-to-row depth steps pass its edge threshold, and such a row's sample shadowed the pixel beside it (single dark pixels on lit ground). |
 | Screen-space rows' depth | Bend, GT-VBAO and GT-VBGI march over O1's start depth: last frame's main depth (kept at the bloom) reprojected over the ground pre-pass's. The pre-pass draws the terrain alone; on its depth they found only its relief, which the shadow maps already shade (run_rn3: no visible change for +1.1 / +2.5 / +2.6 ms GPU). Without the anti-aliasing's bridge (GT-VBAO alone) there is no main depth: the terrain's. |
 | Ray-Traced Ground Ambient Occlusion / Screen-Space Ground Ambient Occlusion | The rays' AO, else GT-VBAO, into the 204 terrain shaders' ambient (s14; in the two that divide a pre-lit texture's light out, `0x4B1D1523` / `0xAFFF53E4`, the second ambient read alone). Both skipped once Path-Traced Light Bounce replaces the ambient. |
@@ -175,10 +178,10 @@ Offline checks (tools/nontw/ruse/scripts, outside the repo):
 - `ru_c1_verify.ps1`: the UI / video / cutscene / DOF replacements' native functions = the game's, and their whole main
   at neutral injection = the game's exactly; a control each (UI scale, video scale, Depth of Field, a wrong copy) must differ.
 - `ru_scene_patches.py`: every patched scene shader = the game's at its neutral texel, different at an active one; the
-  shadow patches free of the shadow map at alpha 1. `ru_d3d9_validate.py`: the D3D9 runtime accepts each (NULLREF
+  shadow patches free of the shadow map at alpha 0. `ru_d3d9_validate.py`: the D3D9 runtime accepts each (NULLREF
   device, with a refused control).
-- `test/tw_psychov35` part 6 (WARP): grey, slope, markers and Extended's ramp for the three grades.
-- `test/tw_ruse_bridge/run.ps1 -V35` (WARP): the V35 fit; PsychoV35 at Musa's own sliders is the game's SDR below white
+- `test/tw_psychov35` part 6 (GPU): grey, slope, markers and Extended's ramp for the three grades.
+- `test/tw_ruse_bridge/run.ps1 -V35` (GPU): the V35 fit; PsychoV35 at Musa's own sliders is the game's SDR below white
   (grey and colour 0.0 % off at the median map's grade), so the add-on keeps them.
 - `test/tw_ruse_bridge` (GPU): H1 INTZ, shared textures, the 10-bit round trip and jitter; H2 the helper's DLAA / FSR /
   XeSS and frame generation on synthetic frames, the rays end to end at the game's coordinates (case 12); 6b O1's
