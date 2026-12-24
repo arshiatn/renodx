@@ -5,9 +5,11 @@
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
 # d3d11.dll; without one bar 12 is left out, with a line.
+# -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
+# release build has it, for every bar; without them bar 18 is left out, with a line.
 param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$ReShade = '')
+      [string]$ReShade = '', [string]$Nrd = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -61,12 +63,12 @@ $faults = @(
   @('M26', 4, 'light_bounce_composite.cs_5_0.hlsl', "    run_diffuse_rule = run_entries[index].diffuse_rule;`n", '', 'light_bounce_composite'),
   @('M27', 11, $bounce, 'inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());', ''),
   @('M30', 11, $bounce, "native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them", ''),
-  @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', "  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = skin ? colour.rgb :",
-    "  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = (skin && !water) ? colour.rgb :", 'aa_rr_guides_models'),
+  @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', 'const float3 diffuse = skin ? colour.rgb : (water ?',
+    'const float3 diffuse = (skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) == 0u) ? colour.rgb : ((water || skin) ?', 'aa_rr_guides_models'),
   @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
   # The samples' planes: the trace's own normal from the planes, the planes without levels of their own, no planes without Back-Face
   # Rejection.
-  @('M33', 14, $bounce, 'inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();', 'inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();'),
+  @('M33', 14, $bounce, "inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();`n          }", "inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();`n          }"),
   @('M34', 14, $bounce, 'sampled_geometry.level_rtvs[level].Get()};', 'objects.prepared_geometry.level_rtvs[level].Get()};'),
   @('M35', 14, $bounce, 'internal::PLANES_BUILT && !rays;', 'internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f;'),
   # NVIDIA's question whether a sample's surface faces the texel, turned round in the trace.
@@ -76,10 +78,35 @@ $faults = @(
   @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_models'),
   @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_models'),
   @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),
+  # NRD: the apply told of texels, not of its resolved light (the bounce gone or at the wrong pixels); its trace's targets left on the output
+  # stage while it reads them; the object lost at each other sun draw; no light for Multi-Bounce after a cut.
+  @('M46', 18, $bounce, 'objects.texel_centre = -1.f;', 'objects.texel_centre = 0.f;'),
+  @('M47', 18, $bounce, "        native->OMSetRenderTargets(0, nullptr, nullptr);`n        inputs[internal::RECEIVER_VIEW] = nullptr;", '        inputs[internal::RECEIVER_VIEW] = nullptr;'),
+  @('M48', 18, $bounce, 'nrd_view = runtime.objects.nrd_view;', 'nrd_view = {};'),
+  @('M49', 18, $bounce, ' || camera_cut::frame_cut.load(std::memory_order_relaxed),', ','),
+  # What the module hands to NRD: no cameras (NRD never runs, the trace's own light shows), its metres left out, the two motion views exchanged,
+  # the screen's size for the view's, the cut kept from it, its texels kept from the prepare.
+  @('M50', 18, $bounce, '.cameras = (history.cameras ? &*history.cameras : nullptr),', '.cameras = nullptr,'),
+  @('M51', 18, $bounce, '.units_per_metre = runtime.settings.units_per_metre,', ''),
+  @('M52', 18, $bounce, 'motion.drawn_motion.Get(), motion.drawn_depth.Get()}', 'motion.drawn_depth.Get(), motion.drawn_motion.Get()}'),
+  @('M53', 18, $bounce, 'nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};', 'nrd_view = {runtime.display_width, runtime.display_height};'),
+  @('M54', 18, $bounce, '.restart = camera_cut::frame_cut.load(std::memory_order_relaxed),', '.restart = false,'),
+  @('M55', 18, $bounce, 'inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();', 'inputs[internal::HISTORY_VIEW] = nullptr;'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
     'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
+if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
+$nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
+$nrdFlags = @()
+$nrdLibraries = @()
+if ((Test-Path -LiteralPath (Join-Path $Nrd '_Bin\NRD.lib')) -and (Test-Path -LiteralPath (Join-Path $nrdHeaders 'light_bounce_nrd_trace.h'))) {
+  $nrdFlags = @('/DRENODX_NRD_D3D11=1', "-imsvc$Nrd\Include", "-imsvc$nrdHeaders")
+  $nrdLibraries = @("$Nrd\_Bin\NRD.lib", "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib")
+} else {
+  "OPEN bar 18: no NRD in $Nrd or no headers in $nrdHeaders"
+  $faults = @($faults | Where-Object { $_[1] -ne 18 })
+}
 if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 # Bar 12 is proxy.cpp's.
 $programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
@@ -125,7 +152,7 @@ if ($Step -ne 'run') {
       [IO.File]::WriteAllText($map, (ConvertTo-Json $entry -Depth 5))
       $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', $map)
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay @nrdFlags /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib @nrdLibraries
     if ($LASTEXITCODE -ne 0) { throw "Bounce composite test compile failed $name" }
   }
   if ($Step -eq 'build') { exit 0 }

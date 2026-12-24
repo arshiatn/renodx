@@ -43,11 +43,21 @@
 // whichever way it stands, so a field's own light would not reach its ground. So the direction is taken from the depth, as NVIDIA's
 // ambient occlusion takes it (light_bounce_planes).
 // SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
+// LIGHT_BOUNCE_NRD (beside it; nrd/light_bounce_nrd_trace.hlsl): NVIDIA's NRD denoises it (nrd_d3d11.hpp): SV_Target0 and 1 are
+// REBLUR_DIFFUSE_SH's inputs, each sector one of its rays [NV: NRD README.md:334-373, a pack a ray, their mean]: a cosine-weighted
+// share, its light, the direction to it and its distance, the last two also where a back face gives no light. Its noise is white
+// and new each frame [NV: NRD-Sample Shared.hlsli:40 "limited coverage of all possible directions"].
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
+#if defined(LIGHT_BOUNCE_NRD)
+#include "./noise.hlsli"
+#include "NRD.hlsli"
+
+static const float3 NRD_LUMINANCE = float3(0.25f, 0.5f, 0.25f);  // NRD.hlsli _NRD_LinearToYCoCg's Y
+#endif
 
 // With its levels (light_bounce_levels).
 Texture2D<float4> t_prepared_light : register(t46);
@@ -67,6 +77,9 @@ float3 ReceiverNormal(int2 texel) {
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
           , out float4 o1 : SV_Target1, out float o2 : SV_Target2) {
+#elif defined(LIGHT_BOUNCE_NRD)
+          , out float4 o1 : SV_Target1) {
+  float o2;
 #else
           ) {
   float4 o1;
@@ -85,6 +98,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const float distance = length(center.position);
   // The sky (also a reversed infinite far plane): nothing.
   if (!(distance > 1e-3f && distance < 1e5f)) return;
+#if defined(LIGHT_BOUNCE_NRD)
+  // Metres in the view's units, as NrdRadianceSettings has them (nrd_settings.hpp).
+  const float3 hit_parameters = float3(3.f * LB.units_per_metre, 0.1f, 20.f);
+  const float view_z = abs(center.position.z);
+  const float miss = REBLUR_FrontEnd_CompressHitDist(NRD_FP16_MAX, view_z, hit_parameters, 1.f);
+  float hit = miss;
+  float3 direction = 0.f;  // x its light's luminance
+#else
   o0.a = distance;
 
   // Checkerboard: every other 16 x 16 block of texels each frame (whole GPU waves skip the trace), the others keeping
@@ -102,6 +123,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       return;
     }
   }
+#endif
 
   const float2 viewport = BounceViewportSize() / LB.scale;
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
@@ -127,7 +149,12 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float thickness = LB.thickness * (LB.units_per_metre + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.
+#if defined(LIGHT_BOUNCE_NRD)
+    const float3 noises = WhiteNoise(uint2(v0.xy), (uint)LB.frame);
+    hit = 0.f;
+#else
     const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
+#endif
     const float noise = noises.x;
     // At most one step per texel of the radius (more would read the same texels).
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
@@ -262,6 +289,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #endif
           const uint covered = BitmaskSectors(arc_front, arc_back, view_direction, side, slice_info, slice_jitter);
           uint fresh = covered & ~occluded;
+#if defined(LIGHT_BOUNCE_NRD)
+          hit += countbits(fresh) * REBLUR_FrontEnd_CompressHitDist(delta_length, view_z, hit_parameters, 1.f);
+#endif
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
           // Back-face rejection, NVIDIA's "backface check" (DeepGBufferRadiosity.pix:262-266, its 0.01): one question a sample, at the
           // direction to it. Asked of each sector instead, a surface lit itself: the sectors of a sample's body under their common
@@ -290,6 +320,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             const float share = countbits(fresh) / (float)BITMASK_SECTORS;
             const float3 light = t_prepared_light.Load(int3(sample_texel, level)).rgb;
             bounce += light * share;
+#if defined(LIGHT_BOUNCE_NRD)
+            direction += dot(light, NRD_LUMINANCE) * share * front;
+#endif
             // The very sectors that take its light (Therrien, Levesque and Gilet 2023, Algorithm 1 line 23), run by run: the L1 moments
             // (Ramamoorthi and Hanrahan 2001) integrated exactly over each run of newly covered sectors (bitmask_sh.hlsli
             // BitmaskShIntegral). [A direction summed over the newly covered sectors too, for NRD, each at its middle and weighted by the
@@ -317,6 +350,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           occluded |= covered;
         }
       }
+#if defined(LIGHT_BOUNCE_NRD)
+      hit += countbits(~occluded) * miss;
+#endif
       // The slice drawn with pdf W / pi (BitmaskSampleSliceDirection; W = |n_p| (cos g + g sin g), its cosine-weighted
       // width): c1 = sum of the arcs / 2W, c0 half that of the third integral.
       [branch]
@@ -328,6 +364,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     }
     // The sectors are equal cosine-weighted shares: a surface seeing only light L in every sector gets L.
     bounce /= slices;
+#if defined(LIGHT_BOUNCE_NRD)
+    direction /= slices;
+    hit /= BITMASK_SECTORS * slices;
+#endif
     [branch]
     if (directional) {
       moments /= slices;
@@ -337,5 +377,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       o2 = stored.zonal;
     }
   }
+#if defined(LIGHT_BOUNCE_NRD)
+  const float luminance = dot(bounce, NRD_LUMINANCE);
+  direction = (luminance > 0.f) ? mul(direction / luminance, (float3x3)inv_view) : 0.f;
+  o0 = REBLUR_FrontEnd_PackSh(bounce, hit, direction, o1, true);
+#else
   o0.rgb = bounce;
+#endif
 }

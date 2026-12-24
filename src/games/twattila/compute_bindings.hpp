@@ -13,10 +13,10 @@
 
 namespace twattila {
 
-// The compute stage's shader and the slots a pass of the addon binds (t0 on: `VIEWS`; b0 on: `CONSTANTS`; u0 on: `UAVS`; s0): the
+// The compute stage's shader and the slots a pass of the addon binds (t0 on: `VIEWS`; b0 on: `CONSTANTS`; u0 on: `UAVS`; s0 on: `SAMPLERS`): the
 // game's kept while this lives and put back after (the unordered access view first: D3D11 drops a view of a resource
 // still bound for writing). ComPtrs: an early return leaks nothing.
-template <UINT VIEWS, UINT CONSTANTS, UINT UAVS = 1>
+template <UINT VIEWS, UINT CONSTANTS, UINT UAVS = 1, UINT SAMPLERS = 1>
 class ComputeBindings {
  public:
   explicit ComputeBindings(ID3D11DeviceContext* native) : native_(native) {
@@ -24,7 +24,7 @@ class ComputeBindings {
     for (UINT slot = 0; slot < VIEWS; ++slot) native->CSGetShaderResources(slot, 1, views_[slot].GetAddressOf());
     for (UINT slot = 0; slot < CONSTANTS; ++slot) native->CSGetConstantBuffers(slot, 1, constants_[slot].GetAddressOf());
     for (UINT slot = 0; slot < UAVS; ++slot) native->CSGetUnorderedAccessViews(slot, 1, uavs_[slot].GetAddressOf());
-    native->CSGetSamplers(0, 1, sampler_.GetAddressOf());
+    for (UINT slot = 0; slot < SAMPLERS; ++slot) native->CSGetSamplers(slot, 1, samplers_[slot].GetAddressOf());
   }
   ~ComputeBindings() {
     constexpr UINT KEEP_COUNT = UINT_MAX;
@@ -32,7 +32,7 @@ class ComputeBindings {
     for (UINT slot = 0; slot < UAVS; ++slot) native_->CSSetUnorderedAccessViews(slot, 1, uavs_[slot].GetAddressOf(), &KEEP_COUNT);
     for (UINT slot = 0; slot < VIEWS; ++slot) native_->CSSetShaderResources(slot, 1, views_[slot].GetAddressOf());
     for (UINT slot = 0; slot < CONSTANTS; ++slot) native_->CSSetConstantBuffers(slot, 1, constants_[slot].GetAddressOf());
-    native_->CSSetSamplers(0, 1, sampler_.GetAddressOf());
+    for (UINT slot = 0; slot < SAMPLERS; ++slot) native_->CSSetSamplers(slot, 1, samplers_[slot].GetAddressOf());
   }
   ComputeBindings(const ComputeBindings&) = delete;
   ComputeBindings& operator=(const ComputeBindings&) = delete;
@@ -43,7 +43,7 @@ class ComputeBindings {
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, VIEWS> views_;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, CONSTANTS> constants_;
   std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, UAVS> uavs_;
-  Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
+  std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, SAMPLERS> samplers_;
 };
 
 }  // namespace twattila

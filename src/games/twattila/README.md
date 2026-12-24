@@ -39,6 +39,10 @@
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
+- New (64-bit, Experimental): Light Bounce's **Denoiser** can be **NRD**, NVIDIA's own, for the light traced on the screen (not the
+  ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
+  DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does
+  (`NRD_LICENSE.txt`, `MATHLIB_LICENSE.txt`, `SHADERMAKE_LICENSE.txt`). (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
   in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,

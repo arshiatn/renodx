@@ -3570,6 +3570,9 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
   }
   object_motion::Install(object_motion_shaders, internal::MotionView);
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
+#if defined(RENODX_NRD_D3D11)
+  light_bounce::internal::history_cameras.store(&HistoryCamerasNow);
+#endif
 }
 
 // The upscaler before the tone mapper (Settings::before_tone_map): the game's readers of the lit scene (kept while
@@ -3674,6 +3677,9 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
   object_motion::Uninstall();
   dlaa_bridge::before_trace.store(nullptr);
+#if defined(RENODX_NRD_D3D11)
+  light_bounce::internal::history_cameras.store(nullptr);
+#endif
   frame_trace::Uninstall();
   internal::scaling.store(false);
   internal::before_tone_map.store(false, std::memory_order_relaxed);
