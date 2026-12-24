@@ -92,6 +92,7 @@
 #include "./rt_terrain_bake.hpp"
 #endif
 #include "./rt_scene.hpp"
+#include "./scene_exposure.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
 #include "./start_files.hpp"
@@ -167,14 +168,6 @@ bool IsPsychoV35Mode() {
 // Hue Clip Emulation's default (test/tw_psychov35's hue report: closest to Attila's SDR picture).
 constexpr float HUE_CLIP_DEFAULT = 40.f;
 
-// Modded Auto Exposure: Sensitivity's default, also what the presets with the protection off write (Reset, Recommended,
-// SDR): a player turning it on afterwards starts at the row's default.
-constexpr float AUTO_EXPOSURE_HEADROOM_DEFAULT = 4.f;
-
-bool IsModdedAutoExposureEnabled() {
-  return shader_injection.auto_exposure_highlight_protection == 1.f;
-}
-
 // PsychoV30 has no V25-style highlight-only saturation control. Recommended
 // saturation values therefore target V30's adaptation-relative LMS purity.
 // rendering_mode: PsychoV35 (3) in all the HDR ones (ATN 2026-11-12; Reset too: no Extended mode here), every mode's
@@ -187,7 +180,6 @@ void ApplyHDRPreset(
     float purity_scale,
     float bloom,
     float auto_exposure_highlight_protection,
-    float auto_exposure_highlight_headroom_stops,
     float vfx_base_brightness,
     float vfx_weather,
     float vfx_snow,
@@ -210,7 +202,6 @@ void ApplyHDRPreset(
       {"distortion", 1.f},
       {"dof", 1.f},
       {"auto_exposure_highlight_protection", auto_exposure_highlight_protection},
-      {"auto_exposure_highlight_headroom_stops", auto_exposure_highlight_headroom_stops},
       {"vfx_base_brightness", vfx_base_brightness},
       {"vfxweather", vfx_weather},
       {"vfxsnow", vfx_snow},
@@ -245,13 +236,13 @@ void ApplyHDRPreset(
 // SDR: Attila's own tonemapper and look (ATN 2026-11-01: this ran the HDR pipeline, PsychoV31, darker than the game);
 // the game's and the UI's white are the monitor's own (no Paper White / UI nits to set), so the HDR boosts off.
 void ApplySdrPreset() {
-  ApplyHDRPreset(0.f, 1.f, 1.00f, 1.f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 1.f, 0.f, 1.f, 0.15f);
+  ApplyHDRPreset(0.f, 1.f, 1.00f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 1.f, 0.15f);
 }
 
 // Recommended: no VFX boost (right for any peak); Output Auto takes it once when Windows HDR comes on after a first start
 // without HDR.
 void ApplyRecommendedPreset() {
-  ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 2.f, 0.2f);
+  ApplyHDRPreset(3.f, 1.f, 1.00f, 0.35f, 0.f, 1.f, 1.f, 1.f, 2.f, 0.2f);
 }
 
 void OnToneMapperDrawn(reshade::api::command_list* cmd_list) {
@@ -499,7 +490,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
         .on_change = []() {
-          ApplyHDRPreset(3.f, 1.f, 1.00f, 1.f, 0.f, AUTO_EXPOSURE_HEADROOM_DEFAULT, 1.f, 1.f, 1.f, 1.f, 0.f);
+          ApplyHDRPreset(3.f, 1.f, 1.00f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -829,21 +820,9 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Reduces the exposure influence of isolated highlights such as the sun, fire, and sparks without reducing their rendered brightness. Off is stock.",
-        .labels = {"Off (Stock)", "On (Protected)"},
-    },
-    new renodx::utils::settings::Setting{
-        .key = "auto_exposure_highlight_headroom_stops",
-        .binding = &shader_injection.auto_exposure_highlight_headroom_stops,
-        .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-        .default_value = AUTO_EXPOSURE_HEADROOM_DEFAULT,
-        .label = "Modded Auto Exposure: Sensitivity",
-        .section = "Extra (Experimental)",
-        .tooltip = "Maximum metered highlight above the frame average, in stops. Lower values protect exposure more strongly. Higher values are closer to stock.",
-        .min = 1.0f,
-        .max = 8.0f,
-        .format = "%.0f",
-        .is_enabled = IsModdedAutoExposureEnabled,
+        .tooltip = "Bright spots like the sun, fire and sparks darken the whole picture less. Nothing gets darker.\n"
+                   "Many day battles get up to about twice as bright, a few more.",
+        .labels = {"Off (Game's)", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
@@ -2098,6 +2077,41 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 
 // Grass Height Distance's fade (grass_fade.hpp): Attila's grass pixel shaders and their TDD twins.
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
+
+// Modded Auto Exposure: the scene metered as the game's own luma pass is about to read it (the upscaler's result where that
+// runs before the tone mapper, the particles' layer in it).
+constexpr auto EXPOSURE_METER_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x781681E4});
+constexpr auto OnExposureMeterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
+  native->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  // At 100% the slot holds what the game left there.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> share;
+  if (twattila::view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f) {
+    native->PSGetConstantBuffers(twattila::view_share::internal::SLOT, 1, share.GetAddressOf());
+  }
+  twattila::scene_exposure::Measure(native, scene.Get(), share.Get(), {.histogram = __exposure_histogram, .shown_white = __exposure_shown_white});
+  return {};
+};
+
+// The game's points pass (autoexposure00) reads the number at t2: bound with the row off too (null), so the shader never
+// reads a view another pass left there.
+constexpr UINT SHOWN_WHITE_SLOT = 2;
+constexpr auto OnExposurePointsDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native == nullptr) return {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;
+  native->PSGetShaderResources(SHOWN_WHITE_SLOT, 1, game_view.GetAddressOf());
+  const auto shown_white = twattila::scene_exposure::Take();
+  native->PSSetShaderResources(SHOWN_WHITE_SLOT, 1, shown_white.GetAddressOf());
+  return {.post_data = game_view.Detach(), .finalize_callback = [](Context& drawn, const void* data) {
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> kept;
+            kept.Attach(static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data)));
+            twattila::anti_aliasing::internal::ImmediateContext(drawn.cmd_list)->PSSetShaderResources(SHOWN_WHITE_SLOT, 1, kept.GetAddressOf());
+          }};
+};
 
 // TDD_TWINS: 36 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
 // for a hash twice).
@@ -3807,7 +3821,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64}),
+                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64, .donut = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -5009,6 +5023,7 @@ bool AttachAddon() {
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -5407,6 +5422,15 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallSceneReaders(
         {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   }
+  // After the upscaler's on the same draw: its result and cb12's share of it are bound then.
+  for (const uint32_t shader_hash : EXPOSURE_METER_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnExposureMeterDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : SCENE_POINTS_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnExposurePointsDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
@@ -5462,6 +5486,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -5501,6 +5526,9 @@ void DetachAddon() {
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
+  renodx::utils::command_action::Unregister(OnExposureMeterDraw);
+  renodx::utils::command_action::Unregister(OnExposurePointsDraw);
+  twattila::scene_exposure::Release();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   twattila::frame_generation::Uninstall();

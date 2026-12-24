@@ -18,6 +18,7 @@ SamplerState g_luma_stats_texture_sampler_s : register(s0);
 SamplerState g_prev_black_and_white_points_sampler_s : register(s1);
 Texture2D<float4> g_prev_black_and_white_points_sampler : register(t0);
 Texture2D<float4> g_luma_stats_texture_sampler : register(t1);
+Texture2D<float> t_shown_white : register(t2);  // exposure_shown_white.cs; unbound (0): the game's exposure
 
 
 // 3Dmigoto declarations
@@ -36,20 +37,6 @@ void main(
 
   r0.xyzw = g_luma_stats_texture_sampler.SampleLevel(g_luma_stats_texture_sampler_s, float2(0.5,0.5), 0).xyzw;
 
-  // The statistics texture stores minimum, maximum, and average luminance in
-  // xyz. Attila's stock white-point calculation reacts strongly to an isolated
-  // maximum, so very bright fire or the sun can darken the complete frame.
-  // Limit only the maximum used for exposure metering relative to the average;
-  // the HDR scene RGB itself is untouched, so visible highlight brightness is
-  // not capped. A protection value of zero follows the stock math exactly.
-  if (AutoExposureHighlightProtection > 0.f) {
-    float highlight_protection = saturate(AutoExposureHighlightProtection);
-    float highlight_headroom_stops =clamp(AutoExposureHighlightHeadroomStops, 0.f, 16.f);
-    float frame_average_luma = max(r0.z, 0.000001f);
-    float protected_max_luma = min(r0.y, frame_average_luma * exp2(highlight_headroom_stops));
-    r0.y = lerp(r0.y, protected_max_luma, highlight_protection);
-  }
-
   r1.xy = r0.yz + -r0.zx;
   r0.w = max(r1.x, r1.y);
   r1.x = min(r1.x, r1.y);
@@ -64,6 +51,11 @@ void main(
   r0.x = max(g_absolute_luma_black_point, r0.x);
   r2.x = min(g_max_luma_black_point, r0.x);
   r0.x = min(r1.y, r0.y);
+  // Modded Auto Exposure: white at most the luminance NVIDIA's tone mapper shows as white here (exposure_shown_white.cs) [NV: Donut
+  // tonemapping_ps.hlsl ConvertToLDR], so one fire or the sun does not darken the whole picture. The black point comes from the
+  // game's own statistics, untouched, and the game's limits follow. The picture itself is not cut.
+  const float shown_white = t_shown_white.Load(int3(0, 0, 0));
+  if (AutoExposureHighlightProtection > 0.f && shown_white > 0.f) r0.x = min(r0.x, shown_white);
   r0.x = max(g_min_luma_white_point, r0.x);
   r2.y = min(g_absolute_luma_white_point, r0.x);
   r0.xyzw = g_prev_black_and_white_points_sampler.SampleLevel(g_prev_black_and_white_points_sampler_s, float2(0.5,0.5), 0).xyzw;
