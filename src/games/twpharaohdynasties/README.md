@@ -28,8 +28,9 @@
   their ray-traced shadow moves with them.
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
 - Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
-- Fixed: **shadows of far trees (the flat cards) under a high sun** were too short in the rays, in battle and on the campaign map,
-  and changed as a tree left the view: the cards lean toward the sun now as the game's own do (test\tw_pharaoh, part 18).
+- Fixed: **shadows of far trees (the flat cards) under a high sun**: in battle they were too short in the rays and
+  changed clearly as a tree left the view; the cards lean toward the sun now as the game's own do. On the campaign map they lean
+  too (test\tw_pharaoh, part 18).
 - Fixed: **campaign trees near a zoomed-out camera** cast the shadow of their flat far card too, where the game draws none.
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
 - New: **feathered helmets, horse armour and chariots** cast ray-traced shadows, their feathers cut out; so do the **campaign's

@@ -53,8 +53,9 @@
 //    constants with the time running. The rows that differ on purpose are named with the reason. CONTROL: 1 cm on the vertex's place is seen.
 // 18. The far trees' cards in the rays lean and come forward toward the sun as the game's do toward its camera (97C53219, CE5AA8D1, Troy's
 //    E25688ED, DF8EAF69; the shadow pass EB2A56A1, B320F789): the game's own shaders with the camera 100 km toward the sun, at 15, 45 and 75
-//    degrees and 4 headings, the campaign cards' start distance at two of them. CONTROL: the upright card (the captures before) and rt_sun
-//    with its sign turned are off.
+//    degrees and 4 headings, the campaign cards' start distance at two of them and the shroud over some of their feet; the battle cards' picture
+//    is the nearest of the game's two views. CONTROL: the upright card (the captures before), rt_sun with its sign turned and, for the
+//    picture, turned by 90 degrees are off.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -229,16 +230,20 @@ static std::vector<float> Run(const std::vector<char>& vertex_code, ID3D11Geomet
   return values;
 }
 
-// A vertex shader's output `semantic` (`semantic_index`) for each point of `vertices`, streamed out through a geometry shader made
-// from its own bytes; `textures` at t0...
+// A vertex shader's output `semantic` (`semantic_index`, its first `components`) for each point of `vertices`, 4 floats a point, streamed
+// out through a geometry shader made from its own bytes; `textures` at t0...
 static std::vector<float> StreamOut(const std::vector<char>& code, const char* semantic, const std::vector<float>& vertices,
                                     std::span<const ComPtr<ID3D11Buffer>> constants, UINT semantic_index = 0,
-                                    std::span<const ComPtr<ID3D11ShaderResourceView>> textures = {}) {
-  const D3D11_SO_DECLARATION_ENTRY entry = {.SemanticName = semantic, .SemanticIndex = semantic_index, .ComponentCount = 4};
+                                    std::span<const ComPtr<ID3D11ShaderResourceView>> textures = {}, UINT components = 4) {
+  // The second entry, without a name, is the gap up to 4 floats.
+  const std::array<D3D11_SO_DECLARATION_ENTRY, 2> entries = {{
+      {.SemanticName = semantic, .SemanticIndex = semantic_index, .ComponentCount = static_cast<BYTE>(components)},
+      {.ComponentCount = static_cast<BYTE>(4 - components)},
+  }};
   const UINT stride = 16;
   ComPtr<ID3D11GeometryShader> stream;
-  device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &entry, 1, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM,
-                                               nullptr, &stream);
+  device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), (components < 4) ? 2 : 1, &stride, 1,
+                                               D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &stream);
   return Run(code, stream.Get(), D3D11_PRIMITIVE_TOPOLOGY_POINTLIST, vertices, constants, nullptr, textures);
 }
 

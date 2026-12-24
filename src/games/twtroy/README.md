@@ -26,8 +26,9 @@
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
-- Fixed: **shadows of far trees (the flat cards) under a high sun** were too short in the rays, in battle and on the campaign map,
-  and changed as a tree left the view: the cards lean toward the sun now as the game's own do (test\tw_pharaoh, part 18).
+- Fixed: **shadows of far trees (the flat cards; Far Tree Shadows, off by default) under a high sun**: in battle they were too short in the rays and
+  changed clearly as a tree left the view; the cards lean toward the sun now as the game's own do. On the campaign map they lean
+  too (test\tw_pharaoh, part 18).
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
   blood, fire and fog-of-war variant (they were solid there); so do props and campaign trees outside the picture.
 - New: **soldiers and trees with the game's own holes in the rays**: hair, beards, fringes, fur and shield edges, and the
