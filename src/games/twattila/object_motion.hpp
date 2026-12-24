@@ -769,6 +769,8 @@ struct MotionCensus {
   uint32_t refused = 0;        // a row without a motion version whose pixel shader could not be patched; with the word, any not in the draw
   uint32_t kept_wrong = 0;     // slots kept known (kept_views, kept_buffers) that held something else: 0, or the motion is wrong
   uint32_t standing_binds = 0;  // how often what stands got its targets (BindStandingTargets): 0 with ray tracing on, places from the depth
+  uint32_t face_rows_asked = 0;  // CountFaceRows', since this frame's rows were made
+  uint32_t face_rows_gone = 0;   // of them: 0, or drawn normals are missing
   // The previous moving draw's (compared only).
   uint64_t sequence = 0;
   ID3D11VertexShader* vertex_shader = nullptr;
@@ -1207,9 +1209,23 @@ inline void BindFaceRows(ID3D11DeviceContext* native, const std::optional<FaceRo
     native->UpdateSubresource(objects.face_rows.Get(), 0, nullptr, &rows, 0, 0);
     if (rows != FaceRows{}) {
       face_rows_frame.store(frame, std::memory_order_relaxed);
+      state.census.face_rows_asked = 0;
+      state.census.face_rows_gone = 0;
     }
   }
   native->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, objects.face_rows.GetAddressOf());
+}
+
+// A traced frame's, where the targets of what stands come off: are the rows still at their slot? They are bound with the targets alone, a
+// few times a frame, and every draw between counts on the game leaving the slot. Not asked anywhere else: Light Bounce has a buffer of its
+// own there while it asks for the rays. Without the lock.
+inline void CountFaceRows(ID3D11DeviceContext* native) {
+  if (!frame_trace::Tracing() || !standing_bound.load(std::memory_order_relaxed) || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+  ComPtr<ID3D11Buffer> bound;
+  native->PSGetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, bound.GetAddressOf());
+  const std::unique_lock lock(state.mutex);
+  ++state.census.face_rows_asked;
+  state.census.face_rows_gone += (bound.Get() == state.objects.face_rows.Get() ? 0u : 1u);
 }
 
 // Targets 5 to 7 for what stands beside the game's targets, which have the scene's depth. The immediate context's thread.
@@ -3433,6 +3449,7 @@ inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t c
                                 reshade::api::resource_view depth) {
   auto* native = NativeContext(cmd_list);
   if (native == nullptr) return;
+  CountFaceRows(native);
   targets_kept.store(false, std::memory_order_relaxed);
   standing_bound.store(false, std::memory_order_relaxed);
   standing_due.store(StandingDraws() && IsSceneDepth(reinterpret_cast<ID3D11DepthStencilView*>(depth.handle)), std::memory_order_relaxed);
@@ -3897,7 +3914,7 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
         "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, targets {}; index buffer left alone since the previous tabled draw "
         "{} of {}; animation map left alone since the previous unit draw {} of {}; ring maps {} of {}, {} rings, {} taken again "
         "within {} frames so far; record draws {}; drawn again after an EQUAL test {}; refused {}; slots kept known but wrong {}; what "
-        "stands got its targets {} times",
+        "stands got its targets {} times; the drawn normals' rows gone from their slot {} of {} times",
         census.moving, census.in_draw, census.moving - census.in_draw, census.calls - census.moving, census.units, census.rigid,
         census.deformed, census.runs, census.longest_run,
         (census.runs != 0 ? static_cast<double>(census.in_draw) / census.runs : 0.0), census.same_sequence, census.moving,
@@ -3905,7 +3922,7 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
         census.same_views, census.same_targets, census.same_index_buffer, census.units + census.rigid + census.deformed,
         census.same_animation_map, census.units, census.ring_maps, census.moving, objects.motion_rings.size(), objects.rings_retaken,
         MOTION_RING_FRAMES, census.record_draws, census.equal_redraws, census.refused, census.kept_wrong,
-        census.standing_binds));
+        census.standing_binds, census.face_rows_gone, census.face_rows_asked));
     if (const auto& past = objects.past; past.compute) {
       frame_trace::Mark(std::format(
           "object motion by place: {} objects in {} draws (room for {} and {}), last frame's {}, a step of {:.5f} s; without room {}, "
@@ -4046,6 +4063,7 @@ inline Targets Target(uint64_t frame) {
 // pixels on. The game's bindings are put back.
 inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
   using namespace internal;
+  CountFaceRows(native);
   const bool passes = [] {
     const std::shared_lock lock(state.mutex);
     return state.objects.soldiers.passes.has_value() || state.objects.sea.pixels;
