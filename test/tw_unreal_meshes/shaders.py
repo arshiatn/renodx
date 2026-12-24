@@ -30,7 +30,7 @@ FAULTS = [
     ("VERTICES_ID_FAULT", "rt_vertices.cs_5_0.hlsl", "cs_5_0", "captured_uv[id - rt_vertices.w + rt_vertices_world.x]", "captured_uv[id]"),
     ("VERTICES_SWAP_FAULT", "rt_vertices.cs_5_0.hlsl", "cs_5_0", "rt_vertices_world.w - index)", "rt_vertices_world.w - (index ^ 1u))"),
 ]
-DEFINES = ["/DRT_VERTICES_UV_SCALES", "/DRT_VERTICES_WORLD_AFTER", "/DRT_VERTICES_WORLD_UV"]  # talesofarise\rt_vertices.cs_5_0.hlsl's
+DEFINES = ["/DRT_VERTICES_RELATIVE", "/DRT_VERTICES_UV_SCALES", "/DRT_VERTICES_WORLD_AFTER", "/DRT_VERTICES_WORLD_UV"]  # talesofarise\rt_vertices.cs_5_0.hlsl's
 for name, file, profile, old, new in FAULTS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)

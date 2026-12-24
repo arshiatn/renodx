@@ -21,7 +21,9 @@ FAULTS = [
     (11, "B4", "a turn counted as a cut", CORE, "PlaceObjects(native, camera, kept_cut);", None),
     (12, "B5", "the drawn ones not counted", PLACES, "if (cut || count_ >= OBJECTS_TO_KEEP) {", "if (cut || count_ - (tw_fault == 12 ? tw_drawn(groups_, frame) : 0) >= OBJECTS_TO_KEEP) {"),
     (13, "B8", "the lines for an endless view left out", PLACES, "(std::abs(slope) < 1e-6f ? 1e6f : (-start / slope))", "((tw_fault != 13 && std::abs(slope) < 1e-6f) ? 1e6f : (-start / slope))"),
-    (14, "B9", "a tiny first copy captured as any", CORE, "if (!(std::abs(determinant) > 9.997891e-13f) || (smallest", "if (tw_fault != 14 && (!(std::abs(determinant) > 9.997891e-13f) || (smallest"),
+    (14, "B9", "a tiny first copy's mesh for the large ones, too", CORE, "if (smallest < SMALL && smallest > 0.f) {", "if (tw_fault != 14 && smallest < SMALL && smallest > 0.f) {"),
+    (41, "B5", "the inverse's rows for the offsets from the eye", CORE, "(host.clip_relative ? camera.relative_inverse : camera.inverse_view_projection)", "(host.clip_relative ? (tw_fault == 41 ? camera.inverse_view_projection : camera.relative_inverse) : camera.inverse_view_projection)"),
+    (42, "I", "the read-backs never taken", CORE, "      object_places::TakeReadbacks(native);\n", "      if (tw_fault != 42) object_places::TakeReadbacks(native);\n"),
     (15, "B10", "a mesh's range by its count of indices", CORE, "vertices = (index_format == DXGI_FORMAT_R16_UINT ? 65536u : 0u);", "vertices = (tw_fault == 15 ? arguments.index_count : (index_format == DXGI_FORMAT_R16_UINT ? 65536u : 0u));"),
     (16, "B10", "vertex buffers not watched", CORE, "      if (const auto meshes = runtime.mesh_buffers.find(dest.handle); meshes != runtime.mesh_buffers.end()) {", "      if (const auto meshes = runtime.mesh_buffers.find(dest.handle); tw_fault != 16 && meshes != runtime.mesh_buffers.end()) {"),
     (17, "B11", "a matrix not read taken as still", CORE, "dynamic = dynamic || other_camera || !world_object.read;", "dynamic = dynamic || other_camera || (tw_fault != 17 && !world_object.read);"),
@@ -95,8 +97,6 @@ if texts[PLACES].count(mapped) == 1:
     swaps[PLACES, mapped] = "content->second.valid = tw_fault == 19;"
 else:
     sys.exit(f"fault 19: its text is {texts[PLACES].count(mapped)} times in {PLACES}")
-# 14 closes the parenthesis it opens.
-swaps[CORE, "drawn.found != object_places::Tracker::Found::SAME)) {\n          thing.alone_frame"] = "drawn.found != object_places::Tracker::Found::SAME))) {\n          thing.alone_frame"
 swaps[PLACES, "#pragma once\n"] = ADDED
 for (name, text), new in swaps.items():
     if texts[name].count(text) != 1:

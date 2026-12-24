@@ -17,7 +17,7 @@
 // all that was drawn is in the scene):
 //   B2  2,000 random frames in each style: things come, go, move, turn; the camera turns, walks, jumps; frames not traced, requests refused;
 //   B3  5,000 frames out of view: there; taken away in view: gone in the first frame;   B4  a cut, a look back;   B5  10,000 things;
-//   B6  pieces round one point;   B7  a mesh's last thing goes;   B8  the view test in C++ is rt_kept_view's;   B9  a tiny first copy;
+//   B6  pieces round one point;   B7  a mesh's last thing goes, in view and out of it;   B8  the view test in C++ is rt_kept_view's;   B9  a tiny first copy;
 //   B10 a buffer written again, freed and taken again;   B11 matrices that can't be read;   B12 lost read-backs, many rows, another level;
 //   B13 a shape that changes;   B14 one mesh to the view and the shadow maps;   B16 rt_place without a list writes what it wrote before;
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -160,6 +161,7 @@ struct Object {
 };
 
 static std::array<float, MESHES> mesh_shift = {};  // written into the buffer: along x, metres
+static UINT shift_from = 0;                        // the first corner of a mesh that is written so
 
 Vector Corner(UINT mesh, UINT corner) {
   if (mesh == 6 || mesh == 7) {
@@ -168,7 +170,7 @@ Vector Corner(UINT mesh, UINT corner) {
     return CUBE[(corner + (corner / 3)) % CUBE.size()];
   }
   const float at = static_cast<float>((mesh * CORNERS) + corner);
-  return {(std::sin(at * 1.7f) * 0.8f) + mesh_shift[mesh] + (mesh == 8 ? 50.f : 0.f), std::cos(at * 2.3f) * 0.8f, 0.2f + (0.7f * std::abs(std::sin(at * 0.9f)))};
+  return {(std::sin(at * 1.7f) * 0.8f) + (corner >= shift_from ? mesh_shift[mesh] : 0.f) + (mesh == 8 ? 50.f : 0.f), std::cos(at * 2.3f) * 0.8f, 0.2f + (0.7f * std::abs(std::sin(at * 0.9f)))};
 }
 
 // rows x column vectors: a view 60 degrees wide from `eye`, turned by `yaw` about z (up).
@@ -422,6 +424,7 @@ class Game {
         .cascade_view_slot = 2,
         .cascade_view_row = 0,
         .cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) { return desc.Width == SHADOW_SIZE; },
+        .clip_relative = true,
     };
     unreal_ = style >= UE_421;
     scene_buffer_ = style >= UE_423;
@@ -584,6 +587,7 @@ class Game {
     const Matrix full = ViewProjection(eye, yaw);
     const Matrix zero = ViewProjection({}, yaw);
     camera_ = {.view_projection = full, .inverse_view_projection = Inverse(full), .position = eye};
+    camera_.relative_inverse = core::RelativeInverse(camera_);
     if (unreal_) {
       // Its rows are the columns of ours, for centimetres, the translation before them (row 62).
       std::array<std::array<float, 4>, 137> view = {};
@@ -616,7 +620,6 @@ class Game {
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
     context_->OMSetRenderTargets(1, target_.GetAddressOf(), depth_.Get());
-    bool view_known = false;
     for (size_t at = 0; at < draws.size();) {
       size_t joined = 1;
       const auto same = [&](const Object& other) { return other.mesh == objects[draws[at]].mesh && other.bend == objects[draws[at]].bend; };
@@ -644,7 +647,6 @@ class Game {
       const uint32_t read = core::internal::runtime.object_report.read;
       for (uint32_t pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
       const uint32_t things = core::internal::runtime.object_report.read - read;
-      view_known = view_known || things != 0;
       CHECK(things == 0 || things == joined * object.passes);
       for (size_t instance = 0; instance < joined; ++instance) {
         const size_t index = draws[at + instance];
@@ -656,7 +658,7 @@ class Game {
       }
       at += joined;
     }
-    if (!unreal_) DrawShadows(now, view_known);
+    if (!unreal_) DrawShadows(now);
     Counts counts;
     if (traced) {
       CHECK(core::Trace(context_, nullptr, camera_) == !test_scene.refuse);
@@ -918,7 +920,7 @@ class Game {
   }
 
   // The casters into each shadow map, from a light above the scene.
-  void DrawShadows(uint64_t now, bool view_known) {
+  void DrawShadows(uint64_t now) {
     std::array<std::array<float, 4>, 14> light = {};
     const Matrix matrix = ViewProjection({4.f, -90.f, 40.f}, 0.3f);
     std::memcpy(light[0].data(), matrix.data(), sizeof(matrix));
@@ -944,7 +946,7 @@ class Game {
         const uint32_t read = core::internal::runtime.object_report.read;
         core::internal::Capture(command, shader);
         const bool thing = core::internal::runtime.object_report.read != read;
-        CHECK(thing == (view_known && !object.every_frame));  // taken where the picture shows known still things alone, too (B22)
+        CHECK(thing == !object.every_frame);  // whatever the picture shows: nothing, or known still things alone (B22)
         if (thing) judge.Draw(index, object, object.mesh, now);
         if (strict) Expect(index);
       }
@@ -1257,8 +1259,12 @@ void Ring(Game* game, Style style) {
         game->Add({.name = "a piece", .mesh = (pieces == 100 ? 8u : 1u), .place = {off, off, 0.f}, .turn = 6.2831853f * static_cast<float>(index) / static_cast<float>(pieces), .drawn = false});
       }
       if (pieces == 16) {
-        // Beside it: they stand within a step of each other.
+        // Beside it: they stand within a step of each other. Columns all round the camera: 30 frames without a draw are a loading screen.
         game->eye[1] -= 30.f;
+        for (int index = 0; index < 8; ++index) {
+          const float angle = 0.7853982f * static_cast<float>(index);
+          game->Add({.name = "a column", .mesh = 0, .place = {game->eye[0] + (20.f * std::sin(angle)), game->eye[1] + (20.f * std::cos(angle)), 0.f}, .drawn = false});
+        }
       }
       const Worst worst = Run(game, 150, [&](uint32_t frame) {
         game->yaw = 0.0838f * static_cast<float>(frame < 75 ? frame : 150 - frame);
@@ -1267,12 +1273,12 @@ void Ring(Game* game, Style style) {
       uint32_t there = 0;
       for (size_t index = 0; index < game->objects.size(); ++index) there += game->Holds(index) ? 1 : 0;
       Tell(game, "B6", std::string(NAMES[style]) + ", " + std::to_string(pieces) + " pieces round a point " + std::to_string(static_cast<int>(off)) + " m off, once round and back: " + std::to_string(there) + " there",
-           worst, there == static_cast<uint32_t>(pieces) && game->SceneSize() == static_cast<size_t>(pieces) * TRIANGLES);
+           worst, there == game->objects.size() && game->SceneSize() == game->objects.size() * TRIANGLES);
     }
   }
 }
 
-// B7 (R12): a mesh's last thing goes, also while the helper refuses.
+// B7 (R12): a mesh's last thing goes, also while the helper refuses, and out of view.
 void LastGoes(Game* game) {
   for (const bool refused : {false, true}) {
     Begin(game, CRY_ONE);
@@ -1286,6 +1292,19 @@ void LastGoes(Game* game) {
     const Worst after = Stand(game, 20);
     Tell(game, "B7", refused ? "a mesh's last thing goes while the helper refuses" : "a mesh's last thing goes", after, worst.bad == 0 && !game->Holds(lamp));
   }
+  // It moved when it was seen last, and the view turns away: the list lets it go, and the helper brings no place of its own back.
+  Begin(game, CRY_ONE);
+  const size_t crate = game->Add({.name = "a crate", .mesh = 2, .place = {-4.f, 0.f, 0.f}});
+  const size_t cart = game->Add({.name = "a cart alone of its mesh", .mesh = 4, .place = {4.f, 0.f, 0.f}});
+  const size_t behind = game->Add({.name = "a column behind", .mesh = 0, .place = {0.f, -60.f, 0.f}, .drawn = false});
+  Worst worst = Stand(game, 5);
+  worst.bad += Run(game, 3, [&](uint32_t) { game->Move(cart, {0.1f, 0.f, 0.f}, 0.f); }).bad;
+  const Worst away = Run(game, 20, [&](uint32_t) {
+    game->yaw = 3.1415927f;
+    game->objects[crate].drawn = game->objects[cart].drawn = false;
+    game->objects[behind].drawn = true;
+  });
+  Tell(game, "B7", "a mesh's last thing goes out of view as it moves", away, worst.bad == 0 && game->Holds(crate) && !game->Holds(cart));
 }
 
 // B8: the view test in C++ against the built rt_kept_view, in rt_place.
@@ -1353,7 +1372,14 @@ void ViewTest() {
       ++asked;
       in_view += gone ? 1 : 0;
       if (holds == gone) continue;
-      if (Meets(box, desc.rows, view, 1.001) != Meets(box, desc.rows, view, 0.999)) {
+      // On the edge: within 0.1 % of its size, or within what the two sums of floats may differ by: each rounds at most ten times (the camera
+      // out of the rows: five; the middle: five) by half a step at the largest coordinate, on three axes.
+      const double largest = std::hypot(at[0], at[1], at[2]) + std::hypot(desc.rows[3] - at[0], desc.rows[7] - at[1], desc.rows[11] - at[2]);
+      const double steps = 2.0 * 10.0 * 0.5 * std::numeric_limits<float>::epsilon() * std::sqrt(3.0) * largest;
+      double half = std::numeric_limits<double>::max();
+      for (size_t axis = 0; axis < 3; ++axis) half = std::min(half, (double{box.high[axis]} - box.low[axis]) * 0.5 * std::hypot(desc.rows[axis], desc.rows[4 + axis], desc.rows[8 + axis]));
+      const double room = std::max(0.001, steps / half);
+      if (Meets(box, desc.rows, view, 1.0 + room) != Meets(box, desc.rows, view, std::max(1.0 - room, 0.0))) {
         ++edge;
       } else {
         ++wrong;
@@ -1368,7 +1394,7 @@ void ViewTest() {
 
 // B9: a mesh whose first copy is tiny.
 void Tiny(Game* game, Style style) {
-  for (const float scale : {0.f, 0.001f, 0.01f, 0.05f}) {
+  for (const float scale : {0.f, 0.0002f, 0.001f, 0.01f, 0.05f}) {
     for (const uint32_t alone : {1u, 4u}) {
       Begin(game, style);
       game->strict = true;
@@ -1403,14 +1429,17 @@ void Written(Game* game) {
                            Case{"bytes past every corner but the second section's", SECTION, SECTION_VERTEX * 12, CORNERS * 12, 7}}) {
     scene();
     mesh_shift[each.mesh] = 0.4f;
+    shift_from = (each.mesh == SECTION ? 0u : static_cast<UINT>(each.first / 12));
     game->WriteCorners(each.first, each.bytes);
     const Worst worst = Stand(game, 4);
     // Up to 65,536 corners from a mesh's first on may be its own: what lies behind one counts as its. The second section starts with the first mesh.
     Tell(game, "B10", std::string("the vertex buffer written again, ") + each.what, worst, worst.still == each.captures);
     mesh_shift = {};
+    shift_from = 0;
   }
   // A write among the 65,536 corners from a mesh's first on, or into its own: what is unseen of it stays, in its new shape.
   scene();
+  game->strict = false;  // more than is drawn: the twin
   const size_t twin = game->Add({.name = "a crate's twin behind the camera", .mesh = 1, .place = {0.f, -64.f, 0.f}});
   Stand(game, 4);
   game->objects[twin].drawn = false;

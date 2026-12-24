@@ -71,8 +71,9 @@ inline void ResetScene() {
   test_card->card.Clear();
 }
 
-template <typename... Rest>
-bool PrepareForTest(ID3D11Device*, UINT, UINT, Rest...) {
+// Prepare's own words: a host gives its last ones by name.
+inline bool PrepareForTest(ID3D11Device*, UINT, UINT, bool = false, bool = false, DXGI_FORMAT = DXGI_FORMAT_UNKNOWN, bool = false, uint32_t = UPSCALER_DLSS,
+                           uint32_t = FG_BACKEND_DLSS, uint32_t = 0u, bool = false, const PrepareOptions& = {}) {
   return true;
 }
 
@@ -213,6 +214,8 @@ inline std::vector<TestScene::Triangle> SceneTriangles() {
           corner[axis] = (row[0] * from[0]) + (row[1] * from[1]) + (row[2] * from[2]) + row[3];
         }
       }
+      // A point after its transform: "degenerate triangles ... do not generate any intersections" (DirectX-Specs Raytracing.md).
+      if (triangle[1] == triangle[0] && triangle[2] == triangle[0]) continue;
       scene.push_back(triangle);
     }
   }

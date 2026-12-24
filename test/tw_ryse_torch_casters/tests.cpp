@@ -125,6 +125,7 @@ int main(int argc, char** argv) {
                                                  (-eye[1] * depth_scale) - (near_plane * depth_scale), 0.f, 1.f, 0.f, -eye[1]};
   static core::Camera camera;
   camera = {.view_projection = view_projection, .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection), .position = eye};
+  camera.relative_inverse = core::RelativeInverse(camera);
   core::Host host = rays::HOST;
   core::InstallReplayedScene(host);
 

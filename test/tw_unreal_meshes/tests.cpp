@@ -517,6 +517,7 @@ class Game {
         .boxes_shader = (engine != nullptr ? std::span<const uint8_t>(__rt_object_boxes) : std::span<const uint8_t>{}),
         .keep_placed = true,
         .unreal = &unreal_,
+        .clip_relative = true,
     };
     // InstallScene's answers for a host with scene_draw and unreal (rt_core.hpp:7404-7415).
     core::internal::clip_captures = true;
@@ -557,6 +558,7 @@ class Game {
                                                        0.01f, static_cast<float>(-0.01 * PRE_VIEW[2]), 0.f, 0.f, 0.f, 1.f},
                            .position = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])}};
     auto& runtime = core::internal::runtime;
+    camera.relative_inverse = camera.inverse_view_projection;  // the clip space is centimetres, w 1: nothing to divide by
     core::Trace(context_.Get(), nullptr, camera);
     {
       const std::unique_lock lock(runtime.mutex);
@@ -699,8 +701,11 @@ class Game {
     bridge.height = HEIGHT;
     bridge.ray_tracing = true;
     D3D11_TEXTURE2D_DESC desc = {.Width = twattila::dlaa_bridge::RT_TRANSFER_WIDTH, .Height = TEXTURE_HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                 .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+                                 .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE};
     REQUIRE(SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &vertices_)));
+    bridge.rt_vertices.texture = vertices_;  // the things' rows are written into it (WriteRows), their boxes read it
+    REQUIRE(SUCCEEDED(device_->CreateShaderResourceView(vertices_.Get(), nullptr, bridge.rt_vertices.srv.ReleaseAndGetAddressOf())));
     REQUIRE(SUCCEEDED(device_->CreateUnorderedAccessView(vertices_.Get(), nullptr, bridge.rt_vertices.uav.ReleaseAndGetAddressOf())));
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
