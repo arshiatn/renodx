@@ -1920,6 +1920,7 @@
 - [x] 12-24 02:0x: R-2955: both readers YES WITH CHANGES; about 35 of 235 hair meshes keep the game's own hair; final texts and a fair picture are being made Owner: coord.
 - [x] 12-24 02:0x: R-2949: final texts (N\rysf\final): no extra ray; light must not be counted twice beside the skin blur, a paper of 2005 has the rule, one reader checks it against the paper; coded after ATN has seen the small fix; R-2958: final text for the small fix (brief_1), ready for a coder Owner: coord.
 - [x] 12-24 02:0x: R-2950: final (N\ryhl\final): Marius' red crest glows for sure, beards and plumes stay as today, bare heads unknown until the Ryse recording (place 2: a head with hair before the sun); coded after R-2958's small fix Owner: coord.
+- [x] 12-24 02:1x: R-2923: checked: cure = the sky and everything past the far border cast nothing (patch 1, goes in, .5 stays); Bend's own 0 on top (patch 2) finds whole long shadows but brings faint lines back behind a hill that hides a low sun: held until ATN has seen a pair; R-2733: checked: the .38 m was from an unused block and loses past 150 m; our growth stays; only a floor near the camera is tried, after ATN has seen a grass pair Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
