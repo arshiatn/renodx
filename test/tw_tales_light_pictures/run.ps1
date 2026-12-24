@@ -52,6 +52,9 @@ try {
       $log = Join-Path $folder 'ReShade.log'
       $loaded = (Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Registered add-on "RenoDX"' -Quiet)
       if (-not $loaded) { "FAIL ${name}: the add-on did not load"; $code = 3 }
+      # The device's end: the add-on's last line is there (nothing crashed before it), and nothing of ours still holds the device (a bare device counts 2).
+      $end = Select-String -LiteralPath $log -Pattern "References on the game's device: \d+ as its end began, (\d+) after" | Select-Object -Last 1
+      if (-not $end -or [int]$end.Matches[0].Groups[1].Value -gt 2) { "FAIL ${name}: the device's end: $(if ($end) { $end.Line } else { 'not reached' })"; if ($code -eq 0) { $code = 4 } }
     }
     if ($code -ne 0) { $failed += $name }
   }
