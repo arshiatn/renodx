@@ -40,6 +40,14 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".
 
+### Fixes 2026-12-24 (built only, not run in game)
+
+- Fixed: with Ray Tracing in the Helper the add-on asks the helper for the rays' textures (the known fault above; whether the
+  rays then show is not seen yet), and waits for the helper before it writes into them.
+- Fixed: the lamps' light in those rays was 3.14 times too bright. A spot lamp gives the rays its shadow alone for now: they
+  don't know its cone. Every lamp's light still falls off by the helper's curve, not by its own.
+- New: **Log Details** shows while Ray Tracing in the Helper runs; it lists each lamp once in ReShade.log (64 at most).
+
 ### Fixes 2026-11-25 (built only, not run in game)
 
 - Fixed: a copy of the finished frame into an 8-bit capture or fade texture (a loading screen, a battle's end) now
