@@ -45,11 +45,13 @@ class SkyTest {
   }
 
   // Part dark (OP-007, rt_pt_common.hlsli PtBaseColour): the light on the ground beside a wall in the sun, at Medium without the first
-  // surface's sky, whose minimum throughput is 0.05, is the same whether the ground's colour is 0.5 or 3 / 255: no path goes on past the
-  // wall, so the ground's colour is in nothing but the throughput, the target and the last pass's division. Without the floor every
-  // path ends at the dark ground: no light at all.
+  // surface's sky, whose minimum throughput is 0.05, is the same whether the ground's colour is 0.5 or 3 / 255. The wall is so dark
+  // that the minimum throughput ends the path there on either ground (0.5 x |its colour| is 0.039), so the ground's colour is in nothing
+  // but the throughput, the target and the last pass's division. On a wall of 0.4 only the bright ground's path would go on, and the
+  // light past the wall be missing over the dark one: the minimum throughput's own loss, not the floor's. Without the floor every path
+  // ends at the dark ground: no light at all.
   void RunDark() {
-    Picture picture = Scene({0.4f, 0.1f, 0.1f, 0.025f, 0.1f, 0.1f}, {0.40f, 0.36f, 0.30f, 1.f});
+    Picture picture = Scene({0.4f, 0.1f, 0.1f, 0.025f, 0.1f, 0.1f}, {0.050f, 0.045f, 0.040f, 1.f});
     picture.sun_up = true;
     picture.more_defines.emplace_back("PICTURE_ONE_COLOUR");
     if (!picture.CreateUnderSky(SkyScene::WALL)) return Check(false, "Dark ground: the scene");

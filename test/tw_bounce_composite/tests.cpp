@@ -2397,9 +2397,9 @@ void Guides() {
   const Texture white = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);  // F0 = channel 2's alpha, no flags
   for (uint32_t& texel : bytes) texel = static_cast<uint32_t>(random());
   const Texture masks = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);
-  std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS),
+  std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS),
                        Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
-  const auto albedo_bytes = [](const Texture& guide) { return tw_test::AlbedoBytes<std::array<uint8_t, 4>>(Read<uint64_t>(guide.texture.Get())); };
+  const auto albedo_bytes = [](const Texture& guide) { return tw_test::AlbedoBytes<std::array<uint8_t, 4>>(Read<std::array<float, 4>>(guide.texture.Get())); };
   std::array<float, 32> camera = {};
   for (size_t index = 0; index < 4; ++index) camera[index * 5] = 1.f;
   const auto constants = Constants(camera.data(), sizeof(camera));

@@ -33,7 +33,7 @@ using Texel = std::array<float, 4>;
 
 namespace {
 
-constexpr UINT SIZE = 8;
+constexpr UINT GUIDE_SIZE = 8;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -64,8 +64,8 @@ ComPtr<ID3D11ComputeShader> Shader(const std::string& path, const std::string& d
 }
 
 ComPtr<ID3D11Texture2D> Texture(DXGI_FORMAT format, UINT bind, const std::vector<Texel>& texels = {}) {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
-  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = SIZE * sizeof(Texel)};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = GUIDE_SIZE, .Height = GUIDE_SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = GUIDE_SIZE * sizeof(Texel)};
   ComPtr<ID3D11Texture2D> texture;
   Need(SUCCEEDED(device->CreateTexture2D(&desc, texels.empty() ? nullptr : &data, &texture)), "a texture");
   return texture;
@@ -83,7 +83,7 @@ std::array<Texel, 2> Guides(ID3D11ComputeShader* shader, const Surface& surface,
   std::array<ID3D11ShaderResourceView*, 3> input_views = {};
   const std::array<Texel, 3> values = {surface.normal, surface.colour, surface.material};
   for (size_t index = 0; index < inputs.size(); ++index) {
-    const auto texture = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, std::vector<Texel>(size_t{SIZE} * SIZE, values[index]));
+    const auto texture = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, std::vector<Texel>(size_t{GUIDE_SIZE} * GUIDE_SIZE, values[index]));
     Need(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &inputs[index])), "an input");
     input_views[index] = inputs[index].Get();
   }
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
   std::vector<float> camera(32, 0.f);
   for (size_t axis = 0; axis < 4; ++axis) camera[axis * 5] = 1.f;
   camera[17] = 2.f;
-  camera[20] = camera[21] = 1.f / SIZE;
+  camera[20] = camera[21] = 1.f / GUIDE_SIZE;
   const std::array<std::vector<float>, 2> late_settings = {camera, std::vector<float>(44, 0.f)};
   const Surface black_water = {.normal = {0.5f, 1.f, 0.5f, 1.f}, .colour = {0.f, 0.f, 0.f, 0.02f}, .material = {0.f, 0.f, 0.f, 4.f / 255.f}};
   const Surface game_water = {.normal = black_water.normal, .colour = black_water.colour, .material = {1.f, 1.f, 1.f, 4.f / 255.f}};
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
   const std::string warhammer3 = games + "twwarhammer3\\rr_guides.cs_5_0.hlsl";
   std::vector<float> view(44 * 4, 0.f);
   for (size_t axis = 0; axis < 4; ++axis) view[(18 * 4) + (axis * 5)] = view[(26 * 4) + (axis * 5)] = 1.f;
-  view[(39 * 4) + 2] = view[(39 * 4) + 3] = 1.f / SIZE;
+  view[(39 * 4) + 2] = view[(39 * 4) + 3] = 1.f / GUIDE_SIZE;
   const std::array<std::vector<float>, 2> warhammer3_settings = {view, {1.f, 0.f, 0.f, 0.f}};
   for (const bool planted : {false, true}) {
     const auto shader = Shader(warhammer3, "", planted ? "sky ? (float3)0.5f : " : "", "");
