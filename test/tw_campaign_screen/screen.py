@@ -1,8 +1,8 @@
 # The screen-space effects' metres on a campaign map (R-2707): GT-VBAO's radius and thickness (step A), the screen-space bounce's
 # and the reflections' hit thickness (step B) reach the depth samples in the map's own units (SI.units_per_metre,
 # LB.units_per_metre), in a battle as before. The shaders' expressions are cut out of the sources and compiled as C++ (HLSL's
-# are the same text), for a battle (1) and the maps' scales (0.1, 0.05, 0.04). Beside them, read in the sources: the field is
-# the last one of the nine Total War games' ShaderInjectData, each game sets it from RangeScale() at present where the map's
+# are the same text), for a battle (1) and the maps' scales (0.1, 0.05, 0.04). Beside them, read in the sources: the field stands
+# in the nine Total War games' ShaderInjectData behind the field it was added after (newer ones are added behind it), each game sets it from RangeScale() at present where the map's
 # frames are counted down already, and every test that fills a radius sets it too (0: no radius, all open, without a word), and the bounce's constants take it on every way there.
 # Usage: python -I -B screen.py <build folder> [--clang <clang-cl.exe>] [--root <repo root read, default this one>] [--plants]
 # --plants: each changed line put back or wrong, one at a time; every one must fail. Compiles: run it inside tools/tw's build
@@ -15,6 +15,8 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 GAMES = ("twattila", "twrome2", "twthronesofbritannia", "twwarhammer", "twwarhammer2", "twwarhammer3", "twpharaohdynasties", "twtroy", "twshogun2completeedition")
+# The field units_per_metre was added after: a new one in front of it would move it and every older shader's bytes.
+FIELD_BEFORE = {"twattila": "game_mid_tones", "twwarhammer": "reflection_game_ao", "twwarhammer2": "reflection_game_ao"}  # the others: ssao_exact_depth
 ATTILA = "src/games/twattila/bitmask_ssao.hlsli"  # Attila's, Thrones of Britannia's, Rome II's
 WARHAMMER = "src/games/twwarhammer2/bitmask_ao.hlsli"  # the other six
 CALLS = ("src/games/twpharaohdynasties/shaders/ssao01_0xD42C3523.ps_5_0.hlsl", "src/games/twtroy/shaders/ssao01_0xD42C3523.ps_5_0.hlsl",
@@ -27,7 +29,7 @@ BOUNCE_TRACE = "src/games/twattila/light_bounce_trace.hlsli"
 UE_BOUNCE = "src/games/talesofarise_dlss/ue_light_bounce.hpp"  # Tales of Arise's, Expeditions: Rome's, Divinity: Original Sin II's
 ROWS = "src/games/twattila/lighting_settings.hpp"
 MARCH = "src/games/twattila/ssr_march.hlsli"
-# Read in the sources: (what, the file, the text that must stand there, how often).
+# Read in the sources: (what, the file, the text that must stand there, how often; a text instead of the number: as often as that one).
 LINES = (
     ("the total war bounce's constants take the scale", BOUNCE, "      .units_per_metre = sliders.units_per_metre,\n  };\n  internal::runtime.display_width", 1),
     ("the other engines' bounce constants take the scale", UE_BOUNCE, "      .units_per_metre = sliders.units_per_metre,\n  };\n", 1),
@@ -41,7 +43,7 @@ LINES = (
     ("tw_bounce_sh fills it", "test/tw_bounce_sh/tests.cpp", ".units_per_metre = 1.f,", 1),
     ("tw_bounce_kept fills it", "test/tw_bounce_kept/tests_ryse.cpp", ".units_per_metre = 1.f}", 1),
     ("tw_bounce_composite fills it", "test/tw_bounce_composite/tests.cpp", "runtime.settings.radius = 1.f;\n  module::runtime.settings.units_per_metre = 1.f;", 1),
-    ("tw_bounce_composite's second traces fill it", "test/tw_bounce_composite/tests.cpp", "\n    runtime.settings.units_per_metre = 1.f;", 1),
+    ("tw_bounce_composite fills it with every radius", "test/tw_bounce_composite/tests.cpp", "runtime.settings.units_per_metre = ", "runtime.settings.radius = "),
     ("the replay reads an old recording's 0 as 1", "test/tw_d3d11_replay/replay.cpp", "if (settings.units_per_metre == 0.f) settings.units_per_metre = 1.f;", 1),
     ("the replay's self test fills it", "test/tw_d3d11_replay/replay.cpp", ".units_per_metre = 1.f}", 1),
     ("tw_sssr_hits' first march fills it", "test/tw_sssr_hits/sssr_hits.cs_5_0.hlsl", "SI = {1.f, (float)min(g_width, 1u)}", 1),
@@ -99,13 +101,15 @@ def judge(sources, folder, clang):
   calls = [cut(path, r"BitmaskVisibility[(][^;\n]*, (SI[.]ssao_radius[^;\n]*)[)];", "the radius' call") for path in CALLS]
   parts["calls"] = "\n".join(f'  Radius{{"{path.split("/")[2]}", {call}}},' for path, call in zip(CALLS, calls))
   for what, path, text, times in LINES:
-    if sources[path].count(text) != times:
-      failures.append(f"{what}: {sources[path].count(text)} places in {path}, {times} expected")
+    expected = (max(sources[path].count(times), 1) if isinstance(times, str) else times)
+    if sources[path].count(text) != expected:
+      failures.append(f"{what}: {sources[path].count(text)} places in {path}, {expected} expected")
   for game in GAMES:
     fields = re.search(r"struct ShaderInjectData [{]\n(.*?)\n[}];", sources[f"src/games/{game}/shared.h"], re.S).group(1)
-    names = re.findall(r"^\s*float (\w+);", fields, re.M)
-    if not names or names[-1] != "units_per_metre":
-      failures.append(f"{game}: ShaderInjectData ends with {names[-1] if names else 'nothing'}, not units_per_metre")
+    names = re.findall(r"^\s*\w+ (\w+)(?:\[\w+\])?;", fields, re.M)
+    before = FIELD_BEFORE.get(game, "ssao_exact_depth")
+    if names.count("units_per_metre") != 1 or f"{before} units_per_metre" not in " ".join(names):
+      failures.append(f"{game}: units_per_metre does not stand once in ShaderInjectData, right behind {before}")
     addon = sources[f"src/games/{game}/addon.cpp"]
     if addon.count("shader_injection.units_per_metre") != 1 or addon.count(UPDATE) != 1 or PRESENT + UPDATE not in addon:
       failures.append(f"{game}: the present doesn't set units_per_metre from RangeScale() right before light_bounce::Update")
@@ -182,7 +186,8 @@ def plants(root):
     addon, shared = f"src/games/{game}/addon.cpp", f"src/games/{game}/shared.h"
     found.append((f"{game} never sets it", addon, PRESENT, ""))
     found.append((f"{game} sets 1", addon, PRESENT, PRESENT.replace("twattila::rt_scene::RangeScale()", "1.f")))
-    found.append((f"{game}'s field isn't the last", shared, "  float units_per_metre;", "  float units_per_metre;\n  float appended;\n//"))
+    found.append((f"{game}'s new field stands in front of it", shared, "  float units_per_metre;", "  float added;\n  float units_per_metre;"))
+    found.append((f"{game} has no such field", shared, "  float units_per_metre;", "//"))
   found.append(("tw_gtvbao_exact leaves it 0", EXACT, " units_per_metre=1\"", "\""))
   for path in sorted((root / "test").rglob("*.cpp")):
     text = path.read_text(encoding="utf-8", errors="surrogateescape")

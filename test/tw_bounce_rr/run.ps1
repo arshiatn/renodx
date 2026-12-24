@@ -1,9 +1,10 @@
 # The ray-traced Light Bounce's texel size under Ray Reconstruction (tests.cpp; d_rrb_1212 T4 (a)): on the CPU, no GPU, no
 # lock. rt_scene.hpp includes the add-on's embedded shaders: build renodx-twattila first (build\twattila.include for amd64,
-# build32\twattila.include for x86). Run as x86 and amd64. Four runs: the gate table, the same with the look key
-# (LightBounceResolutionUnderRR=1), and two mutants of rt_scene.hpp that must FAIL (a copy of the headers in the test
+# build32\twattila.include for x86). Run as x86 and amd64. Six runs: the gate table, the same with the look key
+# (LightBounceResolutionUnderRR=1), and four mutants that must FAIL (a copy of the headers in the test
 # folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
-# evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input).
+# evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input); our Denoiser beside NRD's bounce, and it
+# standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -30,12 +31,15 @@ Build-Test $repairRoot 'bounce_rr.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 & (Join-Path $testBuild 'bounce_rr.exe') look
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
-# The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), its gate
-# rewritten. Exactly one gate line must match, else the mutant tests nothing.
+# The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), one line
+# rewritten. Exactly one place must match, else the mutant tests nothing.
 $gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction)'
+$smooths = 'return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
-  forced_on = 'RayTracedLightBouncePerPixel(true)'
-  evaluated = 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
+  forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'
+  evaluated = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
+  beside_nrd = 'light_bounce.hpp', $smooths, 'return runtime.denoise;'
+  screen_as_nrd = 'light_bounce.hpp', $smooths, 'return runtime.denoise && !dlaa_bridge::bridge.nrd_bounce;'
 }
 $mutantRoot = Join-Path $testBuild 'mutant'
 foreach ($mutant in $mutants.GetEnumerator()) {
@@ -44,15 +48,16 @@ foreach ($mutant in $mutants.GetEnumerator()) {
     & robocopy (Join-Path $repairRoot $folder) (Join-Path $mutantRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
   }
-  $scene = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'
-  $text = [IO.File]::ReadAllText($scene)
-  if (([regex]::Matches($text, [regex]::Escape($gate))).Count -ne 1) { throw "The gate '$gate' is not in rt_scene.hpp exactly once" }
-  [IO.File]::WriteAllText($scene, $text.Replace($gate, $mutant.Value))
+  $file, $right, $wrong = $mutant.Value
+  $header = Join-Path $mutantRoot "src\games\twattila\$file"
+  $text = [IO.File]::ReadAllText($header)
+  if (([regex]::Matches($text, [regex]::Escape($right))).Count -ne 1) { throw "'$right' is not in $file exactly once" }
+  [IO.File]::WriteAllText($header, $text.Replace($right, $wrong))
   $exe = "bounce_rr_mutant_$($mutant.Key).exe"
   Build-Test $mutantRoot $exe
   & (Join-Path $testBuild $exe) | Select-Object -Last 1
   $mutantExit = $LASTEXITCODE
   Remove-Item -LiteralPath $mutantRoot -Recurse -Force
-  if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see the gate" }
+  if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see it" }
   "Mutant $($mutant.Key) failed as it must."
 }
