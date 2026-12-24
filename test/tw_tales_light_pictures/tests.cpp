@@ -16,6 +16,7 @@
  *  4 lost     a frame with NaN and infinity in the scene's light: gone from the reflection 40 frames later.
  *  5 others   another compute pass's RGBA8 picture of the same size stays 8 bits.
  *  6 memory   (first, in a fresh process) freed with the game's pictures, no growth over five changes of the screen's size; the cost at 4K is printed.
+ *             One picture kept alive (32 MB): found.
  *  7 sky      with a radial blur strength of 0 the three pictures stay the game's; with one, target 4 of the game's lighting
  *             shader, a later pass into the same picture, the half-size copy and the blur keep light above 1; the first frame's
  *             lighting over the left half alone leaves the right half empty.
@@ -566,21 +567,43 @@ void Memory(Test& test, bool addon) {
     test.Settle();
     *running = test.VideoMemoryMb() - before - *pictures;
   };
+  // The driver gives a whole screen size's memory back late now and then, without the add-on too: the lowest of 5 s of readings.
+  // What is never given back stays in every one of them.
+  const auto lowest = [&test](const char* when) {
+    test.Settle();
+    const double soon = test.VideoMemoryMb();
+    double least = soon;
+    int last_fall = 0;
+    for (int reading = 1; reading <= 40; ++reading) {
+      test.Settle();
+      const double now = test.VideoMemoryMb();
+      if (now < least - 1.0) {
+        last_fall = reading;
+      }
+      least = std::min(least, now);
+    }
+    std::printf("MB %s: %.0f at once, %.0f at the lowest (reading %d of 40)\n", when, soon, least, last_fall);
+    return least;
+  };
   double first_end = 0.0;
   double last_end = 0.0;
   for (int change = 0; change < 5; ++change) {
     double pictures = 0.0;
     double running = 0.0;
     screen((change % 2 == 0) ? SCREEN : std::array<uint32_t, 2>{2560u, 1440u}, &pictures, &running);
-    test.Settle();
-    last_end = test.VideoMemoryMb();
     if (change == 0) {
-      first_end = last_end;
+      first_end = lowest("after the first screen size");
       std::printf("MB at 3840x2160: the game's pictures %.0f, more with the add-on running %.0f\n", pictures, running);
       Row(addon ? (running > 150.0 && running < 230.0) : (running < 20.0), Format("6 memory: %.0f MB more at 3840x2160", running));
     }
   }
+  last_end = lowest("after five");
   Row(last_end - first_end < 12.0, Format("6 memory: %.0f MB after the first screen size, %.0f after five (%.0f before)", first_end, last_end, start));
+  const Picture kept = test.MakeRgba8(SCREEN[0], SCREEN[1], false);
+  constexpr Float4 BLACK = {};
+  test.context->ClearUnorderedAccessViewFloat(kept.uav.Get(), BLACK.data());  // its memory comes at the first use
+  const double with_kept = lowest("with one picture kept alive");
+  Row(with_kept - first_end >= 12.0, Format("6 memory, planted: one picture kept alive is found (%.0f MB)", with_kept));
 }
 
 void Sky(Test& test, bool addon) {
