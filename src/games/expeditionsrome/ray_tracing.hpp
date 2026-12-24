@@ -225,7 +225,8 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     const std::unique_lock lock(state.mutex);
     if (depth_resource.Get() != state.scene_depth) return false;
   }
-  // No particle cards, beams or trails (strips): the camera turns them, not the sun, and Unreal leaves the camp's out of its shadow maps.
+  // No particle cards, beams or trails (strips): the camera turns them, not the sun, and Unreal leaves the camp's out of its shadow maps
+  // [OURS OP-374: RTX Remix turns a card to each ray by its centre and size, which our ray shaders don't get].
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
   native->IAGetPrimitiveTopology(&topology);
   if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return false;

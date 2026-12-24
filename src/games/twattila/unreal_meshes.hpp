@@ -267,6 +267,8 @@ inline Layout Read(std::span<const uint8_t> code, uint32_t time_row) {
         [&](const dxbc::SignatureElement& element, uint32_t) { return element.name == name && element.index == index && element.mask == mask; },
         &found);
   };
+  // Left out of the rays' scene [OURS OP-374: RTX Remix turns a card to each ray by its centre and size, which our ray shaders don't get;
+  // Unreal leaves the camp's cards out of its shadow maps too].
   layout.sprite = !layout.skinned && has_input("SV_VertexID", 0, 0x1)
                   && ((has_input("ATTRIBUTE", 1, 0xF) && has_input("ATTRIBUTE", 4, 0x3)) || !has_input("ATTRIBUTE", 0, 0xF));
   layout.plain = !other_resources;

@@ -169,7 +169,8 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (depth_resource.Get() != state.scene_depth) return false;
   }
   // Unreal's meshes by their vertex shader's shape: it reads the View (the occlusion boxes don't), it is no particle card (those face the
-  // camera, not the sun), and it draws a list of triangles (beams and trails are strips, turned to the camera too).
+  // camera, not the sun), and it draws a list of triangles (beams and trails are strips, turned to the camera too) [OURS OP-374: RTX
+  // Remix turns a card to each ray by its centre and size, which our ray shaders don't get].
   const auto* layout = twattila::unreal_meshes::Find(shader->hash);
   if (layout == nullptr || layout->view_slot == twattila::unreal_meshes::NO_SLOT || layout->sprite) return false;
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
