@@ -125,6 +125,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV31
       {"v31_exposure", 1.f},
@@ -173,7 +174,6 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
       {"fog_strength", 1.f},
       {"some_indicators", 1.f},
-      {"ssr_quality", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 2.f},
       {"VfxFireAndGlow", 1.f},
