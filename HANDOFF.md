@@ -1964,6 +1964,7 @@
 - [x] 12-24 05:5x: R-2957: review done (yes), its test gets one more row, then merge-ready; R-2553: the smoke's own picture is coded, PASS on the card, both readers yes; their test texts go in before the merge Owner: coord.
 - [x] 12-24 06:0x: R-3000: a second blind reader agrees for the seven wonders' films (718x320); the cure joins the movie colours' round, a pair is with ATN Owner: coord.
 - [x] 12-24 06:1x: R-2801: ReSTIR GI keeps its light where ReSTIR PT is refused its memory; the card test passes whole (3b577653b); left: a fresh reader for that cure and the loss test in a quiet hour; R-1542: every helper is done; ATN restarts his PC, then the ride starts on his continue Owner: coord.
+- [x] 12-24 11:2x: R-1542: the ride flew on 12-24 06:45 to 11:21: 26 of 26 starts good; six faults were in our own checks and reader (cured, nothing of the plugin touched). First numbers, not yet checked by a second reader: biggest battle 22.6 against 17.9 fps, 9.1 against 5.3 battle steps a second; burning city 20.9 against 14.9 fps. The judge's mix was 1.3 to 1.6 ms slower than the base settings, so the base ships (reader RIDS checks) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
