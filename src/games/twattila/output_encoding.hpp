@@ -72,7 +72,9 @@ struct Config {
   // The key of a Peak row the game itself keeps at the display's peak: its value is no change by the player, so Auto's preset
   // switch does not count it. Empty: every row counts.
   const char* peak_key = "";
-  // The look rows the SDR preset leaves at a value of ours (a repair, a smoother edge), at the game's own for preset Off.
+  // The look rows the SDR preset leaves at a value of ours (a repair of the game's own fault, a smoother edge), at the game's own
+  // for preset Off. A row that only repairs what our upscaler, render scale or another graphics row of ours breaks doesn't belong
+  // here.
   std::vector<std::pair<std::string, float>> preset_off_rows;
 };
 

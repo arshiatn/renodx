@@ -1348,7 +1348,9 @@ static std::string GraphicsKey(const std::string& look, const std::string& addon
     if (row == std::string::npos) continue;
     const size_t section = addon.find(".section = ", row);
     const std::string name = addon.substr(section, addon.find('\n', section) - section);
-    if (name.find("_SECTION") != std::string::npos || name.find("Graphics") != std::string::npos) return key;
+    // "Game's Graphics" (Divinity 1) holds the game's own shadows and reflections: their value in the look is the game's.
+    if (name.find("_SECTION") != std::string::npos
+        || (name.find("Graphics") != std::string::npos && name.find("\"Game's Graphics\"") == std::string::npos)) return key;
   }
   return "";
 }
@@ -1356,7 +1358,7 @@ static std::string GraphicsKey(const std::string& look, const std::string& addon
 static int EveryAddonsOffLook(const std::filesystem::path& root) {
   const std::filesystem::path games = root / "src" / "games";
   std::set<std::string> shared_rows;
-  for (const char* header : {"feature_settings.hpp", "graphics_page.hpp", "rt_scene.hpp"}) {
+  for (const char* header : {"feature_settings.hpp", "graphics_page.hpp", "lighting_settings.hpp", "rt_scene.hpp"}) {
     const std::string text = ReadText(games / "twattila" / header);
     shared_rows.merge(Quoted(text, ".key = \""));
     shared_rows.merge(Quoted(text, ".match = \""));
