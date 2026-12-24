@@ -181,7 +181,7 @@
         // [NV: NRD-Sample TraceOpaque.cs.hlsl:654-663; Shared.hlsli:25 "a must have for SIGMA"; NRD README.md:591-611,
         // :602 names the tables] from the t17 texture (rt_sun.hlsli sun_blue_noise), the frame the slice; the
         // 8-bit values as bin centres, (k + 0.5) / 256 [NV: RaytracingShared.hlsli:772], so u never reaches 0 or 1.
-        // DiskPoint takes the radius from u.x and the angle from u.y. [OURS: robustness: without the texture (null t17,
+        // DiskPoint takes the radius from u.x and the angle from u.y. [OURS OP-353: without the texture (null t17,
         // GetDimensions 0) the gradient noise, not every ray to one point.] Null t17 is also the look key (ReShade.ini
         // [Total War] SigmaSunNoise=1, rt_d3d12.hpp): T5d's S0, gradient noise, 8 patterns in turn [OURS].
         // NOISE_SEED_TERM: the seed moves the tables by a screen-constant offset and slice (they stay blue); the
