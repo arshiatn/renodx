@@ -15,6 +15,15 @@
 //      and put back.
 //   3  The whole way with the shipped clamp on a room's ground and cards, still jittered camera: 24 frames settle (bars: the last
 //      two frames 4 x closer than two raw ones, the mean kept within 0.005), at Full and Half.
+//   4  What moves on its own, with the shipped clamp, at Half, 100 % and the 67 % view, part 1's camera: a spear and a soldier's body by the
+//      game's velocity, a ship by the add-on's redrawn texture (partly behind both), a banner's plate that stands and claims a
+//      velocity it never wrote. Bars (written before any data): the moving ones' history 99.9 % within 0.004 of RTXPT's, which has every motion and no clamp;
+//      the plate the same bytes with flags 4 and 1; everything without a motion of its own the same bytes with and without the game's
+//      textures; no velocity this frame: the same bytes as without the feature, though its flags are there.
+//   5  The watcher that finds the game's velocity target (twshogun2completeedition/game_velocity.hpp).
+//   6  Part 4's frames through OnSunDraw, the game's G-buffer at the sun draw's slots, its first two targets all 255 (as flags: a motion of
+//      its own everywhere): the same bytes as part 4's way with everything handed over (bar 0), which are not those without a motion; the
+//      draw then reads the add-on's AO. FAULT, a program of its own: ao_filter.hpp with the flags read one slot too low.
 // FAULTS: each a change of our text or of what the host hands over, which must fail its part.
 // tests.exe <repository> <RTXPT's Rtxpt folder>
 #include <windows.h>
@@ -51,6 +60,7 @@ static std::vector<uint8_t> resolve_code, resolve_ms_code, denoise_code, levels_
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/ao_filter.hpp"
+#include "src/games/twshogun2completeedition/game_velocity.hpp"
 #include "src/games/twshogun2completeedition/shared.h"
 #include "src/games/twwarhammer2/line_sweep_ao.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -407,58 +417,67 @@ void SetView(const std::array<UINT, 2>& view) {
   twattila::frame_history::render_height.store(scaled ? view[1] : 0u);
 }
 
-// ------------------------------------------------------------------------------------------------------------------- 1
-void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
-  static const ComPtr<ID3D11ComputeShader> her_filter = CompileHers("AOSpatialPass");
-  static const ComPtr<ID3D11ComputeShader> her_history = CompileHers("AOTemporalUpscale");
-  const std::array<UINT, 2> half = {(view[0] + 1) / 2, (view[1] + 1) / 2};
-  SetView(view);
-  auto& runtime = filter::internal::runtime;
-  runtime.objects = {};
-  runtime.settings = {.temporal = true, .denoise = true};
-  runtime.tile = {.take = sweep::TakeResult, .scale = 2.f};
-  runtime.filtered_frame = UINT64_MAX;
-  if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
-  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);  // the game's
-
-  const Texture her_filtered = Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT);
-  const std::array<Texture, 2> her_kept = {Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT), Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT)};
-  Texture her_last_depth = Make(view[0], view[1], DXGI_FORMAT_R32_FLOAT, std::vector<float>(size_t{view[0]} * view[1]).data());
-  std::mt19937 random(191);
-  std::uniform_real_distribution<float> uniform(0.f, 1.f);
-  std::unique_ptr<Camera> last;
+// Part 1's and 4's way of the camera, a frame each.
+Camera PathCamera(uint32_t frame, const std::array<UINT, 2>& view) {
   constexpr std::array<std::array<double, 2>, 4> JITTERS = {{{.31, -.22}, {-.42, .13}, {.07, .44}, {-.18, -.37}}};
-  for (uint32_t frame = 0; frame < 4; ++frame) {
-    const Camera camera({100. + .06 * frame, 2. + .01 * frame, 300. + .05 * frame}, .004 * frame, JITTERS[frame], view);
-    const Picture picture = Draw(camera, view);
-    // The AO pass's result: any number, and the distance of the pixel it stands for.
-    std::vector<uint32_t> raw(size_t{WIDTH} / 2 * (HEIGHT / 2), 0x4c00'3800u);  // past the view: 0.5 at 16 m
-    std::vector<float> her_raw(size_t{half[0]} * half[1]);
-    for (UINT y = 0; y < half[1]; ++y) {
-      for (UINT x = 0; x < half[0]; ++x) {
-        const size_t pixel = PixelOf(x, y, view);
-        const bool sky = picture.reversed[pixel] == 0.f;
-        const uint16_t value = Half(sky ? 1.f : (0.02f + 0.96f * uniform(random)));
-        double squares = 0.;
-        for (size_t axis = 0; axis < 3; ++axis) squares += std::pow(picture.places[pixel][axis] - camera.eye[axis], 2.);
-        raw[size_t{y} * (WIDTH / 2) + x] = value | (uint32_t{sky ? uint16_t{0} : Half(static_cast<float>(std::sqrt(squares)))} << 16);
-        her_raw[size_t{y} * half[0] + x] = std::ldexp(1.f + static_cast<float>(value & 1023) / 1024.f, (value >> 10) - 15);
-      }
+  return Camera({100. + .06 * frame, 2. + .01 * frame, 300. + .05 * frame}, .004 * frame, JITTERS[frame], view);
+}
+
+// An AO pass's result at Half: any number, and the distance of the pixel it stands for; `her_raw` the number alone over the view.
+Texture RawAo(const Camera& camera, const Picture& picture, const std::array<UINT, 2>& view, std::mt19937* random, std::vector<float>* her_raw) {
+  const std::array<UINT, 2> half = {(view[0] + 1) / 2, (view[1] + 1) / 2};
+  std::uniform_real_distribution<float> uniform(0.f, 1.f);
+  std::vector<uint32_t> raw(size_t{WIDTH} / 2 * (HEIGHT / 2), 0x4c00'3800u);  // past the view: 0.5 at 16 m
+  her_raw->resize(size_t{half[0]} * half[1]);
+  for (UINT y = 0; y < half[1]; ++y) {
+    for (UINT x = 0; x < half[0]; ++x) {
+      const size_t pixel = PixelOf(x, y, view);
+      const bool sky = picture.reversed[pixel] == 0.f;
+      const uint16_t value = Half(sky ? 1.f : (0.02f + 0.96f * uniform(*random)));
+      double squares = 0.;
+      for (size_t axis = 0; axis < 3; ++axis) squares += std::pow(picture.places[pixel][axis] - camera.eye[axis], 2.);
+      raw[size_t{y} * (WIDTH / 2) + x] = value | (uint32_t{sky ? uint16_t{0} : Half(static_cast<float>(std::sqrt(squares)))} << 16);
+      (*her_raw)[size_t{y} * half[0] + x] = std::ldexp(1.f + static_cast<float>(value & 1023) / 1024.f, (value >> 10) - 15);
     }
-    // Hers: motion in pixels to where each point was, without the jitter, and the change of its view depth.
-    std::vector<std::array<float, 4>> motion(size_t{view[0]} * view[1]);
-    if (last) {
-      for (size_t index = 0; index < motion.size(); ++index) {
-        if (picture.reversed[index] == 0.f) continue;
-        const auto& place = picture.places[index];
-        const auto now = Camera::Apply(camera.unjittered, {place[0], place[1], place[2], 1.});
-        const auto before = Camera::Apply(last->unjittered, {place[0], place[1], place[2], 1.});
-        motion[index] = {static_cast<float>((before[0] / before[3] - now[0] / now[3]) * .5 * view[0]), static_cast<float>((before[1] / before[3] - now[1] / now[3]) * -.5 * view[1]),
-                         static_cast<float>(before[3] - now[3]), 0.f};
-      }
-    }
+  }
+  return Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R16G16_FLOAT, raw.data());
+}
+
+// RTXPT's motion: in pixels to where each point was (`before_of` a pixel), without the jitter, and the change of its view depth.
+std::vector<std::array<float, 4>> HerMotion(const Camera& camera, const Camera* last, const Picture& picture, const std::array<UINT, 2>& view,
+                                            const std::function<std::array<double, 3>(size_t)>& before_of) {
+  std::vector<std::array<float, 4>> motion(size_t{view[0]} * view[1]);
+  if (last == nullptr) return motion;
+  for (size_t index = 0; index < motion.size(); ++index) {
+    if (picture.reversed[index] == 0.f) continue;
+    const auto& place = picture.places[index];
+    const auto place_before = before_of(index);
+    const auto now = Camera::Apply(camera.unjittered, {place[0], place[1], place[2], 1.});
+    const auto before = Camera::Apply(last->unjittered, {place_before[0], place_before[1], place_before[2], 1.});
+    motion[index] = {static_cast<float>((before[0] / before[3] - now[0] / now[3]) * .5 * view[0]), static_cast<float>((before[1] / before[3] - now[1] / now[3]) * -.5 * view[1]),
+                     static_cast<float>(before[3] - now[3]), 0.f};
+  }
+  return motion;
+}
+
+// RTXPT's filter and history over the frames of a view.
+struct HerHistory {
+  std::array<UINT, 2> view, half;
+  Texture filtered;
+  std::array<Texture, 2> kept;  // the frame's own: frame % 2
+  Texture last_depth;
+
+  explicit HerHistory(const std::array<UINT, 2>& size)
+      : view(size), half({(size[0] + 1) / 2, (size[1] + 1) / 2}), filtered(Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT)),
+        kept({Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT), Make(half[0], half[1], DXGI_FORMAT_R32_FLOAT)}),
+        last_depth(Make(size[0], size[1], DXGI_FORMAT_R32_FLOAT, std::vector<float>(size_t{size[0]} * size[1]).data())) {}
+
+  // The next frame; the picture's AO in the result's lowest byte.
+  Texture Run(uint32_t frame, const Picture& picture, const std::vector<float>& her_raw, const std::vector<std::array<float, 4>>& motion) {
+    static const ComPtr<ID3D11ComputeShader> her_filter = CompileHers("AOSpatialPass");
+    static const ComPtr<ID3D11ComputeShader> her_history = CompileHers("AOTemporalUpscale");
     std::array<uint32_t, 48> her_constants = {};
-    const float share = (last ? 0.9f : 0.f);
+    const float share = (frame != 0 ? 0.9f : 0.f);
     const float near_plane = static_cast<float>(NEAR_PLANE);
     std::memcpy(&her_constants[37], &share, 4);
     her_constants[38] = half[0];
@@ -471,33 +490,56 @@ void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
     const Texture her_motion = Make(view[0], view[1], DXGI_FORMAT_R32G32B32A32_FLOAT, motion.data(), 16);
     const Texture material = Make(view[0], view[1], DXGI_FORMAT_R32_UINT, std::vector<uint32_t>(motion.size(), 0xffu).data());
     const ComPtr<ID3D11Buffer> constants = Constants(her_constants.data(), sizeof(her_constants));
-    const Texture& kept = her_kept[frame % 2];
     context->ClearState();
     context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
     const std::array<ID3D11ShaderResourceView*, 2> filter_views = {her_raw_texture.srv.Get(), her_depth.srv.Get()};
     context->CSSetShaderResources(0, 2, filter_views.data());
-    context->CSSetUnorderedAccessViews(0, 1, her_filtered.uav.GetAddressOf(), nullptr);
+    context->CSSetUnorderedAccessViews(0, 1, filtered.uav.GetAddressOf(), nullptr);
     context->CSSetShader(her_filter.Get(), nullptr, 0);
     context->Dispatch((half[0] + 7) / 8, (half[1] + 7) / 8, 1);
-    const std::array<ID3D11UnorderedAccessView*, 2> history_targets = {material.uav.Get(), kept.uav.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 2> history_targets = {material.uav.Get(), kept[frame % 2].uav.Get()};
     context->CSSetUnorderedAccessViews(0, 2, history_targets.data(), nullptr);
-    const std::array<ID3D11ShaderResourceView*, 5> history_views = {her_filtered.srv.Get(), her_kept[1 - frame % 2].srv.Get(), her_motion.srv.Get(), her_depth.srv.Get(), her_last_depth.srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 5> history_views = {filtered.srv.Get(), kept[1 - frame % 2].srv.Get(), her_motion.srv.Get(), her_depth.srv.Get(), last_depth.srv.Get()};
     context->CSSetShaderResources(0, 5, history_views.data());
     context->CSSetShader(her_history.Get(), nullptr, 0);
     context->Dispatch((view[0] + 7) / 8, (view[1] + 7) / 8, 1);
     context->ClearState();
-    her_last_depth = her_depth;
+    last_depth = her_depth;
+    return material;
+  }
+};
+
+// ------------------------------------------------------------------------------------------------------------------- 1
+void FilterAndHistory(const std::array<UINT, 2>& view, const Faults& faults) {
+  const std::array<UINT, 2> half = {(view[0] + 1) / 2, (view[1] + 1) / 2};
+  SetView(view);
+  auto& runtime = filter::internal::runtime;
+  runtime.objects = {};
+  runtime.settings = {.temporal = true, .denoise = true};
+  runtime.tile = {.take = sweep::TakeResult, .scale = 2.f};
+  runtime.filtered_frame = UINT64_MAX;
+  if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);  // the game's
+
+  HerHistory hers(view);
+  std::mt19937 random(191);
+  std::unique_ptr<Camera> last;
+  for (uint32_t frame = 0; frame < 4; ++frame) {
+    const Camera camera = PathCamera(frame, view);
+    const Picture picture = Draw(camera, view);
+    std::vector<float> her_raw;
+    const Texture raw_texture = RawAo(camera, picture, view, &random, &her_raw);
+    const Texture material = hers.Run(frame, picture, her_raw, HerMotion(camera, last.get(), picture, view, [&](size_t pixel) { return picture.places[pixel]; }));
 
     // Ours, as the sun draw's callback calls it.
     ++runtime.frame;
-    const Texture raw_texture = Make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R16G16_FLOAT, raw.data());
     const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, picture.depth.data());
     const ComPtr<ID3D11Buffer> filter_camera = FilterCamera(camera, !faults.no_jitter);
     if (faults.old_camera) twattila::frame_history::KeepCamera(device.Get(), context.Get(), filter_camera.Get(), std::addressof(runtime.objects.previous_camera));
     filter::internal::Filter(context.Get(), game_ao.srv.Get(), depth.srv.Get(), false, filter_camera.Get(), nullptr, raw_texture.srv.Get());
     runtime.filtered_frame = runtime.frame;
 
-    const std::vector<float> her_history_texels = Read<float>(kept.texture.Get());
+    const std::vector<float> her_history_texels = Read<float>(hers.kept[frame % 2].texture.Get());
     const std::vector<float> our_history = ReadHalf(runtime.objects.history[runtime.objects.history_index].texture.Get(), 2);
     const std::vector<uint32_t> her_picture = Read<uint32_t>(material.texture.Get());
     const std::vector<float> our_picture = ReadHalf(runtime.objects.output.texture.Get(), 4);
@@ -705,6 +747,357 @@ void TargetAndSettling() {
   }
 }
 
+// ------------------------------------------------------------------------------------------------------------------- 4
+// What moves on its own before part 1's farthest cards, nearest last: at least 25 % apart in distance from each other and from what is
+// around them on the screen.
+struct MovingCard {
+  std::array<double, 2> middle;  // at the first frame, in 4K pixels from the middle of the picture (y down)
+  double ahead;                  // metres from the first eye
+  std::array<double, 2> size;    // in the view's pixels
+  std::array<double, 2> step;    // its own motion a frame, in the view's pixels (y down)
+  uint8_t flags;                 // the game's, in its G-buffer's third target
+};
+enum Thing : uint8_t { PLATE, SHIP, WIDE_CARD, SPEAR, WORLD };
+constexpr std::array<MovingCard, 4> THINGS = {{
+    {.middle = {790., -75.}, .ahead = 18., .size = {140., 150.}, .step = {0., 0.}, .flags = 4},   // a banner's plate: stands, writes no velocity
+    {.middle = {525., -50.}, .ahead = 14., .size = {250., 300.}, .step = {4., -2.}, .flags = 1},  // a ship: its motion in the redrawn texture alone
+    {.middle = {630., 100.}, .ahead = 9., .size = {60., 150.}, .step = {-4., 3.}, .flags = 13},   // a soldier's body
+    {.middle = {520., 0.}, .ahead = 6., .size = {3., 620.}, .step = {3.5, -4.5}, .flags = 13},    // a spear
+}};
+
+// A thing's own way in the world, x and y, in one frame.
+std::array<double, 2> StepOf(Thing thing, const std::array<UINT, 2>& view) {
+  const auto& card = THINGS[thing];
+  const double metres = card.ahead / (.866 * view[1]);  // a pixel's at its distance
+  return {card.step[0] * metres, -card.step[1] * metres};
+}
+
+struct MotionFrame {
+  std::unique_ptr<Camera> camera;
+  Texture raw, depth, velocity, velocity_display, flags, flags_plate_lit, redrawn;
+  std::vector<uint8_t> things;     // Thing a pixel of the view
+  std::vector<float> her_history;  // RTXPT's, with the motion of everything
+};
+
+uint16_t SignedHalf(double value) {
+  return static_cast<uint16_t>(Half(static_cast<float>(std::abs(value))) | (value < 0. ? 0x8000u : 0u));
+}
+
+std::vector<MotionFrame> MakeMotionFrames(const std::array<UINT, 2>& view) {
+  std::vector<MotionFrame> frames(4);
+  HerHistory hers(view);
+  std::mt19937 random(2921);
+  const Camera* last = nullptr;
+  for (uint32_t frame = 0; frame < frames.size(); ++frame) {
+    auto& made = frames[frame];
+    made.camera = std::make_unique<Camera>(PathCamera(frame, view));
+    const Camera& camera = *made.camera;
+    Picture picture = Draw(camera, view);
+    made.things.assign(picture.places.size(), WORLD);
+    std::vector<std::array<uint32_t, 2>> redrawn(size_t{WIDTH} * HEIGHT);
+    // This frame minus last in the view's pixels, y up, as the game's G-buffer shaders write it: both places through their cameras with
+    // their jitter, then the two jitters taken off.
+    const auto velocity_at = [&](const std::array<double, 3>& place, Thing thing) {
+      const auto step = StepOf(thing, view);
+      const Camera& then = (last != nullptr ? *last : camera);
+      const auto now = Camera::Apply(camera.view_projection, {place[0], place[1], place[2], 1.});
+      const auto before = Camera::Apply(then.view_projection, {place[0] - step[0], place[1] - step[1], place[2], 1.});
+      std::array<double, 2> velocity = {};
+      for (size_t axis = 0; axis < 2; ++axis) {
+        velocity[axis] = ((now[axis] / now[3] - before[axis] / before[3]) - (camera.jitter[axis] - then.jitter[axis])) * .5 * view[axis];
+      }
+      return velocity;
+    };
+    for (size_t index = 0; index < THINGS.size(); ++index) {
+      const auto thing = static_cast<Thing>(index);
+      const auto& card = THINGS[index];
+      const auto step = StepOf(thing, view);
+      const double metres = card.ahead / (.866 * view[1]);
+      const std::array<double, 2> middle = {100. + card.middle[0] * card.ahead / (.866 * HEIGHT) + step[0] * frame,
+                                            2. - card.middle[1] * card.ahead / (.866 * HEIGHT) + step[1] * frame};
+      for (UINT y = 0; y < view[1]; ++y) {
+        for (UINT x = view[0] / 2; x < view[0]; ++x) {
+          const auto far_place = Camera::Apply(camera.inverse, {(x + .5) / view[0] * 2. - 1., 1. - (y + .5) / view[1] * 2., .5, 1.});
+          std::array<double, 3> ray = {};
+          for (size_t axis = 0; axis < 3; ++axis) ray[axis] = far_place[axis] / far_place[3] - camera.eye[axis];
+          const double along = (300. + card.ahead - camera.eye[2]) / ray[2];
+          const std::array<double, 3> place = {camera.eye[0] + ray[0] * along, camera.eye[1] + ray[1] * along, 300. + card.ahead};
+          if (std::abs(place[0] - middle[0]) > card.size[0] * metres / 2. || std::abs(place[1] - middle[1]) > card.size[1] * metres / 2.) continue;
+          const size_t pixel = size_t{y} * view[0] + x;
+          const auto drawn = Camera::Apply(camera.view_projection, {place[0], place[1], place[2], 1.});
+          if (picture.view_depth[pixel] != 0. && picture.view_depth[pixel] < drawn[3]) Stop("a moving thing behind the scene");
+          picture.places[pixel] = place;
+          picture.view_depth[pixel] = drawn[3];
+          picture.reversed[pixel] = static_cast<float>(NEAR_PLANE / drawn[3]);
+          const auto depth = static_cast<float>(drawn[2] / drawn[3]);
+          picture.depth[size_t{y} * WIDTH + x] = depth;
+          made.things[pixel] = thing;
+          if (thing == SHIP) {
+            // Kept where a soldier stands before it: the ship is drawn again before he is drawn.
+            const auto velocity = velocity_at(place, thing);
+            uint32_t bits = 0;
+            std::memcpy(&bits, &depth, 4);
+            redrawn[size_t{y} * WIDTH + x] = {SignedHalf(-velocity[0]) | (uint32_t{SignedHalf(velocity[1])} << 16), bits};
+          }
+        }
+      }
+    }
+    std::vector<uint32_t> velocities(redrawn.size()), velocities_display(redrawn.size()), flags(redrawn.size()), flags_plate_lit(redrawn.size());
+    for (UINT y = 0; y < view[1]; ++y) {
+      for (UINT x = 0; x < view[0]; ++x) {
+        const size_t pixel = size_t{y} * view[0] + x;
+        const size_t texel = size_t{y} * WIDTH + x;
+        const auto thing = static_cast<Thing>(made.things[pixel]);
+        const uint8_t lit = (picture.reversed[pixel] == 0.f ? 0 : 1);
+        flags[texel] = uint32_t{thing == WORLD ? lit : THINGS[thing].flags} << 24;
+        flags_plate_lit[texel] = (thing == PLATE ? (1u << 24) : flags[texel]);
+        if (thing != SPEAR && thing != WIDE_CARD) continue;
+        const auto velocity = velocity_at(picture.places[pixel], thing);
+        velocities[texel] = SignedHalf(velocity[0]) | (uint32_t{SignedHalf(velocity[1])} << 16);
+        velocities_display[texel] = SignedHalf(velocity[0] * WIDTH / view[0]) | (uint32_t{SignedHalf(velocity[1] * HEIGHT / view[1])} << 16);
+      }
+    }
+    std::vector<float> her_raw;
+    made.raw = RawAo(camera, picture, view, &random, &her_raw);
+    made.depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, picture.depth.data());
+    made.velocity = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, velocities.data());
+    made.velocity_display = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, velocities_display.data());
+    made.flags = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, flags.data());
+    made.flags_plate_lit = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, flags_plate_lit.data());
+    made.redrawn = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, redrawn.data(), 8);
+    const auto motion = HerMotion(camera, last, picture, view, [&](size_t pixel) {
+      std::array<double, 3> place = picture.places[pixel];
+      if (made.things[pixel] == WORLD) return place;
+      const auto step = StepOf(static_cast<Thing>(made.things[pixel]), view);
+      place[0] -= step[0];
+      place[1] -= step[1];
+      return place;
+    });
+    hers.Run(frame, picture, her_raw, motion);
+    made.her_history = Read<float>(hers.kept[frame % 2].texture.Get());
+    last = &camera;
+  }
+  return frames;
+}
+
+struct MotionFaults {
+  bool flags_alone = false;     // the flags bound without the velocity
+  bool display_pixels = false;  // the velocity in the display's pixels
+};
+
+const std::vector<MotionFrame>& MotionFrames(const std::array<UINT, 2>& view) {
+  static std::map<std::array<UINT, 2>, std::vector<MotionFrame>> made;
+  if (!made.contains(view)) made[view] = MakeMotionFrames(view);
+  return made[view];
+}
+
+void MovingThings(const std::array<UINT, 2>& view, const MotionFaults& faults) {
+  const std::vector<MotionFrame>& frames = MotionFrames(view);
+  // What the resolve is handed: everything; the same with the plate's flags 1 for its 4; no velocity this frame, its flags all the same;
+  // nothing.
+  enum Arm : size_t { ALL, PLATE_LIT, NO_VELOCITY, NONE, ARMS };
+  const std::array<UINT, 2> half = {(view[0] + 1) / 2, (view[1] + 1) / 2};
+  SetView(view);
+  auto& runtime = filter::internal::runtime;
+  runtime.settings = {.temporal = true, .denoise = true};
+  runtime.tile = {.take = sweep::TakeResult, .scale = 2.f};
+  std::array<filter::internal::DeviceObjects, ARMS> objects;
+  for (auto& arm : objects) {
+    runtime.objects = {};
+    if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
+    arm = std::move(runtime.objects);
+  }
+  runtime.filtered_frame = UINT64_MAX;
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);
+  std::array<size_t, THINGS.size()> texels = {}, off = {};
+  std::array<double, THINGS.size()> worst = {};
+  size_t plate_apart = 0, still_apart = 0, still_texels = 0, unbound_apart = 0;
+  for (const MotionFrame& frame : frames) {
+    ++runtime.frame;
+    std::array<std::vector<uint32_t>, ARMS> histories;
+    std::array<std::vector<uint64_t>, ARMS> pictures;
+    for (size_t arm = 0; arm < ARMS; ++arm) {
+      filter::GameMotion motion;
+      if (arm == ALL || arm == PLATE_LIT) {
+        motion = {.velocity = (faults.display_pixels ? frame.velocity_display : frame.velocity).srv, .redrawn = frame.redrawn.srv};
+      }
+      std::array<ID3D11ShaderResourceView*, 3> inputs = {};
+      if (arm != NONE) inputs = filter::MotionInputs(motion, (arm == PLATE_LIT ? frame.flags_plate_lit : frame.flags).srv.Get());
+      if (arm == NO_VELOCITY && faults.flags_alone) inputs[1] = frame.flags.srv.Get();
+      std::swap(runtime.objects, objects[arm]);
+      filter::internal::Filter(context.Get(), game_ao.srv.Get(), frame.depth.srv.Get(), false, FilterCamera(*frame.camera, true).Get(), nullptr,
+                               frame.raw.srv.Get(), inputs);
+      histories[arm] = Read<uint32_t>(runtime.objects.history[runtime.objects.history_index].texture.Get());
+      pictures[arm] = Read<uint64_t>(runtime.objects.output.texture.Get());
+      if (arm == ALL && &frame != &frames.front()) {
+        const std::vector<float> ours = ReadHalf(runtime.objects.history[runtime.objects.history_index].texture.Get(), 2);
+        for (UINT y = 0; y < half[1]; ++y) {
+          for (UINT x = 0; x < half[0]; ++x) {
+            const uint8_t thing = frame.things[PixelOf(x, y, view)];
+            if (thing == WORLD || thing == PLATE) continue;
+            const double apart = std::abs(frame.her_history[size_t{y} * half[0] + x] - ours[size_t{y} * (WIDTH / 2) + x]);
+            ++texels[thing];
+            off[thing] += !(apart <= .004);
+            worst[thing] = std::max(worst[thing], apart);
+          }
+        }
+      }
+      std::swap(runtime.objects, objects[arm]);
+    }
+    runtime.filtered_frame = runtime.frame;
+    const auto compare = [&](size_t thing, const auto& values, size_t texel) {
+      plate_apart += values[ALL][texel] != values[PLATE_LIT][texel];
+      unbound_apart += values[NO_VELOCITY][texel] != values[NONE][texel];
+      if (thing != WORLD && thing != PLATE) return;
+      ++still_texels;
+      still_apart += values[ALL][texel] != values[NONE][texel];
+    };
+    for (UINT y = 0; y < half[1]; ++y) {
+      for (UINT x = 0; x < half[0]; ++x) compare(frame.things[PixelOf(x, y, view)], histories, size_t{y} * (WIDTH / 2) + x);
+    }
+    for (UINT y = 0; y < view[1]; ++y) {
+      for (UINT x = 0; x < view[0]; ++x) compare(frame.things[size_t{y} * view[0] + x], pictures, size_t{y} * WIDTH + x);
+    }
+  }
+  const std::string start = "4 view " + std::to_string(view[0]) + " x " + std::to_string(view[1]) + ": ";
+  const size_t least = 3 * (view[0] == WIDTH ? 300u : 150u);
+  for (const auto& [thing, name] : {std::pair{SPEAR, "spear"}, std::pair{WIDE_CARD, "wide card"}, std::pair{SHIP, "ship card"}}) {
+    char line[300];
+    std::snprintf(line, sizeof(line), "%s: %zu of %zu texels in three frames more than 0.004 from RTXPT's (bar 0.1 %%, at least %zu texels; worst %.4f)", name, off[thing],
+                  texels[thing], least, worst[thing]);
+    Check(texels[thing] >= least && off[thing] * 1000 <= texels[thing], start + line);
+  }
+  Check(plate_apart == 0, start + "banner plate, flags 4 against 1: " + std::to_string(plate_apart) + " values other (bar 0)");
+  Check(still_apart == 0, start + "without a motion of their own, with the game's motion against without: " + std::to_string(still_apart) + " of "
+                              + std::to_string(still_texels) + " values other (bar 0)");
+  Check(unbound_apart == 0, start + "no velocity this frame, its flags there: " + std::to_string(unbound_apart) + " values other than without the feature (bar 0)");
+}
+
+// The target watcher (game_velocity.hpp), its events as ReShade calls them.
+void Watcher() {
+  namespace velocity = twshogun2::game_velocity;
+  mock::Swapchain swapchain;
+  swapchain.owner = &game_device;
+  game_device.back_buffer.texture.width = WIDTH;
+  game_device.back_buffer.texture.height = HEIGHT;
+  const auto present = [&] { velocity::OnPresent(nullptr, &swapchain, nullptr, nullptr, 0, nullptr); };
+  const auto target = [](UINT width, UINT height, DXGI_FORMAT format, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .BindFlags = D3D11_BIND_RENDER_TARGET | bind};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> view;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture)) || FAILED(device->CreateRenderTargetView(texture.Get(), nullptr, &view))) Stop("a target");
+    return view;
+  };
+  const auto bind = [](ID3D11RenderTargetView* fourth, uint32_t count) {
+    const std::array<reshade::api::resource_view, 4> targets = {{{0}, {0}, {0}, {reinterpret_cast<uint64_t>(fourth)}}};
+    velocity::OnBindRenderTargets(&cmd_list, count, targets.data(), {0});
+  };
+  const auto game = target(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const auto sea = target(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  const auto smaller = target(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  const auto unreadable = target(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, 0);
+  const auto is_game = [&] {
+    const auto taken = velocity::Take();
+    if (!taken) return false;
+    ComPtr<ID3D11Resource> read, drawn;
+    taken->GetResource(&read);
+    game->GetResource(&drawn);
+    return read == drawn;
+  };
+  present();
+  bind(game.Get(), 4);
+  Check(is_game(), "5 watcher: R16G16_FLOAT as the fourth target at the display's size: there");
+  bind(sea.Get(), 4);
+  Check(is_game(), "5 watcher: the sea's R8 fourth target after it: the game's still there");
+  present();
+  Check(!velocity::Take(), "5 watcher: after a present: not there");
+  bind(game.Get(), 4);
+  Check(is_game(), "5 watcher: the same view in the next frame: there");
+  for (const auto& [view, count, name] : {std::tuple{sea.Get(), 4u, "an R8 fourth target"}, std::tuple{smaller.Get(), 4u, "a smaller one"},
+                                          std::tuple{game.Get(), 3u, "three targets"}, std::tuple{unreadable.Get(), 4u, "one that cannot be read"}}) {
+    present();
+    bind(view, count);
+    Check(!velocity::Take(), std::string("5 watcher: ") + name + ": not there");
+  }
+  velocity::Uninstall();
+}
+
+// ------------------------------------------------------------------------------------------------------------------- 6
+void SunDraws(const std::array<UINT, 2>& view) {
+  // The slots of SUN_DRAWS' first (ray_tracing.hpp), its ao_slot as addon.cpp's AO_FILTER_DRAWS has it; the camera is in Attila's layout.
+  constexpr twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 7, .ao_slot = 5};
+  static ComPtr<ID3D11ShaderResourceView> drawn_ao;
+  static filter::GameMotion drawn_motion;
+  const filter::TileAo tile = {.take = [](float) { return drawn_ao; }, .scale = 2.f, .motion = [] { return drawn_motion; }};
+  mock::Swapchain swapchain;
+  swapchain.owner = &game_device;
+  game_device.back_buffer.texture.width = WIDTH;
+  game_device.back_buffer.texture.height = HEIGHT;
+  SetView(view);
+  auto& runtime = filter::internal::runtime;
+  enum Arm : size_t { SUN_DRAW, HANDED_OVER, NO_MOTION, ARMS };
+  std::array<filter::internal::DeviceObjects, ARMS> objects;
+  runtime.objects = {};
+  runtime.filtered_frame = UINT64_MAX;
+  const Texture game_ao = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, std::vector<uint8_t>(size_t{WIDTH} * HEIGHT, 0xffu).data(), 1);
+  const Texture gbuffer = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, std::vector<uint32_t>(size_t{WIDTH} * HEIGHT, ~0u).data());
+  size_t apart = 0, moved = 0, unread = 0;
+  for (const MotionFrame& frame : MotionFrames(view)) {
+    filter::Update(&swapchain, {.temporal = true, .denoise = true}, tile);
+    drawn_ao = frame.raw.srv;
+    drawn_motion = {.velocity = frame.velocity.srv, .redrawn = frame.redrawn.srv};
+    const ComPtr<ID3D11Buffer> camera = FilterCamera(*frame.camera, true);
+    std::array<std::vector<uint32_t>, ARMS> histories;
+    std::array<std::vector<uint64_t>, ARMS> pictures;
+    // The sun draw's last: it writes down that this frame is filtered.
+    for (const Arm arm : {HANDED_OVER, NO_MOTION, SUN_DRAW}) {
+      std::swap(runtime.objects, objects[arm]);
+      if (arm == SUN_DRAW) {
+        const std::array<ID3D11ShaderResourceView*, 6> views = {game_ao.srv.Get(), nullptr, gbuffer.srv.Get(), gbuffer.srv.Get(), frame.flags.srv.Get(), frame.depth.srv.Get()};
+        const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(view[0]), .Height = static_cast<float>(view[1]), .MaxDepth = 1.f};
+        context->ClearState();
+        context->PSSetShaderResources(SUN.ao_slot, static_cast<UINT>(views.size()), views.data());
+        context->PSSetConstantBuffers(SUN.camera_slot, 1, camera.GetAddressOf());
+        context->RSSetViewports(1, &viewport);
+        renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+            .cmd_list = &cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
+        filter::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+        ComPtr<ID3D11ShaderResourceView> read;
+        context->PSGetShaderResources(SUN.ao_slot, 1, &read);
+        unread += read != runtime.objects.output.srv || runtime.filtered_frame != runtime.frame;
+        context->ClearState();
+        if (!runtime.objects.output.texture) Stop("the sun draw's AO");
+      } else {
+        if (!filter::internal::Prepare(device.Get(), WIDTH, HEIGHT)) Stop("the filter's objects");
+        std::array<ID3D11ShaderResourceView*, 3> inputs = {};
+        if (arm == HANDED_OVER) inputs = filter::MotionInputs(drawn_motion, frame.flags.srv.Get());
+        filter::internal::Filter(context.Get(), game_ao.srv.Get(), frame.depth.srv.Get(), false, camera.Get(), nullptr, frame.raw.srv.Get(), inputs);
+      }
+      histories[arm] = Read<uint32_t>(runtime.objects.history[runtime.objects.history_index].texture.Get());
+      pictures[arm] = Read<uint64_t>(runtime.objects.output.texture.Get());
+      std::swap(runtime.objects, objects[arm]);
+    }
+    for (UINT y = 0; y < view[1]; ++y) {
+      for (size_t texel = size_t{y} * WIDTH; texel < size_t{y} * WIDTH + view[0]; ++texel) {
+        apart += pictures[SUN_DRAW][texel] != pictures[HANDED_OVER][texel];
+        moved += pictures[NO_MOTION][texel] != pictures[HANDED_OVER][texel];
+      }
+    }
+    for (UINT y = 0; y < (view[1] + 1) / 2; ++y) {
+      for (size_t texel = size_t{y} * (WIDTH / 2); texel < size_t{y} * (WIDTH / 2) + (view[0] + 1) / 2; ++texel) {
+        apart += histories[SUN_DRAW][texel] != histories[HANDED_OVER][texel];
+      }
+    }
+  }
+  const std::string start = "6 sun draw, view " + std::to_string(view[0]) + " x " + std::to_string(view[1]) + ": ";
+  Check(apart == 0, start + std::to_string(apart) + " values other than with everything handed over (bar 0)");
+  Check(moved != 0, start + "CONTROL: " + std::to_string(moved) + " pixels other without a motion (at least 1)");
+  Check(unread == 0, start + "the add-on's AO read in " + std::to_string(MotionFrames(view).size() - unread) + " of " + std::to_string(MotionFrames(view).size()) + " frames");
+  drawn_ao.Reset();
+  drawn_motion = {};
+}
+
 // A fault: the part it is run on must fail.
 void Fault(const char* name, const std::vector<Change>& changes, bool open_clamp, const std::function<void()>& part) {
   CompileOurs(changes, open_clamp);
@@ -736,6 +1129,11 @@ int main(int argc, char** argv) {
   Noise();
   CompileOurs({}, false);
   TargetAndSettling();
+  MovingThings(WHOLE, {});
+  MovingThings(PART, {});
+  Watcher();
+  SunDraws(WHOLE);
+  SunDraws(PART);
 
   Fault("wiring: the camera's jitter not handed over", {}, true, [&] { FilterAndHistory(WHOLE, {.no_jitter = true}); });
   Fault("wiring: this frame's camera kept as the last one", {}, true, [&] { FilterAndHistory(WHOLE, {.old_camera = true}); });
@@ -744,6 +1142,15 @@ int main(int argc, char** argv) {
   Fault("formula: the filter's window one texel back", {{"ao_denoise.hlsli", "AO_LOAD(clamp(texel + int2(x, y), 0, view_texels - 1));", "AO_LOAD(clamp(texel + int2(x, y) - 1, 0, view_texels - 1));"}}, true,
         [&] { FilterAndHistory(WHOLE, {}); });
   Fault("noise: the tile turned the wrong way", {NOISE_OUT, {"noise.hlsli", "4u * (pixel.y & 3u) + (pixel.x & 3u)", "4u * (pixel.x & 3u) + (pixel.y & 3u)"}}, false, [&] { Noise(); });
+  const auto moving = [&] { MovingThings(WHOLE, {}); };
+  const std::string own = "motion = float2(-velocity.x, velocity.y);";
+  Fault("formula: the velocity's x the wrong way", {{"ao_filter.hlsli", own, "motion = velocity;"}}, false, moving);
+  Fault("formula: the velocity's y the wrong way", {{"ao_filter.hlsli", own, "motion = -velocity;"}}, false, moving);
+  Fault("wiring: a banner's plate believed", {{"ao_filter.hlsli", "& 5u) != 5u", "& 4u) != 4u"}}, false, moving);
+  Fault("wiring: the redraw's depth test left out", {{"ao_filter.hlsli", " && MotionDepthMatches(MotionTexelDepth(redrawn), FilterDepth(pixel))", ""}}, false, moving);
+  Fault("the clamp left on for all", {{"ao_filter.hlsli", "history.clamped = !own_motion;", "history.clamped = true;"}}, false, moving);
+  Fault("wiring: the flags bound without the velocity", {}, false, [&] { MovingThings(WHOLE, {.flags_alone = true}); });
+  Fault("wiring: the velocity in the display's pixels at 67 %", {}, false, [&] { MovingThings(PART, {.display_pixels = true}); });
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }

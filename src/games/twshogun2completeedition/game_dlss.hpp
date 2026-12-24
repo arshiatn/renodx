@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <d3d11.h>
+#include <wrl/client.h>
 
 #include <array>
 #include <atomic>
@@ -264,9 +265,46 @@ inline void OnJitter(uint8_t* camera, int32_t frame, int32_t width, int32_t heig
   std::ranges::copy(previous, jitter + 2);
 }
 
+// Whether the frame being drawn has its 3D in the render scale's part (SetFrameScaled), and whether the last evaluation was
+// shown as drawn (the next one starts its history anew).
+static std::atomic_bool frame_scaled = false;
+static std::atomic_bool history_skipped = false;
+
+// The first evaluation after a pause (a loading screen, a menu without 3D): that one would come wasn't known when the frame
+// began, so its 3D was drawn at the display's size. Shown as it is, not its top-left part enlarged.
+inline bool ShownAsDrawn(ID3D11DeviceContext* context, const NVSDK_NGX_D3D11_DLSS_Eval_Params& eval) {
+  if (active_scale.load(std::memory_order_relaxed) >= 0.999f || frame_scaled.load(std::memory_order_relaxed) || eval.Feature.pInColor == nullptr
+      || eval.Feature.pInOutput == nullptr) {
+    return false;
+  }
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> color;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> output;
+  if (FAILED(eval.Feature.pInColor->QueryInterface(IID_PPV_ARGS(color.GetAddressOf())))
+      || FAILED(eval.Feature.pInOutput->QueryInterface(IID_PPV_ARGS(output.GetAddressOf())))) {
+    return false;
+  }
+  D3D11_TEXTURE2D_DESC color_desc = {};
+  D3D11_TEXTURE2D_DESC output_desc = {};
+  color->GetDesc(&color_desc);
+  output->GetDesc(&output_desc);
+  if (color_desc.Format != output_desc.Format || color_desc.SampleDesc.Count != 1 || output_desc.SampleDesc.Count != 1
+      || color_desc.Width != output_desc.Width || color_desc.Height != output_desc.Height) {
+    return false;
+  }
+  context->CopySubresourceRegion(output.Get(), 0, 0, 0, 0, color.Get(), 0, nullptr);
+  return true;
+}
+
 // The frame's evaluation (the game's DLSS's, or its FSR's as one) at the render scale, then the add-on's work before it; true: the
-// helper upscaled it.
+// helper upscaled it, or it is shown as drawn.
 inline bool Evaluated(ID3D11DeviceContext* context, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval) {
+  if (ShownAsDrawn(context, *eval)) {
+    history_skipped.store(true, std::memory_order_relaxed);
+    const std::unique_lock lock(state.mutex);
+    ++state.evaluations;
+    return true;
+  }
+  if (history_skipped.exchange(false, std::memory_order_relaxed)) eval->InReset = 1;
   // Render scale: the subrect the 3D image was drawn into; the game turns the clip-space jitter into pixels with the
   // display size: x render / display for render pixels.
   if (const float scale = active_scale.load(std::memory_order_relaxed); scale < 0.999f) {
@@ -320,6 +358,7 @@ inline uint32_t OnDispatchFsr(void* fsr, FsrDispatch* dispatch) {
   dispatch->motion.resource = eval.pInMotionVectors;  // with the moving objects' own
   dispatch->jitter = {eval.InJitterOffsetX, eval.InJitterOffsetY};
   dispatch->render_size = {eval.InRenderSubrectDimensions.Width, eval.InRenderSubrectDimensions.Height};
+  dispatch->reset = eval.InReset != 0;
   return original_fsr(fsr, dispatch);
 }
 
@@ -469,6 +508,11 @@ inline float UpdateFeature() {
   return scale;
 }
 
+// Present: whether the next frame's 3D goes into the render scale's part (render_scale.hpp BeginFrame's `scaling`).
+inline void SetFrameScaled(bool scaled) {
+  internal::frame_scaled.store(scaled, std::memory_order_relaxed);
+}
+
 // The display size the game's DLSS or FSR outputs (0 x 0 before the first).
 inline std::array<uint32_t, 2> DisplaySize() {
   const std::shared_lock lock(internal::state.mutex);
@@ -488,6 +532,11 @@ inline void Uninstall() {
   if (state.hooks.empty()) return;
   try {
     state.hook_lifetime.Uninstall(&state.hooks);
+    // The game's own quality value and feature flags back: a fresh load of the add-on looks for them (Install).
+    if (state.quality_value != nullptr) internal::WriteCode(state.quality_value, &internal::QUALITY_OPCODE[2], 1);
+    for (size_t index = 0; index < internal::FLAGS_IMMEDIATES.size(); ++index) {
+      if (state.flags_values[index] != nullptr) internal::WriteCode(state.flags_values[index], &internal::FLAGS_OPCODES[index][1], 1);
+    }
     // Frame generation keeps the addon's image loaded: a new device attaches the addon again in it, and Install hooks again.
     state.searched = false;
   } catch (const std::exception& error) {
