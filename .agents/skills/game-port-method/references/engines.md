@@ -22,7 +22,7 @@ Expeditions' exe says `++UE4+Release-4.23-CL-0` (no 4.24+ cvars such as `r.SkyAt
 
 ## CryEngine (Ryse: Son of Rome)
 
-- Shaders come packed in `ShaderCache.pak`: there is no offline dump to read before a run, so level B means "seen in a runtime dump" (`dump_shader_ryse`), and level A needs a trace of that run.
+- Shaders lie in `Engine\ShaderCache.pak` and `GameRyse\_FastLoad\ShaderCacheStartup.pak`; both store their file data plain, so the whole set (6,421) is read offline and level B is a shipped shader. The runtime dump (`dump_shader_ryse`) holds only 893 of them: never count or search from it.
 - The exe on disk is Steam-DRM encrypted: code offsets come from the image the DLSS add-on saves of its own process (`ryse_image.bin`), never from a decrypted exe.
 - Cvars go through the game's console, past its whitelist (`rysesonofrome/graphics.hpp`).
 - In-place format upgrades lost clamps here: every new add-on uses view cloning (`use_resource_cloning`, `src/mods/swapchain_v1.hpp`); don't retrofit an old one.

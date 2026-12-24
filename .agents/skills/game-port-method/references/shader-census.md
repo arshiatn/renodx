@@ -18,6 +18,27 @@ Steps 1 and 2 of `SKILL.md`'s The port in one run. Every port starts here, befor
   - A variant input checked against the add-on's tables takes `--rules <add-on key>` on both scripts. Attila's default census has two reports: the shipped packs, and the TDD mod pack (`--game twattila_tdd --rules twattila`).
 - **Plug-ins**: a family is a module in `families\` (`KEY`, `TITLE`, `SUBS`, `classify(record, ctx)` returning `(sub, verdict, reason)` with verdicts candidate, unknown, covered, miss or n/a; optional `COVER` per engine naming the add-on tables or rules that cover a sub; optional `prepare`). A per-file analyzer that needs the bytes registers in `census.py` and writes `record.x.<name>`. A lane's own classifier plugs in unchanged (the RT and DLSS audits' do). A table built with twins needs its twins in the coverage index, in `coverage.py` and in any lane's own table parser.
 
+## Where the games keep their shaders
+
+Every game here ships its whole set in its own files. Cut it from there; a DevKit or startup dump holds only what one run compiled.
+
+| Game | Shaders | Files in the game folder |
+|---|---|---|
+| Attila | 3,352 | `data\data.pack`, `data\blood.pack` (820, a DLC pack forgotten once), `data\boot.pack` |
+| Rome II | 2,626 (+ 849 old copies never loaded) | `data_rome2.pack`, `data.pack`, `blood_rome2.pack`, `boot.pack` |
+| Thrones of Britannia | 3,366 | `data.pack`, `blood.pack`, `boot.pack` |
+| Shogun 2 | 673 | `shaders.pack`, `boot.pack` |
+| Warhammer I, II, III | 2,879, 3,818, 2,979 | `shaders.pack`, `boot.pack` |
+| Troy, Pharaoh | 3,098, 3,156 | `shaders.pack`, `shaders_bl.pack` (DLC), `boot.pack` |
+| ROME Remastered | 1,137 | `Contents\Resources\FeralShaders\*.dxbc` |
+| Ryse | 6,421 | `Engine\ShaderCache.pak`, `GameRyse\_FastLoad\ShaderCacheStartup.pak` |
+| Tales of Arise | 48,621 | the plain entries of the `pakchunk` files (46,688); the encrypted entries stay closed, their 1,933 come from a runtime dump, so this set can not be proven whole |
+| Expeditions: Rome | 54,717 | `pakchunk0*.pak` |
+| Divinity: Original Sin EE, 2 DE | 3,184, 7,187 | `Data\Materials.pak`, `EngineShaders.pak`, `Patch*.pak` (`.bshd`) |
+| R.U.S.E. | 1,803 | `Data\PC\190852\ZZ_Win.dat` (`.shc`) |
+
+A shader that is "missing" in a report is one the add-on's tables do not name; the bytes are there.
+
 ## What a record holds
 
 One JSON record per shader (`census.py`'s `census-2` form); the families read only these records.
