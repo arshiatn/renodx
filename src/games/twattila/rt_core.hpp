@@ -176,6 +176,8 @@ struct Settings {
   // Softer Water Reflections: the water's guide roughness at least WATER_SOFT_ROUGHNESS (the anti-aliasing's
   // guides, Configure), its reflections' history from its own positions (RT_REFLECTIONS_WATER_POSITIONS).
   bool water_soft = false;
+  // Far Water From Waves (Experimental): a river's rays and guides by the mean and the spread of its waves in the pixel (water_builds.hpp).
+  bool far_water = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
@@ -1784,6 +1786,8 @@ static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
 static uint32_t cut_out_shadow_shader = 0u;                // the shadow pass's that alpha-tests (InstallCutOuts)
 static std::span<const PixelMask> cut_out_masks;  // sorted by pixel shader (SceneShader::clip_cut_outs)
 static Host host;
+// Far Water From Waves (Settings::far_water; its host sets it): the river's waves stand in the bridge's rt_water_lobe for `frame`.
+static bool (*water_lobe_written)(uint64_t frame) = nullptr;
 // Where the game's lighting buffer holds its sun colour, the paths' sun light with Path-Traced Ambient (rt_scene.hpp
 // InstallSunDraws; 0: none).
 static UINT sun_colour = 0;
@@ -6613,7 +6617,7 @@ inline std::string GameMemory() {
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
                              &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),
-                             &bridge.rt_late_visibility, &bridge.rt_late_tint}) {
+                             &bridge.rt_late_visibility, &bridge.rt_late_tint, &static_cast<const dlaa_bridge::Texture&>(bridge.rt_water_lobe)}) {
     if (!shared->texture) continue;
     D3D11_TEXTURE2D_DESC desc = {};
     shared->texture->GetDesc(&desc);
@@ -6743,7 +6747,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | (runtime.settings.reflection_reuse ? dlaa_bridge::RT_REFLECTIONS_REUSE : 0u)
                  | (runtime.settings.reflection_own ? dlaa_bridge::RT_REFLECTIONS_OWN : 0u)
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)
-                 | ((runtime.settings.water_soft && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
+                 | (((runtime.settings.water_soft || runtime.settings.far_water) && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
                  | (light_copied ? dlaa_bridge::RT_REFLECTIONS_LIGHT : 0u)
                  // SHaRC's cache, which this frame's paths filled, and the torches they filled it with. Real torches have no end, so
@@ -6755,7 +6759,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
-                            | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u),
+                            | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u)
+                            | ((runtime.settings.far_water && internal::water_lobe_written != nullptr && internal::water_lobe_written(runtime.frame)) ? dlaa_bridge::RT_REFLECTION_WATER_LOBE : 0u),
         .samples = runtime.settings.reflection_samples,
         // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
         .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,

@@ -203,6 +203,7 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
+  float far_water = 0.f;     // Far Water From Waves (Experimental)
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
@@ -309,6 +310,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_own = sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
+      .far_water = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified,
       .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
@@ -417,6 +419,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
+  aa->water_lobe = settings.far_water;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
@@ -3839,6 +3842,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
             },
             .is_visible = [] { return internal::water_pass; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedFarWater",
+            .binding = &sliders->far_water,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Far Water From Waves (Experimental)",
+            .section = section,
+            .tooltip = "Far rivers reflect as rough water, not as glitter. Heavier.",
+            .labels = {"Off", "On"},
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
+            },
+            .is_visible = [] { return internal::water_lobe_written != nullptr; },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedReflectionGraze",

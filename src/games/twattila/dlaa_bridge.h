@@ -44,7 +44,9 @@ namespace twattila::dlaa_bridge {
 // nothing for an older add-on, and says so.
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
-constexpr uint32_t VERSION = 75;
+// v79 (R-2824): the mean and the spread of a river's waves in each pixel, at the block's end (rt_water_lobe).
+constexpr uint32_t VERSION = 79;
+constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -583,6 +585,9 @@ constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // for a game whose blur still mixes neighbours there. Needs an R16_FLOAT `rt_specular` (PrepareOptions::environment): on
 // R8_UNORM the helper refuses the bit, said once, and keeps the split with its history and filter (R-2322 Y19 / Y26).
 constexpr uint32_t RT_REFLECTION_WHOLE = 512;
+// Far Water From Waves (R-2824, older helpers ignore the bit): rt_water_lobe was written in this frame. Its pixels' rays leave from facets drawn
+// round the river's mean normal over the whole spread of its waves [NV: WaveWorks OceanSurfacePS.hlsl:495-544], not from one random wave.
+constexpr uint32_t RT_REFLECTION_WATER_LOBE = 2048;
 // The pass has a light buffer but no copy of it came (RT_REFLECTIONS_LIGHT off; older helpers ignore the bit): last frame's picture
 // must not stand in for it (in Attila it is tone-mapped, other units than light); what no light of this frame covers asks the
 // radiance cache, while the paths fill it (without them the picture stays: nothing else is there). A game that passes no light
@@ -1151,6 +1156,9 @@ struct Shared {
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
   uint32_t rt_volume_fill = 0;
+  // v79, Far Water From Waves (RT_REFLECTION_WATER_LOBE). The addon's: a R32G32_UINT texture of the G-buffer's size, water_lobe.hlsli's two
+  // words where a river was drawn, 0 elsewhere; 0: none.
+  uint64_t rt_water_lobe = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1162,7 +1170,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 75) return sizeof(Shared);
+  if (version >= 79) return sizeof(Shared);
+  if (version >= 75) return offsetof(Shared, rt_water_lobe);  // v76 to v78: no bytes
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
   if (version >= 72) return offsetof(Shared, rt_bodies_texture);
@@ -1242,7 +1251,9 @@ static_assert(SharedBytes(73) == offsetof(Shared, rt_bodies_end) + sizeof(uint32
               "v74 starts right after v73's block in both builds");
 static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
               "v75 starts right after v74's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+              "v79 starts right after v75's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
