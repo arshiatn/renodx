@@ -2070,7 +2070,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
   });
 
   // Graphics 2 of 2: the presets (every setting but shaders on load gets the preset's value, KEEP: the game's, so none keeps
-  // an older choice; contact shadows only in Game's own and Max), then each group's settings in its own section with their
+  // an older choice; contact shadows on only in Max), then each group's settings in its own section with their
   // saved choices.
   talesofarise::graphics_table::Prepare(GRAPHICS_SECTION, GRAPHICS_SETTINGS, graphics.entries);
   const auto apply_preset = [](size_t preset_index) {
@@ -2100,11 +2100,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
       entry.choice = (found == entry.choices.end() ? 0 : static_cast<int>(found - entry.choices.begin()) + 1);
       talesofarise::graphics_table::SaveChoice(GRAPHICS_SECTION, entry);
     }
-    if (preset_index == 0) {
-      renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", 0.f}});
-    } else if (preset_index == MAX_PRESET) {
-      renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", CONTACT_SHADOWS_MAX * 100.f}});
-    }
+    renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", (preset_index == MAX_PRESET ? CONTACT_SHADOWS_MAX * 100.f : 0.f)}});
   };
   settings->push_back(new Setting{.value_type = SettingValueType::TEXT,
                                   .label = "Applied live; a preset never lowers the game's own settings.",
