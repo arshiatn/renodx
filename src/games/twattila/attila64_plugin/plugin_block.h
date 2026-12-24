@@ -120,8 +120,9 @@ enum Row : uint32_t {
   // LightPlainEntry). Data, no player row; its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_LIGHT_ID,
   // Soldier identity (d_motion.md 3.2): entry hooks at the submit of one soldier's drawing and at the add of a skinned
-  // mesh's instance; while wanted, each frame's table from a drawn instance's world rows (or a sprite's place) to its
-  // soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves (soldier_id.hpp).
+  // mesh's instance; while wanted, each frame's table from a skinned instance's world rows (or the place of a soldier
+  // drawn as a card) to its soldier, and each soldier's movement since the frame before, go to the add-on's soldier_moves
+  // (soldier_id.hpp).
   // Needs ROW_PASS_DRAW's site, whose hook hands them over. Its install key is off by default (ROWS_OFF_BY_DEFAULT).
   ROW_SOLDIER_ID,
   // Soldier Runs: the soldier parts that can start a new draw marked in the game's parallel write task, so that the

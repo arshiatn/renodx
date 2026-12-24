@@ -2910,6 +2910,8 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = soldier_case(L"soldier_id_rigid_off_taken", nullptr, nullptr, &rigid_site_2);
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | SOLDIER)
                  && plugin.block->rows_refused == (OFF_ROWS & ~SOLDIER) && site_untouched(rigid_site_1)
+                 && std::memcmp(at(rigid_site_2.address) + 1, rigid_site_2.window.data() + SITE_MARGIN + 1,
+                                rigid_site_2.length - 1) == 0
                  && lines_with("skipped (DIFFERS)") == 0 && !Logged("renodx_attila64: soldier id: ")
                  && Logged(", soldier id on"),
              "soldier id: without the test arm another party's byte at a rigid part site refuses nothing");

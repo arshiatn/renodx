@@ -818,7 +818,8 @@ int wmain(int argc, wchar_t** argv) {
                        0x00, 0x24, 0xfe, 0x08, 0xc8, 0x41, 0x88, 0x85, 0x1c, 0x01, 0x00, 0x00},
             "sprite: every draw copies that byte into bit 0 of the flags byte (+0x11c)"},
            // The soldier identity row (soldier_id.hpp): the display's records and counter, the record's two fields and
-           // their two writers, the byte that says how a soldier is drawn, the skinned add's copy of the rows, and the rigid model add's two mesh add calls.
+           // their two writers, the byte that says how a soldier is drawn, the skinned add's copy of the rows, and the
+           // rigid model add's two mesh add calls.
            {0xa5aa8b, {0x48, 0x8d, 0x14, 0xc0, 0x48, 0xc1, 0xe2, 0x05, 0x48, 0x03, 0x97, 0x48, 0x04, 0x00, 0x00},
             "soldier id: a record is the index x 288 from the array at the display's +0x448"},
            {0xa56ba8, {0x44, 0x8b, 0x4d, 0x78}, "soldier id: the submit passes the display's counter (+0x78) on in r9d"},
@@ -894,6 +895,11 @@ int wmain(int argc, wchar_t** argv) {
        }) {
     Expect(std::equal(fact.bytes.begin(), fact.bytes.end(), at(fact.address)), fact.what);
   }
+  // The row's own numbers (soldier_id.hpp) are the ones in that code: a wrong one would leave every card without its key.
+  Expect(word_at(0xa56c08 + 3) == soldier_id::RECORD_FLAGS && word_at(0xa508ec + 3) == soldier_id::RECORD_FLAGS
+             && (*at(0xa56c0f + 2) | *at(0xa56c45 + 2)) == soldier_id::RECORD_DRAWN_AS_CARD
+             && word_at(0xa56d06 + 3) == soldier_id::RECORD_PLACE,
+         "soldier id: the byte and the two bits the row asks are the submit's own, the card stands at the record's place");
   // addss xmm0, [rip + disp32] at 0xa50494: the random value comes to the site less 0.5.
   Expect(word_at(0xa5049c + static_cast<int32_t>(word_at(0xa50498))) == 0xbf000000, "sprite: the constant before the site is -0.5");
   Expect(std::memcmp(at(GET_SCENE_CAMERA), GET_SCENE_CAMERA_CODE.data(), GET_SCENE_CAMERA_CODE.size()) == 0

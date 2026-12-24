@@ -367,8 +367,8 @@ inline void End(Submit* submit) noexcept {
     }
     last = {.place = place, .number = submit->frame.number, .soldier = submit->soldier};
   }
-  // The card's key has one reader, the cards' own draw (motion_draw_imposter.hlsli): a soldier drawn as models or out of
-  // view needs none.
+  // The card's key has one reader, the cards' own draw (motion_draw_imposter.hlsli): a soldier drawn as models, or not
+  // drawn at all, needs none.
   uint8_t flags = 0;
   std::memcpy(&flags, submit->record + RECORD_FLAGS, sizeof(flags));
   if ((flags & RECORD_DRAWN_AS_CARD) == RECORD_DRAWN_AS_CARD) {

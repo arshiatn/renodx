@@ -403,7 +403,7 @@ static std::atomic_bool grass_draw_code_read = false;
 // The soldier draw's per-soldier record (r13 at the sprite site), and the display tables it points at: four sprite
 // distances by the soldier's size (0-3; a size past 3 takes 0's), their fade widths 0x10 after them.
 inline constexpr size_t SOLDIER_DISPLAY = 0xc8;
-inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
+inline constexpr size_t SOLDIER_FLAGS = soldier_id::RECORD_FLAGS;  // a byte
 // Bit 0 clear = dead, from one reader in the game's code: the function at 0xa56720 takes this record (rdx, kept in
 // rbx) and, only with the bit clear (0xa56786), divides the record's float at +0x118 by a game constant (0x4e8861c)
 // (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. Nothing
@@ -2382,11 +2382,10 @@ static ATTILA64_GAME_CALL uintptr_t LightDefinitionEntry(uint8_t* node, uintptr_
 // ROW_SOLDIER_ID: the submit of one soldier's drawing, on one of the game's worker threads. The row works with its
 // memory, while the add-on wants it or the log still takes rows. Then the instances the game adds inside the call are
 // this soldier's (SkinnedAddEntry, RigidPartHandler), and after it the soldier's movement and, where it was drawn as a
-// card, its card's key are kept. The thread's outer submit is put back, not cleared [OURS: a submit run inside another
-// leaves the outer one's later adds its own]. An instance of another task the thread ran inside a submit would be keyed
-// as the soldier's: no direct call from the submit or from the model, instance and mesh adds reaches the game's
-// task-group wait (where a waiting worker runs other tasks); their virtual calls are not followed, and the log does not
-// hold the keys.
+// card, its card's key are kept. The thread's outer submit is put back, not cleared: a submit run inside another leaves
+// the outer one's later adds its own. An instance of another task the thread ran inside a submit would be keyed as the
+// soldier's: no direct call from the submit or from the model, instance and mesh adds reaches the game's task-group wait
+// (where a waiting worker runs other tasks); their virtual calls are not followed, and the log does not hold the keys.
 static ATTILA64_GAME_CALL void SoldierSubmitEntry(const uint8_t* display, const void* soldier, const uint8_t* record,
                                                   uintptr_t handle, const float* first, const float* second, float third,
                                                   float fourth, uintptr_t flag) {

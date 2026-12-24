@@ -975,12 +975,12 @@ void RunBench() {
               soldier_ns * 10000. * 1e-6, soldier_ns * 10000. * 1e-6 / THREADS, THREADS);
 
   // A battle's mix: 47,000 soldiers on their own records, one in five drawn as a card, the others with three skinned
-  // adds of one model's rows and `parts` rigid parts through the rigid model add's stand-in, with the model's rows or
+  // adds (assumed; a measured battle has about 3.7) of one model's rows and `parts` rigid parts through the rigid model add's stand-in, with the model's rows or
   // with rows of their own. The same calls four ways, forth and back (A B C D D C B A) in each round: without the hooks;
   // the row as it was (the parts' stub in, a card's key for every soldier); the parts' sites the game's; that, and a
   // card's key for the cards alone, as it ships. Each run is two frames, the second one timed: a frame's table has its
-  // size from the keys of the frame before, which must be the same form's. A form's time in a round is the mean of its two runs less the mean of
-  // the round's two runs without the hooks. No bar.
+  // size from the keys of the frame before, which must be the same form's. A form's time in a round is the mean of its two
+  // runs less the mean of the round's two runs without the hooks. No bar.
   static constexpr uint32_t MIX_SOLDIERS = 47000;
   enum MixForm : uint8_t { MIX_NO_HOOKS, MIX_BEFORE, MIX_PARTS_OFF, MIX_SHIPPED, MIX_FORMS };
   static MixForm form = MIX_NO_HOOKS;
