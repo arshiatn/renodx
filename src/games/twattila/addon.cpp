@@ -5334,7 +5334,7 @@ bool AttachAddon() {
     }
   }
   if constexpr (ATTILA64) {
-    // The battle's plane and river take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
+    // The battle's waters take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
     if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
     twattila::late_light::Install({
         .frame = [] {

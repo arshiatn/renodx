@@ -54,6 +54,7 @@
 #include "./frame_trace.hpp"
 #include "./late_surface_plane_gs.h"
 #include "./late_surface_river_gs.h"
+#include "./late_surface_sea_gs.h"
 #include "./particle_history.hpp"
 
 namespace twattila::late_light {
@@ -136,17 +137,24 @@ constexpr UINT OCCLUSION_SLOT = 49;  // screen_space_shadows' MASK_SLOT, with TI
 constexpr UINT COMBINE_VIEWS_SLOT = 47;
 constexpr UINT CONSTANTS_SLOT = particle_history::CONSTANTS_SLOT;
 
-// The game's vertex shaders of the late draws and the geometry shader that fits their output.
+// The game's vertex shaders of the late draws and the head of their output, which has a geometry shader of its own
+// (late_surface.gs_5_0.hlsl; Objects::surfaces).
+enum class Head : uint8_t { RIVER,
+                            PLANE,
+                            SEA };
 struct LateVertexShader {
   uint32_t hash = 0;
-  bool plane = false;
+  Head head = Head::RIVER;
 };
 // The Dawnless Days ships the river's two under hashes of its own (the same code).
-// The last two are the ropes' (all 298 recorded draws, and its Shader Model 4.1 twin), their head the river's.
-constexpr std::array<LateVertexShader, 8> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
-// The battle's plane (Water Quality Ultra) and its river, then those without a shadow map of their own (forward_shadows.hpp LATE_WATER):
-// the placed water meshes, also the plane below Ultra and with the game's shadows off, and the river with them off.
-constexpr std::array<uint32_t, 5> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865};
+// Then the battle sea's and its Dawnless Days one. The last two are the ropes' (all 298 recorded draws, and its Shader Model 4.1
+// twin), their head the river's.
+constexpr std::array<LateVertexShader, 10> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .head = Head::PLANE}, {.hash = 0x50CBD3EA, .head = Head::PLANE}, {.hash = 0xAB20418F, .head = Head::SEA}, {.hash = 0xF80C6EEE, .head = Head::SEA}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
+// The battle's plane (Water Quality Ultra) and its river, then forward_shadows.hpp's LATE_WATER: the placed water meshes, also the plane
+// below Ultra and with the game's shadows off, the river with them off, and the sea at every Water Quality, with them and without.
+// One group: the game reads nothing between two waters of a frame (48 of 486 recorded frames have the sea or placed water).
+constexpr std::array<uint32_t, 10> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
+                                                          0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
 
 // What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
 // layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).
@@ -190,8 +198,7 @@ struct Objects {
   bool refused = false;  // not all made for this device and size
   std::array<Layer, GROUPS.size()> layers;
   frame_history::Target all_shadow;
-  ComPtr<ID3D11GeometryShader> river_surface;
-  ComPtr<ID3D11GeometryShader> plane_surface;
+  std::array<ComPtr<ID3D11GeometryShader>, 3> surfaces;  // by Head
   ComPtr<ID3D11PixelShader> surface;
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> combine;
@@ -220,7 +227,7 @@ struct Pending {
 struct Drawn {
   ID3D11DeviceContext* native = nullptr;
   uint32_t pixel_shader = 0;
-  bool plane = false;
+  Head head = Head::RIVER;
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
@@ -302,8 +309,9 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
     objects.refused =
         !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
-        || FAILED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.river_surface.GetAddressOf()))
-        || FAILED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.plane_surface.GetAddressOf()))
+        || FAILED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.surfaces[static_cast<size_t>(Head::RIVER)].GetAddressOf()))
+        || FAILED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.surfaces[static_cast<size_t>(Head::PLANE)].GetAddressOf()))
+        || FAILED(device->CreateGeometryShader(__late_surface_sea_gs, std::size(__late_surface_sea_gs), nullptr, objects.surfaces[static_cast<size_t>(Head::SEA)].GetAddressOf()))
         || FAILED(device->CreatePixelShader(__late_surface.data(), __late_surface.size(), nullptr, objects.surface.GetAddressOf()))
         || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
         || FAILED(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, objects.combine.GetAddressOf()))
@@ -393,7 +401,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .plane = known->plane, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .head = known->head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}};
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());
@@ -433,7 +441,7 @@ inline void AfterDraw(const Arguments& arguments) {
 
   native->OMSetRenderTargets(static_cast<UINT>(drawn.surface_targets.size()), drawn.surface_targets.data(), depth.Get());
   native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-  native->GSSetShader((drawn.plane ? objects.plane_surface : objects.river_surface).Get(), nullptr, 0);
+  native->GSSetShader(objects.surfaces.at(static_cast<size_t>(drawn.head)).Get(), nullptr, 0);
   native->PSSetShader(objects.surface.Get(), nullptr, 0);
   native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
   frame_history::DrawAgain(native, arguments);
