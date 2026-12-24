@@ -141,6 +141,7 @@ void ApplyHDRPreset(
       {"tonemapper", rendering_mode},
       {"gamma_correction", 1.f},
       {"video_autohdr", video_autohdr},
+      {"video_dithering", 1.f},
       {"sky_deband", 0.f},
       {"sky_smooth", 0.f},
       {"sky_smooth_strength", 1.f},
@@ -1242,7 +1243,7 @@ void BuildRuntimeData() {
         .tooltip = "Fire, embers, sparks, smoke and the units' dust. At most 10 recommended, with Modded Auto Exposure on.",
         .min = 1.0f,
         .max = 30.0f,
-        .format = "%.0f",
+        .format = "%.1f",
     },
     new renodx::utils::settings::Setting{
         .key = "vfx_blood_splash_brightness",
@@ -2264,6 +2265,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                            "Game's SSR: the original. FidelityFX SSSR: AMD's hierarchical ray march, exact, no gaps, reaching\n"
                            "across the screen, usually faster. DXR: from rays, also what is off screen or hidden. Needs an upscaler.",
     .reflections_rays_label = "Ray-Traced (DXR, Experimental)",
+    .untraced_casters_tooltip = "With the game's Tessellation on: the ground and the objects it tessellates also cast ray-traced shadows.",
     .water_caustics_label = "Water Caustics (Experimental)",
     .fog_shadows_label = "Fog Shadows (Experimental)",
     .light_glow_label = "Torch and Fire Light in Fog (Experimental)",
@@ -2410,7 +2412,7 @@ void ConfigureAddon() {
       {"GraphicsModelDetail", 8.f},
       {"GraphicsTerrainDetail", 4.f},
       {"GraphicsBuildingDetail", 8.f},
-      {"GraphicsCampaignDetail", 4.f},
+      {"GraphicsCampaignDetail", 8.f},
   };
   // ATN's own settings: every graphics setting at its default but `changes`.
   const auto atn_preset = [&graphics_defaults](const std::vector<std::pair<std::string, float>>& changes) {
@@ -2794,20 +2796,6 @@ void ConfigureAddon() {
                  "With Path-Traced Global Illumination they also light what the screen never saw.",
       .labels = {"Off", "On"},
   });
-  // Rarer Objects in the Rays: the game's own row and not the page's (Bindings::rays_untraced_casters, off there), so that on is
-  // also what the page's presets set: the shadow maps the rays replace held these casters.
-  settings.push_back(new renodx::utils::settings::Setting{
-      .key = "RayTracedUntracedCasters",
-      .binding = &rays_untraced_casters_row,
-      .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 1.f,
-      .label = "Rarer Objects in the Rays (Experimental)",
-      .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "With the game's Tessellation on: the ground and the objects it tessellates also cast ray-traced shadows.",
-      .labels = {"Off", "On"},
-      .is_enabled = [] { return twattila::feature_settings::Upscaling(aa_sliders); },
-      .is_visible = [] { return rt_sliders.sun_shadows != 0.f; },
-  });
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
@@ -2816,6 +2804,7 @@ void ConfigureAddon() {
                                              .lod_bias_trilinear = &lod_bias_trilinear_row,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
                                              .rays_banner_light = &rays_banner_light_row,
+                                             .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = true,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,

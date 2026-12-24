@@ -2,6 +2,11 @@
 
 ## Next release: notes draft
 
+- Fixed: **Vignette** also works in the scenes whose exposure stands still, in Rendering Mode SDR, and stays centred below 100 %
+  render scale there. (Not run in game.)
+- Changed: **Rarer Objects in the Rays** stands with the shadows' More Options instead of at the bottom of the page.
+- Fixed: the MAX preset sets Campaign Tree Detail to 8x, the slider's maximum; **Reset**, Recommended and Off set Video Dithering
+  too; Fire Brightness shows its decimal.
 - Fixed: finer steps in slow HDR gradients (skies, fog): the finished picture is kept in 16 bits, not in the game's 11. Needs
   66 MB more video memory at 4K. (Not run in game.)
 - Fixed: when the camera jumps, Ambient Occlusion and Global Illumination no longer show
@@ -203,7 +208,7 @@ Proven offline (WARP against the game's bytes, failing controls): tools/tw/rome2
 shipped DLL); test/tw_vanilla_exact (57 replaced shaders, before 21; the rest and why in its table); test/tw_psychov35
 part 8 (the toe: PsychoV35 the game's from 5% grey up, darker below 1%, where the SDR curve's log toe lifts the shadows).
 
-Not done: unit cut-outs in the rays (Rome II's captures have no cut-out versions yet); Batched Unit Capture (its row
+Not done: Batched Unit Capture (its row
 shows but does nothing here: no Rome II bone pack hook); morefire00 draws at 0.2 x the game's at VFX Fire Brightness 1
 also in Rendering Mode SDR (ATN's look, his call).
 

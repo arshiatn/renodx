@@ -18,6 +18,10 @@
 //     byte (three pictures of the sky, three places of the sun, one of them outside the view). After and new, 100 and 50 %: the light's
 //     centre and a wall's edge beside the sun stand within 0.005 of the view of their places. (The game's blur is 0.0042 wide in the
 //     view at After, 50 %.) Controls: the game's mask at After, 50 %; ours without the draw's share there; without the frame's at new.
+// R6  The constant tone mapper without bloom (t10, 682B15ED). Rendering Mode SDR, Vignette 1, 100 %: the game's bytes, byte for byte;
+//     Vignette 2 is darker in the corner (the slider acts). At After, 50 %: the draw is the 100 % picture at half the size, within
+//     1e-3 (an even picture, each pixel against the four of its place), SDR and PsychoV35; new, 50 %: the 100 % picture itself.
+//     Planted: the vignette's place without the frame's share.
 // R7  A dark sky, 1.6 times as bright at its right edge as at its left (3840 pixels), through t00 into the format the add-on's upgrade
 //     table gives its R11G11B10 target: the largest step of the luminance between two pixels is at most half of what the game's
 //     format gives. Planted: the table without that entry. (The jumps in HDR10 codes at a white of 203 nits: a report, no bar.)
@@ -82,11 +86,13 @@ constexpr std::array<Screen, 14> SCREENS = {{
 constexpr const char* RAYS_FILE = "godrays00_0xFA742BD3.ps_4_0.hlsl";
 // A planted fault: `old_text`, every place of it, is `new_text` in the shader after the change.
 struct Fault { const char* name; const char* file; const char* old_text; const char* new_text; };
-constexpr std::array<Fault, 4> FAULTS = {{
+constexpr const char* CONSTANT_FILE = "t10_0x682B15ED.ps_4_0.hlsl";
+constexpr std::array<Fault, 5> FAULTS = {{
     {"fault_haze", "t03_0x2C229891.ps_4_0.hlsl", "SceneUv(distortion_sampler, r0.xy)", "r0.xy"},
     {"fault_depth", "t03_0x2C229891.ps_4_0.hlsl", "SceneUv(gbuffer_channel_4_sampler, r0.xy)", "r0.xy"},
     {"fault_draw_share", RAYS_FILE, " / DrawRenderShare();", ";"},
     {"fault_frame_share", RAYS_FILE, "RenderShareUv(to_pixel + sun_position.xy, depth_size)", "to_pixel + sun_position.xy"},
+    {"fault_vignette", CONSTANT_FILE, "v0.xy / share", "v0.xy"},
 }};
 
 std::vector<char> ReadFile(const std::filesystem::path& path) {
@@ -103,6 +109,7 @@ int Compile(const std::filesystem::path& before, const std::filesystem::path& af
     jobs.push_back({.name = screen.name, .source = after / shaders / screen.file});
   }
   jobs.push_back({.name = "rays", .source = after / shaders / RAYS_FILE});
+  jobs.push_back({.name = "t10", .source = after / shaders / CONSTANT_FILE});
   jobs.push_back({.name = "t00", .source = after / shaders / "t00_0xEE1DA45C.ps_4_0.hlsl"});
   for (const auto& fault : FAULTS) {
     jobs.push_back({.name = fault.name, .source = after / shaders / fault.file, .old_text = fault.old_text, .new_text = fault.new_text});
@@ -388,6 +395,7 @@ int main(int count, char** arguments) {
                                 .v35_gamut_compression = 1.f,
                                 .units_per_metre = 1.f};
   constexpr std::array<float, 4> AFTER_HALF = {0.5f, 0.5f, 0.5f, 0.5f};
+  constexpr std::array<float, 4> WHOLE_SHARES = {1.f, 1.f, 1.f, 1.f};  // what ReplaceScene binds at the upscaler's place before the tone mapper
   constexpr std::array<float, 4> NEW_HALF = {1.f, 1.f, 0.5f, 0.5f};
   // The constants of a draw into a target of `width` x `height`; `share`: cb12, null: unbound.
   const auto constants = [](UINT width, UINT height, const std::array<float, 4>* share) {
@@ -635,6 +643,69 @@ int main(int count, char** arguments) {
     const bool killed = off_place(found) > 4.f * PLACE_BAR;
     std::printf("  R2b %s, 50 %%: %.4f, %.4f, the wall %.4f%s\n", control.name, found.x, found.y, found.edge, killed ? ": killed" : "");
     CHECK("R2b", killed);
+  }
+
+  // R6.
+  {
+    const Shader t10 = Load(csos / "t10.cso");
+    const Shader fault_vignette = Load(csos / "fault_vignette.cso");
+    const Shader game_t10 = Load(games / "0x682B15ED.ps_4_0.cso");
+    const Texture curve = Make(256, 1, DXGI_FORMAT_R32_FLOAT, Fill<float>(256, 1, [](UINT x, UINT) {
+                                 const float at = (float(x) + 0.5f) / 256.f;
+                                 return at * at * (3.f - (2.f * at));
+                               }).data());
+    const Texture lit = Make(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, Fill<std::array<float, 4>>(W, H, [](UINT x, UINT y) {
+                               return std::array<float, 4>{3.f * Noise(x, y, 12), 3.f * Noise(x, y, 13), 3.f * Noise(x, y, 14), Noise(x, y, 15)};
+                             }).data());
+    constexpr std::array<float, 4> GREY = {0.9f, 0.7f, 0.5f, 1.f};
+    const Texture even_light = Make(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, GREY.data());
+    const auto picture_of = [&](const Shader& shader, const Texture& light, float mode, float vignette, const std::array<float, 4>* share) {
+      const bool draw_half = share != nullptr && (*share)[0] < 1.f;
+      ShaderInjectData sliders = injection;
+      sliders.hdr = mode;
+      sliders.vignette = vignette;
+      Values values = constants(W, H, share);
+      const float view_w = float(share != nullptr ? RENDER_W : W);
+      const float view_h = float(share != nullptr ? RENDER_H : H);
+      values["g_viewport_dimensions"] = {view_w, view_h, 1.f / view_w, 1.f / view_h};
+      values["g_recip_half_screen_diag"] = {2.f / std::sqrt((float(W) * float(W)) + (float(H) * float(H)))};
+      values["g_vignette_enable"] = {1.f};
+      values["g_log_Y_black_point"] = {std::log10(0.02f)};
+      values["g_black_point"] = {0.02f};
+      values["g_log_Y_white_point"] = {std::log10(4.f)};
+      values["g_white_point"] = {4.f};
+      const UINT width = (draw_half ? RENDER_W : W);
+      const UINT height = (draw_half ? RENDER_H : H);
+      Draw(shader, {{"g_hdr_rgb_texture_sampler", &light}, {"g_scurve_texture_sampler", &curve}}, values, sliders, output, width, height);
+      return Read(output, width, height);
+    };
+    const Off own = Compare(picture_of(t10, lit, 0.f, 1.f, nullptr), picture_of(game_t10, lit, 0.f, 1.f, nullptr), W);
+    std::printf("  R6 SDR, 100 %%, Vignette 1: %zu texels are not the game's\n", own.texels);
+    CHECK("R6", own.texels == 0 && own.furthest == 0.f && !own.empty);
+    const auto green = [](const std::vector<uint8_t>& texels, UINT width, UINT x, UINT y) {
+      HALF value = 0;
+      if (const size_t at = (((size_t{y} * width) + x) * 8) + 2; at + 2 <= texels.size()) std::memcpy(&value, &texels[at], 2);
+      return XMConvertHalfToFloat(value);
+    };
+    for (const float mode : {0.f, 3.f}) {
+      const std::vector<uint8_t> whole_picture = picture_of(t10, even_light, mode, 1.f, nullptr);
+      CHECK("R6", green(picture_of(t10, even_light, mode, 2.f, nullptr), W, 0, 0) < 0.9f * green(whole_picture, W, 0, 0));
+      const Off at_new = Compare(picture_of(t10, even_light, mode, 1.f, &WHOLE_SHARES), whole_picture, W);
+      CHECK("R6", at_new.texels == 0 && at_new.furthest == 0.f && !at_new.empty);
+      for (const auto& [name, shader] : {std::pair{"After, 50 %", &t10}, std::pair{"planted: without the frame's share", &fault_vignette}}) {
+        const std::vector<uint8_t> small_picture = picture_of(*shader, even_light, mode, 1.f, &AFTER_HALF);
+        float furthest = 0.f;
+        for (UINT y = 0; y < RENDER_H; ++y) {
+          for (UINT x = 0; x < RENDER_W; ++x) {
+            const float place = 0.25f * (green(whole_picture, W, 2 * x, 2 * y) + green(whole_picture, W, (2 * x) + 1, 2 * y)
+                                         + green(whole_picture, W, 2 * x, (2 * y) + 1) + green(whole_picture, W, (2 * x) + 1, (2 * y) + 1));
+            furthest = std::max(furthest, std::abs(green(small_picture, RENDER_W, x, y) - place) / std::max(1.f, place));
+          }
+        }
+        std::printf("  R6 %s, %s: %.6f off the 100 %% picture\n", (mode == 0.f ? "SDR" : "PsychoV35"), name, furthest);
+        CHECK("R6", shader == &t10 ? furthest <= BAR : furthest > 10.f * BAR);
+      }
+    }
   }
 
   // R7.
