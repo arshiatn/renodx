@@ -408,7 +408,8 @@
 #if defined(UNIFIED_PT_CONTROL)
 #include "rt_unified_control.h"
 #endif
-// The unified mode's primary (RTXDI builds): rt_pt_primary in the lights' four permutations, each with its OMM twin. Not in the CONTROL build (UNIFIED_PT_CONTROL's test route).
+// The unified mode's primary (RTXDI builds): rt_pt_primary in the lights' four permutations, each with its OMM twin.
+// Not in the CONTROL build (UNIFIED_PT_CONTROL's test route).
 #if defined(RENODX_RTXDI_DI) && !defined(UNIFIED_PT_CONTROL)
 #include "rt_pt_primary_a.h"
 #include "rt_pt_primary_a_bounce.h"

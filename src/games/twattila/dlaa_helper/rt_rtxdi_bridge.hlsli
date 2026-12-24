@@ -302,7 +302,7 @@ RWTexture2D<float4> di_origin[2] : register(u84);
 // moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated bias), else an empty one:
 // off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD:
 // its reservoirs were not written). Its rays start where that pixel's own rays started (di_origin, written by that trace's
-// rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial and fused neighbours' bias rays as for the
+// rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial neighbours' bias rays as for the
 // pixel's own (RtxdiApplicationBridge.md, RAB_GetConservativeVisibility; fa1_'s B1: they started toward the camera, never
 // past a hidden shape).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:73 RAB_GetGBufferSurface.

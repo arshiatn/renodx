@@ -69,7 +69,7 @@ RWTexture2D<float4> di_sun_origin[2] : register(u129);
 RWStructuredBuffer<float4> di_last_sun : register(u181);
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
-// The split passes, three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
+// Three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
 // pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over it), the third
 // the spatial pass's and the shading's.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the ReSTIR DI context's buffer indices, temporal and spatial.

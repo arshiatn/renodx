@@ -191,7 +191,7 @@ static void Reset() {
   loss::devices.clear();
   loss::removed_logged.clear();
   loss::removal_check_wanted = false;
-  loss::presenting = false;
+  loss::presenting = nullptr;
   loss::presented = false;
   loss::awaiting_frame = false;
   loss::after_loss = false;
@@ -1021,6 +1021,7 @@ static int Parent(const wchar_t* self) {
     loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
     loss::OnFinishPresent(nullptr, &new_chain);
     CHECK(loss::awaiting_frame && !loss::presented && loss::last_present_tick == 0);
+    CHECK(loss::presenting == &chain);  // still open: another chain's end does not close it
     loss::OnPresent(nullptr, &new_chain, nullptr, nullptr, 0, nullptr);
     loss::OnFinishPresent(nullptr, &new_chain);
     CHECK(loss::presented && loss::last_present_tick != 0);
