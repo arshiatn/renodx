@@ -29,8 +29,8 @@
 //   "Specular Albedo Calculation": EnvBRDFApprox2). It takes the float roughness, as every other surface's does; the
 //   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
 //   step apart on Faded's mid-fade at Softer Water's 0.06.
-//   1 Constant [OURS: the old guide, bare F0 (no view Fresnel), as an 8-bit guide stored 0.02 (5 / 255): kept as the
-//   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)].
+//   1 Constant [OURS: the old guide, bare F0 (no view Fresnel), as the 8-bit guide stores 0.02 (5 / 255): kept as the
+//   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)]. The guide is a float now, the value the same.
 //   2 Faded [OURS: d_water_1210 rev 14 4.10 / 4.11, an Experimental choice; RRG and NRD give no motion term]:
 //   lerp(NVIDIA's, Constant, saturate(|motion| / g_water_fade_motion)), the motion t3: the AA pass's form (aa_dlaa_prepare)
 //   made at the reflection pass from its depth (the water in it) and the object motion drawn so far (anti_aliasing.hpp
