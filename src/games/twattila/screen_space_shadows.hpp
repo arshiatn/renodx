@@ -256,7 +256,7 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   (one more temp, mul rC2.xyz, rC.xyzx, rT.xxxx), as the skin twins shadow the lobe twice (DF104626 L292 and L353:
 //   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty. With `end_site` a shader with a
 //   shadow of its own too: that one stays as the game has it and the whole of the sun's light takes t49 once, as NVIDIA's
-//   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh).
+//   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh); without `forward` SunDraw::whole_light.
 // - `reads` (with `end_site` and `shadowless` alone; without `forward` SunDraw::shadowless_reads): a rule (SunRead) for each read
 //   of the sun's colour in code order, the fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
 //   mad rT.y, rT.x, l(1 - f), l(f) (a floor) / mul rT.y, factor, factor (power 2) / mul rK.xyz, rC.xyzx, factor, and its
@@ -1277,7 +1277,8 @@ struct Runtime {
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
   std::vector<uint32_t> cloud_hashes;  // light_bounce::SunDraw::shadowless_clouds rows
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
-  std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
+  // Those patched with Patch's end_site and shadowless: PatchForwardShadows' `whole_light`, light_bounce::SunDraw::whole_light rows.
+  std::vector<uint32_t> whole_light_hashes;
   std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads, SunDraw::shadowless_reads)
   std::vector<uint32_t> twin_hashes;  // forward shaders also built with the shadow on the whole light (KeepWholeLight)
   std::unordered_map<uint32_t, std::vector<uint8_t>> whole_light_twins;  // those builds by the game's hash
@@ -2006,11 +2007,10 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool shadowless = !forward && lobe_reads != runtime.shadowless_lobe_reads.end();
       const bool declare_position = forward
                                     && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
-      const bool whole_light = forward
-                               && std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
+      const bool whole_light = std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
       const auto sun_reads = runtime.sun_reads.find(hash);
       const bool ruled = (whole_light || shadowless) && sun_reads != runtime.sun_reads.end();
-      const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : ruled);
+      const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : (ruled || whole_light));
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
                             (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
@@ -2021,6 +2021,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       } else {
         s << (on_clouds ? " patched on its clouds' shadow" : ((shadowless || whole_light) ? " patched on its sun colour" : " patched"))
           << (shadowless ? " (a shadows-off build)." : ".");
+        if (!forward && whole_light) {
+          s << " Once on the whole of the sun's light, its own shadow as the game has it.";
+        } else if (shadowless && lobe_reads->second != 0) {
+          s << " Twice on its translucency lobe, as the game's shadow.";
+        }
       }
       if (sun_reads != runtime.sun_reads.end()) {
         // The strengths tell NVIDIA's form from the game's (forward_shadows.hpp READ_RULES).
@@ -2591,6 +2596,9 @@ inline void Install(std::span<const light_bounce::SunDraw> draws) {
           internal::runtime.sun_reads.insert_or_assign(draw.shader_hash, draw.shadowless_reads);
         }
       }
+      if (draw.whole_light) {
+        internal::runtime.whole_light_hashes.push_back(draw.shader_hash);
+      }
       if (draw.ambient_final_sites != 0) internal::runtime.ambient_final_sites[draw.shader_hash] = draw.ambient_final_sites;
     }
   }
@@ -2633,6 +2641,15 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
   if (whole_light) {
     internal::runtime.whole_light_hashes.insert(internal::runtime.whole_light_hashes.end(), hashes.begin(), hashes.end());
   }
+}
+
+// The sun draws in the game's form, after Install and before PatchForwardShadows (a test arm: forward_shadows.hpp): those on the
+// whole light (SunDraw::whole_light) take t49 at their own shadow's end, `skins` (shadows-off builds) twice on their translucency
+// lobe, its two reads of the sun's colour.
+inline void PatchSunAsGame(std::span<const uint32_t> skins) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::runtime.whole_light_hashes.clear();
+  for (const uint32_t hash : skins) internal::runtime.shadowless_lobe_reads.insert_or_assign(hash, 2u);
 }
 
 // The forward shaders `hashes` also built with the shadow on the whole of the sun's light (Patch's end_site and shadowless), beside
