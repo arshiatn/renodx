@@ -6,7 +6,7 @@ param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shade
       [ValidateSet('all', 'shaders', 'build', 'run')][string]$Step = 'all', [string]$Picture = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_wh3_dof' }
+if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_wh3_dof') (Split-Path -Leaf (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $verdict = Join-Path $OutDir 'verdict.txt'
 $exe = Join-Path $OutDir 'wh3_dof.exe'
