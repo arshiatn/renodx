@@ -9478,7 +9478,8 @@ class RtScene12 {
           ser_paths = std::addressof(nrd_path_ser_);
         }
 #endif
-        const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // SHaRC's paths are compute builds alone (below): with it their own NRD twins, not SER's.
+        const bool ser = !sharc && !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
         // One ray a texel: its own build (the same picture in fewer registers).
         const ComPtr<ID3D12PipelineState>* path_build = std::addressof(path_pipeline_);
         if (sharc) {
