@@ -131,8 +131,12 @@
 //    RTXDI's passes and in rt_lights' bits. A plant's card (which no torch's ray meets), its normal 70 degrees off: the torch behind it gives no shine and
 //    today's matt light, before it both as today, in both builds and for a real torch. The wall under the sun 10 degrees behind its plane and before it: wholly lit,
 //    by the memory's ray and by the trace's own: the ray decides, not the triangle. The last trace's normals: with them the history counts as today, without
-//    them there is none. Mutants: both of the torches' rules left out (each alone keeps the light out); no rule in rt_lights; the shine not hidden; the kept
-//    start not marked as a place; the sun asked as a torch is; the start always on the eye's side; the last normals of another slice.
+//    them there is none, in the torches' own slice and in the Light Bounce's (PATH_AMBIENT_KEPT). The wall coming up between two traces by a quarter of a ray's step
+//    (1.5 mm): still, by 5 and by 12 mm: every pixel's history counts as moved, and in all of them it sees a torch over the wall; its light is today's. A still wall
+//    4 m from the eye, both traces' places with float32's noise 900 m from the map's middle: no pixel counts as moved.
+//    Mutants: both of the torches' rules left out (each alone keeps the light out); no rule in rt_lights; the shine not hidden; the kept
+//    start not marked as a place; the sun asked as a torch is; the start always on the eye's side; the last normals of another slice, in either slice; the
+//    depth's error between drawn places; a step 256 times as long; nothing for float32's noise.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1427,20 +1431,23 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  // `camera_rows`: both traces' view projection.
+  // `camera_rows`: both traces' view projection. `eye`: the camera's place, which the positions are from (w 0: they are from the map's origin).
   const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
-                         std::span<const Float4> camera_rows = {}) {
+                         std::span<const Float4> camera_rows = {}, const std::map<std::string, Bound>& drawn_faces = {}, const Float4& eye = {}) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
     const ComPtr<ID3D12Resource> input = default_buffer(inputs.data(), inputs.size() * sizeof(Float4));
     const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size);
-    bind_pass(&pass, {{"positions", {positions_texture.Get()}},
-                      {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
-                      {"sun", {sun_texture.Get()}},
-                      {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
-                      {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
+    std::map<std::string, Bound> bound = {{"positions", {positions_texture.Get()}},
+                                          {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                                          {"sun", {sun_texture.Get()}},
+                                          {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
+                                          {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}};
+    bound.insert(drawn_faces.begin(), drawn_faces.end());
+    bind_pass(&pass, bound);
     set_constants(&pass, 1, di_flags, flags);
+    if (eye[3] != 0.f) set_bytes(&pass, "Paths", "eye", eye.data(), sizeof(eye));
     if (!camera_rows.empty()) {
       set_bytes(&pass, "Paths", "view_projection", camera_rows.data(), camera_rows.size_bytes());
       set_bytes(&pass, "Paths", "previous_view_projection", camera_rows.data(), camera_rows.size_bytes());
@@ -3777,6 +3784,7 @@ int main(int argc, char** argv) {
       constexpr uint32_t SHOWN_FRAMES = 3;
       constexpr uint32_t PIXELS = WIDTH * HEIGHT;
       constexpr uint32_t NONE = 0;
+      constexpr uint32_t AMBIENT_KEPT = 65536;  // rt_camera.hlsli PATH_AMBIENT_KEPT
       const uint32_t solid_face = tw_test::DrawnNormal({0.0, 1.0, 0.0}, false);
       const uint32_t plant_face = tw_test::DrawnNormal({0.0, 1.0, 0.0}, true);
       const auto level = [](float height) {
@@ -3807,15 +3815,27 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
       const ComPtr<ID3D12Resource> drawn = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT);
       ComPtr<ID3D12Resource> last_drawn;  // three slices, the third beside the last trace's places
+      constexpr uint32_t BOUNCE_SLICE = 1;
+      ComPtr<ID3D12Resource> bounce_places;  // the last trace's places in BOUNCE_SLICE, no surface in the other
       {
         const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
         D3D12_RESOURCE_DESC desc = drawn->GetDesc();
         desc.DepthOrArraySize = 3;
         CHECK(SUCCEEDED(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&last_drawn))));
+        desc.DepthOrArraySize = 2;
+        desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        CHECK(SUCCEEDED(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&bounce_places))));
+        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = bounce_places.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = BOUNCE_SLICE};
+        const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = positions_texture.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        CHECK(execute());
       }
-      // Both trace's normals: `face` this one's, `last_face` the last one's third slice, the others none.
-      const auto fill_faces = [&](uint32_t face, uint32_t last_face) {
-        for (const auto& [slice, texel] : {std::pair{0u, NONE}, {1u, NONE}, {2u, last_face}, {3u, face}}) {
+      // Both trace's normals: `face` this one's, `last_face` the last one's in `last_slice`, the others none.
+      const auto fill_faces = [&](uint32_t face, uint32_t last_face, uint32_t last_slice) {
+        for (const uint32_t slice : {0u, 1u, 2u, 3u}) {
+          uint32_t texel = NONE;
+          if (slice == last_slice) texel = last_face;
+          if (slice == 3) texel = face;
           fill(drawn.Get(), std::vector<uint32_t>(PIXELS, texel).data(), 4);
           if (slice < 3) {
             const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = last_drawn.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
@@ -3828,12 +3848,11 @@ int main(int argc, char** argv) {
         staging.clear();
         return true;
       };
+      constexpr std::array<Float4, 4> EYE_ROWS = {{{AWAY / 1.6f, 0.f, 0.f, 0.f}, {0.f, 0.f, -AWAY / 0.9f, 0.f}, {0.f, -1.f, 0.f, -0.1f}, {0.f, -1.f, 0.f, 0.f}}};
       const auto set_eye = [&](Pass* pass, uint32_t path_flags) {
-        constexpr float NEAR = 0.1f;
-        const std::array<float, 16> rows = {AWAY / 1.6f, 0.f, 0.f, 0.f, 0.f, 0.f, -AWAY / 0.9f, 0.f, 0.f, -1.f, 0.f, -NEAR, 0.f, -1.f, 0.f, 0.f};
         constexpr Float4 STILL = {0.f, 0.f, 0.f, 1.f};
-        set_bytes(pass, "Paths", "view_projection", rows.data(), sizeof(rows));
-        set_bytes(pass, "Paths", "previous_view_projection", rows.data(), sizeof(rows));
+        set_bytes(pass, "Paths", "view_projection", EYE_ROWS.data(), sizeof(EYE_ROWS));
+        set_bytes(pass, "Paths", "previous_view_projection", EYE_ROWS.data(), sizeof(EYE_ROWS));
         set_bytes(pass, "Paths", "trace_step", STILL.data(), sizeof(STILL));
         set_uint(pass, "Paths", "path_flags", path_flags);
       };
@@ -3854,6 +3873,7 @@ int main(int argc, char** argv) {
         uint32_t last_face = 0;
         bool sunny = false;
         uint32_t kind = 0;
+        bool bounce_slice = false;  // the last trace's places and normals in the slice the Light Bounce keeps
       };
       struct Shown {
         double light = 0.0, matte = 0.0, shine = 0.0;  // the light's red, its two parts' (means)
@@ -3880,12 +3900,13 @@ int main(int argc, char** argv) {
         light_size = 0.1f;
         for (auto& tile_list : tile_lists) tile_list.assign(light_total, 0u);
         scene_tlas = view.around;
-        return fill_faces(view.face, view.last_face);
+        return fill_faces(view.face, view.last_face, view.bounce_slice ? BOUNCE_SLICE : 2u);
       };
       const auto with_faces = [&](const View& view) {
         std::map<std::string, Bound> bound = di_bound();
         bound["geo_normals"] = {(view.face != NONE) ? drawn.Get() : nullptr, DXGI_FORMAT_R32_UINT};
         bound["previous_geo_normals"] = {(view.face != NONE) ? last_drawn.Get() : nullptr, DXGI_FORMAT_R32_UINT};
+        bound["previous_positions"] = {bounce_places.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT};
         bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
         bound["visibility"] = {dark.Get(), DXGI_FORMAT_R8_UNORM};
         bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -3911,7 +3932,8 @@ int main(int argc, char** argv) {
         for (uint32_t frame = 1; frame <= SHOWN_FRAMES; ++frame) {
           for (Pass* step : steps) {
             set_constants(step, frame, ((frame == 1) ? 0u : DI_HISTORY) | (view.sunny ? DI_SUN : 0u), RECONSTRUCTED);
-            set_eye(step, (frame % 2 == 0) ? PARITY : 0u);
+            set_eye(step, ((frame % 2 == 0) ? PARITY : 0u) | (view.bounce_slice ? AMBIENT_KEPT : 0u));
+            if (view.bounce_slice) set_uint(step, "Paths", "previous_positions_slice", BOUNCE_SLICE);
             if (view.sunny) {
               const RTXDI_Parameters settings =
                   MakeDiParameters(WithoutSky(FULLSAMPLE_ULTRA), HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
@@ -3987,7 +4009,7 @@ int main(int argc, char** argv) {
       CHECK(make_pass(pair_shader, &pair));
       const Steps shipped_steps = {&passes[0], &passes[1], &passes[2], &passes[3], &pair};
       // The passes with one text changed (`second`: another), those of `changed` built anew.
-      std::array<std::array<Pass, 5>, 8> planted_passes;
+      std::array<std::array<Pass, 5>, 9> planted_passes;
       size_t planted_count = 0;
       const auto planted = [&](std::initializer_list<size_t> changed, const wchar_t* file, const char* from, const char* to, const Shader::Mutant& second, Steps* steps) {
         std::array<Pass, 5>& built = planted_passes[planted_count++];
@@ -4033,6 +4055,88 @@ int main(int argc, char** argv) {
       const bool wall_right = hidden.lit == 0 && hidden.bits == 0 && near_to(lit.light, today.light) && near_to(lit.matte, today.matte) && near_to(lit.shine, today.shine) && lit.bits == PIXELS
                               && lit.history > 1.5 && std::abs(lit.history - today.history) <= 0.01 * today.history && unkept.history == 1.0 && near_to(unkept.light, today.light);
       const bool wall_faults = no_rule.lit > PIXELS / 2 && no_rule.bits > PIXELS / 2 && ray_alone.lit == 0 && target_alone.lit == 0 && other_slice.history == 1.0;
+
+      // The last trace's places and normals in the Light Bounce's slice.
+      View in_bounce = before;
+      in_bounce.bounce_slice = true;
+      Shown bounce_slice, wrong_bounce_slice;
+      CHECK(look(shipped_steps, in_bounce, &bounce_slice));
+      {
+        Steps steps;
+        CHECK(planted({1}, L"rt_camera.hlsli", "? previous_positions_slice : 2u)", "? (1u - previous_positions_slice) : 2u)", {}, &steps) && look(steps, in_bounce, &wrong_bounce_slice));
+      }
+      const bool slices_right = std::abs(bounce_slice.history - today.history) <= 0.01 * today.history && near_to(bounce_slice.light, today.light) && wrong_bounce_slice.history == 1.0;
+
+      // The wall as a body that comes toward the eye between two traces: 81 pixels asked whether their history counts as moved and whether it sees a torch half a metre
+      // over the wall.
+      const Shader drawn_shader = probe_shader({L"PROBE_MOVED", L"PROBE_DRAWN", L"DI_CONSERVATIVE"});
+      constexpr const char* KNOWN = "const float known = exact ? (";
+      struct Moved {
+        uint32_t gone = 0;
+        uint32_t seeing = 0;
+      };
+      const auto moved_wall = [&](const Shader& shader, std::vector<Float4> last_places, Moved* found, const Float4& eye = {}) {
+        fill(last_positions_texture.Get(), last_places.data(), 16);
+        if (!execute() || !put_light(before)) return false;
+        std::vector<Float4> asked;
+        for (uint32_t y = 1; y <= 9; ++y) {
+          for (uint32_t x = 1; x <= 9; ++x) {
+            asked.push_back({static_cast<float>(x * WIDTH / 10), static_cast<float>(y * HEIGHT / 10), 0.f, 1.f});
+            asked.push_back({});
+          }
+        }
+        std::vector<Float4> results;
+        if (!probe(shader, asked, RECONSTRUCTED, &results, 0, EYE_ROWS,
+                   {{"geo_normals", {drawn.Get(), DXGI_FORMAT_R32_UINT}}, {"previous_geo_normals", {last_drawn.Get(), DXGI_FORMAT_R32_UINT}}}, eye)) {
+          return false;
+        }
+        found->gone = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[0] != 0.f; }));
+        found->seeing = static_cast<uint32_t>(std::ranges::count_if(results, [](const Float4& result) { return result[1] != 0.f; }));
+        return true;
+      };
+      const auto lower = [&](float by) {
+        std::vector<Float4> came = places;
+        for (Float4& place : came) {
+          place[1] -= by;
+          place[3] = std::hypot(place[0], place[1], place[2]);
+        }
+        return came;
+      };
+      Moved stays, creeps, steps_up, comes, by_depth, by_long_step;
+      CHECK(moved_wall(drawn_shader, places, &stays));
+      CHECK(moved_wall(drawn_shader, lower(0.0015f), &creeps));
+      CHECK(moved_wall(drawn_shader, lower(0.005f), &steps_up));
+      CHECK(moved_wall(drawn_shader, lower(0.012f), &comes));
+      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = false ? ("), lower(0.012f), &by_depth));
+      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", "length(place.xyz) / 65536.f", "length(place.xyz) / 256.f"), lower(0.012f), &by_long_step));
+      Shown coming;  // its last places still 12 mm lower
+      fill(last_positions_texture.Get(), lower(0.012f).data(), 16);
+      CHECK(execute() && look(shipped_steps, before, &coming));
+
+      // The wall 4 m from the eye, the camera 900 m from the map's middle.
+      Moved near_still, near_unknown;
+      {
+        std::mt19937 noise(35);
+        const auto near_places = [&] {
+          std::vector<Float4> close = places;
+          for (Float4& place : close) {
+            place = {place[0] * 0.01f, (-4.f) + std::normal_distribution<float>(0.f, 5e-5f)(noise), place[2] * 0.01f, 0.f};
+            place[3] = std::hypot(place[0], place[1], place[2]);
+          }
+          return close;
+        };
+        constexpr Float4 FAR_FROM_THE_MIDDLE = {900.f, 0.f, 0.f, 1.f};
+        fill(positions_texture.Get(), near_places().data(), 16);
+        const std::vector<Float4> last_near = near_places();
+        CHECK(moved_wall(drawn_shader, last_near, &near_still, FAR_FROM_THE_MIDDLE));
+        CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = exact ? 0.f * ("), last_near, &near_unknown, FAR_FROM_THE_MIDDLE));
+        fill(positions_texture.Get(), places.data(), 16);
+        fill(last_positions_texture.Get(), places.data(), 16);
+        CHECK(execute());
+      }
+      const bool moves_right = stays.gone == 0 && stays.seeing == 81 && creeps.gone == 0 && creeps.seeing == 81 && steps_up.gone == 81 && steps_up.seeing == 81 && comes.gone == 81
+                               && comes.seeing == 81 && std::abs(coming.history - today.history) <= 0.01 * today.history && near_to(coming.light, today.light) && near_still.gone == 0;
+      const bool moves_faults = by_depth.gone == 0 && by_depth.seeing == 0 && by_long_step.gone == 0 && by_long_step.seeing == 0 && near_unknown.gone > 4;
 
       // The card and the torch, the game's light and a real torch's.
       CHECK(show(std::cos(std::numbers::pi / 9.0)));
@@ -4086,11 +4190,17 @@ int main(int argc, char** argv) {
       const bool sun_right = sun_lit.memory_dark == 0 && sun_lit.trace_dark == 0 && sun_through.memory_dark == 0 && sun_through.trace_dark == 0;
       const bool sun_faults = sun_asked.memory_dark == PIXELS && sun_asked.trace_dark == PIXELS && sun_near_side.memory_dark == PIXELS && sun_near_side.trace_dark == PIXELS;
 
-      const bool part35 = wall_right && wall_faults && card_right && card_faults && sun_right && sun_faults;
+      const bool part35 = wall_right && wall_faults && slices_right && moves_right && moves_faults && card_right && card_faults && sun_right && sun_faults;
       std::printf("%s 35 the drawn triangle: a torch behind the wall lights %u pixels and %u bits (0), before it %.5f of today's light, %u bits (%u); a reservoir counts %.3f (today %.3f), without the "
                   "last normals %.3f (1)%s\n   mutants: no rule %u pixels, %u bits; the ray's rule alone %u, the target's alone %u (0); the last normals of another slice %.3f (1)\n",
                   part35 ? "PASS" : "FAIL", hidden.lit, hidden.bits, lit.light / today.light, lit.bits, PIXELS, lit.history, today.history, unkept.history,
                   (wall_right && wall_faults) ? "" : " WRONG", no_rule.lit, no_rule.bits, ray_alone.lit, target_alone.lit, other_slice.history);
+      std::printf("   the Light Bounce's slice%s: a reservoir counts %.3f, %.5f of today's light; mutant (the normals of the other slice) %.3f (1)\n", slices_right ? "" : " WRONG",
+                  bounce_slice.history, bounce_slice.light / today.light, wrong_bounce_slice.history);
+      std::printf("   the wall comes up%s, of 81 pixels' histories moved / seeing the torch: still %u / %u, 1.5 mm %u / %u (0 / 81), 5 mm %u / %u, 12 mm %u / %u (81 / 81), its light %.5f of today's, a "
+                  "reservoir counts %.3f; still, 4 m away, with float32's noise %u (0); mutants at 12 mm: the depth's error %u / %u, a longer step %u / %u (0 / 0); nothing for the noise %u (over 4)\n",
+                  (moves_right && moves_faults) ? "" : " WRONG", stays.gone, stays.seeing, creeps.gone, creeps.seeing, steps_up.gone, steps_up.seeing, comes.gone, comes.seeing,
+                  coming.light / today.light, coming.history, near_still.gone, by_depth.gone, by_depth.seeing, by_long_step.gone, by_long_step.seeing, near_unknown.gone);
       std::printf("   the card%s:%s\n   the sun%s: pixels it does not reach, by the memory's ray and the trace's own: before the wall %u, %u, behind it %u, %u (0 each); mutants behind it: asked as a torch %u, "
                   "%u, from the eye's side %u, %u (all)\n",
                   (card_right && card_faults) ? "" : " WRONG", card_lines.c_str(), (sun_right && sun_faults) ? "" : " WRONG", sun_lit.memory_dark, sun_lit.trace_dark, sun_through.memory_dark,

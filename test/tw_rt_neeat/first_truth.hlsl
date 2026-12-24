@@ -5,7 +5,8 @@
 
 // What rt_neeat_first.hlsl's mean must be: every torch the pixel's tile lists, its shadow the mean of 16 x 16 even rays to the
 // points of its sphere that NVIDIA's own SphereLight::CalcSample gives (RTXPT, included, not copied), each with the light from
-// that point; without a size one ray to its centre. Into the same textures.
+// that point; without a size one ray to its centre. Into the same textures. TRUTH_MATT_ALONE: the lights' matt part alone, what a plant's
+// triangle gets from behind [NV: dx12_forest scene\light_sampling.h:141-187].
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_first.hlsl"
 
 [numthreads(8, 8, 1)]
@@ -32,7 +33,13 @@ void Truth(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < side * side; ++ray) {
       const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
       const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, first.surface.position).Position : lamp.place.xyz;
-      const float3 arriving = DiLight(first.surface.texel, first.surface.position, lamp, aim);
+      float3 arriving = DiLight(first.surface.texel, first.surface.position, lamp, aim);
+#if defined(TRUTH_MATT_ALONE)
+      float3 matt;
+      float3 shine;
+      DiLight(first.surface.texel, first.surface.position, lamp, aim, matt, shine);
+      arriving = matt * TwPointLightMatteColour(DiLightSurface(first.surface.texel, first.surface.position));
+#endif
       if (any(arriving > 0.f) && DiVisible(origin, aim, NO_DRAWN_FACE)) seen += arriving;
     }
     light += seen / (float)(side * side);

@@ -46,6 +46,16 @@ float3 LightPoint(float3 from, float3 place, float size, float2 random, bool rea
   return place;
 }
 
+// PixelSpot's picture: the pixel (1, 1) and the places left of, right of, above and below it.
+static const uint width = 3u;
+static const uint height = 3u;
+static float3 beside[4];
+float4 PlaceAt(int2 pixel) {
+  const int across = (pixel.x > 1) ? 1 : 0;
+  const int down = (pixel.y > 1) ? 3 : 2;
+  return float4(beside[(pixel.x != 1) ? across : down], 1.f);
+}
+
 #include "THE_FUNCTIONS"
 
 struct Ask {
@@ -95,6 +105,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else if (ask.kind == 6u) {  // a torch, by rt_lights
       lights[0] = float4(ask.direction, 1.f);
       LightRayReaches(0u, ask.place, false, 0u, 0u, face);
+    } else if (ask.kind == 8u) {
+      // The ambient from a spot across the pixel; the pixels beside it on the triangle's plane, as far apart as its slope to the view has them at 2160 lines, but
+      // the right one, which shows another triangle: 0.15 of that gap higher.
+      const float gap = length(ask.place) * (2.f * tan(radians(17.5f)) / 2160.f);
+      const float3 way = normalize(ask.place);
+      const float cosine = max(-dot(way, face.normal), 0.05f);
+      const float3 along = normalize(way + face.normal * cosine);
+      const float3 across = cross(face.normal, along);
+      beside[0] = ask.place - along * (gap / cosine);
+      beside[1] = ask.place + (along + 0.15f * face.normal) * (gap / cosine);
+      beside[2] = ask.place - across * gap;
+      beside[3] = ask.place + across * gap;
+      const float2 spot = frac(abs(ask.direction.xy) * 977.f) - 0.5f;
+      Kept(RayStart(ask.place + PixelSpot(int2(1, 1), spot, face), face, ask.direction), ask.direction, RayBegin(face, AMBIENT_RAY_TMIN), 1e7f);
     } else {  // PLANTED: from the place itself, 1 mm on
       Kept(ask.place, ask.direction, REUSE_RAY_OFFSET, 1e7f);
     }

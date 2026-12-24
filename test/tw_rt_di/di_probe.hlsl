@@ -235,6 +235,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   previous.position = seen.xyz;
   previous.depth = seen.w;
   previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+#if defined(PROBE_DRAWN)  // both are drawn places with their triangle's normal, their rays' starts too (rt_di_initial)
+  current.face = DrawnFaceOf(geo_normals[pixel]);
+  current.origin = now.xyz;
+  previous.face = LastTraceFace(int2(pixel));
+  previous.origin = seen.xyz;
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
   light_sample.light = 0u;

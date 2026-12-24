@@ -9,8 +9,9 @@
 //   P2   the plant's bit in the normal's texel: read back as written, the normal within 1e-4 rad, no normal becomes a mark or "none", no mark a
 //        normal. PLANTED: a level leaf not kept from the marks; the bit of the pixel beside (the wiring).
 //   P3   the share of the rays that meet their OWN triangle; the place exact but for the raster's 1 / 256 pixel grid and float32, 60 m to 6 km, 2160 and
-//        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient, short bounce at most 0.1 %. PLANTED: the place
-//        itself, 1 mm on.
+//        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient (also from spots across a pixel whose neighbour shows another
+//        triangle), short bounce at most 0.1 %. PLANTED: the place itself, 1 mm on; a spot not put onto the triangle's plane. Told without a bar, for the
+//        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle.
 //   P3b  the share of the torch rays that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not
 //        aimed again from where the ray leaves.
 // Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
@@ -101,7 +102,7 @@ struct Functions : ID3DInclude {
   HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
 };
 
-enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE };
+enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE, SPOT };
 struct Ask {
   std::array<float, 3> place;
   uint32_t texel;
@@ -166,7 +167,7 @@ struct Seen {
   Vector normal;
   double before;
 };
-Seen SeenAt(double distance, double lines) {
+Seen SeenAt(double distance, double lines, double noise = 3e-5) {
   const double pixel = 2.0 * std::tan(35.0 / 2.0 * std::numbers::pi / 180.0) / lines * distance;  // a pixel's width there
   const Vector way = AnyWay();
   const double cosine = Uniform(0.05, 1.0);
@@ -175,7 +176,7 @@ Seen SeenAt(double distance, double lines) {
   double sideways = 0.0;
   for (const double weight : weights) sideways += weight / (weights[0] + weights[1] + weights[2]) * Uniform(-1.0, 1.0) / 512.0 * pixel;
   return {.place = Scaled(way, distance), .normal = Round(Scaled(way, -1.0), cosine),
-          .before = (sideways * std::sqrt(1.0 - (cosine * cosine))) + std::normal_distribution<double>(0.0, 3e-5)(generator)};
+          .before = (sideways * std::sqrt(1.0 - (cosine * cosine))) + std::normal_distribution<double>(0.0, noise)(generator)};
 }
 // Where the ray meets the plane through `on` with `normal`, and whether that counts.
 bool Meets(const Answer& ray, const Vector& on, const Vector& normal) {
@@ -251,39 +252,51 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
     Kind kind;
     bool conservative;
     bool cosine;  // the directions as such rays are drawn: about the normal by the cosine (else any height over the face alike, both sides)
+    bool planted = false;
   };
-  constexpr std::array<Row, 7> ROWS = {{{"sun", SUN, false, false}, {"torch, shading", TORCH, false, false}, {"torch, reuse", TORCH, true, false},
+  constexpr std::array<Row, 9> ROWS = {{{"sun", SUN, false, false}, {"torch, shading", TORCH, false, false}, {"torch, reuse", TORCH, true, false},
                                         {"torch, the lights' pass", LISTED_TORCH, false, false}, {"ambient", AMBIENT, false, true}, {"short bounce", BOUNCE, false, true},
-                                        {"PLANTED the place itself, 1 mm on", FROM_THE_PLACE, false, false}}};
+                                        {"ambient from spots across the pixel", SPOT, false, true}, {"PLANTED the place itself, 1 mm on", FROM_THE_PLACE, false, false, true},
+                                        {"PLANTED a spot off the triangle's plane", SPOT, false, true, true}}};
+  const std::string spots_off_the_plane = Changed(functions, "return off - face.normal * dot(off, face.normal);", "return off;");
+  // The share of a row's rays that meet their own triangle, and whether enough were sent.
+  const auto met = [&](const Row& row, double distance, double lines, double noise) {
+    std::vector<Ask> asks(COUNT);
+    std::vector<Seen> seen(COUNT);
+    for (size_t index = 0; index < COUNT; ++index) {
+      seen[index] = SeenAt(distance, lines, noise);
+      const double cosine = row.cosine ? std::sqrt(Uniform(0.0, 1.0)) : Uniform(row.kind == SUN ? -1.0 : 0.0, 1.0);
+      const Vector direction = Round(seen[index].normal, cosine);
+      const bool point = row.kind == TORCH || row.kind == LISTED_TORCH;
+      asks[index] = {.place = Single(seen[index].place), .texel = tw_test::PackedNormal(seen[index].normal),
+                     .direction = Single(point ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
+    }
+    size_t rays = 0;
+    size_t own = 0;
+    const std::vector<Answer> answers = Run(source, (row.planted && row.kind == SPOT) ? spots_off_the_plane : functions, asks, row.conservative);
+    for (size_t index = 0; index < COUNT; ++index) {
+      rays += answers[index].made;
+      own += Meets(answers[index], Along(Double(asks[index].place), -seen[index].before, seen[index].normal), seen[index].normal) ? 1u : 0u;
+    }
+    return std::pair{Percent(own, rays), rays > COUNT / 2};
+  };
   for (const double lines : {2160.0, 720.0}) {
     for (const Row& row : ROWS) {
-      const bool planted = row.kind == FROM_THE_PLACE;
       std::string shares;
       bool good = true;
       for (const double distance : {60.0, 220.0, 500.0, 1000.0, 6000.0}) {
-        std::vector<Ask> asks(COUNT);
-        std::vector<Seen> seen(COUNT);
-        for (size_t index = 0; index < COUNT; ++index) {
-          seen[index] = SeenAt(distance, lines);
-          const double cosine = row.cosine ? std::sqrt(Uniform(0.0, 1.0)) : Uniform(row.kind == SUN ? -1.0 : 0.0, 1.0);
-          const Vector direction = Round(seen[index].normal, cosine);
-          const bool point = row.kind == TORCH || row.kind == LISTED_TORCH;
-          asks[index] = {.place = Single(seen[index].place), .texel = tw_test::PackedNormal(seen[index].normal),
-                         .direction = Single(point ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
-        }
-        size_t rays = 0;
-        size_t met = 0;
-        const std::vector<Answer> answers = Run(source, functions, asks, row.conservative);
-        for (size_t index = 0; index < COUNT; ++index) {
-          rays += answers[index].made;
-          met += Meets(answers[index], Along(Double(asks[index].place), -seen[index].before, seen[index].normal), seen[index].normal) ? 1u : 0u;
-        }
-        const double share = Percent(met, rays);
+        const auto [share, enough] = met(row, distance, lines, 3e-5);
         shares += std::format(" {:.0f} m {:.4f} %", distance, share);
-        good = good && rays > COUNT / 2 && (planted ? share > 0.1 : share <= 0.1);
+        good = good && enough && (row.planted ? share > 0.1 : share <= 0.1);
       }
       Bar(good, std::format("P3  {} lines, {}: meet their own triangle{}", lines, row.name, shares));
     }
+  }
+  for (const Row& row : ROWS) {
+    if (row.planted) continue;
+    std::string shares;
+    for (const double distance : {2.0, 4.0, 8.0, 15.0}) shares += std::format(" {:.0f} m {:.4f} %", distance, met(row, distance, 2160.0, 5e-5).first);
+    std::printf("  told P3  near, %s: meet their own triangle%s\n", row.name, shares.c_str());
   }
 }
 
@@ -350,13 +363,17 @@ int main(int count, char** arguments) {
     Require(count == 4, "drawn_face.exe <this folder> <src\\games\\twattila> <vk_lod_clusters\\shaders\\render_shading.glsl>");
     const std::filesystem::path twattila = arguments[2];
     const std::string scene = ReadText(twattila / "dlaa_helper" / "rt_scene.hlsli");
+    std::string spot = Between(scene, "float3 PixelSpot(", "\n}\n");  // its places by a function: they are no texture here
+    for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{"positions[", "PlaceAt("}, {"last)]", "last))"}}) {
+      for (size_t at = spot.find(from); at != std::string::npos; at = spot.find(from)) spot.replace(at, from.size(), to);
+    }
     const std::string functions =
         Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
         + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_lights.hlsli"), "bool LightRayReaches(", "\n}\n") + "uint Marked(uint face, bool plant) {\n"
         + Between(ReadText(twattila / "rt_positions.cs_5_0.hlsl"), "  if (face != 0u && face < 0xFFFF0000u) {", "\n  }\n") + "  return face;\n}\n"
-        + Between(ReadText(arguments[3]), "vec3 offsetRay(", "\n}\n");
+        + Between(ReadText(arguments[3]), "vec3 offsetRay(", "\n}\n") + spot;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
     Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())),
             "no device");
