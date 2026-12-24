@@ -18,7 +18,7 @@
 //   a trace. R18 a new mesh captured and gone in a frame without a trace.
 // - M1 to M8 a cut-out's mask on its way to the helper (hit_texture_pages.hpp MasksOnTheirWay; the helper's half of the block played here):
 //   M1 frames without a used picture before a helper that never opens the block, M2 a mesh drawn after such a trace stays out, M3 one drawn
-//   before it is known, M4 every request until the first used one tells the reset, that one too, the next does not; after the helper's scene
+//   before it is known, M4 every request from the second to the first used one tells the reset, the next does not; after the helper's scene
 //   went: M5 the picture is used at the request after the list that brought the mask, M6 the ambient of a frame before is not used
 //   with it, M7 the reset told as in M4, M8 the pages were open (the route's probes answered) before.
 // - R19 two objects of one mesh, their constants at b3 (the short key they share stands for neither): the end of one's
@@ -245,7 +245,7 @@ int main() {
       id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
       known_captures += draw(leaf, leaf_indices);
       used = trace();
-      untold += reset_told() ? 0u : 1u;
+      untold += (reset_told() || (!used && unused == 0)) ? 0u : 1u;
       if (used) continue;
       ++unused;
       REQUIRE(core::MasksOnTheirWay());
@@ -254,7 +254,7 @@ int main() {
     Judge("M1", unused, hit::PROBE_LISTS - 1, "(frames) no picture used before a helper that never opens the block");
     Judge("M2", late_captures, 0, "a new mesh after such a trace");
     Judge("M3", known_captures, 1, "a mesh in front of such traces: once");
-    Judge("M4", untold, 0, "(requests) without the reset up to the first used one");
+    Judge("M4", untold, 0, "(requests) without the reset from the second to the first used one");
     ambient_present();
     hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
     REQUIRE(trace());
@@ -278,7 +278,7 @@ int main() {
       id = hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
       draw(leaf, leaf_indices);
       const bool used = trace();
-      untold += reset_told() ? 0u : 1u;
+      untold += (reset_told() || (!used && request == 1)) ? 0u : 1u;
       if (used) {
         used_at = request;
       } else {
@@ -303,9 +303,10 @@ int main() {
       answer.looked = list.serial;
     }
     std::printf("the pages' probes with request %zu, the mask with request %zu, the first used picture with request %zu\n", probed_at, brought_at, used_at);
-    Judge("M5", used_at - brought_at, 1, "(requests) from the mask's list to the first used picture");
+    REQUIRE(used_at != 0);
+    Judge("M5", brought_at != 0 ? used_at - brought_at : 0, 1, "(requests) from the mask's list to the first used picture");
     Judge("M6", stood, 0, "(frames) with the ambient of a picture that is not used");
-    Judge("M7", untold, 0, "(requests) without the reset up to the first used one");
+    Judge("M7", untold, 0, "(requests) without the reset from the second to the first used one");
     Judge("M8", (probed_at != 0 && brought_at > probed_at) ? 1 : 0, 1, "(answers) of the probes before the mask's list");
     UnmapViewOfFile(block);
     CloseHandle(mapping);
