@@ -92,8 +92,9 @@ struct HostRule {
     } ao_test;
     constexpr bool ao_guides = false;
     constexpr bool rrg_shows = false;  // AMD's Ray Regeneration draws nothing here
+    constexpr uint32_t version = dlaa_bridge::VERSION;
     // clang-format off: in the helper's order
-#include "host_reset.inc"      // ao_denoiser_changed
+#include "host_reset.inc"      // denoisers_restart
 #include "host_history.inc"    // continued, cameras_rigid
 #include "host_constants.inc"  // ao_constants
 #include "host_kept.inc"       // this run kept as the last one
