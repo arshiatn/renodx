@@ -616,9 +616,9 @@ inline constexpr int FLAG_AHEAD_DEFAULT = 1;
 inline constexpr wchar_t INI_SOLDIERS_AHEAD[] = L"SoldiersAhead";
 inline constexpr int SOLDIERS_AHEAD_DEFAULT = 1;
 // Faster Soldier Part Copy for the next start, as SoldiersAhead: the part copy's AVX stub (game_code.hpp PART_COPY_AVX)
-// at its one site, only with AVX2 Game Code usable. Off until its timing bars have passed.
+// at its one site, only with AVX2 Game Code usable. On since the ride of 12-24 (R-1542).
 inline constexpr wchar_t INI_PART_COPY[] = L"PartCopyWide";
-inline constexpr int PART_COPY_DEFAULT = 0;
+inline constexpr int PART_COPY_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
@@ -691,19 +691,19 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
-// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own loop
-// behind the bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a
-// test's, never a player's); any other number runs ours (pack_rows.hpp). Off until its check run has passed. The add-on
+// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0 keeps the game's own loop behind the
+// bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a test's, never a
+// player's); any other number, or no key, runs ours (pack_rows.hpp). On since the ride of 12-24 (R-1542). The add-on
 // writes 0 or 1.
 inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
-inline constexpr int PACK_ROWS_DEFAULT = 0;
+inline constexpr int PACK_ROWS_DEFAULT = 1;
 inline constexpr int PACK_ROWS_CHECK = 2;
-// Early Soldier Sort for the next start, a whole number (ProfileInt): 0, or no key, leaves its two hooks out, so the
+// Early Soldier Sort for the next start, a whole number (ProfileInt): 0 leaves its two hooks out, so the
 // game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
-// the lists are counted at both places; a test's, never a player's); any other number starts it before the scene's
-// update (early_sort.hpp). Off until its in-game run has passed. The add-on writes 0 or 1.
+// the lists are counted at both places; a test's, never a player's); any other number, or no key, starts it before
+// the scene's update (early_sort.hpp). On since the ride of 12-24 (R-1542). The add-on writes 0 or 1.
 inline constexpr wchar_t INI_EARLY_SOLDIER_SORT[] = L"EarlySoldierSort";
-inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 0;
+inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 1;
 inline constexpr int EARLY_SOLDIER_SORT_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its

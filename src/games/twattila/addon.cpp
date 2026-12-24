@@ -4408,7 +4408,7 @@ void ConfigureAddon() {
         .default_value = PART_COPY_DEFAULT,
         .label = "Faster Soldier Part Copy (restart)",
         .tooltip = "Copies each soldier part's draw data in fewer, wider steps. Needs Faster Game CPU Code and AVX2 Game Code.\n"
-                   "+ Fewer memory writes for every soldier part, same picture. - Not measured in the game yet.",
+                   "+ Fewer memory writes for every soldier part, same picture. - Only a small gain.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
         .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] {
@@ -4603,9 +4603,9 @@ void ConfigureAddon() {
         .key = "PackRows",
         .binding = &soldier_pack_row,
         .default_value = SOLDIER_PACK_DEFAULT,
-        .label = "Soldier Pack on Several Cores (Experimental, restart)",
+        .label = "Soldier Pack on Several Cores (restart)",
         .tooltip = "Prepares soldier animations on several cores.\n"
-                   "+ Built to cut main-thread time in big battles, same picture. - Not measured in the game yet; more work for the other cores.",
+                   "+ Less main-thread time in big battles, same picture. - More work for the other cores.",
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
     });
@@ -4637,7 +4637,7 @@ void ConfigureAddon() {
         .default_value = EARLY_SOLDIER_SORT_ROW_DEFAULT,
         .label = "Early Soldier Sort (restart)",
         .tooltip = "Starts sorting the soldiers earlier in the frame.\n"
-                   "+ The main thread waits less in big battles, same picture. - Not measured in the game yet.",
+                   "+ The main thread waits less in big battles, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::NODE_CLEARS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EARLY_SOLDIER_SORT,
     });
@@ -5072,7 +5072,8 @@ bool AttachAddon() {
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. A later port default change takes the
   // next number, its line after the last one's: a lower number after a higher one never runs. The battle rows measured in
-  // the game (R-1542) count under a key of their own, BattleRowsRevision, by the same rule: 1, the three on now.
+  // the game (R-1542) count under a key of their own, BattleRowsRevision, by the same rule: 1, the first three on; 2,
+  // Soldier Pack on Several Cores, Early Soldier Sort and Faster Soldier Part Copy on.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -5164,6 +5165,7 @@ bool AttachAddon() {
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
+    twattila::graphics_page::ClearSavedRows(2, {"PackRows", "EarlySoldierSort", "PartCopyWide"}, "BattleRowsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

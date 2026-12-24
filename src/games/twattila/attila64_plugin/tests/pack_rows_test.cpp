@@ -1342,8 +1342,9 @@ void TestCode(const LoaderApi& api) {
 }
 
 // The built DLL on the game's image. on: PackRows=1 with ParallelNodeClears=0; both: with the node clears row on, as
-// shipped, on one pool; check: PackRows=2; plain: the game code row
-// off, so the push has the game's own bytes; foreign: a byte of the push changed between init and the start; key-0: no key.
+// shipped, on one pool; no-key: neither key, as at a player's first start; check: PackRows=2; plain: the game code row
+// off, so the push has the game's own bytes; foreign: a byte of the push changed between init and the start; key-0:
+// PackRows=0.
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view variant) {
   std::mt19937 random(23);
   World world = MakeWorld({.parts = 1200, .animations = 150, .textures = 2}, &random);
@@ -1361,11 +1362,12 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     WritePrivateProfileStringW(section, name, value, ini_path.c_str());
   };
   const bool off = variant == L"key-0";
-  if (!off) {
-    key(INI_VALUES_SECTION, INI_PACK_ROWS, ((variant == L"check") ? L"2" : L"1"));
-    if (variant != L"both") key(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0");
-    key(INI_SECTION, pack_rows::INI_TIMES, L"1");
+  const bool pack_alone = !off && variant != L"both" && variant != L"no-key";
+  if (variant != L"no-key") {
+    key(INI_VALUES_SECTION, INI_PACK_ROWS, (off ? L"0" : ((variant == L"check") ? L"2" : L"1")));
   }
+  if (pack_alone) key(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0");
+  key(INI_SECTION, pack_rows::INI_TIMES, L"1");
   if (variant == L"plain") key(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0");
   WriteTweakObjects();
   WriteLoaderGuards();
@@ -1374,7 +1376,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   log_lines.clear();
   Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0
              && LineWith("pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs") == off
-             && LineWith("pack rows") == off && LineWith("ParallelNodeClears 0") == (!off && variant != L"both"),
+             && LineWith("pack rows") == off && LineWith("ParallelNodeClears 0") == pack_alone,
          "DLL: init puts the hook in; the row says something only when it is off");
   log_lines.clear();
   DeleteFileW(ini_path.c_str());

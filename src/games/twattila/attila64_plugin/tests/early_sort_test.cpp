@@ -713,18 +713,19 @@ void* RefusingHook(uintptr_t at, const uint8_t* expect, int length, void* replac
   return ((at == refused_hook) ? nullptr : FakeHook(at, expect, length, replacement));
 }
 
-// The built DLL on the game's image. on: EarlySoldierSort=1; check: 2; off: no key; code: a byte of the pass changed before
-// init; late: the same between init and the start; site: a byte of a hooked site changed there; hook: the loader refuses
-// the second hook; row: the node clears row is out.
+// The built DLL on the game's image. on: EarlySoldierSort=1; no-key: without it, on too; check: 2; off: 0; code: a byte of
+// the pass changed before init; late: the same between init and the start; site: a byte of a hooked site changed there;
+// hook: the loader refuses the second hook; row: the node clears row is out.
 int TestDll(LoaderApi api, const wchar_t* dll_path, std::wstring_view variant) {
   std::array<wchar_t, MAX_PATH> ini = {};
   GetModuleFileNameW(nullptr, ini.data(), MAX_PATH);
   std::wstring ini_path(ini.data());
   ini_path = ini_path.substr(0, ini_path.rfind(L'\\')) + L"\\ReShade.ini";
   DeleteFileW(ini_path.c_str());
-  if (variant != L"off") {
-    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_EARLY_SOLDIER_SORT, ((variant == L"check") ? L"2" : L"1"),
-                               ini_path.c_str());
+  const bool on = variant == L"on" || variant == L"no-key";
+  if (variant != L"no-key") {
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_EARLY_SOLDIER_SORT,
+                               ((variant == L"off") ? L"0" : ((variant == L"check") ? L"2" : L"1")), ini_path.c_str());
   }
   if (variant == L"check") {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0", ini_path.c_str());
@@ -745,7 +746,7 @@ int TestDll(LoaderApi api, const wchar_t* dll_path, std::wstring_view variant) {
   DeleteFileW(ini_path.c_str());
   const bool update_hooked = *byte(early_sort::SCENE_UPDATE) == 0xe9;
   const bool free_hooked = *byte(early_sort::NODE_FREE) == 0xe9;
-  const bool applied = variant == L"on" || variant == L"check" || variant == L"late" || variant == L"site";
+  const bool applied = on || variant == L"check" || variant == L"late" || variant == L"site";
   Expect(update_hooked == applied && free_hooked == (applied || variant == L"hook"), "DLL: the two hooks");
   Expect(LineWith("early soldier sort: sites 0x30b5e20, 0x33f9840: applied") == applied
              && LineWith("early soldier sort: off (key)") == (variant == L"off")
@@ -774,7 +775,7 @@ int TestDll(LoaderApi api, const wchar_t* dll_path, std::wstring_view variant) {
   std::memcpy(byte(early_sort::NODE_FREE), free_site.data(), free_site.size());
   if (variant == L"late" || variant == L"code") *byte(early_sort::PASS + 0x20) ^= 1;
   if (variant == L"row") *byte(node_clears::NODE_CLEAR + node_clears::HOOK_BYTES + 2) ^= 1;
-  Expect(Logged("early soldier sort: on") == (variant == L"on")
+  Expect(Logged("early soldier sort: on") == on
              && LineWith("early soldier sort: check only") == (variant == L"check")
              && LineWith("early soldier sort: off (site changed after we patched it)") == (variant == L"site")
              && LineWith("early soldier sort: game code differs (0x30b6170+0x11a)")
@@ -782,14 +783,14 @@ int TestDll(LoaderApi api, const wchar_t* dll_path, std::wstring_view variant) {
          "DLL: the start's line");
   stand_in(update_hooked);
   // The test's own copy of the header is not hooked in: its mode only tells the script what to expect of the DLL.
-  const Result ours = run((variant == L"on") ? early_sort::MODE_ON : early_sort::MODE_OFF);
+  const Result ours = run(on ? early_sort::MODE_ON : early_sort::MODE_OFF);
   if (!ours.clean) PrintFaults("DLL");
   Expect(ours.clean && ours.starts[0] == 9 && ours.starts[0] == ours.starts[1] && ours.soldiers != 0,
          "DLL: every order's starts, early only when on");
-  Expect(LineWith("early soldier sort: first early start (3 lists)") == (variant == L"on")
+  Expect(LineWith("early soldier sort: first early start (3 lists)") == on
              && LineWith("early soldier sort: 8 resets counted, 0 with") == (variant == L"check"),
          "DLL: the lines of the frames");
-  if (variant == L"on") {
+  if (on) {
     const Result freed = Run({.unique_keys = true, .seed = 13}, {{.window = {{ACT_FREE, 1}}}}, early_sort::MODE_ON, false);
     Expect(freed.clean && LineWith("early soldier sort: a node was emptied while its sort ran: waited"),
            "DLL: a free in the window waits");
