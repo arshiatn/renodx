@@ -771,6 +771,7 @@ public static class ShaderHeaders {
   & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo "$out\main.obj" @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
     "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
     $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
-    delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+    delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll /DELAYLOAD:dbghelp.dll `
+    /DEPENDENTLOADFLAG:0x800  # LOAD_LIBRARY_SEARCH_SYSTEM32: what the exe imports itself comes from Windows' folder only
   if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
 } finally { Pop-Location }

@@ -1,0 +1,96 @@
+# No DLL of the game's folder that has the name of a Windows one gets into the helper (R-2961; dlaa_helper/main.cpp's first
+# lines, build.ps1's /DEPENDENTLOADFLAG). Copies of Windows' own files lie beside the helper: harmless, and their place tells.
+# -Step files: the import tables of -Helper, a whole package folder (check.py; no process, no card).
+# -Step start: -Fault, a folder with a helper built with -DRENODX_TW_HELPER_FAULT_TEST in build.ps1's $cxx, ends in a fault
+#   before it opens a device; its small dump lists its DLLs (modules.py; no card). Its fault leaves an entry in Windows' event log.
+# -Step card: -Helper through tw_fg_idle_release (DLSS, frame generation; built before into -Program), under that test's own ticket.
+# -Control: the same kind of helper from before the change. It must fail: files on the switch, start and card on dbghelp.dll and dbgcore.dll.
+# Bars (12-24, before any run): files 0 faults; start every name from System32; card no name from the helper's folder, and
+# dbghelp.dll, dbgcore.dll, version.dll and winmm.dll seen from System32. Exit 0 passed, 1 failed, 2 not run.
+param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
+  [Parameter(Mandatory)][string]$Out, [string]$Program = '', [switch]$NoLock)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$main = "$root\src\games\twattila\dlaa_helper\main.cpp"
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path -LiteralPath $Out).Path
+$loaded = 'version.dll', 'winmm.dll', 'cfgmgr32.dll', 'powrprof.dll', 'dwmapi.dll', 'dbgcore.dll', 'dbghelp.dll'
+# Beside them the other names that mod loaders take; the helper asks for none of them today.
+$names = $loaded + 'bcrypt.dll', 'wininet.dll', 'winhttp.dll', 'dinput8.dll', 'dsound.dll', 'd3d9.dll', 'xinput1_4.dll'
+# A new folder with $Source's helper files and the copies (never into the source: vendor DLLs may be hard links).
+function New-Planted([string]$Name, [string]$Source) {
+  $folder = "$Out\$Name"
+  if (Test-Path -LiteralPath $folder) { throw "$folder exists: give a new -Out" }
+  Copy-Item -LiteralPath $Source -Destination $folder -Recurse
+  foreach ($file in $names) { Copy-Item -LiteralPath "$env:SystemRoot\System32\$file" -Destination $folder }
+  $folder
+}
+$codes = @{}
+switch ($Step) {
+  'files' {
+    foreach ($run in @(@('new', $Helper), @('control', $Control))) {
+      if ($run[1] -eq '') { continue }
+      python -I "$PSScriptRoot\check.py" $main $run[1] | Out-Host
+      $codes[$run[0]] = $LASTEXITCODE
+    }
+  }
+  'start' {
+    foreach ($run in @(@('new', $Fault), @('control', $Control))) {
+      if ($run[1] -eq '') { continue }
+      $folder = New-Planted "start_$($run[0])" $run[1]
+      $env:RENODX_TW_HELPER_FAULT = '1'
+      try { $process = Start-Process -FilePath "$folder\renodx-tw-dlaa64.exe" -ArgumentList $PID -WorkingDirectory $folder -PassThru } finally { $env:RENODX_TW_HELPER_FAULT = $null }
+      $null = $process.Handle
+      if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'the helper did not end in 120 s' }
+      "$($run[0]): exit 0x{0:X8}" -f $process.ExitCode
+      if (-not (Test-Path -LiteralPath "$folder\renodx-tw-dlaa64.dmp")) { "NOT RUN: no dump (a build without RENODX_TW_HELPER_FAULT_TEST?)"; exit 2 }
+      python -I "$PSScriptRoot\modules.py" "$folder\renodx-tw-dlaa64.dmp" $folder @loaded | Tee-Object -Variable lines | Out-Host
+      $codes[$run[0]] = $LASTEXITCODE
+      if ($run[0] -eq 'control' -and @($lines | Where-Object { $_ -match '^FAIL: (dbghelp|dbgcore)\.dll from ' }).Count -ne 2) { 'NOT PROVEN: the control took dbghelp.dll and dbgcore.dll from Windows'; exit 1 }
+    }
+  }
+  'card' {
+    foreach ($run in @(@('new', $Helper), @('control', $Control))) {
+      if ($run[1] -eq '') { continue }
+      $folder = New-Planted "card_$($run[0])" $run[1]
+      # The helper's DLLs, read four times a second beside the test (a thread of this process).
+      $state = [hashtable]::Synchronized(@{ stop = $false; seen = @{} })
+      $reader = [PowerShell]::Create().AddScript({
+          param($State, $Exe)
+          while (-not $State.stop) {
+            foreach ($process in Get-Process -Name 'renodx-tw-dlaa64' -ErrorAction SilentlyContinue) {
+              try { if ($process.Path -eq $Exe) { foreach ($module in $process.Modules) { $State.seen[$module.FileName] = $true } } } catch { continue }  # it ended while it was read
+            }
+            Start-Sleep -Milliseconds 250
+          }
+        }).AddArgument($state).AddArgument("$folder\renodx-tw-dlaa64.exe")
+      $reading = $reader.BeginInvoke()
+      try {
+        & "$root\test\tw_fg_idle_release\run.ps1" -Helper $folder -Build $Program -RunOnly -NoLock:$NoLock | Out-Host
+      } finally {
+        $state.stop = $true
+        $null = $reader.EndInvoke($reading)
+        $reader.Dispose()
+      }
+      $seen = @($state.seen.Keys)
+      $planted = @($names | Where-Object { $seen -contains "$folder\$_" })
+      $windows = @($names | Where-Object { $seen -contains "$env:SystemRoot\System32\$_" })
+      "$($run[0]): $($seen.Count) DLLs seen; from the helper's folder: $($planted -join ' '); from Windows' folder: $($windows -join ' ')"
+      if ($run[0] -eq 'control') {
+        $codes.control = [int]($planted -contains 'dbghelp.dll' -and $planted -contains 'dbgcore.dll')
+      } elseif ($planted.Count -ne 0) {
+        $codes.new = 1
+      } elseif (@('dbghelp.dll', 'dbgcore.dll', 'version.dll', 'winmm.dll' | Where-Object { $windows -notcontains $_ }).Count -ne 0) {
+        'NOT RUN: the helper was not seen at work'
+        exit 2
+      } else {
+        $codes.new = 0
+      }
+    }
+  }
+}
+if ($codes.Count -eq 0) { 'NOT RUN: no helper given'; exit 2 }
+if ($codes.ContainsKey('new') -and $codes.new -ne 0) { "VERDICT FAIL: exit $($codes.new)"; exit $codes.new }
+if ($codes.ContainsKey('control') -and $codes.control -ne 1) { "VERDICT FAIL: the helper from before the change must fail, got $($codes.control)"; exit 1 }
+'VERDICT PASS'
+exit 0

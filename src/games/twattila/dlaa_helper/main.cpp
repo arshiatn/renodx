@@ -18,6 +18,7 @@
 
 #include <d3d11_4.h>
 #include <dbghelp.h>
+#include <delayimp.h>
 #include <DirectXPackedVector.h>
 #include <dxgi1_6.h>
 #include <io.h>
@@ -200,10 +201,17 @@ static twattila::dlaa_helper::RrgLibrary* NewRayRegeneration(const std::filesyst
 #endif
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-  // Windows' own DXGI and Direct3D before anything calls them (build.ps1 delay-loads them): ReShade's dxgi.dll / d3d11.dll
-  // / d3d12.dll in the game's folder stay out of this process (its add-on load failed here, and its "errors loading
-  // add-ons" banner showed on frame generation's window; a DevKit there crashed the helper).
-  for (const wchar_t* library : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll"}) LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  // Windows' own copies before anything asks for them by name, us (build.ps1 delay-loads DXGI, Direct3D and dbghelp.dll) or
+  // the vendors' DLLs and drivers: a name that is loaded is not searched again, and the search begins in the game's folder
+  // (Microsoft, "Dynamic-link library search order"). ReShade's dxgi.dll / d3d11.dll / d3d12.dll there stay out of this
+  // process (its add-on load failed here, and its "errors loading add-ons" banner showed on frame generation's window; a
+  // DevKit there crashed the helper), and so do other mods' version.dll, winmm.dll, dwmapi.dll and the like (R-2961). dbgcore.dll:
+  // dbghelp.dll's MiniDumpWriteDump is its. test/tw_helper_dlls finds a name that is missing here.
+  for (const wchar_t* library : {L"dxgi.dll", L"d3d11.dll", L"d3d12.dll", L"version.dll", L"winmm.dll", L"cfgmgr32.dll", L"powrprof.dll", L"dwmapi.dll", L"dbgcore.dll", L"dbghelp.dll"}) {
+    LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  }
+  // MiniDumpWriteDump's address now, not first in a fault.
+  __HrLoadAllImportsForDll("dbghelp.dll");
   int argument_count = 0;
   wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
   if (arguments == nullptr || argument_count < 2) return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_COMMAND_LINE);
