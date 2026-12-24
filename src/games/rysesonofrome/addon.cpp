@@ -1921,6 +1921,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.debug_log = rt_sliders.debug_log != 0.f;
     rays.units_range = rt_sliders.units_range;
     rays.casters_out_of_view = rays.sun_shadows && rt_sliders.casters_out_of_view != 0.f;
+    rays.keep_seen_casters = true;
     // Torch and Lamp Shadows: only while Ray Reconstruction really runs (the raw bits have no other denoiser yet).
     uint32_t torch_lamps = 0;
     if (rt_sliders.torch_shadows != 0.f) {
@@ -1940,9 +1941,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         rays.light_size = rysesonofrome::torch_shadows::LampSize();
       }
     }
-    // With the row off each copy of a sun caster goes in once a map: telling the copies apart needs a look at every object's matrix the
-    // game writes, more than they cost, until rt_core does it itself (Host::object_engine).
-    rysesonofrome::torch_shadows::SetLamps(torch_lamps, false);
+    rysesonofrome::torch_shadows::SetLamps(torch_lamps);
+    rysesonofrome::graphics::draw_hidden.store(rysesonofrome::ray_tracing::TracedRecently(), std::memory_order_relaxed);
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = rysesonofrome::ray_tracing::HOST.render_size();
     const float scale = (render[0] != 0 && back_buffer.texture.width != 0)

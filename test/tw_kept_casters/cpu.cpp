@@ -416,7 +416,7 @@ int main(int argc, char** argv) {
     const auto once = [&](const char* line) { return text.find(line) != std::string::npos && text.find(line) == text.rfind(line); };
     constexpr std::array WIRES = {
         ".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),",
-        "((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
+        "((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
         "seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});",
         "        seen.set_key = set_key;", "seen.corners = (alpha_tested ? capture.vertex_count : 0u);", "seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;",
     };

@@ -396,11 +396,10 @@ inline bool CasterAsked() {
   return internal::caster_asked.load(std::memory_order_relaxed);
 }
 
-// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run; `sun_casters`: the
-// sun's casters once a frame without a lamp too.
-inline void SetLamps(uint32_t lamps, bool sun_casters) {
+// Every present: the next frame's most lamps, 0 while the row is off or something it needs does not run.
+inline void SetLamps(uint32_t lamps) {
   auto& state = internal::state;
-  if (lamps == 0 && !sun_casters && !TakesCasters()) return;
+  if (lamps == 0 && !TakesCasters()) return;
   const std::unique_lock lock(state.mutex);
   state.last_middles.clear();
   state.last_chosen.clear();
@@ -427,7 +426,7 @@ inline void SetLamps(uint32_t lamps, bool sun_casters) {
   state.corners = 0;
   state.asked.reset();
   internal::caster_asked.store(false, std::memory_order_relaxed);
-  internal::takes_casters.store(lamps != 0 || sun_casters, std::memory_order_relaxed);
+  internal::takes_casters.store(lamps != 0, std::memory_order_relaxed);
   internal::wanted_lamps.store(std::min(lamps, internal::MAX_TRACED), std::memory_order_relaxed);
 }
 
@@ -573,10 +572,11 @@ inline void Settle(uint32_t scene_corners) {
 
 // A sun map's caster the ray scene takes: whether it is this frame's first copy (a cascade before it, or a lamp's square, may
 // hold the same mesh: one is enough). True for each while TakesCasters() is not.
-inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
+inline bool TakeSunCaster(ID3D11DeviceContext* native, bool every_frame) {
   if (!TakesCasters() || !internal::current_draw) return true;
   uint64_t key = 0;
-  if (!internal::TakeOnce(native, *internal::current_draw, skinned, &key)) return false;
+  if (!internal::TakeOnce(native, *internal::current_draw, every_frame, &key)) return false;
+  if (!every_frame) return true;  // a still one: rt_core has its mesh, no corners of this frame's
   CountCorners();
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
@@ -587,7 +587,7 @@ inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
 
 // A draw into the atlas `map`: whether it goes into the ray scene. `can_capture`: the scene can take it (its mask is one the
 // rays read, this frame's main view is known). One that can't, and one past the room, leaves its square to the game's map.
-inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_t vertex_shader, bool skinned, bool can_capture) {
+inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_t vertex_shader, bool every_frame, bool can_capture) {
   auto& state = internal::state;
   UINT viewport_count = 1;
   D3D11_VIEWPORT viewport = {};
@@ -626,13 +626,14 @@ inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_
   {
     // Room first: a caster left out is not marked as taken.
     const std::unique_lock lock(state.mutex);
-    if (state.corners + corners > internal::MOST_CORNERS) {
+    if (every_frame && state.corners + corners > internal::MOST_CORNERS) {
       find_square()->whole = false;
       return false;
     }
   }
   uint64_t key = 0;
-  if (!internal::TakeOnce(native, *draw, skinned, &key)) return false;
+  if (!internal::TakeOnce(native, *draw, every_frame, &key)) return false;
+  if (!every_frame) return true;
   const std::unique_lock lock(state.mutex);
   state.corners += corners;
   state.asked = {.key = key, .corners = corners, .atlas = atlas, .rect = rect, .scene_corners = state.scene_corners};

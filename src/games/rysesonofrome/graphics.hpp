@@ -611,6 +611,16 @@ struct QualityOption {
 };
 // The add-on's Light Bounce runs (addon.cpp, each present): the game's indirect light (r_SSII) off in its place.
 std::atomic_bool own_light_bounce = false;
+std::atomic_bool draw_hidden = false;  // the rays run: what a wall hides from the camera has to be drawn (addon.cpp, each present)
+// [NV: RTX Remix, documentation/AntiCullingSystem.md: inside the view the scene is what the game draws.] What hides a thing in view from
+// the game's own draws, and the shadow maps' coarser meshes (a second shape of the same thing; the game: one level): off while the rays run.
+struct GameSwitch {
+  const char* name;
+  void* cvar = nullptr;
+  std::optional<int> game;  // the game's value while ours is set
+  bool said = false;
+};
+std::array<GameSwitch, 4> game_switches = {{{.name = "e_CoverageBuffer"}, {.name = "e_OcclusionVolumes"}, {.name = "e_TerrainOcclusionCulling"}, {.name = "e_ShadowsLodBiasFixed"}}};
 // Cvars that read back unchanged are refused (e.g. e_DecalsRange, flags 0x800000; left out). Past the engine's caps
 // (the camera's far plane, LOD 0, the tessellation factor 64, every texture resident) higher factors change nothing.
 std::array<QualityOption, 33> quality_options = {{
@@ -3894,6 +3904,23 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
         SetCvar(entry.cvar, static_cast<int>(value));
       }
     };
+    const bool switches_off = draw_hidden.load(std::memory_order_relaxed);
+    for (GameSwitch& game_switch : game_switches) {
+      if (switches_off && game_switch.cvar == nullptr && !game_switch.said) {
+        game_switch.cvar = GetGameCvar(console, game_switch.name);
+      }
+      if (game_switch.cvar != nullptr && switches_off && GetCvar(game_switch.cvar) != 0) {
+        game_switch.game = GetCvar(game_switch.cvar);
+        SetCvar(game_switch.cvar, 0);
+      } else if (!switches_off && game_switch.game) {
+        SetCvar(game_switch.cvar, *std::exchange(game_switch.game, std::nullopt));
+      }
+      if (switches_off && !std::exchange(game_switch.said, true)) {
+        renodx::utils::log::i("[Ryse] What the camera can't see stays drawn while the rays run: ", game_switch.name,
+                              (game_switch.cvar == nullptr ? std::string(" not found")
+                                                           : std::format(" {} -> {}", game_switch.game.value_or(0), GetCvar(game_switch.cvar))));
+      }
+    }
     for (auto& option : quality_options) {
       const QualityOption* floor_source =
           (option.floor_option >= 0 ? &quality_options[option.floor_option] : nullptr);
@@ -5199,6 +5226,11 @@ inline void Uninstall() {
   command_action::Unregister(OnUpscaleDraw);
   command_action::Unregister(OnReflectionDraw);
   command_action::Unregister(OnLightingDispatch);
+  for (GameSwitch& game_switch : game_switches) {
+    if (game_switch.game) {
+      SetCvar(game_switch.cvar, *std::exchange(game_switch.game, std::nullopt));
+    }
+  }
   rysesonofrome::dlss::constants::Use(DLL_PROCESS_DETACH);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);

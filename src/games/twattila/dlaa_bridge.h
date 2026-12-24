@@ -262,6 +262,10 @@ constexpr uint32_t RT_PLACE_WHOLE = 4;
 // Rows from the shadow pass: rt_place takes them after every other draw's, so an instance both passes drew is the main
 // pass's (its swaying copy's hidden one), the same every frame.
 constexpr uint32_t RT_PLACE_CASCADE = 8;
+// The add-on's list says where all instances of this mesh are, in every request: none is kept from an earlier one, and two whose rows
+// put the mesh's first copy at one place (one turned round the world's origin) are two things [NV: dxvk-remix builds the scene from its
+// list each frame, rtx_scene_manager.cpp:2750-2771]. Sent with RT_PLACE_MOVING: an older helper keeps none either.
+constexpr uint32_t RT_PLACE_LISTED = 32;
 // Compact draws (v16, to a helper that says rt_compact_ok: RTX Mega Geometry's clusters): a dynamic indexed draw's
 // vertices streamed once each, in its mesh's cluster order: `instances` blocks of its set's `vertices` texels from
 // `first_vertex`. Its cluster set (the mesh's index list split into clusters of at most RT_CLUSTER_TRIANGLES triangles
