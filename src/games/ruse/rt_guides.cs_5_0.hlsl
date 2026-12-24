@@ -12,7 +12,7 @@ Texture2D<float4> t_normal : register(t1);  // oC2: world normal, blended as the
 Texture2D<float4> t_water : register(t2);   // oC3: the water's surface from last frame's eye / 1024, w 1 where it drew
 Texture2D<float> t_kept : register(t3);     // last frame's main depth
 RWTexture2D<uint> u_start : register(u0);   // this frame's start depth (asuint)
-RWTexture2D<unorm float4> u_albedo : register(u1);
+RWTexture2D<float4> u_albedo : register(u1);
 RWTexture2D<float4> u_normals : register(u2);
 RWTexture2D<unorm float> u_roughness : register(u3);
 

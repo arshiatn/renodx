@@ -100,6 +100,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #include "../tw_tiles.hpp"
 #include "src/games/divinity2originalsindefinitive/bloom.hpp"
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
@@ -1607,8 +1608,8 @@ int main(int argc, char** argv) {
       guide.uav = Uav(guide.texture.Get());
       return guide;
     };
-    bridge.diffuse_albedo = make_guide(DXGI_FORMAT_R8G8B8A8_UNORM);
-    bridge.specular_albedo = make_guide(DXGI_FORMAT_R8G8B8A8_UNORM);
+    bridge.diffuse_albedo = make_guide(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.specular_albedo = make_guide(DXGI_FORMAT_R16G16B16A16_FLOAT);
     bridge.normals = make_guide(DXGI_FORMAT_R16G16B16A16_FLOAT);
     bridge.roughness = make_guide(DXGI_FORMAT_R8_UNORM);
     bridge.guides = true;
@@ -1630,8 +1631,8 @@ int main(int argc, char** argv) {
     };
     lighting();
     const bool noted = rays::internal::guides_written.load() && state.guides_frame == state.frame;
-    const auto diffuse_guide = ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT);
-    const auto specular_guide = ReadBack<uint32_t>(bridge.specular_albedo.texture.Get(), WIDTH, HEIGHT);
+    const auto diffuse_guide = tw_test::AlbedoBytes<uint32_t>(ReadBack<uint64_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT));
+    const auto specular_guide = tw_test::AlbedoBytes<uint32_t>(ReadBack<uint64_t>(bridge.specular_albedo.texture.Get(), WIDTH, HEIGHT));
     const auto normal_guide = ReadBack<std::array<uint16_t, 4>>(bridge.normals.texture.Get(), WIDTH, HEIGHT);
     const auto roughness_guide = ReadBack<uint8_t>(bridge.roughness.texture.Get(), WIDTH, HEIGHT);
     const auto unorm = [](uint32_t packed, int channel) { return static_cast<double>((packed >> (8 * channel)) & 0xFFu) / 255.; };
@@ -1667,7 +1668,7 @@ int main(int argc, char** argv) {
         continue;
       }
       if (!lit) {
-        unlit_zero = unlit_zero && diffuse_guide[at] == 0u && specular_guide[at] == 0u && roughness_guide[at] == 255u
+        unlit_zero = unlit_zero && (diffuse_guide[at] & 0xFFFFFFu) == 0u && (specular_guide[at] & 0xFFFFFFu) == 0u && roughness_guide[at] == 255u
                      && normal_guide[at] == std::array<uint16_t, 4>{};
         continue;
       }
@@ -1695,14 +1696,14 @@ int main(int argc, char** argv) {
     const std::array<float, 4> red = {1.f, 0.f, 0.f, 1.f};
     context->ClearUnorderedAccessViewFloat(bridge.diffuse_albedo.uav.Get(), red.data());
     lighting();
-    const bool once = ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)[0] == 0xFF0000FFu;
+    const bool once = tw_test::AlbedoBytes<uint32_t>(ReadBack<uint64_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT))[0] == 0xFF0000FFu;
     std::printf("guides: %zu lit pixels; diffuse within %.4f of the game's o1, specular within %.4f of its o0 (a unorm step %.4f), normal within "
                 "%.2e, roughness within %.4f, unlit %s, NVIDIA's sky in %zu pixels %d, noted %d, once a frame %d; CONTROLS F0 without the LUT %.3f off at the worst, "
                 "the rotation instead of its transpose %.3f\n",
                 lit_pixels, guide_diffuse_worst, guide_specular_worst, 1. / 255., guide_normal_worst, guide_roughness_worst,
                 (unlit_zero ? "none" : "WRITTEN"), sky_pixels, sky_nvidia, noted, once, f0_worst, turned_nearest);
     CHECK(lit_pixels > pixels / 2 && unlit_zero && sky_nvidia && sky_pixels > pixels / 20 && noted && once);
-    // The diffuse guide is 8-bit: within 0.6 of a step (the 5090's rounding reaches 0.56).
+    // Read as 8 bits: within 0.6 of a step.
     CHECK(guide_diffuse_worst <= .6 / 255. + 1e-4 && guide_specular_worst <= 1. / 255. && guide_normal_worst < 2e-3 && guide_roughness_worst <= .5 / 255. + 1e-6);
     CHECK(f0_worst > .05 && turned_nearest > .1);
     bridge.guides = false;

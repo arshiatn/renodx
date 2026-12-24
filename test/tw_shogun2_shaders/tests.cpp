@@ -62,6 +62,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 
 // __rt_outside_view_leaf: the geometry shader rt_core streams Shogun 2's cloth and sprite soldiers out of view through.
 #include "../../src/games/twpharaohdynasties/rt_outside_view_leaf_gs.h"
@@ -989,11 +990,12 @@ static void TestWaterPlane(const std::string& games) {
     const bool control = variant == 1;
     const bool soft = variant == 2;
     const std::vector<uint8_t> grey(PIXELS * 4, 0x80);
+    const std::vector<uint16_t> grey_halves(PIXELS * 4, DirectX::PackedVector::XMConvertFloatToHalf(0x80 / 255.f));
     const std::vector<float> nines(PIXELS * 4, 9.f);
     const std::array<ComPtr<ID3D11Texture2D>, 6> targets = {
         Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, grey_halves.data(), WIDTH * 8, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, grey_halves.data(), WIDTH * 8, D3D11_BIND_UNORDERED_ACCESS),
         Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nines.data(), WIDTH * 16, D3D11_BIND_UNORDERED_ACCESS),
         Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS),
         Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS)};
@@ -1015,7 +1017,7 @@ static void TestWaterPlane(const std::string& games) {
     context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
     const auto surface = Read(targets[0].Get(), 4);
-    const auto specular = Read(targets[2].Get(), 4);
+    const auto specular = tw_test::AlbedoBytes<uint8_t>(Read(targets[2].Get(), 8));
     const auto normals = Read(targets[3].Get(), 16);
     const auto roughness = Read(targets[4].Get(), 1);
     const auto mask = Read(targets[5].Get(), 1);
@@ -1085,9 +1087,10 @@ static void TestGuides(const std::string& games) {
       Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get())};
   const std::vector<float> nines(PIXELS * 4, 9.f);
   const std::vector<uint8_t> grey(PIXELS * 4, 0x33);
+  const std::vector<uint16_t> grey_halves(PIXELS * 4, DirectX::PackedVector::XMConvertFloatToHalf(0x33 / 255.f));
   const std::array<ComPtr<ID3D11Texture2D>, 4> targets = {
-      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
-      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, grey_halves.data(), WIDTH * 8, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, grey_halves.data(), WIDTH * 8, D3D11_BIND_UNORDERED_ACCESS),
       Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nines.data(), WIDTH * 16, D3D11_BIND_UNORDERED_ACCESS),
       Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS)};
   std::array<ComPtr<ID3D11UnorderedAccessView>, 4> views;
@@ -1101,8 +1104,8 @@ static void TestGuides(const std::string& games) {
   context->CSSetUnorderedAccessViews(0, static_cast<UINT>(written.size()), written.data(), nullptr);
   context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
   context->ClearState();
-  const auto diffuse = Read(targets[0].Get(), 4);
-  const auto specular = Read(targets[1].Get(), 4);
+  const auto diffuse = tw_test::AlbedoBytes<uint8_t>(Read(targets[0].Get(), 8));
+  const auto specular = tw_test::AlbedoBytes<uint8_t>(Read(targets[1].Get(), 8));
   const auto normals = Read(targets[2].Get(), 16);
   const auto roughness = Read(targets[3].Get(), 1);
   size_t sky_bad = 0, diffuse_bad = 0, specular_bad = 0, normal_bad = 0, roughness_bad = 0, bare_differs = 0, ground = 0;

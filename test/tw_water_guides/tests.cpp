@@ -101,6 +101,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #include "../tw_ssr_shared.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/shared.h"
@@ -1649,8 +1650,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   bridge.depth = Storage(formats.depth);
   bridge.motion = Storage(formats.upscaler);
   bridge.output = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
-  bridge.diffuse_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
-  bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.diffuse_albedo = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.specular_albedo = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.normals = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.roughness = Storage(DXGI_FORMAT_R8_UNORM);
   bridge.rr_hit_distance = Storage(DXGI_FORMAT_R16_FLOAT);
@@ -1679,7 +1680,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   const ComputeStage compute;
   size_t compute_changed = 0;
   const auto read_guides = [&] {
-    return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.texture.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.texture.Get()),
+    return Guides{.diffuse = tw_test::AlbedoBytes<uint32_t>(Read<uint64_t>(bridge.diffuse_albedo.texture.Get())),
+                  .specular = tw_test::AlbedoBytes<uint32_t>(Read<uint64_t>(bridge.specular_albedo.texture.Get())),
                   .normals = Read<uint64_t>(bridge.normals.texture.Get()), .roughness = Read<uint8_t>(bridge.roughness.texture.Get())};
   };
   Guides sun_guides;
@@ -2405,8 +2407,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   Bar(bed_lighting && runtime.objects.water_bed.lighting == bed_lighting, false, "B23 the water's lighting constants kept in the same buffer from frame to frame");
   {
     const auto& kept = runtime.objects.water_bed.textures;
-    const auto diffuse = Read<uint32_t>(kept[1].texture.Get());
-    const auto specular = Read<uint32_t>(kept[2].texture.Get());
+    const auto diffuse = tw_test::AlbedoBytes<uint32_t>(Read<uint64_t>(kept[1].texture.Get()));
+    const auto specular = tw_test::AlbedoBytes<uint32_t>(Read<uint64_t>(kept[2].texture.Get()));
     const auto rough = Read<uint8_t>(kept[3].texture.Get());
     size_t wrong = 0;
     size_t told_apart = 0;

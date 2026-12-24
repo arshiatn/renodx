@@ -78,4 +78,12 @@ float3 RrSpecularAlbedo(float3 f0, float linear_roughness, float n_dot_v) {
   return saturate(f0 * max(scale, 0.f) + max(bias * saturate(f0.g * 50.f), 0.f));
 }
 
+// Ray Reconstruction's diffuse albedo guide beside `specular`, its specular albedo guide: never both 0 [NV: RTXPT 303b408
+// DenoisingGuidesBaker.hlsl:202, :492-495 "avoid settings both diff and spec albedo guides to 0"]. The guides' R11G11B10_FLOAT
+// (dlaa_bridge.hpp, RTXPT's RenderTargets.cpp:186-189 too) holds it; 8 bits stored it as 0.
+float3 RrDiffuseAlbedo(float3 diffuse, float3 specular) {
+  const float least_albedo = 0.0001f;
+  return (dot(diffuse + specular, 1.f / 3.f) < least_albedo) ? diffuse + least_albedo : diffuse;
+}
+
 #endif  // SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_

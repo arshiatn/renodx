@@ -19,8 +19,8 @@
 Texture2D<float4> gbuffer_normal : register(t0);    // channel 1
 Texture2D<float4> gbuffer_colour : register(t1);    // channel 2
 Texture2D<float4> gbuffer_material : register(t2);  // channel 3: x metal, y roughness, alpha the flags (x 255)
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 
@@ -55,14 +55,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float metal = has_material ? material.x : 0.f;
   const float dielectric = (diffuse_rule == 1.f) ? colour.a * 0.08f : 0.04f;
   const float3 specular = water ? (float3)0.02f : lerp((float3)dielectric, colour.rgb, metal);
-  diffuse_albedo[id.xy] = float4(water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular), 1.f);
   const float linear_roughness = saturate(has_material ? material.y : material.z);
   // Water's least roughness: a mirror's 0 has no width for the rays' filter and NVIDIA's denoiser [OURS: the game's water has no roughness].
   const float guide_roughness = water ? max(0.010000086f, water_roughness) : linear_roughness;
   const float2 uv = (float2(id.xy) + 0.5f - g_viewport_origin + g_vpos_texel_offset) * g_viewport_dimensions.zw;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), inv_projection);
   const float n_dot_v = dot(view, normalize(on_ray.xyz / on_ray.w));
-  specular_albedo[id.xy] = float4(sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v)), 1.f);
+  const float3 reflectance = sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v));
+  const float3 diffuse = water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(diffuse, reflectance), 1.f);
+  specular_albedo[id.xy] = float4(reflectance, 1.f);
   normals[id.xy] = float4(sky ? (float3)0.f : normalize(world), 0.f);
   roughness[id.xy] = sky ? 0.f : guide_roughness;
 }

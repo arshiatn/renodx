@@ -13,8 +13,8 @@
 Texture2D<float4> GBufferA : register(t0);  // world normal x 0.5 + 0.5
 Texture2D<float4> GBufferB : register(t1);  // metallic, specular, roughness, shading model
 Texture2D<float4> GBufferC : register(t2);  // base colour
-RWTexture2D<unorm float4> DiffuseAlbedo : register(u0);
-RWTexture2D<unorm float4> SpecularAlbedo : register(u1);
+RWTexture2D<float4> DiffuseAlbedo : register(u0);
+RWTexture2D<float4> SpecularAlbedo : register(u1);
 RWTexture2D<float4> Normals : register(u2);
 RWTexture2D<unorm float> Roughness : register(u3);
 
@@ -51,8 +51,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 view_ray = normalize(float3(ndc / projection, 1.f));
   const float3 view_normal = normal.x * world_to_view[0].xyz + normal.y * world_to_view[1].xyz + normal.z * world_to_view[2].xyz;
   const float n_dot_v = saturate(dot(view_normal, -view_ray));
-  DiffuseAlbedo[id.xy] = float4(base_colour * (1.f - metallic), 1.f);
-  SpecularAlbedo[id.xy] = float4(RrSpecularAlbedo(f0, roughness, n_dot_v), 1.f);
+  const float3 specular_albedo = RrSpecularAlbedo(f0, roughness, n_dot_v);
+  DiffuseAlbedo[id.xy] = float4(RrDiffuseAlbedo(base_colour * (1.f - metallic), specular_albedo), 1.f);
+  SpecularAlbedo[id.xy] = float4(specular_albedo, 1.f);
   Normals[id.xy] = float4(normal, 0.f);
   Roughness[id.xy] = roughness;
 }
