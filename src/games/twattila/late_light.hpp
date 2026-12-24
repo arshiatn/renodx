@@ -144,8 +144,9 @@ struct LateVertexShader {
 // The Dawnless Days ships the river's two under hashes of its own (the same code).
 // The last two are the ropes' (all 298 recorded draws, and its Shader Model 4.1 twin), their head the river's.
 constexpr std::array<LateVertexShader, 8> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .plane = true}, {.hash = 0x50CBD3EA, .plane = true}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
-// The battle's plane (Water Quality Ultra) and its river.
-constexpr std::array<uint32_t, 2> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935};
+// The battle's plane (Water Quality Ultra) and its river, then those without a shadow map of their own (forward_shadows.hpp LATE_WATER):
+// the placed water meshes, also the plane below Ultra and with the game's shadows off, and the river with them off.
+constexpr std::array<uint32_t, 5> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865};
 
 // What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
 // layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).

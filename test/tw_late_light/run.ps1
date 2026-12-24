@@ -22,13 +22,16 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
-  # tests.cpp's two rows of WATER_SHADERS, and no region reads of theirs.
+  # tests.cpp's five rows of WATER_SHADERS, and no region reads of theirs.
   $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
   foreach ($row in '{.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
-                   '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}') {
+                   '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}') {
     if (-not $addon.Contains($row)) { throw "WATER_SHADERS changed: $row" }
   }
-  if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }
+  if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB|2E69BF8E|52228234|5CB9A865)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }
 
   if ($Fxc -eq '') { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
   # The two committed geometry shaders are the source's.
