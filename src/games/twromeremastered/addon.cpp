@@ -820,8 +820,11 @@ void BuildRuntimeData() {
   for (const uint32_t hash : SMAA_EDGE_AND_WEIGHT_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash, .on_draw = [](reshade::api::command_list*) { return !twromeremastered::dlaa::Evaluated(); }};
   }
+  // The two that cut the picture at 1 (AMD CAS) run our copies (cas.hlsli), so the entries keep their code.
   for (const uint32_t hash : UPSCALER_PIXEL_SHADERS) {
-    custom_shaders[hash] = {.crc32 = hash, .on_draw = [](reshade::api::command_list* cmd_list) { return !twromeremastered::dlaa::Upscale(cmd_list); }};
+    auto& upscaler = custom_shaders[hash];
+    upscaler.crc32 = hash;
+    upscaler.on_draw = [](reshade::api::command_list* cmd_list) { return !twromeremastered::dlaa::Upscale(cmd_list); };
   }
   for (const uint32_t hash : twromeremastered::ray_tracing::AO_APPLY_PIXEL_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash,
@@ -1512,6 +1515,7 @@ void ConfigureAddon() {
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbgi = true, .bend = true, .smaa = true, .cmaa2 = true, .sssr = true,
                                                .detours = true}) +
+                   "\nUpscaler below 100% Resolution Scale: AMD FidelityFX CAS, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT License."
                    "\nUncharted 2 extended: Musa and DabVeed.",
           .section = "About",
       },

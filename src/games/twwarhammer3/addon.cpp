@@ -1881,6 +1881,8 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0xE441DBFFu, 0x709BE774u, 0xA7748703u, 0xDE0524D6u, 0x492ED8DAu}) {
     custom_shaders[hash].on_replace = [](auto*) { return shader_injection.someindicators != 1.f && IsHDRMode(); };
   }
+  // The geomantic web's lines on the campaign map: our copy without the cut at 1 in the HDR modes, else the game's bytes.
+  custom_shaders[0xB84E91DC].on_replace = [](auto*) { return IsHDRMode(); };
   // The game's auto exposure runs only where a scene's environment turns it on (in none of 95 traces): logged once.
   custom_shaders[0x1E448816].on_replace = [](auto*) {
     static std::atomic_bool logged = false;
