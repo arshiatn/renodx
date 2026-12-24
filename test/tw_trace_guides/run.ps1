@@ -121,7 +121,10 @@ static ComPtr<ID3D11Texture2D> first;
   # The mark left bound after its draw: the next solid is a plant.
   @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
   # A mark in the four bits the game's reflections ask for 1.
-  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
+  # A branch or a unit marked for Back-Face Rejection; a sail whose unit's row came first left without its cloth's mark.
+  @{ Name = 'M15'; File = 'material_id.hpp'; Kills = 'S3'; Old = '  if (wanted == MARKS_BACKFACE && mark != MARK_STRAND) return {};'; New = '' },
+  @{ Name = 'M16'; File = 'material_id.hpp'; Kills = 'S1 S3'; Old = '(reference & mark) == mark'; New = '(reference & mark) != 0' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
