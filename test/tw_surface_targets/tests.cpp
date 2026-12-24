@@ -28,10 +28,11 @@
 //       5 % more than half a degree off. A kind of draw that is wrong throughout is a small part of the picture, so of each kind's shaders
 //       with 1000 or more such pixels alone: at most a tenth (as S2) off where the neighbours' normals are the pixel's own, a whole facet,
 //       and at most half off at all. Triangles smaller than a pixel have no plane among the pixels: they are off without a fault, but one by
-//       one, never as a facet.
+//       one, never as a facet. The shipped places' pass (rt_positions_eye) hands each on where the place is the draw's own, else 0 (99.99 %).
 //   Planted: the moving draws alone must fail S2; a pair from before a reader's pass bound again must fail S2 or S4 (told where the
 //   frame has such a pass: --rounds 2 with a sea); the rows of a camera that has turned one degree must be more than half a degree off on
-//   more than half of S6's planes; each kind's normals mirrored must fail its S6.
+//   more than half of S6's planes; each kind's normals mirrored must fail its S6; places
+//   without the draws' words must hand on none.
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
 #undef main
@@ -634,8 +635,8 @@ static std::array<double, 16> InverseFromEye() {
   return twattila::frame_history::Inverse(from_eye).value();
 }
 
-// The shipped shader's places of `depth` and the draws' words.
-static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11ShaderResourceView* words) {
+// The shipped shader's places of `depth` and the draws' words; in `handed` the draws' normals as it hands them on with the places.
+static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11ShaderResourceView* words, ID3D11ShaderResourceView* normals, std::vector<uint32_t>* handed) {
   const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   struct {
     std::array<float, 16> inverse;
@@ -649,32 +650,40 @@ static std::vector<std::array<float, 4>> Places(ID3D11Texture2D* depth, ID3D11Sh
   ComPtr<ID3D11ShaderResourceView> depth_view;
   ComPtr<ID3D11Texture2D> places;
   ComPtr<ID3D11Texture2D> sun;
-  std::array<ComPtr<ID3D11UnorderedAccessView>, 2> outputs;
+  ComPtr<ID3D11Texture2D> faces;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 3> outputs;
   D3D11_TEXTURE2D_DESC desc = {.Width = render_size[0], .Height = render_size[1], .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   device->CreateBuffer(&buffer_desc, &initial, buffer.GetAddressOf());
   device->CreateComputeShader(__rt_positions_eye.data(), __rt_positions_eye.size(), nullptr, shader.GetAddressOf());
   device->CreateShaderResourceView(depth, &view, depth_view.GetAddressOf());
   device->CreateTexture2D(&desc, nullptr, places.GetAddressOf());
+  desc.Format = DXGI_FORMAT_R32_UINT;
+  device->CreateTexture2D(&desc, nullptr, faces.GetAddressOf());
+  desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
   desc.Width = 8;
   desc.Height = 1;
   device->CreateTexture2D(&desc, nullptr, sun.GetAddressOf());
   device->CreateUnorderedAccessView(places.Get(), nullptr, outputs[0].GetAddressOf());
   device->CreateUnorderedAccessView(sun.Get(), nullptr, outputs[1].GetAddressOf());
+  device->CreateUnorderedAccessView(faces.Get(), nullptr, outputs[2].GetAddressOf());
   context->ClearState();
-  const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view.Get(), words};
-  const std::array<ID3D11UnorderedAccessView*, 2> out = {outputs[0].Get(), outputs[1].Get()};
+  const std::array<ID3D11ShaderResourceView*, 3> inputs = {depth_view.Get(), words, normals};
+  const std::array<ID3D11UnorderedAccessView*, 3> out = {outputs[0].Get(), outputs[1].Get(), outputs[2].Get()};
   context->CSSetShader(shader.Get(), nullptr, 0);
   context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-  context->CSSetShaderResources(0, 2, inputs.data());
-  context->CSSetUnorderedAccessViews(0, 2, out.data(), nullptr);
+  context->CSSetShaderResources(0, 3, inputs.data());
+  context->CSSetUnorderedAccessViews(0, 3, out.data(), nullptr);
   context->Dispatch((render_size[0] + 7) / 8, (render_size[1] + 7) / 8, 1);
   context->ClearState();
+  *handed = ReadTexels<uint32_t>(faces.Get());
   return ReadTexels<std::array<float, 4>>(places.Get());
 }
 
 static std::vector<std::array<float, 4>> places_drawn;   // with the draws' own view depth
 static std::vector<std::array<float, 4>> places_stored;  // from the depth alone
+static std::vector<uint32_t> faces_drawn;                // the normals handed on with the first
+static std::vector<uint32_t> faces_stored;               // and with the second: no place is a draw's own there
 
 static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool want_places) {
   const auto started = std::chrono::steady_clock::now();
@@ -852,8 +861,8 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
                 if (arm == Arm::OURS && words_of != nullptr) pictures.owners = ReadTexels<uint32_t>(writers.owners.Get());
               }
               if (arm == Arm::OURS && want_places) {
-                places_drawn = Places(scene.Get(), targets.drawn_depth.Get());
-                places_stored = Places(scene.Get(), nullptr);
+                places_drawn = Places(scene.Get(), targets.drawn_depth.Get(), targets.drawn_face.Get(), &faces_drawn);
+                places_stored = Places(scene.Get(), nullptr, targets.drawn_face.Get(), &faces_stored);
               }
             }
           }
@@ -1139,7 +1148,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
               static_cast<long long>(count([](const DrawFacts& draw) { return draw.row != nullptr; })), plan.gbuffer_end, plan.listed_end);
   const Pictures plain = Run(&frame, plan, Arm::PLAIN, 1, false);
   const Pictures moving = Run(&frame, plan, Arm::MOVING, rounds, false);
-  const Pictures ours = Run(&frame, plan, Arm::OURS, rounds, !places.empty());
+  const Pictures ours = Run(&frame, plan, Arm::OURS, rounds, true);
   for (const auto& note : ours.outcome.notes) {
     if (std::ranges::find(plain.outcome.notes, note) == plain.outcome.notes.end()) std::printf("  only with ours: %s\n", note.c_str());
   }
@@ -1224,6 +1233,24 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
     Check(!planted.Wrong(kind).empty(), std::format("PLANTED mirrored normals of {} must be found", kind),
           std::format("{:.3f} % of the whole picture's off", Percent(planted.off, planted.flat)));
   }
+  // What the rays get: the pass that makes their places hands each normal on where the place is of the draw's own view depth, else 0
+  // (rt_positions.cs_5_0.hlsl `faces`). Not asked bit for bit: the shader compares the word in float32, OwnViewDepth in double, and the
+  // two part only where a word lies right at the limit.
+  const auto handed_wrong = [&](const std::vector<uint32_t>& handed) {
+    size_t wrong = 0;
+    for (size_t at = 0; at < ours.faces.size(); ++at) {
+      const uint32_t stored = ours.depth[at] & 0xFFFFFFu;
+      const bool own = stored != 0 && stored != 0xFFFFFFu && OwnViewDepth(ours.words[at], stored / 16777215.0) != 0.f;
+      wrong += (handed.size() != ours.faces.size() || handed[at] != (own ? ours.faces[at] : 0u) ? 1u : 0u);
+    }
+    return Percent(wrong, ours.faces.size());
+  };
+  const double drawn_wrong = handed_wrong(faces_drawn);
+  Check(!ours.faces.empty() && drawn_wrong <= 0.01, "S6 the rays' places bring the normal along, 0 where the place is not the draw's own",
+        std::format("{:.4f} % of the picture otherwise", drawn_wrong));
+  const double stored_wrong = handed_wrong(faces_stored);
+  Check(!faces_stored.empty() && std::ranges::all_of(faces_stored, [](uint32_t face) { return face == 0; }) && stored_wrong > 5.0,
+        "PLANTED places without the draws' words bring none, and that must be found", std::format("{:.3f} % of the picture otherwise", stored_wrong));
   rows_turned = 1.0 / 57.29577951;
   const Faces turned = JudgeFaces(plan, plain, Run(&frame, plan, Arm::OURS, rounds, false));
   rows_turned = 0.0;
