@@ -89,7 +89,9 @@
 //    deferred skins (PLAIN_AO's list), t49 the same everywhere, two bands, part 3's frames (a) and (c), lighting c11.x 1 and 0. Now: the
 //    row's chain; old: the form before (its own shadow's end; the 4 without a shadow: the lobe's two reads twice).
 //    B1 Now is a straight line in t49: |out(v) - (out(0) + v (out(1) - out(0)))| <= 1e-4 |out(0)| at v 0.25, 0.5, 0.75 (a saturated o0:
-//    only values whose out(0) and out(1) lie in [0, 0.999], at least a quarter of them so, else a setup failure). Control: old
+//    only values whose out(0) and out(1) lie in [0, 0.999], at least a quarter of them so, else a setup failure). Counted apart, not
+//    judged: out(v) = 0 where the line itself is below 2 x 2^-126. Direct3D has no numbers below 2^-126, the smallest normal one: they
+//    are 0 (D3D11.3 functional spec 3.1.3.2), and these shaders double the highlight after its product with the sun. Control: old
 //    at 0.5 on frame (c) is off its line. B2 now(0) == old(0) == the game's shader and now(1) == old(1) == the game's with sun_colour
 //    0, bit for bit. B3 the 20 with a shadow of their own, their maps lit or shadowed by chance value by value (at least 1% of the
 //    sunlit values partly shadowed, else a setup failure): now(0) == the game's shader there, now(1) == sun_colour 0, bit for bit,
@@ -1832,6 +1834,7 @@ int main(int argc, char** argv) {
     const auto filter_view = everywhere(DXGI_FORMAT_R32G32B32A32_FLOAT, FILTER);
     struct OnLine {
       uint64_t off = 0, judged = 0, values = 0;
+      uint64_t flushed = 0;  // 0 where the line is below 2 x 2^-126
       double largest = 0.0;  // in |lit|
     };
     // `p` against lit + share (dark - lit), by `bar` x |lit|.
@@ -1846,7 +1849,11 @@ int main(int argc, char** argv) {
         ++sum->values;
         if (clamped && !(inside(lit[at]) && inside(dark[at]))) continue;
         ++sum->judged;
-        const double from = lit[at], apart = std::fabs(p[at] - (from + (share * (dark[at] - from))));
+        const double from = lit[at], wanted = from + (share * (dark[at] - from)), apart = std::fabs(p[at] - wanted);
+        if (p[at] == 0.f && wanted != 0.0 && std::fabs(wanted) < 2.0 * FLT_MIN) {
+          ++sum->flushed;
+          continue;
+        }
         if (!(apart <= bar * std::fabs(from))) ++sum->off;
         if (from != 0.0) {
           sum->largest = std::max(sum->largest, apart / std::fabs(from));
@@ -1945,9 +1952,10 @@ int main(int argc, char** argv) {
                                                  tint.off != 0 || tint_line.off != 0, (frame_name == 'c' && old_line.off == 0) || untinted == 0,
                                                  !judged_enough || !half_enough};
             for (size_t bar = 0; bar < BARS; ++bar) bad[bar] = bad[bar] || cell[bar];
-            std::printf("part 5 %08X frame (%c) %s, %u sample(s)%s: B1 %llu of %llu off (largest %.3g), old form at 0.5 %llu off (largest %.3g); B2 %llu apart; ",
+            std::printf("part 5 %08X frame (%c) %s, %u sample(s)%s: B1 %llu of %llu off (largest %.3g; %llu flushed to 0), old form at 0.5 %llu off (largest %.3g); B2 %llu apart; ",
                         row.hash, frame_name, hdr ? "HDR" : "SDR", samples, clamped ? ", o0 saturated" : "", static_cast<unsigned long long>(now_line.off),
-                        static_cast<unsigned long long>(now_line.judged), now_line.largest, static_cast<unsigned long long>(old_line.off), old_line.largest,
+                        static_cast<unsigned long long>(now_line.judged), now_line.largest, static_cast<unsigned long long>(now_line.flushed),
+                        static_cast<unsigned long long>(old_line.off), old_line.largest,
                         static_cast<unsigned long long>(ends));
             if (own_shadow) {
               std::printf("B3 %llu apart, %llu off (largest %.3g), %.1f%% partly shadowed; ", static_cast<unsigned long long>(half_ends),
