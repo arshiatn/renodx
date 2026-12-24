@@ -127,9 +127,10 @@ static const float PLACEMENT_REACH = 0.5f;
 static const float PLACEMENT_CELL = 1.f;
 
 // The cells' and reach's scale, the world's units in a metre: 1 in a battle, on the campaign map the game's own (`campaign`:
-// frame_history.hpp PlacementWord, its bits) [NV: one scale a scene for every distance, RTX Remix's sceneScale, dxvk-remix a437ee8
-// rtx_options.h:306, :1531 getMeterToWorldUnitScale]. In metres unscaled a city shares a cell's slots and its pieces take a
-// neighbour's place (ATN's v120 trace: city walls jittering, ~95 pixels of motion with a still camera).
+// frame_history.hpp PlacementWord, its bits) [NV: RTX Remix has one such number a game too, dxvk-remix a437ee8 rtx_options.h:306
+// sceneScale, :1531 getMeterToWorldUnitScale; its uniqueObjectDistance, :527, is set in the game's units]. With a battle's 1 a city
+// shares a cell's slots there and its pieces take a neighbour's place (ATN's v120 trace: city walls jittering, ~95 pixels of
+// motion with a still camera).
 float PlacementScale(uint campaign)
 {
   return (campaign != 0u) ? asfloat(campaign) : 1.f;
