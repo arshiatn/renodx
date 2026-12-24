@@ -43,6 +43,11 @@ RT_PT_BIT PT_BODIES_SAME_SCENE = 512u;
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/SharedShaderInclude/SharedShaderInclude/PTParameters.h:49
 // sampleEnvMapOnSecondaryMiss.
 RT_PT_BIT PT_SKY_FIRST = 1024u;
+// PT_LAST_SCENE (-D PT_BODY_POINTS=3): last frame's scene is bound beside today's (its top level, records and corners), so the
+// temporal pass takes Falcor's option for moving scenes, both halves: the light of a kept point is traced anew, and the way back is
+// asked in last frame's scene. Without it neither half.
+// src: Falcor@759aad0:Source/Modules/ReSTIRPathTracing/ReSTIRPathTracing.cpp:128-129 temporalUpdateForDynamicScene.
+RT_PT_BIT PT_LAST_SCENE = 8192u;
 
 struct PtConstants {
   // The library's per-pass parameters. The name is NVIDIA's sample's: the library's neighbour choice reads

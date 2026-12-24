@@ -42,6 +42,7 @@ class Chain {
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
   bool object_normals = false;               // a moved object's normals move with it
   bool one_material = false;                 // one colour and roughness on every tile
+  std::string temporal_pass = "rt_pt_temporal.hlsl";  // or a test's file around it
 
   explicit Chain(Picture* picture) : picture_(picture) {}
 
@@ -83,8 +84,8 @@ class Chain {
     return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
   }
   bool Reuse(const std::vector<std::string>& defines = {}) {
-    if (temporal_scene == nullptr) return Pass("rt_pt_temporal.hlsl", defines);
-    return temporal_scene(true) && Pass("rt_pt_temporal.hlsl", defines) && temporal_scene(false);
+    if (temporal_scene == nullptr) return Pass(temporal_pass, defines);
+    return temporal_scene(true) && Pass(temporal_pass, defines) && temporal_scene(false);
   }
   // PtPassesOf's passes in its order; `defines`: the spatial pass's.
   bool AllPasses(std::vector<std::string> defines = {}) {

@@ -13,13 +13,25 @@
 // edge, in the reservoirs' last block) gets an empty reservoir.
 #if defined(PT_BODY_POINTS)
 #define PT_LAST_NUMBERS  // last frame's reservoirs hold last frame's numbers of the bodies (rt_pt_reservoir.hlsli)
+#if PT_BODY_POINTS == 3
+#define PT_LAST_SCENE_BUILD  // rt_scene.hlsli: this pass's rays may ask last frame's scene
+#endif
 #endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/PT/BoilingFilter.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
+#if defined(PT_LAST_SCENE_BUILD)
+#include "./rt_pt_last_scene.hlsli"
+#define RTXDI_ComputeHybridShift   PtTemporalShift
+#define RTXDI_FinalizePTResampling PtTemporalEnd
+#endif
 #include "Rtxdi/PT/TemporalResampling.hlsli"
+#if defined(PT_LAST_SCENE_BUILD)
+#undef RTXDI_ComputeHybridShift
+#undef RTXDI_FinalizePTResampling
+#endif
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
