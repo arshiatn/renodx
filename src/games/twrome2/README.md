@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Changed: **Reflection Quality** stops at 1024 steps with the Hierarchical method, as in Attila: 16x is now the same as 8x. (Not run
+  in game.)
 - Changed: **DLSS, FSR and XeSS run before bloom, exposure and tone mapping**, the place NVIDIA's guide asks for. Depth of field,
   heat haze, god rays, fog of war and film grain are drawn over the finished picture at your display's size and no longer go
   through the upscaler. While a unit's selection ring is on screen they run right before the tone mapper. (Not run in game.)
