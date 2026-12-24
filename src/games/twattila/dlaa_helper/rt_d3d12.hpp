@@ -13286,10 +13286,10 @@ class RtScene12 {
   };
   // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
   // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
-  // requests, not each one); none when the prefix reaches `end`.
+  // requests, not each one); none when the prefix reaches `end`. Never past the region's room (MapPools refuses an `end`
+  // there: an assert would end the shipped helper).
   PoolTileRun PoolTilesFor(size_t index, uint64_t end) const {
     const PoolRegion& region = pool_regions_[index];
-    assert(end <= region.room);
     if (region.buffer == nullptr || end <= region.mapped) return {};
     const uint64_t stepped = std::min(Align(end, POOL_MAP_STEP_BYTES), region.room);
     const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
@@ -13304,8 +13304,10 @@ class RtScene12 {
   // the 5090: 1,024 tiles in one range 0.3 ms, in 1,024 calls 80 ms). Nothing is unmapped while the scene lives (the pools
   // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made (one
   // line each, `what` names the regions: "the pools", "Mega Geometry's room"). False: no memory for them (the region
-  // stays as it was; the line says CreateHeap's first failure) or a removed device (its own line).
-  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what) {
+  // stays as it was; the line says CreateHeap's first failure) or a removed device (its own line), or an end past what is
+  // reserved. `spare_tiles` must be free behind them too: what grows on its own leaves the pools, mapped later in the same
+  // request and without which the scene is lost, their next heap (R-668 A2).
+  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what, uint64_t spare_tiles = 0) {
     if (!tiled_pools_) return true;
     struct Run {
       PoolRegion* region;
@@ -13315,12 +13317,18 @@ class RtScene12 {
     std::vector<Run> runs;
     uint64_t tiles = 0;
     for (const auto& [index, end] : wanted) {
+      if (end > pool_regions_[index].room) {
+        slow_report_ += std::format("{}[TW ray tracing] More asked than reserved: {} bytes of the {} of region {} ({}).", (slow_report_.empty() ? "" : "\n"),
+                                    end, pool_regions_[index].room, index, what);
+        return false;
+      }
       if (const auto [first, count, taken] = PoolTilesFor(index, end); count != 0) {
         runs.push_back({.region = &pool_regions_[index], .first = first, .tiles = count});
         tiles += taken;
       }
     }
     if (runs.empty()) return true;
+    const uint64_t tiles_needed = tiles + spare_tiles;
     const uint64_t heaps_begun = (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES;
     HRESULT refused = S_OK;
     const auto take = [&](PoolHeapsMade made) {
@@ -13330,19 +13338,20 @@ class RtScene12 {
     if (pool_heaps_coming_.valid() && pool_heaps_coming_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       take(pool_heaps_coming_.get());
     }
-    if (FreePoolTiles() < tiles) {
+    if (FreePoolTiles() < tiles_needed) {
       const auto waited_from = std::chrono::steady_clock::now();
       if (pool_heaps_coming_.valid()) {
         take(pool_heaps_coming_.get());
       }
-      if (FreePoolTiles() < tiles) {
-        take(PoolHeaps(PoolHeapsFor(tiles)));
+      if (FreePoolTiles() < tiles_needed) {
+        take(PoolHeaps(PoolHeapsFor(tiles_needed)));
       }
       const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
-      if (FreePoolTiles() < tiles) {
+      if (FreePoolTiles() < tiles_needed) {
         if (!RefusedByRemoval(std::format("{} MB of {} were being mapped", (tiles * POOL_TILE_BYTES) >> 20, what))) {
-          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {} (CreateHeap 0x{:08X}).",
+          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {}{} (CreateHeap 0x{:08X}).",
                                       (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
+                                      ((spare_tiles != 0) ? std::format(" and {} MB kept for the pools", (spare_tiles * POOL_TILE_BYTES) >> 20) : std::string()),
                                       static_cast<uint32_t>(refused));
         }
         return false;
@@ -13901,7 +13910,8 @@ class RtScene12 {
     std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
     std::array<ComPtr<ID3D12Resource>, 4 + CLUSTER_BLASES> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
-    PoolHeapsMade new_heaps;
+    PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
+    bool refused = false;     // fewer than asked: the worker's room is given back for its heaps alone
   };
   // The CPU writes the CLASes' arguments through a pointer at it.
   static_assert(CLUSTER_ARGS_OFFSET % alignof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == 0);
@@ -13965,7 +13975,8 @@ class RtScene12 {
     if (made->room > TestRoomLimit()) return false;
     if (tiled_pools_) {
       made->new_heaps = PoolHeaps(made->heaps);
-      return SUCCEEDED(made->new_heaps.refused);
+      made->refused = FAILED(made->new_heaps.refused);
+      return !made->refused;
     }
     for (size_t index = 0; index < made->buffers.size(); ++index) {
       made->buffers[index] = ClusterBuffer(made->bytes[index], CLUSTER_ROOM_STATES[index]);
@@ -13979,15 +13990,14 @@ class RtScene12 {
 
   // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
   // ones released once the GPU is past this request, those its rays read once no request can ask them). False: no memory
-  // for its tiles (the room stays as it was).
+  // for its tiles and a heap more, the pools' (the room stays as it was).
   [[nodiscard]] bool UseClusterRoom(ClusterRoom* made) {
     if (tiled_pools_) {
-      for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
       std::array<PoolWant, 4 + CLUSTER_BLASES> wanted = {};
       for (size_t index = 0; index < wanted.size(); ++index) {
         wanted[index] = {.region = POOL_ROOM + index, .end = made->bytes[index]};
       }
-      if (!MapPools(wanted, "Mega Geometry's room")) return false;
+      if (!MapPools(wanted, "Mega Geometry's room", POOL_HEAP_TILES)) return false;
     } else {
       const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> room = ClusterRoomMembers();
       for (size_t index = 0; index < room.size(); ++index) {
@@ -16723,13 +16733,19 @@ class RtScene12 {
     };
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       const std::unique_ptr<ClusterRoom> made = cluster_growing_.get();
-      if (made && (made->built < built_limit_ || (!templates_off && made->room - made->built < cluster_room_ - built_limit_))) {
-        // A run grew past it inside a request meanwhile (grow_now): not put in (it would shrink that run), its heaps kept
-        // for the next tiles. Templates off: the templated part holds nothing, so it may shrink.
+      // Its heaps first, whatever becomes of the room: the pools' next tiles come from them. A moved-out heap left in the
+      // list would count as free tiles (cleared).
+      if (made) {
         for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
-      } else if (made && UseClusterRoom(made.get())) {
+        made->new_heaps.heaps.clear();
+      }
+      // A run grew past it inside a request meanwhile (grow_now): not put in (it would shrink that run). Templates off: the
+      // templated part holds nothing, so it may shrink.
+      const bool outgrown = made && !made->refused
+                            && (made->built < built_limit_ || (!templates_off && made->room - made->built < cluster_room_ - built_limit_));
+      if (made && !made->refused && !outgrown && UseClusterRoom(made.get())) {
         say_room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1));
-      } else {
+      } else if (!outgrown) {
         clusters_tier_below();
       }
     }
@@ -16799,7 +16815,7 @@ class RtScene12 {
             made->heaps = PoolHeapsFor(room_tiles(*made) + POOL_HEAP_TILES);
           }
           cluster_growing_ = std::async(std::launch::async, [this, made = std::move(made)]() mutable -> std::unique_ptr<ClusterRoom> {
-            if (!MakeClusterRoom(made.get())) return nullptr;
+            if (!MakeClusterRoom(made.get()) && !made->refused) return nullptr;
             return std::move(made);
           });
         } else {
