@@ -1622,6 +1622,9 @@ inline void OnPresent() {
       // as Ryse's and Shogun 2's defaults, reuse -46 %).
       .reuse_lean = state.traced_bounce == 2,
       .reuse_near = state.traced_bounce == 2,
+      // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED]. rt_core's
+      // own Basic counts a neighbour that does not see the light: dark right beside objects.
+      .reuse_balanced = 2,
       .nrd = state.denoiser != 0.f,
   });
   // The profile's steps: present to present while it records; at its end one line, each step's milliseconds a frame.

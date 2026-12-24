@@ -13,7 +13,7 @@
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
 # (sprites.cpp), likewise. -Fault: the test built over the add-on's headers with one line
-# broken, it must fail (replaced, sky, twice, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
+# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, scissor, samples, depth: with -Sprites, s5, s7, s2, s8, s6, s6, s6). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
@@ -32,7 +32,7 @@ param(
   [switch]$Options,
   [switch]$Light,
   [switch]$Sprites,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera', 'samples', 'depth')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'scissor', 'maps', 'camera', 'samples', 'depth', 'basic')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -110,7 +110,7 @@ $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
-        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
@@ -132,6 +132,7 @@ if ($Fault -and -not $RunOnly) {
     'scissor' { "      host->SetScissorRect(&scissor);`n      host->SetPixelShader(game_shader.Get());", '      host->SetPixelShader(game_shader.Get());' }
     'samples' { 'const bool multisampled = atlas.MultiSampleType != D3DMULTISAMPLE_NONE;', 'const bool multisampled = false;' }
     'depth' { 'host->SetDepthStencilSurface(game_depth != nullptr ? sprites.depths[index].Get() : nullptr);', '' }
+    'basic' { "      .reuse_balanced = 2,`n", '' }
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }

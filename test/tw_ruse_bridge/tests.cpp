@@ -113,7 +113,8 @@
 //    itself, against the ambient x the sky seen (light_holds): on the open ground, before a wall the last picture holds no light of (the
 //    paths light it themselves), and before it while the last picture is nearly black.
 //    Faults (run.ps1 -Fault): replaced (the add-on never tells its pass so; the last light alone fails), sky (no ambient cube: no sky),
-//    twice (the helper not told that the picture holds the sky: the wall's foot alone fails).
+//    twice (the helper not told that the picture holds the sky: the wall's foot alone fails), basic (rt_core's own Balanced ReSTIR
+//    Light in place of Ray Traced: the asked flags fail).
 // 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
 //    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
 //    Fault (run.ps1 -Fault bare): the atlas without its second layer; the guides alone fail.
@@ -2698,6 +2699,16 @@ int main(int argc, char** argv) {
         }
         CHECK(first.ground > 1000 * SCENE_AREA && first.kept_right * 100 >= first.ground * 99);
         CHECK(first.light_right * 100 >= first.ground * 99);
+        if (mode == 2) {
+          // What the helper is asked for: RTXDI's passes with the ray-traced bias correction, the sky in their reservoirs.
+          namespace asked = twattila::dlaa_bridge;
+          const uint32_t flags = asked::bridge.shared->rt_path_flags;
+          constexpr uint32_t REUSE = asked::RT_PATH_REUSE | asked::RT_PATH_REUSE_LEAN | asked::RT_PATH_REUSE_NEAR | asked::RT_PATH_REUSE_BALANCED
+                                     | asked::RT_PATH_REUSE_BALANCED_RAYTRACED;
+          const bool ray_traced_reuse = (flags & (REUSE | asked::RT_PATH_SKY_APART)) == REUSE;
+          std::printf("Path-Traced's reuse asked for: 0x%08X\n", flags);
+          CHECK(ray_traced_reuse);
+        }
         CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
         CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
         CHECK(last.light_right * 100 >= last.ground * 99);
