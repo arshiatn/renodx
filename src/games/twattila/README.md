@@ -6,6 +6,8 @@
 - New (64-bit, on by default): **Clean Sky** (Extra (Experimental)) removes the color steps from the battle sky. The game computes its
   sky, adds a little noise and rounds it to 5 or 6 bits a color; now it is kept in 16 bits without the noise, and so is the picture
   it is drawn into. Applies after a restart; needs the 64-bit engine plugin that comes with the mod. (Not run in game.)
+- New (64-bit): **Output SDR** on a display that takes 8 bits a color gets NVIDIA's fine, still dither over the finished picture: no
+  color steps in smooth skies and walls. 10-bit displays and HDR stay as they are. (Not run in game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.

@@ -159,6 +159,8 @@ struct ShaderInjectData {
   float smoke_torch_level;  // lit particles: 1 torches and fires light them at RTX Remix's level (rt_smoke_light.hlsli)
 
   float sky_float_dither;  // Clean Sky: 1 this sky draw goes into the game's R11G11B10_FLOAT (shaders/sky00)
+
+  float sdr_dither;  // 1: Output SDR on a display that takes 8 bits a colour (output_encoding.hpp)
 };
 
 #define SI shader_injection
@@ -169,6 +171,7 @@ struct ShaderInjectData {
 // SDR output (displays without HDR): the display's white is the game's and the UI's.
 #define ATTILA_SDR_OUTPUT (SI.swap_chain_encoding == 2.f)
 #define TW_SDR_LINEAR_OUTPUT SI.sdr_linear_output  // swap_chain_proxy.hlsli
+#define TW_SDR_DITHER SI.sdr_dither                // the same
 // Peak relative to Paper White, at least 1 (Paper White can be set above Peak).
 #define HDR_PEAK (ATTILA_SDR_OUTPUT ? 1.f : max(SI.peak_white_nits / SI.diffuse_white_nits, 1.f))
 // Paper White relative to UI.

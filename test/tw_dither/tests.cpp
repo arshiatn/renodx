@@ -8,6 +8,9 @@
 // their mean is the colour's to 0.05 of the target's step, over all and for each colour more than 2 steps from a power of 2 (the step
 // changes there: printed, no bar). Black stays black, and without the flag the shader's value is the cube's to the bit.
 // Must fail: the half step left out (planted in the shader's text); the draw without the noise.
+// O: the swap chain proxy's SDR output (swap_chain_proxy.hlsli), 64 colours on 256 x 256 pixels each: the 10-bit chain cut to a display's
+// 8 bits keeps the signal's mean to 0.05 of a code; black and white stay exact; the float chain (linear light) holds the same signal;
+// HDR10's and scRGB's pictures have the same bits with the flag and without. Must fail: no flag; the dither planted in HDR10's branch.
 // tests.exe <repository>
 
 #include <algorithm>
@@ -49,9 +52,11 @@ void Bar(bool good, const std::string& text) {
 }
 
 // A shader file of the repository, with one text (once in it) planted in place of another.
-ComPtr<ID3D11PixelShader> Compile(const std::string& path, const char* target, const std::string& from = "", const std::string& to = "") {
+ComPtr<ID3D11PixelShader> Compile(const std::string& path, const char* target, const std::string& from = "", const std::string& to = "",
+                                  const std::string& first_line = "") {
   std::ifstream file(path, std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(file)), {});
+  text.insert(0, first_line);
   if (!from.empty()) {
     const size_t at = text.find(from);
     if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
@@ -197,6 +202,91 @@ void TestSky(const std::string& games) {
       "S black stays black");
 }
 
+using Texel = std::array<float, 4>;
+
+ComPtr<ID3D11ShaderResourceView> OneColor(const Texel& color) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA content = {.pSysMem = color.data(), .SysMemPitch = sizeof(color)};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateTexture2D(&desc, &content, &texture);
+  device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+  return view;
+}
+
+void TestOutput(const std::string& games) {
+  const std::string path = games + "twattila/swap_chain_proxy.hlsli";
+  const std::string shared = "#include \"./shared.h\"\n";
+  const ComPtr<ID3D11PixelShader> output = Compile(path, "ps_5_0", "", "", shared);
+  const ComPtr<ID3D11PixelShader> hdr_fault =
+      Compile(path, "ps_5_0", "x = renodx::color::pq::EncodeSafe(x);",
+              "x = renodx::color::pq::EncodeSafe(x); if (TW_SDR_DITHER != 0.f) x += OutputDither(uint2(vpos.xy), x) * (1.f / 255.f);", shared);
+  if (output == nullptr || hdr_fault == nullptr) return;
+  // `swap_chain_encoding`: 0 HDR10, 1 scRGB, 2 SDR. Gamma Correction on: the SDR signal is the frame's.
+  const auto settings = [](float encoding, bool dither, bool linear = false) {
+    ShaderInjectData injection = {};
+    injection.peak_white_nits = 1000.f;
+    injection.diffuse_white_nits = 203.f;
+    injection.graphics_white_nits = 203.f;
+    injection.gamma_correction = 1.f;
+    injection.hdr = 3.f;
+    injection.swap_chain_encoding = encoding;
+    injection.sdr_linear_output = (linear ? 1.f : 0.f);
+    injection.sdr_dither = (dither ? 1.f : 0.f);
+    return injection;
+  };
+  std::mt19937 random(8);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  constexpr int COLORS = 64;
+  std::array<double, 2> worst = {};  // by the flag
+  bool linear_same = true;
+  bool hdr_same = true;
+  bool fault_same = true;
+  for (int index = 0; index < COLORS; ++index) {
+    const Texel color = {unit(random), unit(random), unit(random), 1.f};
+    const auto view = OneColor(color);
+    for (const bool dither : {false, true}) {
+      const std::vector<uint32_t> chain = Draw<uint32_t>(output.Get(), view.Get(), settings(2.f, dither), DXGI_FORMAT_R10G10B10A2_UNORM);
+      for (size_t channel = 0; channel < 3; ++channel) {
+        double sum = 0.0;
+        for (const uint32_t value : chain) sum += std::floor((((value >> (channel * 10)) & 1023u) / 1023.0 * 255.0) + 0.5);
+        double& largest = worst[(dither ? 1 : 0)];
+        largest = std::max(largest, std::abs((sum / static_cast<double>(chain.size())) - (color[channel] * 255.0)));
+      }
+    }
+    const auto signal = Draw<Texel>(output.Get(), view.Get(), settings(2.f, true), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto light = Draw<Texel>(output.Get(), view.Get(), settings(2.f, true, true), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    for (size_t texel = 0; texel < signal.size(); ++texel) {
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double linear = light[texel][channel];
+        const double encoded = ((linear <= 0.0031308) ? (linear * 12.92) : ((1.055 * std::pow(linear, 1.0 / 2.4)) - 0.055));
+        linear_same = linear_same && std::abs(encoded - signal[texel][channel]) < 2e-5;
+      }
+    }
+    // Colours outside BT.709 too: the frame is signed there.
+    const auto wide = OneColor({(color[0] * 2.2f) - 0.2f, (color[1] * 2.2f) - 0.2f, (color[2] * 2.2f) - 0.2f, 1.f});
+    for (const float encoding : {0.f, 1.f}) {
+      const auto picture = [&](ID3D11PixelShader* shader, bool dither) {
+        return Draw<Texel>(shader, wide.Get(), settings(encoding, dither), DXGI_FORMAT_R32G32B32A32_FLOAT);
+      };
+      hdr_same = hdr_same && picture(output.Get(), false) == picture(output.Get(), true);
+      fault_same = fault_same && picture(hdr_fault.Get(), false) == picture(hdr_fault.Get(), true);
+    }
+  }
+  std::printf("  the 8-bit display's mean from the signal, worst colour, in codes: %.4f dithered, %.4f not\n", worst[1], worst[0]);
+  Bar(worst[1] <= 0.05, "O SDR on 8 bits: the mean is the signal");
+  Bar(worst[0] > 0.05, "O must fail: without the flag");
+  Bar(linear_same, "O the float chain's linear light holds the same dithered signal");
+  Bar(hdr_same, "O HDR10 and scRGB: the same bits with the flag and without");
+  Bar(!fault_same, "O must fail: the dither in HDR10's branch");
+  for (const float end : {0.f, 1.f}) {
+    const auto exact = Draw<Texel>(output.Get(), OneColor({end, end, end, 1.f}).Get(), settings(2.f, true), DXGI_FORMAT_R32G32B32A32_FLOAT);
+    Bar(std::ranges::all_of(exact, [end](const Texel& value) { return value == Texel{end, end, end, 1.f}; }),
+        ((end == 0.f) ? "O black stays black" : "O white stays white"));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -223,6 +313,7 @@ int main(int argc, char** argv) {
 
   const std::string games = std::string(argv[1]) + "/src/games/";
   TestSky(games);
+  TestOutput(games);
   std::printf("%s: %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), failures);
   return failures;
 }

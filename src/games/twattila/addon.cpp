@@ -3896,6 +3896,7 @@ void ConfigureAddon() {
         .recommended_preset = &ApplyRecommendedPreset,
         .follow_display = ATTILA64,
         .sdr_linear_output = &shader_injection.sdr_linear_output,
+        .sdr_dither = &shader_injection.sdr_dither,
         .display_peak = &SetPeakReset,
     });
     settings.push_back(setting);

@@ -25,4 +25,10 @@ float3 DitherTriangle(uint2 pixel) {
   return DitherNoise3(pixel, 0u) - DitherNoise3(pixel, 1u);
 }
 
+// The same in units of one 8-bit code of `display_color` (encoded as the display takes it), faded out within one code of 0 and 1:
+// black and white stay exact.
+float3 OutputDither(uint2 pixel, float3 display_color) {
+  return DitherTriangle(pixel) * saturate(min(display_color, 1.f - display_color) * 255.f);
+}
+
 #endif  // SRC_TWATTILA_OUTPUT_DITHER_HLSLI_

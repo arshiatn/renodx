@@ -41,7 +41,7 @@ Anti-aliasing and sharpening
 
 
 Dither
-- The noise of the sky's dither: NVIDIA vk_forest_ray_tracing, Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES,
+- The SDR output's dither and the noise of the sky's: NVIDIA vk_forest_ray_tracing, Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES,
   Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 
 

@@ -64,6 +64,9 @@ struct Config {
   bool follow_display = false;
   // The shaders' flag of an SDR output on a float chain, written as linear light. Only Follow makes one. Null: none.
   float* sdr_linear_output = nullptr;
+  // The shaders' flag of the SDR dither: 1 for an SDR output on a display that takes 8 bits a colour (ours is a 10-bit or a float
+  // chain, so Windows or the driver cuts it there) [mpv's d3d11_color_depth: dither by the display's bits]. Null: none.
+  float* sdr_dither = nullptr;
   // The peak in nits of the display the window is on, from each settled answer with Windows HDR on. Null: not asked.
   void (*display_peak)(float nits) = nullptr;
   // The key of a Peak row the game itself keeps at the display's peak: its value is no change by the player, so Auto's preset
@@ -92,6 +95,7 @@ struct WindowsHdr {
   // it will show on when its swap chain is made.
   bool on_elsewhere = false;
   float peak_nits = 0.f;  // DisplayHdr's only
+  uint32_t bits_per_color = 0;  // the display's; 0: not known
 };
 
 // Auto follows Windows HDR; where Windows does not answer it keeps what the chain before got (`earlier`), SDR without
@@ -111,6 +115,12 @@ inline int Encoding(int setting, const WindowsHdr& windows_hdr, std::optional<in
   return (setting == SCRGB) ? SCRGB : HDR10;
 }
 
+// With every output written. A display with Windows HDR on takes no SDR signal, whatever its bits.
+inline void WriteDither(int encoding, const WindowsHdr& windows_hdr) {
+  if (config.sdr_dither == nullptr) return;
+  *config.sdr_dither = ((encoding == SDR && windows_hdr.known && !windows_hdr.on && windows_hdr.bits_per_color == 8) ? 1.f : 0.f);
+}
+
 // The output was written for a new chain, the followed one's or another's: Follow asks again at its next present.
 static std::atomic<bool> output_rewritten = false;
 
@@ -120,6 +130,7 @@ inline void Apply(int encoding) {
   if (config.sdr_linear_output != nullptr) {
     *config.sdr_linear_output = 0.f;
   }
+  WriteDither(encoding, {});
   output_rewritten.store(true);
   if (config.game_owned_output) return;
   if (encoding == SDR) {
@@ -161,6 +172,7 @@ inline WindowsHdr DisplayHdr(HWND window, Microsoft::WRL::ComPtr<IDXGIFactory1>*
         answer.known = true;
         answer.on = hdr;
         answer.peak_nits = desc.MaxLuminance;
+        answer.bits_per_color = desc.BitsPerColor;
       } else {
         other_on = other_on || hdr;
       }
@@ -240,6 +252,7 @@ inline void Decide(const WindowsHdr& windows_hdr) {
   const std::optional<int> earlier = decided.load();
   const int encoding = Encoding(config.setting, windows_hdr, earlier);
   Apply(encoding);
+  WriteDither(encoding, windows_hdr);
   const char* windows_state = "on or unknown";
   if (windows_hdr.known && windows_hdr.on) {
     windows_state = "on";
@@ -305,10 +318,10 @@ inline void Decide(HWND window) {
         },
     };
     if (DisplayConfigGetDeviceInfo(&color_info_2.header) == ERROR_SUCCESS) {
-      return WindowsHdr{.known = true, .on = color_info_2.highDynamicRangeUserEnabled != 0};
+      return WindowsHdr{.known = true, .on = color_info_2.highDynamicRangeUserEnabled != 0, .bits_per_color = color_info_2.bitsPerColorChannel};
     }
     if (DisplayConfigGetDeviceInfo(&color_info.header) == ERROR_SUCCESS) {  // Windows 10
-      return WindowsHdr{.known = true, .on = color_info.advancedColorEnabled != 0};
+      return WindowsHdr{.known = true, .on = color_info.advancedColorEnabled != 0, .bits_per_color = color_info.bitsPerColorChannel};
     }
     return WindowsHdr{.known = false, .on = false};
   };
@@ -435,9 +448,11 @@ inline void Follow(reshade::api::swapchain* swapchain) {
 
   const auto format = chain_format();
   const bool float_chain = format == reshade::api::format::r16g16b16a16_float;
+  WindowsHdr answer = follow_calls.display_hdr(window, std::addressof(display_factory));
   // Everything a new chain's Decide writes, for this chain.
-  const auto show = [format, float_chain](int encoding, reshade::api::color_space color_space) {
+  const auto show = [format, float_chain, &answer](int encoding, reshade::api::color_space color_space) {
     *config.shader_encoding = static_cast<float>(encoding);
+    WriteDither(encoding, answer);
     if (config.sdr_linear_output != nullptr) {
       *config.sdr_linear_output = (float_chain && encoding == SDR) ? 1.f : 0.f;
     }
@@ -450,7 +465,6 @@ inline void Follow(reshade::api::swapchain* swapchain) {
   const auto chain_color_space = swapchain->get_color_space();
   // The picture for that colour space, on a 10-bit chain (a float one always has scRGB's).
   const int chain_encoding = (chain_color_space == reshade::api::color_space::hdr10_st2084 ? HDR10 : SDR);
-  WindowsHdr answer = follow_calls.display_hdr(window, std::addressof(display_factory));
   if (!answer.known) {
     following.answered_on.reset();
     if (following.encoding.has_value()) {
