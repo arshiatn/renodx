@@ -348,7 +348,7 @@ struct TweakSlot {
 };
 
 // notices: sticky fetch_or bits, no counters.
-inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
+inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // a soldier pack did not fit the animation textures
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
 
 // One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved

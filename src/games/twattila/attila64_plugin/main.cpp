@@ -2428,6 +2428,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   pack_window::views.on = ini_int(pack_window::INI_VIEWS, 0) == 1;
   if (!pack_window::state.drawn_only) {
     loader->log("renodx_attila64: soldiers: PackDrawnOnly 0 in [Attila64Plugin.Values], the game packs every list of a frame");
+  } else if ((block.rows_applied & RowBit(ROW_PASS_DRAW)) == 0) {
+    loader->log("renodx_attila64: soldiers: the game packs every list of a frame (the pass draw row is out)");
   }
   // The soldier pack (pack_rows.hpp) behind the same hook, on the node clears' pool and by the same rule.
   if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT); pack_key == 0) {

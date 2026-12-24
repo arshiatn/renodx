@@ -97,9 +97,8 @@ static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
 // which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
-// frame of ours while their originals run (a tail call); the pack hook does on the drawing thread once the game's code
-// is checked (the upload runs under it and under pack_rows.hpp Run; gate 3416d50), the pass hook on measured calls only,
-// the step hook only
+// frame of ours while their originals run (a tail call); the pack hook does once the game's code is checked (the upload
+// runs under it and under pack_rows.hpp Run; gate 3416d50), the pass hook on measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
@@ -585,20 +584,23 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
 // ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack, or the soldier pack's (pack_rows.hpp) while that row
-// runs. Off the drawing thread and without the code check by a tail call, with its own frame, as the game made it. Else:
+// runs. Without the code check by a tail call, with its own frame, as the game made it. Else:
 //
-// The window (pack_window.hpp): the frame's first pack of a node starts and ends where the drawn types do. The game's loop
-// goes on by the whole list's count, so it makes its left-over turns with nothing to pack; they are free. A flagged pack
-// keeps the whole list.
+// The window (pack_window.hpp), on the drawing thread alone, which the view draw's hook names: the frame's first pack of
+// a node starts and ends where the drawn types do. The game's loop goes on by the whole list's count, so it makes its
+// left-over turns with nothing to pack; they are free. A flagged pack keeps the whole list.
 //
 // `flag` packs one animation a row and clears the row first (the far soldiers' pictures). The game's loop then never
 // takes the last part when its animation is not in the texture yet: the row after the first is the end of a call with one
-// part left, and the view's own loop repeats that call for ever. Parts of other lists behind it have hidden this so far.
-// Such a call gets a list of its own with the part in it twice, as the game's lists hold parts twice too: the animation
-// has one cleared row, both entries its place. [OURS OP-350: a fault in the game's own loop, no published cure.]
+// part left, and the view's own loop repeats that call for ever. The same without the flag for an animation wider than a
+// row. Parts of other lists behind it have hidden this so far. Such a call gets a list of its own with the part in it
+// twice, as the game's lists hold parts twice too: the animation has one row, both entries its place. On any thread and
+// with the view draw's hook out as well: the picking lists behind the part are empty then too. [OURS OP-350: a fault in
+// the game's own loop, no published cure.]
 //
 // A refused map in the first pack: the game leaves the refused texture's parts in the window its views draw from, with
-// whatever the texture held. Empty, as a view's own loop leaves the window then, each view packs its own range.
+// whatever the texture held. Empty, as a view's own loop leaves the window then, each view packs its own range. On any
+// thread too.
 //
 // The sticky notice for the add-on's log says that a pack did not fit the textures: the first pack used all of them and
 // stands in front of its end, or a view made more calls of its own than there are. (Off the drawing thread and without
@@ -608,7 +610,8 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
   using battle_step::At;
   LogFirstCall(LABEL_PACK_ENTRY);
   const auto return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-  const bool watched = pack_window::state.on.load(std::memory_order_acquire) && pack_window::OnDrawingThread();
+  const bool checked = pack_window::state.on.load(std::memory_order_acquire);
+  const bool watched = checked && pack_window::OnDrawingThread();
   const auto leave_notice = [] {
     if ((block.notices.load(std::memory_order_relaxed) & NOTICE_REST_PACK) == 0) {
       block.notices.fetch_or(NOTICE_REST_PACK, std::memory_order_relaxed);
@@ -630,7 +633,7 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
       pack_rows::state.return_address = return_address;
     }
   }
-  if (!watched) {
+  if (!checked) {
     [[clang::musttail]] return pack(self, context, flag, list, texture, cursor, count, written);
   }
 
@@ -638,7 +641,7 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
   // A scene node for the two callers the window is for.
   uint8_t* const node = static_cast<uint8_t*>(self) - pack_window::NODE_CACHE;
   pack_window::Node* known = nullptr;
-  if (first_pack || return_address == REST_PACK_RETURN) {
+  if (watched && (first_pack || return_address == REST_PACK_RETURN)) {
     if (const auto place = std::ranges::find(pack_window::state.nodes, node, &pack_window::Node::node);
         place != pack_window::state.nodes.end()) {
       known = &*place;
@@ -706,8 +709,10 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
 
   const uint32_t first = *cursor;
   bool result = false;
-  if (flag && count - first == 1) {
-    void* const last_part = At<void**>(list, pack_rows::LIST_PARTS)[first];
+  void* const last_part = ((count - first == 1) ? At<void**>(list, pack_rows::LIST_PARTS)[first] : nullptr);
+  if (last_part != nullptr
+      && (flag || pack_rows::BonesNeeded(At<uint8_t*>(last_part, pack_rows::PART_ANIMATION))
+                      > At<uint32_t>(self, pack_rows::CACHE_ROW_BONES))) {
     std::array<void*, 2> twice = {last_part, last_part};
     struct {
       uint32_t capacity = 2;

@@ -28,7 +28,8 @@
 // frame packs the bones of the whole list, one animation texture after the other, although some types are drawn by
 // nobody: the cutscene lights' without such a light, the mouse picking's, a sun map's that the add-on leaves out. What
 // lies outside the packed window a view packs itself, right before it draws. So the window decides the work, never the
-// picture. Here (hooks.hpp ViewDrawEntry and PackEntry, the drawing thread alone):
+// picture. Here (hooks.hpp ViewDrawEntry and PackEntry, the drawing thread alone; without the pass draw row nobody names
+// that thread and the game packs every list):
 //   - each view that is drawn leaves its type in its node's set; one the add-on skips takes it out;
 //   - the first pack starts at the view's own type and goes up over every type that is in the set or empty, up to the
 //     first one nobody drew. The set then turns over: it holds what has been drawn since the last pack.
@@ -38,7 +39,9 @@
 //
 // The picking lists: the scene notes for each pass kind which views want a model listed. Nobody ever writes the picking
 // view's word, so it holds what the memory held before, and by chance every soldier is listed once more.
-// SceneViewsEntry clears it in front of the game's own function, as that does for the kinds it knows.
+// SceneViewsEntry clears it in front of the game's own function, as that does for the kinds it knows. An empty picking
+// list and a window's end both uncover a fault of the game's pack loop, so either needs the cure in PackEntry, and the
+// cure asks for no more than they do: the pack's hook and the checked code (State::on).
 namespace twattila::attila64_plugin::pack_window {
 
 using battle_step::At;
@@ -93,9 +96,9 @@ inline constexpr Site SCENE_VIEWS_SITE = {
         0xfe, 0x49, 0x8b, 0x86, 0x78,
     },
 };
-// The function behind the hook, up to the end of its loop over the scene's views.
+// The whole function behind the hook.
 inline constexpr std::array<battle_step::CodeRange, 1> SCENE_VIEWS_CODE = {{
-    {.address = SCENE_VIEWS + 5, .length = 0x1d8, .hash = 0x3ed9761acec1b32d},
+    {.address = SCENE_VIEWS + 5, .length = 0x26a, .hash = 0x216cc3553f3d1d67},
 }};
 static_assert(std::ranges::none_of(SITES, [](const Site& site) {
   return site.address < SCENE_VIEWS_CODE[0].address + SCENE_VIEWS_CODE[0].length
@@ -120,7 +123,7 @@ inline constexpr uint32_t BIG_LIST = 20000;  // parts: the log's "big frame"
 // The drawing thread's, but for `on` and `start_pending`.
 struct State {
   // The pack's hook is in and the game's code is the code that was read, checked at the game's start. Without it every
-  // call is the game's, the picking lists' too: an emptied picking list needs the flagged pack's cure (hooks.hpp).
+  // call is the game's, the picking lists' too: an emptied picking list needs the last part's cure (hooks.hpp).
   std::atomic<bool> on = false;
   std::atomic<bool> start_pending = false;
   bool drawn_only = false;
