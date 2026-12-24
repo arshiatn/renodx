@@ -108,8 +108,8 @@ $mutants = @(
      Edit = '.river_real_water = sliders.river_mirror != 0.f && tw_unified_mutant != 37,' },
   @{ N = 38; Gate = 10; File = 'rt_core.hpp'; What = 'a neighbour''s bit raised with the river''s'; Anchor = 'tw_unified_mutant == 35) ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER'
      Edit = 'tw_unified_mutant == 35) ? (tw_unified_mutant == 38 ? 4096u : 0u) | dlaa_bridge::RT_SCENE_RIVER_REAL_WATER' },
-  @{ N = 39; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row''s names swapped'; Anchor = '.labels = {"Game''s (15%)", "Real Water (2%)"},'
-     Edit = '.labels = (tw_unified_mutant == 39 ? std::vector<std::string>{"Real Water (2%)", "Game''s (15%)"} : std::vector<std::string>{"Game''s (15%)", "Real Water (2%)"}),' },
+  @{ N = 39; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row''s names swapped'; Anchor = '.labels = {"Game''s (15%%)", "Real Water (2%%)"},'
+     Edit = '.labels = (tw_unified_mutant == 39 ? std::vector<std::string>{"Real Water (2%%)", "Game''s (15%%)"} : std::vector<std::string>{"Game''s (15%%)", "Real Water (2%%)"}),' },
   @{ N = 40; Gate = 10; File = 'graphics_page.hpp'; What = 'the river row at another slider'; Anchor = '.binding = &b.rt->river_mirror,'
      Edit = '.binding = (tw_unified_mutant == 40 ? &b.rt->sharc : &b.rt->river_mirror),' },
   @{ N = 41; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
