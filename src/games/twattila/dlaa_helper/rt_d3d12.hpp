@@ -1873,6 +1873,7 @@ class RtScene12 {
       add_ahead(RT_REGIR_PRESAMPLE);
       add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
       add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
+      add_query_ahead(RT_SMOKE_LIGHT, RT_SMOKE_LIGHT_OMM);
 #endif
 #if defined(RENODX_RTXDI_DI)
       add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
@@ -1923,6 +1924,13 @@ class RtScene12 {
         add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
         add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
         add_query_ahead(RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM);
+        // The reflections' that read the cache (reflect_sharc_twins_) but the whole ones, which no add-on asks for.
+        add_query_ahead(RT_REFLECT_SHARC, RT_REFLECT_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_ONE_SHARC, RT_REFLECT_ONE_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_RESERVOIR_SHARC, RT_REFLECT_RESERVOIR_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_GRAZE_SHARC, RT_REFLECT_GRAZE_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_ONE_GRAZE_SHARC, RT_REFLECT_ONE_GRAZE_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE_SHARC, RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM);
 #if defined(RENODX_REGIR)
         add_query_ahead(RT_SHARC_UPDATE_REGIR, RT_SHARC_UPDATE_REGIR_OMM);
         add_query_ahead(RT_SHARC_UPDATE_D3R2_REGIR, RT_SHARC_UPDATE_D3R2_REGIR_OMM);
