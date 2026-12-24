@@ -12,9 +12,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <span>
 #include <unordered_set>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -95,6 +97,7 @@ struct State {
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
   uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
   std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
+  std::vector<std::array<float, 4>> lamps_logged;  // LocalLight::light of Log Details' lamp lines (OnLocalLight)
   Kept ambient;
   Kept reflection;
   Kept specular;
@@ -495,15 +498,32 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
   UINT first_constant = 0;
   UINT constant_count = 0;
   native1->PSGetConstantBuffers1(1, 1, light.GetAddressOf(), &first_constant, &constant_count);
-  std::array<std::array<float, 4>, 2> rows = {};
+  // c0 its place and 1 / reach, c1 its colour and falloff exponent, c4.xy its cone (the edge's cosine, 1 / the cosines' width).
+  std::array<std::array<float, 4>, 5> rows = {};
   if (light && constant_count >= rows.size()) {
     talesofarise::dlss::constants::Watch(light.Get(), (first_constant + static_cast<UINT>(rows.size())) * 16);
     if (talesofarise::dlss::constants::Read(light.Get(), uint64_t{first_constant} * 16, std::as_writable_bytes(std::span(rows)))
         && rows[0][3] > 0.f) {
       constexpr float METRES = 0.01f;
-      twattila::rt_scene::AddLocalLight({.light = {rows[0][0] * METRES, rows[0][1] * METRES, rows[0][2] * METRES, METRES / rows[0][3]},
-                                         .colour = {rows[1][0] * HOST.local_light_scale, rows[1][1] * HOST.local_light_scale,
-                                                    rows[1][2] * HOST.local_light_scale, 0.f}});
+      const twattila::rt_scene::LocalLight sent = {
+          .light = {rows[0][0] * METRES, rows[0][1] * METRES, rows[0][2] * METRES, METRES / rows[0][3]},
+          .colour = {rows[1][0] * HOST.local_light_scale, rows[1][1] * HOST.local_light_scale, rows[1][2] * HOST.local_light_scale, 0.f}};
+      twattila::rt_scene::AddLocalLight(sent);
+      // Log Details: each lamp once (one that moves again after a metre), what the game's shader reads and what the rays got.
+      constexpr size_t MAX_LAMPS_LOGGED = 64;
+      const std::unique_lock lock(internal::state.mutex);
+      auto& logged = internal::state.lamps_logged;
+      if (internal::state.settings.debug_log && internal::state.settings.local_lights && logged.size() < MAX_LAMPS_LOGGED
+          && std::ranges::none_of(logged, [&sent](const std::array<float, 4>& lamp) {
+               return lamp[3] == sent.light[3] && std::hypot(lamp[0] - sent.light[0], lamp[1] - sent.light[1], lamp[2] - sent.light[2]) < 1.f;
+             })) {
+        logged.push_back(sent.light);
+        renodx::utils::log::i(std::format("[Tales rays] Lamp {}: ps {:08X}, at {:.2f} {:.2f} {:.2f} m, reach {:.2f} m, colour {:.5g} {:.5g} {:.5g}, "
+                                          "sent {:.5g} {:.5g} {:.5g}, falloff exponent {:.4g}, cone {:.4g} {:.4g}.",
+                                          logged.size(), LOCAL_LIGHT_SHADER, sent.light[0], sent.light[1], sent.light[2], sent.light[3],
+                                          rows[1][0], rows[1][1], rows[1][2], sent.colour[0], sent.colour[1], sent.colour[2], rows[1][3],
+                                          rows[4][0], rows[4][1]));
+      }
     }
   }
   if (!twattila::rt_scene::BindLocalLights(native)) return {};
