@@ -1,15 +1,20 @@
 {
- "commit": "1ff8fa39ba3686db72c6c4884858241ce45f0a2f",
- "epoch": 1798151298,
- "asked": 1798152589,
+ "commit": "dde67aa6f880b8874b11d6193dbdb1ddf444e8e3",
+ "epoch": 1798152464,
+ "asked": 1798152633,
  "jobs": [
+  {
+   "target": "twshogun2completeedition",
+   "arch": "x64"
+  },
   {
    "target": "tests",
    "arch": "x64"
   }
  ],
  "rows": [
-  "bounce_rr"
+  "dlss_rows",
+  "mt_defaults"
  ],
  "plants": []
 }
