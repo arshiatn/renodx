@@ -1,7 +1,9 @@
 # Copyright (C) 2026 ArshiaTN
 # SPDX-License-Identifier: MIT
 """Rows of the HDR page and one present-time switch, read from the add-ons' source (Troy, Pharaoh):
-  Reset       every row of the picture's sections stands in ApplyResetPreset at its own default (it "resets active image controls")
+  Reset       every row of the picture's sections stands in ApplyResetPreset or the Reset button at its own default (it "resets active
+              image controls")
+  graphics    the rows for the size particles are drawn at stand in the button alone: SDR and preset Off run ApplyResetPreset
   Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
   camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
   CONTROL     each one planted in a copy of the text: must be found
@@ -14,6 +16,7 @@ from pathlib import Path
 GAMES = Path(__file__).resolve().parents[2] / "src/games"
 ADDONS = ("twtroy", "twpharaohdynasties")
 SECTIONS = ("Psycho", "User Grading", "Extra", "VFX")  # General holds the display's own values, Output the screen's
+PARTICLE_SIZE = ("VfxHalfResolution", "VfxFullResolutionEdges", "VfxParticleSmoothing")
 
 
 def number(text):
@@ -24,8 +27,11 @@ def number(text):
 def faults(source):
     code = re.sub(r"(?m)^\s*//.*$", "", source)
     start = code.index("void ApplyResetPreset()")
-    reset = {key: number(value) for key, value in re.findall(r'\{"(\w+)", ([^}]+)\}', code[start:code.index("\n}\n", start)])}
-    found = []
+    button = code.index('.label = "Reset",\n        .section = "Presets"')
+    look, more = ({key: number(value) for key, value in re.findall(r'\{"(\w+)", ([^}]+)\}', text)}
+                  for text in (code[start:code.index("\n}\n", start)], code[button:code.index("\n    },\n", button)]))
+    reset = look | more
+    found = [f"{key} is in ApplyResetPreset, so preset Off changes it" for key in PARTICLE_SIZE if key in look]
     rows = 0
     for key, body in re.findall(r'\.key = "(\w+)",(.*?)\n\s*\}', code, flags=re.S):
         section = re.search(r'\.section = "([^"]+)"', body)
@@ -53,7 +59,8 @@ def main():
         rows, found = faults(source)
         failed += len(found)
         print(f"{'FAIL' if found else 'PASS'} {addon}: {rows} picture rows, {'; '.join(found) or 'all in Reset at their default, Peak from 100, camera cuts told'}")
-        for old, new in (('{"video_dithering", 1.f},', ""), ('{"VfxFullResolutionEdges", 1.f}', '{"VfxFullResolutionEdges", 0.f}'),
+        for old, new in (('{"video_dithering", 1.f},', ""), ('{"video_dithering", 1.f},', '{"video_dithering", 1.f}, {"VfxHalfResolution", 0.f},'),
+                         ('{"VfxFullResolutionEdges", 1.f}', '{"VfxFullResolutionEdges", 0.f}'), ('{"VfxParticleSmoothing", 0.f}', ""),
                          ("aa_settings.camera_cut = true;", ""), (".min = 100.f,", ".min = 400.f,")):
             planted = source.replace(old, new, 1)
             caught = planted != source and len(faults(planted)[1]) > len(found)

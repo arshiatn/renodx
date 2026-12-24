@@ -195,9 +195,6 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
-      {"VfxHalfResolution", 0.f},
-      {"VfxFullResolutionEdges", 1.f},
-      {"VfxParticleSmoothing", 0.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -729,6 +726,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 1.f}, {"VfxParticleSmoothing", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{

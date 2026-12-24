@@ -178,9 +178,6 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
 
       // Active experimental controls
-      {"VfxHalfResolution", 0.f},
-      {"VfxFullResolutionEdges", 1.f},
-      {"VfxParticleSmoothing", 0.f},
       {"distortion", 1.f},
       {"filmgrain", 1.f},
       {"auto_exposure_meter_fix", 1.f},
@@ -667,6 +664,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 1.f}, {"VfxParticleSmoothing", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{
