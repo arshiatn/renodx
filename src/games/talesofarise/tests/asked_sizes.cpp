@@ -6,7 +6,9 @@
  * (renodx-tw-dlaa64.exe beside this exe) and the graphics card, no game: at two screens, for DLSS and Ray Reconstruction,
  *  - CONTROL: the helper answers and nobody asks: no size after three seconds;
  *  - asked before each frame: at last an answer, that frame still the game's, the next one upscaled;
- *  - each mode's size is the one NGX's own query gave (nvidia_render_sizes.tsv).
+ *  - each mode's size is the one NGX's own query gave (nvidia_render_sizes.tsv);
+ *  - off and on again (a new set, its sizes known) with a game that keeps its own size: DLSS takes it at once in the mode's
+ *    range, Ultra Performance and Ray Reconstruction after three frames, never later.
  * Run by hand, not by test/tw_tales_unit (it has no helper): in the helper's folder, under a shared ticket of the GPU lock. Its
  * argument: the add-on's source folder.
  */
@@ -88,6 +90,16 @@ int wmain(int argc, wchar_t** argv) {
           const Size wanted = nvidias(feature, output, mode);
           expect(size == wanted, label + "mode " + std::to_string(mode) + " draws " + (size ? std::to_string((*size)[0]) + "x" + std::to_string((*size)[1]) : "no size of NVIDIA's")
                                      + ", NGX's " + std::to_string(wanted[0]) + "x" + std::to_string(wanted[1]));
+        }
+        for (const uint32_t mode : {bridge::RENDER_SIZES_QUALITY, bridge::RENDER_SIZES_ULTRA_PERFORMANCE}) {
+          bridge::Release(true);
+          upscaling::internal::late_frames = 0;
+          const Size optimal = nvidias(feature, output, mode);
+          const uint32_t wanted = (ray_reconstruction == 0 && mode == bridge::RENDER_SIZES_QUALITY) ? 0 : 3;
+          uint32_t kept = 0;
+          while (kept < 10 && upscaling::PrepareBridge(device.Get()) && upscaling::AskOptimalSize(context.Get(), mode, {optimal[0] + 13, optimal[1] + 7})) ++kept;
+          expect(kept == wanted, label + "a new set, its sizes known, the game's own size drawn in mode " + std::to_string(mode) + ": " + std::to_string(kept)
+                                     + " frames kept, " + std::to_string(wanted) + " expected");
         }
       }
     }

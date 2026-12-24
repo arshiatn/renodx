@@ -48,8 +48,9 @@ int wmain(int argc, wchar_t** argv) {
   const auto shared = std::make_unique<bridge::Shared>();
   shared->render_sizes_output_width = 2194;
   shared->render_sizes_output_height = 1234;
-  shared->render_sizes[bridge::RENDER_SIZES_DLSS][bridge::RENDER_SIZES_QUALITY] = {.width = 1463, .height = 823};
-  shared->render_sizes[bridge::RENDER_SIZES_RR][bridge::RENDER_SIZES_QUALITY] = {.width = 1465, .height = 825};
+  shared->render_sizes[bridge::RENDER_SIZES_DLSS][bridge::RENDER_SIZES_QUALITY] = {.width = 1463, .height = 823, .min_width = 1097, .min_height = 617, .max_width = 2194, .max_height = 1234};
+  shared->render_sizes[bridge::RENDER_SIZES_DLSS][bridge::RENDER_SIZES_ULTRA_PERFORMANCE] = {.width = 731, .height = 411, .min_width = 731, .min_height = 411, .max_width = 731, .max_height = 411};
+  shared->render_sizes[bridge::RENDER_SIZES_RR][bridge::RENDER_SIZES_QUALITY] = {.width = 1465, .height = 825, .min_width = 1097, .min_height = 617, .max_width = 2194, .max_height = 1234};
   bridge::bridge.shared = shared.get();
   bridge::bridge.width = 2194;
   bridge::bridge.height = 1234;
@@ -98,11 +99,20 @@ int wmain(int argc, wchar_t** argv) {
   runs("Custom", DLSS, bridge::RENDER_SIZES_MODES);
   bridge::bridge.width = 2194;
   runs("a known size", DLSS, QUALITY);
-  // The size before NVIDIA's is still under way in Unreal: no feature for it, but never for good.
-  uint32_t kept = 0;
-  while (kept < 100 && talesofarise::upscaling::AskOptimalSize(nullptr, QUALITY, {1464, 824})) ++kept;
-  std::cout << (kept == 3 ? "PASS: " : "FAIL: ") << "another size than NVIDIA's waits " << kept << " frames, then it is upscaled\n";
-  failures += (kept == 3 ? 0 : 1);
+  // The size before NVIDIA's is still under way in Unreal: DLSS takes it with the mode's feature, what has one size alone
+  // waits, but never for good.
+  const auto waits = [&failures](const char* what, uint32_t ray_reconstruction, uint32_t mode, const Size& drawn, uint32_t wanted) {
+    talesofarise::upscaling::internal::late_frames = 0;
+    talesofarise::upscaling::SetUse({.upscaler = DLSS, .ray_reconstruction = ray_reconstruction, .width = 2194, .height = 1234});
+    uint32_t kept = 0;
+    while (kept < 100 && talesofarise::upscaling::AskOptimalSize(nullptr, mode, drawn)) ++kept;
+    std::cout << (kept == wanted ? "PASS: " : "FAIL: ") << what << ": another size than NVIDIA's waits " << kept << " frames, " << wanted << " expected\n";
+    failures += (kept == wanted ? 0 : 1);
+  };
+  waits("DLSS, in the mode's range", 0, QUALITY, {1464, 824}, 0);
+  waits("DLSS, below the mode's range", 0, QUALITY, {1096, 616}, 3);
+  waits("DLSS Ultra Performance", 0, bridge::RENDER_SIZES_ULTRA_PERFORMANCE, {732, 412}, 3);
+  waits("Ray Reconstruction", 1, QUALITY, {1464, 824}, 3);
   bridge::bridge.width = 0;
   bridge::bridge.shared = nullptr;
 
