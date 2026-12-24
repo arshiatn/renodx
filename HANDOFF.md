@@ -1914,6 +1914,7 @@
 - [x] 12-24 01:5x: R-2641: steps 3 + 4: both readers YES WITH CHANGES; final texts being folded; Intel's denoiser (NVIDIA's own renderer uses a copy of it); R-2950: first reader YES WITH CHANGES: glow place right in all 1,036 hair shaders, shadow place in 981 of 1,007 Owner: coord.
 - [x] 12-24 01:5x: R-2950: both readers YES WITH CHANGES; about half of the hair (beards, plumes, 47 % of the triangles) stays as today in this step; final texts being folded Owner: coord.
 - [x] 12-24 01:5x: R-2923: the stripes towards the sun came from Attila's sky, which our copy let cast shadows; .5 hid it and loses long shadows at Length 960 / 1920. New test: Bend's own 0 + far samples cast nothing; one reader checks, then card test + picture pair; R-2733: rewritten: the authors' own thickness (.38 m, constant) + Auto Thickness against ours; nearer to the exact picture in 5 of 6 takes by sums, tall grass gets darker: ATN sees a pair Owner: coord.
+- [x] 12-24 02:0x: R-2849: merge texts read by a fresh reader: 46 of 46 right; merges after the moving bodies Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
