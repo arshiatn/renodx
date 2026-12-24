@@ -7,6 +7,10 @@
 // rows that work without the rays, Fog Strength and Fog & Sky Smoothing. The game's MSAA leaves no ray tracing (rt_core.hpp
 // Trace: "the depth is no 2D texture") and no render scale, so battlefog00's fog shadows and render share have nothing to do
 // here. With both rows at the game's values: the game's (test/tw_attila_builds).
+#if !defined(FOG_BEFORE_MARCH)  // Thrones, which runs this text too, until its own port
+#define BATTLE_FOG_CURVE_ONLY
+#include "../rt_battle_fog.hlsli"
+#endif
 #include "../sky_smooth.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
@@ -142,6 +146,10 @@ void main(
   r0.z = r0.y * -2 + 3;
   r0.y = r0.y * r0.y;
   r0.y = r0.z * r0.y;
+#if defined(FOG_BEFORE_MARCH)
   o0.w = saturate(r0.y * r0.x * SI.fog_strength);
+#else
+  o0.w = FogOfStrength(saturate(r0.y * r0.x), SI.fog_strength);
+#endif
   return;
 }

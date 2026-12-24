@@ -17,6 +17,17 @@
 static const uint BATTLE_FOG_TEXEL = 10u;  // the sun texture's first texel of four
 static const float BATTLE_FOG_MARK = 2.f;
 
+// What the game's fog keeps where the sun does not reach it: of its sun-lit colour, and of the sky's colour in it
+// [NV: dx12_forest_ray_tracing fog_common.h:369, :375, Apache-2.0].
+static const float FOG_KEEPS_SUN = 0.2f;
+static const float FOG_KEEPS_SKY = 0.65f;
+
+// The add-on's Fog Strength on a fog's opacity: it scales the fog's density, so what the fog lets through takes it as its
+// power (Beer-Lambert) [NV: RTX Remix rtx_global_volumetrics.cpp:562-570]. 1: the game's own number, untouched.
+float FogOfStrength(float opacity, float strength) {
+  return (strength == 1.f) ? opacity : 1.f - pow(max(1.f - opacity, 1e-30f), strength);
+}
+
 // battlefog00's curve: x the opacity over a way of `way` metres, `across` of them level, that ends at `end_height`; y the
 // fog's amount before its clear distance (what its colour's blend toward the sky follows). `end_height` is the world's y: the
 // game takes the fog's bottom off twice, so its height fog is whole at 0 and gone at a.w.
@@ -24,9 +35,10 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
   const float low = saturate((a.w - end_height) / a.w);
   const float amount = b.x * (low * low * (3.f - 2.f * low)) + saturate(b.w - b.w / exp2(1.44269502f * (way * b.y + b.z)));
   const float clear = min(across * c.x, 1.f);
-  return float2(saturate(clear * clear * (3.f - 2.f * clear) * amount * c.z), amount);
+  return float2(FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z), amount);
 }
 
+#if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
 // The light a ray brings from `hit` to `origin` (a point the camera sees) through the game's fog: dimmed, and the fog's own
 // light added, both without the fog's shadows; a ray that meets nothing takes none (the caller's) [NV: dx12_forest_ray_tracing
 // raytrace_beauty_gi.rgen.hlsl:1190-1206; haze_guide.h:186-205].
@@ -60,5 +72,7 @@ float3 ThroughBattleFog(float4 a, float4 b, float4 c, float3 light_there, float3
   const float3 sky_light = sky.SampleLevel(sky_sampler, float4(leg.x, max(leg.y, 0.f), leg.z, 0.f), 0.f);
   return light_there * left + lerp(a.rgb, sky_light, saturate(2.f * whole.y * c.y)) * (1.f - left);
 }
+
+#endif  // !defined(BATTLE_FOG_CURVE_ONLY)
 
 #endif  // SRC_GAMES_TWATTILA_RT_BATTLE_FOG_HLSLI_

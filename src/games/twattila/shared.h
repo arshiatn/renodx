@@ -116,7 +116,7 @@ struct ShaderInjectData {
   float ssr_traced;               // ssr_rays less the render scale's steps (Effects at Output Resolution), each frame
   float sky_smooth;               // the fog's and the sky's sky cube smoothed (sky_smooth.hlsli): 1 Low, 2 Medium, 3 High
   float sky_smooth_strength;      // how wide, x 0 to 2
-  float fog_strength;             // battlefog00's opacity x this (1: the game's)
+  float fog_strength;             // the battle fog's density x this: opacity o becomes 1 - (1 - o)^this (1: the game's)
   float hue_clip;                 // PsychoV35 (Rendering Mode 3): t00's Hue Clip Emulation, 0 - 1
 
   // Musa's PsychoV35 (psycho_test35.hlsli), its own sliders as V31's, appended.

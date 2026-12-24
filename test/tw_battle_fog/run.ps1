@@ -1,4 +1,5 @@
-# Attila's Fog in Reflections, its curve and its numbers (tests.cpp, R-2417 part A): bars B0 to B3 and the planted faults. amd64.
+# Attila's battle fog (tests.cpp): its curve and its numbers for the reflections (R-2417 part A: B0 to B3), what it keeps in the
+# shade (L11), Fog Strength (L12), Thrones' fog as it was (F6), and the planted faults. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Weathers: a table of the game's .environment files' fog values, -GameShader:
 # the game's own 0xA6A0F887.ps_4_0.cso (both the maintainer's local copies, never in this repository). -Out: the program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
@@ -15,10 +16,12 @@ if ($Step -ne 'run') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   New-Item -ItemType Directory -Force -Path $Out | Out-Null
   Set-Location -LiteralPath $Out
-  # battlefog00 as the add-on compiles it (its constants' names kept: the test sets Fog Strength by name).
-  & 'D:\Dev\renodx\bin\fxc.exe' (Join-Path $repairRoot 'src\games\twattila\shaders\battlefog00_0xA6A0F887.ps_4_0.hlsl') /nologo /T ps_4_0 /E main /O3 /Gec `
-    /D __SHADER_TARGET_MAJOR=4 /D __SHADER_TARGET_MINOR=0 /Fo battlefog00.cso | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'battlefog00 did not compile' }
+  # The fog shaders as the add-ons compile them (their constants' names kept: the test sets Fog Strength by name).
+  foreach ($fog in @('twattila', '00_0xA6A0F887', 0), @('twattila', '01_0xA538288B', 1), @('twthronesofbritannia', '00_0xA6A0F887', 0), @('twthronesofbritannia', '01_0xA538288B', 1)) {
+    & 'D:\Dev\renodx\bin\fxc.exe' (Join-Path $repairRoot "src\games\$($fog[0])\shaders\battlefog$($fog[1]).ps_4_$($fog[2]).hlsl") /nologo /T "ps_4_$($fog[2])" /E main /O3 /Gec `
+      /D __SHADER_TARGET_MAJOR=4 /D "__SHADER_TARGET_MINOR=$($fog[2])" /Fo "$($fog[0])_battlefog0$($fog[2]).cso" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "$($fog[0])'s battlefog0$($fog[2]) did not compile" }
+  }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS (Join-Path $PSScriptRoot 'tests.cpp') /Fe:battle_fog.exe /link d3d11.lib d3d12.lib d3dcompiler.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'battle fog test compile failed' }
 }

@@ -14,10 +14,16 @@
 //    game's draw from a camera placed so that the straight way has the bent one's length, level length and end height.
 // B2 near: the same for hits nearer than 10 m, where NVIDIA's sample skips its thin haze.
 // B3 no cube, no numbers, an older helper, Warhammer III's numbers: bit for bit as without this.
+// L11 what the fog keeps in the shade (t43 the sun's visibility): nothing bound or fully lit, the picture from before NVIDIA's march;
+//    in the dark 0.2 of the sun-lit colour and 0.65 of the sky's [NV: dx12_forest_ray_tracing fog_common.h:369, :375], half way half.
+// L12 Fog Strength is the density's: 1 - (1 - o)^strength of the game's opacity o, in battlefog00, battlefog01 (the game's MSAA) and
+//    BattleFogOf; at 1 the bits from before.
+// F6 Thrones, which runs Attila's two fog texts, keeps its fog from before: 0.35 of the sun-lit colour and the whole sky in the dark,
+//    Fog Strength x the opacity.
 // rt_battle_fog.hlsli also builds for every shader model that reads it (4.0, 4.1, 5.0 pixel; 5.0 and 6.5 compute).
 // Every planted fault must be caught by the bar it names.
 // tests <repository> <folder of dxcompiler.dll and dxil.dll> <weathers.tsv> <the game's 0xA6A0F887.ps_4_0.cso> <output folder,
-// with run.ps1's battlefog00.cso>
+// with run.ps1's battlefog .cso files>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 
@@ -40,6 +46,7 @@ constexpr uint32_t PLACE_COUNT = SET_COUNT * POINT_COUNT;
 constexpr uint32_t CUBE_SIDE = 64;
 constexpr uint32_t SUN_WIDTH = 16;
 constexpr float BAR = 1.f / 1024.f;
+constexpr double ROUNDING = 1.0 / (1 << 20);  // L11's "exactly": of the colours that were added
 constexpr float NEAREST_HIT = 10.f;  // NVIDIA's skip (raytrace_beauty_gi.rgen.hlsl:1195): the near hits judged apart
 
 using Float4 = std::array<float, 4>;
@@ -83,6 +90,15 @@ double Length(const Double3& v) {
 
 double Level(const Double3& v) {
   return std::hypot(v[0], v[2]);
+}
+
+// How far a float's last steps in the game's opacity (4 of them) move the opacity after Fog Strength (`opacity`): next to
+// nothing but where the fog hides everything at a strength under 1.
+double StrengthRounding(double opacity, double strength) {
+  constexpr double STEPS = 1.0 / (1 << 22);
+  const double left = std::pow(std::max(1.0 - opacity, 0.0), 1.0 / strength);
+  const double after = std::pow(left, strength);
+  return std::max(std::pow(left + STEPS, strength) - after, after - std::pow(std::max(left - STEPS, 0.0), strength));
 }
 
 void Must(HRESULT result, const std::string& what) {
@@ -159,7 +175,13 @@ std::vector<Float4> CubeFaces() {
 // The game's fog draw and rt_fog_numbers, on D3D11.
 class Game {
  public:
-  Game(const std::string& repository, const std::string& our_bytes, const std::string& game_bytes) : folder_(repository + "\\src\\games\\twattila\\") {
+  struct FogShader {
+    ComPtr<ID3D11PixelShader> shader;
+    UINT strength_offset = 0;  // Fog Strength's bytes in the add-on's constants
+    bool multisampled = false;  // battlefog01: the sky's cube at t0, the depth behind it
+  };
+
+  explicit Game(const std::string& repository) : folder_(repository + "\\src\\games\\twattila\\") {
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     if (adapter == nullptr) gpu::Fail("no adapter");
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
@@ -167,10 +189,6 @@ class Game {
     const std::string triangle = "float4 main(uint id : SV_VertexID) : SV_Position { return float4((id == 2) ? 3 : -1, (id == 1) ? 3 : -1, 0, 1); }";
     const ComPtr<ID3DBlob> vertex = Compile(triangle, "triangle", "vs_4_0");
     Must(device_->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &triangle_), "the triangle");
-    const std::string ours = ReadText(our_bytes);
-    Must(device_->CreatePixelShader(ours.data(), ours.size(), nullptr, &ours_), "battlefog00");
-    const std::string game = ReadText(game_bytes);
-    Must(device_->CreatePixelShader(game.data(), game.size(), nullptr, &games_), "the game's fog shader");
     const std::string user = "#include \"./rt_battle_fog.hlsli\"\n"
                              "cbuffer numbers : register(b0) { float4 a, b, c, way; }\n"
                              "#define CURVE BattleFogOf(a, b, c, way.x, way.y, way.z).xyxy\n";
@@ -179,16 +197,6 @@ class Game {
     }
     Compile(user + "RWTexture2D<float4> result : register(u0);\n[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = CURVE; }", folder_ + "user.hlsl", "cs_5_0");
     std::printf("PASS rt_battle_fog.hlsli builds for ps_4_0, ps_4_1, ps_5_0 and cs_5_0 (cs_6_5: the passes below)\n");
-    // The add-on's constants: all 0 but Fog Strength.
-    ComPtr<ID3D11ShaderReflection> reflection;
-    Must(D3DReflect(ours.data(), ours.size(), IID_PPV_ARGS(&reflection)), "battlefog00's constants");
-    D3D11_SHADER_BUFFER_DESC buffer = {};
-    Must(reflection->GetConstantBufferByName("shader_injection")->GetDesc(&buffer), "shader_injection");
-    D3D11_SHADER_TYPE_DESC type = {};
-    ID3D11ShaderReflectionType* injected = reflection->GetConstantBufferByName("shader_injection")->GetVariableByName("shader_injection")->GetType();
-    Must(injected->GetMemberTypeByName("fog_strength")->GetDesc(&type), "fog_strength");
-    strength_offset_ = type.Offset;
-    injection_.resize((buffer.Size + 15u) & ~15u);
     camera_constants_ = Constants(36 * sizeof(Float4));
     lighting_constants_ = Constants(sizeof(Set::lighting));
     fog_constants_ = Constants(sizeof(Set::fog));
@@ -210,6 +218,40 @@ class Game {
     Must(device_->CreateUnorderedAccessView(sun_.Get(), nullptr, &sun_view_), "the sun texture's view");
   }
 
+  // A fog shader's code: the game's own, or one of ours with the add-on's constants (all 0 but Fog Strength) at b13.
+  FogShader Fog(const std::string& code, bool multisampled, bool games = false) {
+    FogShader fog = {.multisampled = multisampled};
+    Must(device_->CreatePixelShader(code.data(), code.size(), nullptr, &fog.shader), "a fog shader");
+    if (games) return fog;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Must(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)), "a fog shader's constants");
+    D3D11_SHADER_BUFFER_DESC buffer = {};
+    Must(reflection->GetConstantBufferByName("shader_injection")->GetDesc(&buffer), "shader_injection");
+    if (buffer.Size > injection_.size()) gpu::Fail("the add-on's constants are larger than the test's");
+    D3D11_SHADER_TYPE_DESC type = {};
+    ID3D11ShaderReflectionType* injected = reflection->GetConstantBufferByName("shader_injection")->GetVariableByName("shader_injection")->GetType();
+    Must(injected->GetMemberTypeByName("fog_strength")->GetDesc(&type), "fog_strength");
+    fog.strength_offset = type.Offset;
+    return fog;
+  }
+
+  // One of our fog files' text (`path`: where its includes are looked for), changed or not.
+  FogShader FogOfText(const std::string& text, const std::string& path, bool multisampled) {
+    const ComPtr<ID3DBlob> code = Compile(text, path, multisampled ? "ps_4_1" : "ps_4_0", D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY);
+    return Fog({static_cast<const char*>(code->GetBufferPointer()), code->GetBufferSize()}, multisampled);
+  }
+
+  // t43: the sun's visibility along every camera ray.
+  ComPtr<ID3D11ShaderResourceView> SunShare(float visible) {
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &visible, .SysMemPitch = sizeof(visible)};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    Must(device_->CreateTexture2D(&desc, &data, &texture), "the sun's visibility");
+    ComPtr<ID3D11ShaderResourceView> view;
+    Must(device_->CreateShaderResourceView(texture.Get(), nullptr, &view), "the sun's visibility's view");
+    return view;
+  }
+
   ComPtr<ID3D11ShaderResourceView> Cube(const std::vector<Float4>& texels) {
     std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
     for (size_t face = 0; face < faces.size(); ++face) {
@@ -225,13 +267,16 @@ class Game {
 
   // One pixel a point: `set_of`, `camera_of` and `end_of` give a point's (its number) weather and way.
   template <typename SetOf, typename CameraOf, typename EndOf>
-  std::vector<Float4> Draw(bool games_bytes, ID3D11ShaderResourceView* cube, const SetOf& set_of, const CameraOf& camera_of, const EndOf& end_of) {
+  std::vector<Float4> Draw(const FogShader& fog, ID3D11ShaderResourceView* cube, const SetOf& set_of, const CameraOf& camera_of, const EndOf& end_of,
+                           ID3D11ShaderResourceView* sun_share = nullptr) {
     context_->ClearState();
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->VSSetShader(triangle_.Get(), nullptr, 0);
-    context_->PSSetShader(games_bytes ? games_.Get() : ours_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* views[] = {depth_.Get(), cube};
+    context_->PSSetShader(fog.shader.Get(), nullptr, 0);
+    // (battlefog01's depth stays unbound, 0: the way's end does not hang on it, below.)
+    ID3D11ShaderResourceView* views[] = {fog.multisampled ? cube : depth_.Get(), fog.multisampled ? nullptr : cube};
     context_->PSSetShaderResources(0, 2, views);
+    context_->PSSetShaderResources(43, 1, &sun_share);
     ID3D11SamplerState* samplers[] = {sampler_.Get(), sampler_.Get()};
     context_->PSSetSamplers(0, 2, samplers);
     ID3D11Buffer* constants[] = {camera_constants_.Get(), lighting_constants_.Get(), fog_constants_.Get()};
@@ -243,7 +288,8 @@ class Game {
         const Set set = set_of(place / POINT_COUNT);
         context_->UpdateSubresource(lighting_constants_.Get(), 0, nullptr, set.lighting.data(), 0, 0);
         context_->UpdateSubresource(fog_constants_.Get(), 0, nullptr, set.fog.data(), 0, 0);
-        std::memcpy(injection_.data() + strength_offset_, &set.fog_strength, sizeof(float));
+        injection_ = {};
+        std::memcpy(injection_.data() + fog.strength_offset, &set.fog_strength, sizeof(float));
         context_->UpdateSubresource(injection_constants_.Get(), 0, nullptr, injection_.data(), 0, 0);
         context_->Flush();
       }
@@ -289,12 +335,13 @@ class Game {
   }
 
  private:
-  static ComPtr<ID3DBlob> Compile(const std::string& source, const std::string& path, const char* target) {
+  static ComPtr<ID3DBlob> Compile(const std::string& source, const std::string& path, const char* target, UINT flags = 0) {
     const std::string major = {target[3], '\0'};
-    const std::array<D3D_SHADER_MACRO, 3> defines = {{{"__SHADER_TARGET_MAJOR", major.c_str()}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
+    const std::string minor = {target[5], '\0'};
+    const std::array<D3D_SHADER_MACRO, 3> defines = {{{"__SHADER_TARGET_MAJOR", major.c_str()}, {"__SHADER_TARGET_MINOR", minor.c_str()}, {}}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source.data(), source.size(), path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    if (FAILED(D3DCompile(source.data(), source.size(), path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3 | flags, 0, &code, &errors))) {
       gpu::Fail(path + ": " + ((errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : ""));
     }
     return code;
@@ -330,15 +377,12 @@ class Game {
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
   ComPtr<ID3D11VertexShader> triangle_;
-  ComPtr<ID3D11PixelShader> ours_;
-  ComPtr<ID3D11PixelShader> games_;
   ComPtr<ID3D11Buffer> camera_constants_;
   ComPtr<ID3D11Buffer> lighting_constants_;
   ComPtr<ID3D11Buffer> fog_constants_;
   ComPtr<ID3D11Buffer> injection_constants_;
   ComPtr<ID3D11Buffer> strength_constants_;
-  std::vector<uint8_t> injection_;
-  UINT strength_offset_ = 0;
+  std::array<uint8_t, 4096> injection_ = {};
   ComPtr<ID3D11ShaderResourceView> depth_;
   ComPtr<ID3D11SamplerState> sampler_;
   ComPtr<ID3D11Texture2D> target_;
@@ -527,7 +571,9 @@ int main(int argc, char** argv) {
   for (Place& place : from_water_dark) place.light_scale = 0.f;
 
   const std::vector<Float4> faces = CubeFaces();
-  Game game(repository, output + "\\battlefog00.cso", argv[4]);
+  Game game(repository);
+  const Game::FogShader ours = game.Fog(ReadText(output + "\\twattila_battlefog00.cso"), false);
+  const Game::FogShader games = game.Fog(ReadText(argv[4]), false, true);
   const ComPtr<ID3D11ShaderResourceView> cube = game.Cube(faces);
   const ComPtr<ID3D11ShaderResourceView> black = game.Cube(std::vector<Float4>(faces.size(), Float4{0.f, 0.f, 0.f, 1.f}));
   const ComPtr<ID3D11ShaderResourceView> white = game.Cube(std::vector<Float4>(faces.size(), Float4{1.f, 1.f, 1.f, 1.f}));
@@ -553,12 +599,12 @@ int main(int argc, char** argv) {
     const double level = Level(before) + Level(leg);
     return std::array<float, 3>{float(place.hit[0] - level), float(place.hit[1] - std::sqrt(std::max((length * length) - (level * level), 0.0))), place.hit[2]};
   };
-  const auto straight = game.Draw(false, cube.Get(), own_set, [&](uint32_t i) { return from_camera[i].camera; }, [&](uint32_t i) { return from_camera[i].hit; });
-  const auto straight_games = game.Draw(true, cube.Get(), own_set, [&](uint32_t i) { return from_camera[i].camera; }, [&](uint32_t i) { return from_camera[i].hit; });
-  const auto front = game.Draw(false, cube.Get(), own_set, [&](uint32_t i) { return from_water[i].camera; }, [&](uint32_t i) { return from_water[i].origin; });
-  const auto whole_sunlit = game.Draw(false, black.Get(), own_set, unbent_camera, [&](uint32_t i) { return from_water[i].hit; });
-  const auto whole_sky_share = game.Draw(false, white.Get(), colourless, unbent_camera, [&](uint32_t i) { return from_water[i].hit; });
-  const auto sky_along_ray = game.Draw(false, cube.Get(), all_sky, [&](uint32_t i) { return from_water[i].origin; }, [&](uint32_t i) { return from_water[i].hit; });
+  const auto straight = game.Draw(ours, cube.Get(), own_set, [&](uint32_t i) { return from_camera[i].camera; }, [&](uint32_t i) { return from_camera[i].hit; });
+  const auto straight_games = game.Draw(games, cube.Get(), own_set, [&](uint32_t i) { return from_camera[i].camera; }, [&](uint32_t i) { return from_camera[i].hit; });
+  const auto front = game.Draw(ours, cube.Get(), own_set, [&](uint32_t i) { return from_water[i].camera; }, [&](uint32_t i) { return from_water[i].origin; });
+  const auto whole_sunlit = game.Draw(ours, black.Get(), own_set, unbent_camera, [&](uint32_t i) { return from_water[i].hit; });
+  const auto whole_sky_share = game.Draw(ours, white.Get(), colourless, unbent_camera, [&](uint32_t i) { return from_water[i].hit; });
+  const auto sky_along_ray = game.Draw(ours, cube.Get(), all_sky, [&](uint32_t i) { return from_water[i].origin; }, [&](uint32_t i) { return from_water[i].hit; });
 
   Bars shipped;
   uint32_t hazy = 0;
@@ -587,7 +633,8 @@ int main(int argc, char** argv) {
       const double opacity = straight[index][3];
       for (int channel = 0; channel < 3; ++channel) {
         const double wanted = (from_camera[index].light[channel] * (1.0 - opacity)) + (straight[index][channel] * opacity);
-        (*bars)["B1"].Judge(std::abs(got[index][channel] - wanted), BAR * std::max(std::abs(wanted), double(std::abs(got[index][channel]))));
+        const double rounding = StrengthRounding(opacity, sets[index / POINT_COUNT].fog_strength) * std::abs(straight[index][channel] - from_camera[index].light[channel]);
+        (*bars)["B1"].Judge(std::abs(got[index][channel] - wanted), (BAR * std::max(std::abs(wanted), double(std::abs(got[index][channel])))) + rounding);
       }
     }
   };
@@ -597,11 +644,13 @@ int main(int argc, char** argv) {
       const std::string kind = (Length(Minus(from_water[index].hit, from_water[index].origin)) < NEAREST_HIT) ? "B2 near " : "B2 ";
       const double taken = front[index][3];
       const double whole = std::max(double(whole_sunlit[index][3]), taken);
+      const double strength = sets[index / POINT_COUNT].fog_strength;
+      const double rounding = StrengthRounding(taken, strength) + StrengthRounding(whole, strength);
       for (int channel = 0; channel < 3; ++channel) {
         const double fog_light = whole_sunlit[index][channel] + (double(whole_sky_share[index][channel]) * sky_along_ray[index][channel]);
         const double left = double(lit[index][channel]) - dark[index][channel];
-        (*bars)[kind + "opacity"].Judge(std::abs((left * (1.0 - taken)) - (1.0 - whole)), BAR);
-        (*bars)[kind + "added"].Judge(std::abs((dark[index][channel] * (1.0 - taken)) - (fog_light * (whole - taken))), BAR * std::max(fog_light, 1e-6));
+        (*bars)[kind + "opacity"].Judge(std::abs((left * (1.0 - taken)) - (1.0 - whole)), BAR + rounding);
+        (*bars)[kind + "added"].Judge(std::abs((dark[index][channel] * (1.0 - taken)) - (fog_light * (whole - taken))), (BAR + rounding) * std::max(fog_light, 1e-6));
       }
     }
   };
@@ -648,6 +697,97 @@ int main(int argc, char** argv) {
   };
   gpu::Pass through_fog = helper.Compile("through_fog");
   judge_all(&through_fog, numbers, Helper::Cube::FOG, &shipped);
+
+  // L11, L12, F6: one fog shader of ours against what it did before NVIDIA's march (`before`) and against the game's.
+  const auto camera_from = [&](uint32_t i) { return from_camera[i].camera; };
+  const auto camera_to = [&](uint32_t i) { return from_camera[i].hit; };
+  const auto with_strength = [&](float strength) {
+    return [&sets, strength](uint32_t set) {
+      Set changed = sets[set];
+      changed.fog_strength = strength;
+      return changed;
+    };
+  };
+  const auto judge_shade = [&](const Game::FogShader& fog, double keeps_sun, double keeps_sky, const char* bar, Bars* bars) {
+    const auto parts = [&](ID3D11ShaderResourceView* share) {
+      return std::array<std::vector<Float4>, 3>{game.Draw(fog, black.Get(), own_set, camera_from, camera_to, share), game.Draw(fog, cube.Get(), colourless, camera_from, camera_to, share),
+                                                game.Draw(fog, cube.Get(), own_set, camera_from, camera_to, share)};
+    };
+    const auto lit = parts(nullptr);
+    for (const float visible : {0.f, 0.5f, 1.f}) {
+      const auto shaded = parts(game.SunShare(visible).Get());
+      const double sun = std::lerp(keeps_sun, 1.0, double(visible));
+      const double sky = std::lerp(keeps_sky, 1.0, double(visible));
+      for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
+        const Set& set = sets[index / POINT_COUNT];
+        for (int channel = 0; channel < 3; ++channel) {
+          // The colours the shader adds and takes away again: the sun-lit one, the cube's (at most 2).
+          const double scale = 2.0 + (1.5 * set.fog[0][channel] * set.lighting[1][channel] * std::abs(set.lighting[0][2]) * ((set.lighting[11][0] > 0.f) ? 0.004 : 1.0));
+          const double wanted_sun = lit[0][index][channel] * sun;
+          const double wanted_sky = lit[1][index][channel] * sky;
+          (*bars)[bar].Judge(std::abs(shaded[0][index][channel] - wanted_sun), ROUNDING * scale);
+          (*bars)[bar].Judge(std::abs(shaded[1][index][channel] - wanted_sky), ROUNDING * scale);
+          (*bars)[bar].Judge(std::abs(shaded[2][index][channel] - (wanted_sun + wanted_sky)), ROUNDING * scale);
+        }
+        (*bars)[bar].Judge(std::abs(shaded[2][index][3] - lit[2][index][3]), 0.0);
+      }
+    }
+  };
+  constexpr std::array<float, 6> STRENGTHS = {0.f, 0.3f, 0.5f, 1.f, 1.5f, 2.f};
+  const auto judge_strength = [&](const Game::FogShader& fog, bool density, const char* bar, Bars* bars) {
+    for (const float strength : STRENGTHS) {
+      const auto drawn = game.Draw(fog, cube.Get(), with_strength(strength), camera_from, camera_to);
+      for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
+        if (Length(Minus(from_camera[index].hit, from_camera[index].camera)) < 1.0) continue;  // as B0
+        const double opacity = straight_games[index][3];
+        const double wanted = density ? 1.0 - std::pow(1.0 - opacity, double(strength)) : std::min(opacity * strength, 1.0);
+        (*bars)[bar].Judge(std::abs(drawn[index][3] - wanted), BAR + ((density && strength > 0.f) ? StrengthRounding(wanted, strength) : 0.0));
+      }
+    }
+  };
+  struct FogFile {
+    std::string path;
+    std::string code;
+    bool multisampled;
+  };
+  const std::string games_folder = repository + "\\src\\games\\";
+  const std::array<FogFile, 2> attilas = {{{games_folder + "twattila\\shaders\\battlefog00_0xA6A0F887.ps_4_0.hlsl", output + "\\twattila_battlefog00.cso", false},
+                                           {games_folder + "twattila\\shaders\\battlefog01_0xA538288B.ps_4_1.hlsl", output + "\\twattila_battlefog01.cso", true}}};
+  const std::array<FogFile, 2> thrones = {{{games_folder + "twthronesofbritannia\\shaders\\battlefog00_0xA6A0F887.ps_4_0.hlsl", output + "\\twthronesofbritannia_battlefog00.cso", false},
+                                           {games_folder + "twthronesofbritannia\\shaders\\battlefog01_0xA538288B.ps_4_1.hlsl", output + "\\twthronesofbritannia_battlefog01.cso", true}}};
+  for (const FogFile& file : attilas) {
+    const Game::FogShader fog = game.Fog(ReadText(file.code), file.multisampled);
+    const Game::FogShader before = game.FogOfText("#define FOG_BEFORE_MARCH\n" + ReadText(file.path), file.path, file.multisampled);
+    judge_strength(fog, true, "L12", &shipped);
+    const auto at_1 = game.Draw(fog, cube.Get(), with_strength(1.f), camera_from, camera_to);
+    const auto at_1_before = game.Draw(before, cube.Get(), with_strength(1.f), camera_from, camera_to);
+    for (uint32_t index = 0; index < PLACE_COUNT; ++index) shipped["L11 L12 as before"].JudgeBits(at_1[index], at_1_before[index], 4);
+  }
+  judge_shade(ours, 0.2, 0.65, "L11", &shipped);
+  for (const FogFile& file : thrones) {
+    const Game::FogShader fog = game.Fog(ReadText(file.code), file.multisampled);
+    judge_strength(fog, false, "F6 strength", &shipped);
+    if (!file.multisampled) judge_shade(fog, 0.35, 1.0, "F6 shade", &shipped);
+  }
+  // BattleFogOf at the same strengths: what is left of a light of 1.
+  std::vector<Place> lit_places = from_camera;
+  for (Place& place : lit_places) place.light = {1.f, 1.f, 1.f, 1.f};
+  std::vector<Place> dark_places = from_camera;
+  for (Place& place : dark_places) place.light_scale = 0.f;
+  for (const float strength : STRENGTHS) {
+    std::vector<Set> changed;
+    for (uint32_t set = 0; set < SET_COUNT; ++set) changed.push_back(with_strength(strength)(set));
+    const std::vector<Float4> rows = game.FogNumbers(numbers_text, changed);
+    const auto lit = helper.Run(&through_fog, lit_places, rows);
+    const auto dark = helper.Run(&through_fog, dark_places, rows);
+    for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
+      if (Length(Minus(from_camera[index].hit, from_camera[index].camera)) < 1.0) continue;
+      // (The two sums hold the fog's own light, up to a few hundred: their difference's rounding on top.)
+      const double left = std::pow(1.0 - straight_games[index][3], double(strength));
+      shipped["L12 rays"].Judge(std::abs((double(lit[index][0]) - dark[index][0]) - left),
+                                BAR + (ROUNDING * std::abs(dark[index][0])) + ((strength > 0.f) ? StrengthRounding(1.0 - left, strength) : 0.0));
+    }
+  }
   bool passed = true;
   for (const auto& [name, bar] : shipped) {
     const bool good = bar.judged != 0 && bar.failed == 0;
@@ -665,7 +805,8 @@ int main(int argc, char** argv) {
     const char* from;
     const char* to;
   };
-  constexpr std::array<Fault, 15> FAULTS = {{
+  constexpr std::array<Fault, 16> FAULTS = {{
+      {"Fog Strength on the opacity", "B1", false, "FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z)", "saturate(clear * clear * (3.f - 2.f * clear) * amount * c.z)"},
       {"the height fog left out", "B1", false, "b.x * (low * low * (3.f - 2.f * low)) + ", ""},
       {"the clear distance along the ray", "B1", false, "min(across * c.x", "min(way * c.x"},
       {"the sky read below the horizon", "B1", false, "max(leg.y, 0.f)", "leg.y"},
@@ -700,6 +841,32 @@ int main(int argc, char** argv) {
       judge_all(&faulty, numbers, Helper::Cube::FOG, &bars);
     }
     caught(fault.name, fault.bar, bars);
+  }
+  // The fog shaders' own: a formula, then the wiring.
+  constexpr const char* DENSITY = "FogOfStrength(saturate(r0.y * r0.x), SI.fog_strength)";
+  constexpr const char* PRODUCT = "saturate(r0.y * r0.x * SI.fog_strength)";
+  const auto planted = [&](const FogFile& file, const char* from, const char* to) { return game.FogOfText(Replaced(ReadText(file.path), from, to), file.path, file.multisampled); };
+  const auto shade_fault = [&](const char* name, const char* from, const char* to) {
+    Bars bars;
+    judge_shade(planted(attilas[0], from, to), 0.2, 0.65, "L11", &bars);
+    caught(name, "L11", bars);
+  };
+  shade_fault("the shade's old 0.35", "lerp(FOG_KEEPS_SUN, 1.f, sun_visible)", "lerp(0.35f, 1.f, sun_visible)");
+  shade_fault("the whole sky in the shade", "r2.xyz *= lerp(FOG_KEEPS_SKY, 1.f, sun_visible);", "");
+  shade_fault("the share dimmed once before (RT_FOG_SHADE)", "#define RT_FOG_SHADE 0.f", "");
+  for (const FogFile& file : attilas) {
+    Bars bars;
+    judge_strength(planted(file, DENSITY, PRODUCT), true, "L12", &bars);
+    caught(file.multisampled ? "battlefog01's old product" : "battlefog00's old product", "L12", bars);
+  }
+  for (const FogFile& file : thrones) {
+    Bars bars;
+    const Game::FogShader unguarded = planted(file, "#define FOG_BEFORE_MARCH", "");
+    judge_strength(unguarded, false, "F6 strength", &bars);
+    caught(file.multisampled ? "Thrones' battlefog01 without its guard" : "Thrones' battlefog00 without its guard", "F6 strength", bars);
+    if (file.multisampled) continue;
+    judge_shade(unguarded, 0.35, 1.0, "F6 shade", &bars);
+    caught("Thrones' battlefog00 without its guard", "F6 shade", bars);
   }
   Bars other_cube;
   judge_all(&through_fog, numbers, Helper::Cube::REFLECTION, &other_cube);
