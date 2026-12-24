@@ -114,6 +114,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2425,15 +2426,15 @@ int main(int argc, char** argv) {
       CHECK(execute());
       constexpr float FOCAL = 2.f * 10.f / (DOWN * PIXEL);
       const std::array<std::array<float, 4>, 4> down = {{{FOCAL * DOWN / ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
-      const auto soft_holds = [&](const std::vector<std::wstring>& defines) {
+      const auto soft_holds = [&](const std::vector<std::wstring>& defines) -> std::optional<bool> {
         Pass soft;
-        CHECK(make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft));
+        if (!make_pass(L"rt_soft.cs_6_5.hlsl", defines, &soft)) return std::nullopt;
         bind_pass(&soft, {{"positions", ground_texture.Get()}, {"sun", overhead_texture.Get()}, {"sun_rays", rays_texture.Get()}, {"visibility", light_texture.Get()}});
         set_uint(&soft, "Settings", "width", ACROSS);
         set_uint(&soft, "Settings", "height", DOWN);
         set_float(&soft, "Settings", "sun_cone", CONE);
         set_constant(&soft, "Paths", "view_projection", down.data(), sizeof(down));
-        CHECK(dispatch(&soft, ACROSS, DOWN));
+        if (!dispatch(&soft, ACROSS, DOWN)) return std::nullopt;
         const std::vector<uint8_t> texels = read(light_texture.Get(), 2);
         double taken = 0.0;
         uint32_t columns = 0;
@@ -2447,8 +2448,8 @@ int main(int argc, char** argv) {
         std::printf("SC3 two thin things' shadow%s: %.4f of a pixel's light taken (1.0), over %u columns (12)\n", defines.empty() ? "" : ", CONTROL", taken, columns);
         return right;
       };
-      const bool right = soft_holds({});
-      const bool seen = !soft_holds({L"CONTROL_SOFT_MOSTLY_BLOCKED"});
+      const bool right = soft_holds({}) == true;
+      const bool seen = soft_holds({L"CONTROL_SOFT_MOSTLY_BLOCKED"}) == false;
       std::printf("%s 5 SC3 the penumbra of a thing thinner than half a pixel %s; CONTROL the mostly dark pixels alone %s\n", (right && seen) ? "PASS" : "FAIL",
                   right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
       if (!right || !seen) ++failures;
