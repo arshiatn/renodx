@@ -327,9 +327,10 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       objects = {};
     }
     // ReShade's menu open: the game's frames only (generated ones warped the menu, ATN 2026-10-28). Textures that no longer
-    // fit (the size changed, no DLSS frame yet) too: the window hidden, not frozen on its last frame.
+    // fit (the size changed, no DLSS frame yet) too: the window hidden, not frozen on its last frame. The game minimised: no
+    // present either [NV: Donut DeviceManager.cpp:773-779, DeviceManager_DX12.cpp:583-584].
     const bool fits = bridge.fg_frame && bridge.fg_format == state.format && bridge.width == back_desc.Width && bridge.height == back_desc.Height;
-    uint32_t multiplier = ((state.overlay_open || !fits) ? 0u : settings.multiplier);
+    uint32_t multiplier = ((state.overlay_open || !fits || IsIconic(request.window) != FALSE) ? 0u : settings.multiplier);
     // More than the running backend presents at most (FSR 2, XeSS and DLSS by the GPU: Shared::fg_presented) asks for its most:
     // a switch from DLSS's 6x to FSR keeps a count FSR has.
     if (const uint32_t most = (dlaa_bridge::FrameGenerationPresented() >> 8) & 0xFFu; most >= 2u && multiplier > most) multiplier = most;
