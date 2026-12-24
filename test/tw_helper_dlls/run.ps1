@@ -5,6 +5,8 @@
 #   before it opens a device; its small dump lists its DLLs (modules.py; no card). Its fault leaves an entry in Windows' event log.
 # -Step card: -Helper through tw_fg_idle_release (DLSS, frame generation; built before into -Program), under that test's own ticket.
 # -Control: the same kind of helper from before the change. It must fail: files on the switch, start and card on dbghelp.dll and dbgcore.dll.
+#   Two answers, each alone: the helper's list with a -Program from before the bridge's policy (PreferSystem32Images), and the policy
+#   with a -Program of today and, as -Helper, the helper from before the list.
 # Bars (12-24, before any run; bcrypt.dll and the ten names after it since the first card run, which found bcrypt.dll; cryptsp.dll since the second): files 0 faults; start every name from System32; card no name from the helper's folder, and
 # dbghelp.dll, dbgcore.dll, version.dll and winmm.dll seen from System32. Exit 0 passed, 1 failed, 2 not run.
 param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
