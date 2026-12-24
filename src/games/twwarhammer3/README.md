@@ -83,6 +83,9 @@
 
 ## Next release: notes draft
 
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: **Reset** also resets the four rows for half-size particles and particle trails. SDR, Recommended and preset Off leave
+  them as you set them.
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

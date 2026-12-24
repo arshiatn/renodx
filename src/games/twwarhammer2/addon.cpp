@@ -771,7 +771,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
