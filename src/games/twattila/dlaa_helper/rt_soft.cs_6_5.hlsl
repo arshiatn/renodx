@@ -29,38 +29,51 @@ RWTexture2D<float2> sun_rays : register(u2);
 static const int SEARCH_RADIUS = 8;
 static const float MAX_RADIUS = 16.f;
 
+// What the search of a group's 8 x 8 pixels reaches, read once [NV: NRD SIGMA_Blur.cs.hlsl Preload, the neighbours in group memory], then
+// the sums along its rows: every pixel within the search is asked, none left out. x: the blockers' distance times their share, y: the share.
+static const uint GROUP_SIZE = 8u;
+static const uint SPAN = GROUP_SIZE + 2u * uint(SEARCH_RADIUS);
+groupshared float2 reached[SPAN * SPAN];
+groupshared float2 row_sums[SPAN * GROUP_SIZE];
+
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 place : SV_GroupThreadID, uint group_index : SV_GroupIndex) {
+  const int2 last = int2(width, height) - 1;
+  [loop]
+  for (uint texel = group_index; texel < SPAN * SPAN; texel += GROUP_SIZE * GROUP_SIZE) {
+    const float2 ray = sun_rays[clamp(int2(group_id.xy * GROUP_SIZE + uint2(texel % SPAN, texel / SPAN)) - SEARCH_RADIUS, 0, last)];
+    // Every blocker found counts, once a ray [Fernando 2005]: a pixel's mean of several rays by the share of light they took, or a thing
+    // thinner than half a pixel, which dims no pixel past a half, had none. Cloth counts as often as it would stop a ray by chance
+    // [NVIDIA: Enderton et al., I3D 2010, stochastic transparency]. A share without a distance came through smoke alone: no blocker
+    // (rt_sun_pixel.hlsli); smoke before a blocker adds to that pixel's share, the two numbers kept do not tell them apart.
+#if defined(CONTROL_SOFT_MOSTLY_BLOCKED)  // tests only: the pixels mostly in shadow alone, each once
+    const float share = (ray.x < 0.5f && ray.y > 0.f) ? 1.f : 0.f;
+#else
+    const float share = (ray.y > 0.f) ? 1.f - ray.x : 0.f;
+#endif
+    reached[texel] = float2(ray.y * share, share);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  [loop]
+  for (uint cell = group_index; cell < SPAN * GROUP_SIZE; cell += GROUP_SIZE * GROUP_SIZE) {
+    float2 row_sum = 0.f;
+    [loop]
+    for (uint x = 0u; x <= 2u * uint(SEARCH_RADIUS); ++x) row_sum += reached[cell / GROUP_SIZE * SPAN + cell % GROUP_SIZE + x];
+    row_sums[cell] = row_sum;
+  }
+  GroupMemoryBarrierWithGroupSync();
   if (id.x >= width || id.y >= height) return;
   const int2 pixel = int2(id.xy);
-  const int2 last = int2(width, height) - 1;
   const float4 position = POSITION_AT(pixel);
   const float2 center = sun_rays[pixel];
   if (position.w <= 0.f) {
     visibility[pixel] = 1.f;
     return;
   }
-  float blocker_distance = 0.f;
-  float blockers = 0.f;
+  float2 blockers = 0.f;
   [loop]
-  for (int y = -SEARCH_RADIUS; y <= SEARCH_RADIUS; y += 2) {
-    [loop]
-    for (int x = -SEARCH_RADIUS; x <= SEARCH_RADIUS; x += 2) {
-      const float2 ray = sun_rays[clamp(pixel + int2(x, y), 0, last)];
-      // Every blocker found counts, once a ray [Fernando 2005]: a pixel's mean of several rays by the share of light they took, or a thing
-      // thinner than half a pixel, which dims no pixel past a half, had none. Cloth counts as often as it would stop a ray by chance
-      // [NVIDIA: Enderton et al., I3D 2010, stochastic transparency]. A share without a distance came through smoke alone: no blocker
-      // (rt_sun_pixel.hlsli); smoke before a blocker adds to that pixel's share, the two numbers kept do not tell them apart.
-#if defined(CONTROL_SOFT_MOSTLY_BLOCKED)  // tests only: the pixels mostly in shadow alone, each once
-      const float share = (ray.x < 0.5f && ray.y > 0.f) ? 1.f : 0.f;
-#else
-      const float share = (ray.y > 0.f) ? 1.f - ray.x : 0.f;
-#endif
-      blocker_distance += ray.y * share;
-      blockers += share;
-    }
-  }
-  if (blockers == 0.f) {
+  for (uint row = 0u; row <= 2u * uint(SEARCH_RADIUS); ++row) blockers += row_sums[(place.y + row) * GROUP_SIZE + place.x];
+  if (blockers.y == 0.f) {
     visibility[pixel] = center.x;
     return;
   }
@@ -70,7 +83,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float pixel_size = max(min(min(distance(right.xyz, position.xyz), distance(left.xyz, position.xyz)),
                                    distance(below.xyz, position.xyz)),
                                1.0001425e-3f * position.w);
-  const float radius = min(blocker_distance / blockers * sun_cone / pixel_size, MAX_RADIUS);
+  const float radius = min(blockers.x / blockers.y * sun_cone / pixel_size, MAX_RADIUS);
   if (radius < 0.5f) {
     visibility[pixel] = center.x;
     return;
