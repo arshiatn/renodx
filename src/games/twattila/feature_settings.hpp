@@ -561,6 +561,9 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .is_enabled = [sliders] { return Upscaling(*sliders); },
         .is_visible = [sliders] { return DlssMode(*sliders) == CUSTOM_MODE; },
     });
+  }
+  // `motion_view`: the games whose own Resolution Scale the bias follows (graphics_page.hpp lod_bias_at_game_scale).
+  if (render_scale || motion_view) {
     // Sharper is NVIDIA's bias, -1 at 100% too (DLSS Programming Guide 310.9.16 3.5). [OURS: the other steps, player choices.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingTextureLodBias",
@@ -574,6 +577,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .labels = {"Off (the game's own)", "Matched", "Sharper", "Sharpest"},
         .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
+  }
+  if (render_scale) {
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingEffectsAtOutput",
         .binding = &sliders->effects_at_output,
