@@ -70,8 +70,8 @@
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
-//   T-WAVES the same host, a row that waves (MotionShader::waves: Thrones' and Attila's banner): at rest, 120 frames, and carried at
-//           2 m/s from when it is seen moving, drawn again and in the game's own draw: in every frame the motion of the game's
+//   T-WAVES the same host, a row that waves (MotionShader::waves: Thrones' and Attila's banner): at rest, 120 frames of 0.1 s, and carried
+//           at 2 m/s from when it is seen moving, drawn again and in the game's own draw: in every frame the motion of the game's
 //           shader at both frames' times, rows and cameras, within 1e-3 px (the redraw's: and a step of its 16-bit floats).
 //           CONTROLS: this frame's time twice; the row's flag not read; a moving one not recorded.
 //   T-KEPT  (R-2372) the vertex stage's slots kept known through a run (object_motion.hpp kept_views): 35 draws a frame of soldiers,
@@ -2581,13 +2581,14 @@ static void TestWaves() {
   std::swap(game_pixel_shader, whole_shader);
   std::swap(game_pixel_code, whole_code);
   using Corners = std::array<std::array<float, 4>, 3>;
-  constexpr float STEP = 1.f / 60.f;
   constexpr int FRAMES = 120;
   // A mesh first seen is recorded in its frames 0 and 1 and its flags are read three frames after that.
   constexpr int SEEN_MOVING = 8;
   // `carried`: 2 m/s. The frames whose motion is wrong or not there, the largest error, the largest motion.
   const auto run = [&](Host* host, bool in_draw, bool carried, const std::string& name, bool must_fail) {
     Start(host, row);
+    // At rest ten frames a second: the wave alone moves this banner 0.02 to 0.06 px in a 60th.
+    const float step = (carried ? 1.f / 60.f : 0.1f);
     const auto quad = Quad(host->vertex_stride, 0.5f);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
     constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 1> POSITION = {{{.SemanticName = "SV_Position", .SemanticIndex = 0, .ComponentCount = 4}}};
@@ -2604,8 +2605,8 @@ static void TestWaves() {
     int first_wrong = -1;
     int drawn_there = 0;
     for (int frame = 0; frame < FRAMES; ++frame) {
-      BeginFrame(NearCamera(0), STEP);
-      const Rows rows = At(carried ? -2.0 + (2.0 * STEP * frame) : 0.0, 1.0, 0.0, 0.4);
+      BeginFrame(NearCamera(0), step);
+      const Rows rows = At(carried ? -2.0 + (2.0 * step * frame) : 0.0, 1.0, 0.0, 0.4);
       const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
       BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
       constexpr UINT START = 0;

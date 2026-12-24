@@ -1815,7 +1815,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 40> MOTION_SHADERS =
     {.hash = 0x3FCE3B26, .motion_shader = __motion_unit_weighted2_liquid_xml_3fce, .kind = MotionKind::UNIT},
     {.hash = 0x407C1E30, .motion_shader = __motion_unit_weighted_407c, .kind = MotionKind::UNIT},
     {.hash = 0x41147CD3, .motion_shader = __motion_tree_campaignvegetation_4114},
-    {.hash = 0x469520B3, .motion_shader = __motion_rigid_tidecall_wave, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_tidecall_wave},  // a spell's wave; its own clock (POSITION6.w) as 82A75475's
+    {.hash = 0x469520B3, .motion_shader = __motion_rigid_tidecall_wave, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_tidecall_wave},  // a spell's wave, moved by its own clock (motion.hlsli MOTION_OWN_CLOCK) as 82A75475 and EB5C8CFF
     {.hash = 0x56382151, .motion_shader = __motion_oldocean_ocean_5638},
     {.hash = 0x59D73E4C, .motion_shader = __motion_unit_weighted4_animated_overl_59d7, .kind = MotionKind::UNIT},
     {.hash = 0x6609B69E, .motion_shader = __motion_unit_weighted_6609, .kind = MotionKind::UNIT},
@@ -1826,7 +1826,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 40> MOTION_SHADERS =
     {.hash = 0x772F13E0, .motion_shader = __motion_unit_weighted4_animated_overl_772f, .kind = MotionKind::UNIT},
     {.hash = 0x7DF335FF, .motion_shader = __motion_unit_banner_7df3, .kind = MotionKind::UNIT},  // the units' floating banners
     {.hash = 0x7FDEE7B4, .motion_shader = __motion_branch_branch_v3_7fde},
-    {.hash = 0x82A75475, .motion_shader = __motion_rigid_sand_tornado, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_sand_tornado},  // its own clock (POSITION6.w) last frame is not known: its travel alone
+    {.hash = 0x82A75475, .motion_shader = __motion_rigid_sand_tornado, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_sand_tornado},  // a spell's sand tornado, its own clock
     {.hash = 0x8F4BAB8C, .motion_shader = __motion_vertexpush_8f4b},
     {.hash = 0x91C9D8E6, .motion_shader = __motion_rigid_vortex_coils, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vortex_coils, .waves = true},  // a battle vortex
     {.hash = 0x9ECDC023, .motion_shader = __motion_rope_rope_9ecd, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_9ecd},

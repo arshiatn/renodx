@@ -185,14 +185,14 @@ void GameMain(
     r0.w = t_pixel_selection_object_id_texture.Load(r2.xyz).x;
   }
   o12.x = g_pixel_selection_active ? r0.w : -1;
-  r2.xy = sp_vertex_x_amp * v5.xx;
+  r2.xy = float2(sp_vertex_x_amp, sp_vertex_y_amp) * v5.xx;
   r0.w = r1.x + r1.y;
   r0.w = r0.w + r1.z;
   r1.w = motion_time + -v11.w;
   r1.w = sp_time_source * r1.w + v11.w;
   r2.z = sp_vertex_anim_speed * r1.w;
   r0.w = r0.w * sp_vertex_oscilation_scale + r2.z;
-  r2.zw = sp_vertex_x_freq * r0.ww;
+  r2.zw = float2(sp_vertex_x_freq, sp_vertex_y_freq) * r0.ww;
   r2.zw = sin(r2.zw);
   r2.xy = r2.xy * r2.zw;
   r0.w = sp_vertex_z_freq * r0.w;
@@ -270,13 +270,14 @@ void main(
   motion_time = time_in_sec;
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12);
   const float4 world = o0;
-  // Last frame's: at its time (wind), at the placement of this mesh where it was predicted to be now
-  // (motion_rigid.cs; none: this one).
+  // Last frame's: at its time (wind), at the placement of this mesh where it was predicted to be now, with the effect's
+  // own clock there (motion_rigid.cs; none: this one's).
   float4 rows[3] = {v6, v7, v8};
   float4 previous_rows[3];
-  MotionPreviousRigidPlacement(rows, previous_rows);
+  float4 previous_v11 = v11;
+  MotionPreviousRigidPlacement(rows, previous_rows, previous_v11.w);
   motion_time = motion_times.x;
-  GameMain(v0, v1, v2, v3, v4, v5, previous_rows[0], previous_rows[1], previous_rows[2], v9, v10, v11, v12, v13, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12);
+  GameMain(v0, v1, v2, v3, v4, v5, previous_rows[0], previous_rows[1], previous_rows[2], v9, v10, previous_v11, v12, v13, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12);
   const float4 previous_world = o0;
   motion_position = float4(dot(world, view_projection._m00_m10_m20_m30), dot(world, view_projection._m01_m11_m21_m31),
                            dot(world, view_projection._m02_m12_m22_m32), dot(world, view_projection._m03_m13_m23_m33));

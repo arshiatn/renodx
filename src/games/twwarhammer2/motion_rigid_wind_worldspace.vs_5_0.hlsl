@@ -169,7 +169,7 @@ void GameMain(
   r2.xz = g_wind_vector.xy;
   r2.y = 0;
   r0.xyz = r2.xyz * r0.xxx;
-  r2.xy = sp_major_wave_frequency * r1.yy;
+  r2.xy = float2(sp_major_wave_frequency, sp_minor_wave_frequency) * r1.yy;
   r0.w = motion_time * sp_major_wave_speed + r2.x;
   r0.w = r0.w + r1.z;
   r0.w = r1.x + r0.w;

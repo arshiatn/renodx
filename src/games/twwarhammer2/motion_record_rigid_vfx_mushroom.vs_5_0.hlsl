@@ -25,5 +25,5 @@ void main(
   motion_row0 = v6;
   motion_row1 = v7;
   motion_row2 = v8;
-  motion_record = uint4(motion_unit.x, motion_unit.w, 0u, 0u);
+  motion_record = uint4(motion_unit.x, motion_unit.w, asuint(v11.w), 0u);  // z: the effect's own clock
 }
