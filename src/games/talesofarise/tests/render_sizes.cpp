@@ -113,7 +113,8 @@ int wmain(int argc, wchar_t** argv) {
   waits("DLSS, below the mode's range", 0, QUALITY, {1096, 616}, 3);
   waits("DLSS Ultra Performance", 0, bridge::RENDER_SIZES_ULTRA_PERFORMANCE, {732, 412}, 3);
   waits("Ray Reconstruction", 1, QUALITY, {1464, 824}, 3);
-  waits("Ray Reconstruction, NVIDIA's own size drawn", 1, QUALITY, {1465, 825}, 0);
+  // No percentage gives 1465x825 of 2194x1234: Unreal draws one side a pixel longer (engine_scale::RenderPercentage).
+  waits("Ray Reconstruction, NVIDIA's own size drawn", 1, QUALITY, {1466, 825}, 0);
   bridge::bridge.width = 0;
   bridge::bridge.shared = nullptr;
 
