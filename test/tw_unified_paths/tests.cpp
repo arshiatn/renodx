@@ -916,6 +916,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   constexpr const char* LAST = "17";
   constexpr const char* BATTLE_REVISION = "BattleRowsRevision";  // the battle rows' own
   constexpr const char* BATTLE_LAST = "2";
+  constexpr const char* REFLECTION_RAYS_REVISION = "ReflectionRaysRevision";  // Reflection Rays' own
+  constexpr const char* REFLECTION_RAYS_LAST = "1";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -928,9 +930,10 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, both revisions are the last ones, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, all three revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
-    std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST}};
+    std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST},
+                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -981,16 +984,20 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
+           Case{"Reflection Rays at every pixel, the old default", {{"ssr_rays", "0"}}, {}},
+           Case{"Reflection Rays at half", {{"ssr_rays", "1"}}, {{"ssr_rays", "1"}}},
        }) {
     start("10", cell.saved);
     ok = left(cell.what, cell.wanted) && ok;
   }
-  // The cache, the torches and a battle row turned off after the change.
+  // The cache, the torches and a battle row turned off after the change, and every pixel asked for again.
   config[{presets[0], "RayTracedSharc"}] = "0";
   config[{presets[0], "RayTracedPathTorchLight"}] = "0";
   config[{presets[0], "SoldiersAhead"}] = "0";
+  config[{presets[0], "ssr_rays"}] = "0";
   RunRevisions();
-  ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && config.contains({presets[0], "SoldiersAhead"}) && ok;
+  ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && config.contains({presets[0], "SoldiersAhead"})
+       && config.contains({presets[0], "ssr_rays"}) && ok;
   // Each number higher than the one before it: a lower one would never run.
   ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
   config.clear();
