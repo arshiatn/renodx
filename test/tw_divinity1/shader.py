@@ -55,7 +55,7 @@ def compile_shader(fxc, source, out, replace=(), flags=()):
             open(path, 'w', encoding='utf8').write(text.replace(old, new))
         root = os.path.join(games, 'divinityoriginalsinenhanced')
     result = subprocess.run([fxc, os.path.join(root, source), '/T', 'ps_5_0', '/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0',
-                             *flags, '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '/E', 'main', '/Fo', out + '.cso', '/Fc', out + '.asm'],
+                             *flags, '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '/Lx', '/E', 'main', '/Fo', out + '.cso', '/Fc', out + '.asm'],
                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if replace:
         shutil.rmtree(out + '_src', ignore_errors=True)

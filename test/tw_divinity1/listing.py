@@ -1,5 +1,5 @@
 # A small numpy interpreter of fxc's listings (ps_4 / ps_5): a shader's own instructions for N pixels at once, in float32.
-# No drawing, no rasteriser, no driver.
+# No drawing, no rasteriser, no driver. The listings are written with /Lx: without it fxc rounds each literal to six decimals.
 import re
 import numpy as np
 C = 'xyzw'

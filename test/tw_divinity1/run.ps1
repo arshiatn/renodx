@@ -30,7 +30,7 @@ function Invoke-Part([string]$name, [scriptblock]$part) {
   if ($LASTEXITCODE -ne 0) { $script:failed += $name }
 }
 $listing = Join-Path $OutDir 'game_30A1D40D.asm'
-& $Fxc /nologo /dumpbin (Join-Path $Census '0x30A1D40D.ps_5_0.cso') /Fc $listing | Out-Null
+& $Fxc /nologo /dumpbin /Lx (Join-Path $Census '0x30A1D40D.ps_5_0.cso') /Fc $listing | Out-Null
 Invoke-Part 'tone mapper' { & python -I "$PSScriptRoot\tone_mapper.py" $Fxc $listing $Grades "$OutDir\tone_mapper" }
 Invoke-Part 'effects: patch' { & $exe patch $Census "$OutDir\patched" }
 Invoke-Part 'effects: gain and clamps' { & python -I "$PSScriptRoot\vfx.py" $Fxc $Census "$OutDir\patched" "$OutDir\vfx" }

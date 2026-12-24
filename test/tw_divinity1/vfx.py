@@ -16,7 +16,7 @@ OPENED = {h: int(i) for h, i in re.findall(r'\.hash = 0x(\w{8}), \.instruction =
 
 
 def dump(path, out):
-    subprocess.run([fxc, '/nologo', '/dumpbin', path, '/Fc', out], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    subprocess.run([fxc, '/nologo', '/dumpbin', '/Lx', path, '/Fc', out], stdin=subprocess.DEVNULL, capture_output=True, check=True)
     return listing.load(out)
 
 
