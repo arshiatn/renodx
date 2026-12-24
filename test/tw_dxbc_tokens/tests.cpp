@@ -642,14 +642,14 @@ void main(float4 position : POSITION, uint4 indices : BLENDINDICES, float4 weigh
 }
 )";
   int failures = 0;
-  size_t small = 0;
+  size_t made = 0;
   for (const char* target : {"vs_4_0", "vs_4_1", "vs_5_0"}) {
     const std::string wrong = CheckMotionProgram(compile(SKINNED, target));
     if (!wrong.empty()) {
       std::printf("FAIL 10. %s: %s\n", target, wrong.c_str());
       ++failures;
     }
-    ++small;
+    ++made;
   }
   std::string eight = "float4 main(float4 p : POSITION) : SV_Position { return p";
   for (int buffer = 7; buffer >= 0; --buffer) {
@@ -700,7 +700,7 @@ void main(float4 position : POSITION, uint4 indices : BLENDINDICES, float4 weigh
     std::printf("10. %s: %zu programs, %zu wrong, at most %zu constant buffers\n", folder, programs, wrong_ones, most_buffers);
     failures += (programs == 0 || wrong_ones != 0 ? 1 : 0);
   }
-  std::printf("10. %zu small shaders, 3 refused ones: %d failures\n", small, failures);
+  std::printf("10. %zu small shaders, 3 refused ones: %d failures\n", made, failures);
   return failures;
 }
 

@@ -106,6 +106,7 @@ struct Program {
   bool time_declared = false;
   bool clock = false;
   bool textures = false;
+  bool turns = false;  // to the camera, without the clock: a card's turn is not followed
   // Made at its first moving draw.
   bool tried = false;
   std::vector<twattila::dxbc::PastSlot> slots;
@@ -206,6 +207,8 @@ struct Counts {
   uint32_t no_room = 0;
   uint32_t rewritten = 0;
   uint32_t identity_matrices = 0;
+  uint32_t drawn_vertex_textures = 0;  // textures the vertex shader reads that the game draws into: this frame's for both places
+  uint32_t cards = 0;
   std::chrono::nanoseconds record_time = {};
 };
 
@@ -289,6 +292,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     Program program = {.matrix = find("WorldMatrix"), .bones = find("BoneMatrices")};
     const auto clock = find("global_Data");
     program.clock = clock && clock->slot == TIME_SLOT;
+    program.turns = !program.clock && find("global_View");
     if (!program.matrix && !program.bones && !program.clock) continue;
     bool placed = true;
     for (const auto& binding : reflection->bindings) {
@@ -762,7 +766,21 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
 
   // What the match knows of each draw.
   auto& now = state.now;
-  std::unordered_map<ID3D11ShaderResourceView*, bool> written_views;  // of textures the game draws into (two that take turns)
+  std::unordered_map<ID3D11ShaderResourceView*, bool> written_views;
+  // A view of a texture the game draws into.
+  const auto written = [&](ID3D11ShaderResourceView* view) {
+    const auto [entry, added] = written_views.try_emplace(view);
+    if (added) {
+      ComPtr<ID3D11Resource> resource;
+      view->GetResource(resource.GetAddressOf());
+      if (ComPtr<ID3D11Texture2D> plane; SUCCEEDED(resource.As(&plane))) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        plane->GetDesc(&desc);
+        entry->second = (desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)) != 0;
+      }
+    }
+    return entry->second;
+  };
   size_t meshes_asked = 0;
   uint32_t boxes_missing = 0;
   now.draws.clear();
@@ -777,18 +795,10 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
     draw_match::Mix(&draw.material, reinterpret_cast<uint64_t>(record.pixel_shader.Get()));
     for (const auto& texture : record.material_textures) {
       if (texture == nullptr) continue;
-      const auto [entry, added] = written_views.try_emplace(texture.Get());
-      if (added) {
-        ComPtr<ID3D11Resource> resource;
-        texture->GetResource(resource.GetAddressOf());
-        if (ComPtr<ID3D11Texture2D> plane; SUCCEEDED(resource.As(&plane))) {
-          D3D11_TEXTURE2D_DESC desc = {};
-          plane->GetDesc(&desc);
-          entry->second = (desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)) != 0;
-        }
-      }
-      draw_match::Mix(&draw.material, entry->second ? 0 : reinterpret_cast<uint64_t>(texture.Get()));
+      // Two of the game's own that take turns (the exposure) are one material.
+      draw_match::Mix(&draw.material, written(texture.Get()) ? 0 : reinterpret_cast<uint64_t>(texture.Get()));
     }
+    for (const auto& texture : record.vertex_textures) state.counts.drawn_vertex_textures += (texture != nullptr && written(texture.Get()) ? 1 : 0);
 
     // Copies have no box to look for.
     std::optional<std::array<uint32_t, 2>> bones;
@@ -932,6 +942,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   for (size_t index = 0; index < matches.size(); ++index) {
     const draw_match::Match& match = matches[index];
     ++motions[static_cast<size_t>(match.motion)];
+    state.counts.cards += (match.motion == draw_match::Motion::STANDS && now.records[index].program->turns ? 1 : 0);
     if (match.motion != draw_match::Motion::PAST && match.motion != draw_match::Motion::OWN) continue;
     const Record& record = now.records[index];
     internal::Program& program = *record.program;
@@ -1061,10 +1072,10 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
       state.copies_used / 1024, writes.discard_maps, writes.other_maps, writes.updates, writes.partial_updates));
   renodx::utils::log::i(std::format(
       "[Divinity] Object motion: {} twins, {} stand, {} new, {} found ({} doubtful, largest way {:.3f}, nearest beyond {}:{}), {} by the time alone; "
-      "{} drawn, {} refused; {} skinned with an identity matrix; {} boxes not read; largest group {}; depth {}; {} KB of constants; "
+      "{} drawn, {} refused; {} standing cards, {} drawn-into vertex textures, {} skinned with an identity matrix; {} boxes not read; largest group {}; depth {}; {} KB of constants; "
       "record {:.2f} ms, match {:.2f} ms, draw {:.2f} ms.",
       motions[0], motions[1], motions[2], motions[3], report.doubtful, largest_distance, REACH, beyond, motions[4], redraws.size(), refused,
-      counts.identity_matrices, boxes_missing, report.largest_group, own_depth ? "the game's" : "the bridge's", constants_size / 1024,
+      counts.cards, counts.drawn_vertex_textures, counts.identity_matrices, boxes_missing, report.largest_group, own_depth ? "the game's" : "the bridge's", constants_size / 1024,
       milliseconds(counts.record_time), milliseconds(matched - started), milliseconds(std::chrono::steady_clock::now() - matched)));
 }
 
