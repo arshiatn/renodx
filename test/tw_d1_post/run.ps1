@@ -48,8 +48,8 @@ foreach ($hash in $passes.Keys) {
   $ErrorActionPreference = 'Stop'
   if ($addonExit -ne 0) { throw "fxc failed: $($source.Name)" }
   if ($mutantExit -ne 0) { throw "fxc failed: the wrong copy of $($source.Name)" }
-  # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
-  # projection of the two cascades' widths and far planes, which the trace does not hold); the cascade atlas (Shadow,
+  # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then the two cascades'
+  # projections, which the trace does not hold: world to atlas, from the traced views, the slices' widths and far planes); the cascade atlas (Shadow,
   # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048), the traced camera's rays (noise in their place: every pixel
   # outside the sun's map, lit). SMAA's edges: the game searched 8-bit pictures, ours the uncut ones (cut).
   $row = if ($hash -eq '25539638' -or $hash -eq 'B7FC46C3') { ' cut' } elseif ($hash -eq '8F114E47') { " soft camera cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" } else { '' }
