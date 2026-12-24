@@ -554,10 +554,6 @@ struct SceneShader {
   // A dynamic mesh the game draws in several passes of a frame at the same places (Attila's custom ground tiles: their depth, then their
   // material): in the scene once, as its first pass drew it. Each pass draws the instances of one mesh in the same order.
   bool drawn_in_passes = false;
-  // The mesh drawn, by the host's own name for it (0: none given). Once a draw of it is dynamic (a door that opens, a cart that
-  // starts), the still copies captured before leave the scene: the helper keeps a mesh no longer drawn for a while, and a
-  // moving one would cast from where it stood too.
-  uint64_t mesh = 0;
   // Batched Unit Capture (Settings::batched_units): a compact draw's mesh streamed once (`batch_mesh_shader`: `batch_mesh_texels`
   // TEXCOORDs a vertex) and its instances as points (`batch_rows_shader`: TEXCOORD0-3, as rows_shader's), its corners made from
   // both by `batch_compute` (rt_batch_unit.hlsli: the capture version's own code) at FlushBatch, its VS t0 (the bones) as the draw
@@ -1623,13 +1619,6 @@ struct Runtime {
     uint64_t view_places_frame = 0;
   };
   ObjectReport object_report;
-  // SceneShader::mesh: the keys of each mesh's still copies, and those to leave the scene (Trace) with the frame that said so.
-  struct LeavingCopy {
-    uint64_t key = 0;
-    uint64_t frame = 0;
-  };
-  std::unordered_map<uint64_t, std::vector<uint64_t>> still_copies;
-  std::vector<LeavingCopy> leaving_copies;
   // New static meshes captured per vertex shader since the last report (Update: every 10 s), the report's time (ATN
   // 2026-10-28: the helper's 16384 static records filled within a minute, 93 meshes in the scene).
   std::unordered_map<uint32_t, uint32_t> new_static;
@@ -3868,12 +3857,6 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
-    if (dynamic && shader.mesh != 0u) {
-      if (const auto copies = runtime.still_copies.find(shader.mesh); copies != runtime.still_copies.end()) {
-        for (const uint64_t copy : copies->second) runtime.leaving_copies.push_back({.key = copy, .frame = runtime.frame});
-        runtime.still_copies.erase(copies);
-      }
-    }
     // A dynamic draw is never a known mesh: not looked up.
     if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
@@ -5051,11 +5034,6 @@ void Capture(Context& command, const SceneShader& shader) {
       ranges.push_back({.buffer = reinterpret_cast<uintptr_t>(index_buffer), .first_byte = first, .end_byte = first + (arguments.index_count * index_bytes)});
     }
   }
-  if (!dynamic && !placed && shader.mesh != 0u) {
-    if (auto& copies = runtime.still_copies[shader.mesh]; std::ranges::find(copies, key) == copies.end()) {
-      copies.push_back(key);
-    }
-  }
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
@@ -5697,25 +5675,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // Batched Unit Capture: the corners still to make, before rt_vertices reads them.
   FlushBatch(native);
-  // Still copies of meshes that move (SceneShader::mesh): one empty triangle (NaN: inactive) in each one's place under its key.
-  // From the frame after: a draw before the first moving one may have marked its copy drawn, so nothing is missing between.
-  size_t left_copies = 0;
-  if (!runtime.leaving_copies.empty() && runtime.leaving_copies.front().frame < runtime.frame
-      && runtime.captured_vertices + 3 <= (world_captures ? WORLD_BASE : MAX_VERTICES)) {
-    const std::array<uint32_t, 12> empty = {0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u,
-                                            0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u};
-    const UINT offset = runtime.captured_vertices * 16;
-    const D3D11_BOX box = {.left = offset, .top = 0, .front = 0, .right = offset + static_cast<UINT>(sizeof(empty)), .bottom = 1, .back = 1};
-    native->UpdateSubresource(objects.captured.Get(), 0, &box, empty.data(), 0, 0);
-    for (const auto& [key, frame] : runtime.leaving_copies) {
-      if (frame == runtime.frame || runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) break;
-      ++left_copies;
-      if (!runtime.known.contains(key)) continue;  // never traced
-      runtime.captures.push_back({.key = key, .first_vertex = runtime.captured_vertices, .vertex_count = 3});
-      runtime.slices.push_back(0);
-    }
-    runtime.captured_vertices += 3;
-  }
   // The world-space part goes after the clip-space vertices in the vertex texture (rt_vertices); what points at it follows.
   const UINT world_first = runtime.captured_vertices;
   if (runtime.world_vertices != WORLD_BASE) {
@@ -6295,8 +6254,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
       }
     }
-    for (size_t copy = 0; copy < left_copies; ++copy) runtime.known.erase(runtime.leaving_copies[copy].key);
-    runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
     FreeKeptSlices(kept_frames);
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
@@ -6775,8 +6732,6 @@ inline void ForgetScene() {
   runtime.known.clear();
   runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
-  runtime.still_copies.clear();
-  runtime.leaving_copies.clear();
   runtime.things.Clear();
   runtime.view_meshes.clear();
   runtime.mesh_ranges.clear();
@@ -7950,10 +7905,6 @@ inline void Update(const Settings& settings) {
           return false;
         }) != 0) {
       std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
-      std::erase_if(runtime.still_copies, [&](auto& entry) {
-        std::erase_if(entry.second, [&](uint64_t copy) { return !runtime.known.contains(copy); });
-        return entry.second.empty();
-      });
     }
   }
   if (internal::host.object_engine != nullptr) {
