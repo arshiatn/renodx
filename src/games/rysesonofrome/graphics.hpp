@@ -4979,7 +4979,7 @@ inline void DrawGameSettings(bool experimental, bool advanced) {
     experimental_button("Reset##Experimental", "Every Experimental option back to the in-game setting (off), Light limit 512.",
                         false);
     ImGui::SameLine();
-    experimental_button("ATN's setting", "Every switch on (high quality shadows: extra cascades), Particle memory 16x, "
+    experimental_button("ATN's setting", "Every switch on but Enemies skip their taunt and Half-resolution particles, Particle memory 16x, "
                                          "particles: fire 2x, sparks 8x, smoke and dust 1.5x, blood 3x, other 1.5x, Light limit 512.",
                         true);
   } else {
@@ -5026,7 +5026,7 @@ inline void DrawGameSettings(bool experimental, bool advanced) {
     });
     OptionSlider(&option, locked, advanced);
   }
-  if (experimental && taa_frame.load(std::memory_order_relaxed) == UINT64_MAX) {
+  if (taa_frame.load(std::memory_order_relaxed) == UINT64_MAX) {
     ImGui::TextWrapped("They apply once the game draws its world with its Temporal Anti-Aliasing on.");
   }
 }

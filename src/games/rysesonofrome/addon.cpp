@@ -723,8 +723,8 @@ void BuildRuntimeData() {
           .label = "Recommended (All Post Processing On)",
           .section = "Presets",
           .group = "preset-line-1",
-          .tooltip = "Recommended look: HDR (PsychoV35), with all vanilla post processing, \n"
-                     "hidden chromatic aberration, sharpening at 0.5, depth of field at 2 and Video AutoHDR at 0.2.\n"
+          .tooltip = "Recommended look: HDR (PsychoV35) with the game's effects kept but weaker: film grain 0.25, motion blur 0.2\n"
+                     "(camera) and 0.5 (objects). Chromatic aberration 0.35, sharpening 0.5, depth of field 2, Video AutoHDR 0.2.\n"
                      "Peak, Paper White, UI brightness, Settings Mode and output are kept.",
           .on_change = []() {
             ApplyResetPreset();
