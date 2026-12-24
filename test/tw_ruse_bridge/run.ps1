@@ -140,10 +140,11 @@ if ($Options) {
 if ($Light) {
   # The planted faults' shaders from the generator, whose closed form must see each of them.
   $made = Join-Path $testBuild 'light'
-  foreach ($fault in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
+  # Not $fault: that is the parameter $Fault, whose set holds none of these.
+  foreach ($planted in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
     & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
-        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($fault[1])" "--fault=$($fault[0])"
-    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($fault[0])" }
+        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($planted[1])" "--fault=$($planted[0])"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($planted[0])" }
   }
   Invoke-GpuJob 'tw_ruse_bridge ground light as light (seconds)' shared {
     & (Join-Path $testBuild "ruse_bounce_sum$suffix.exe") $Census $made

@@ -2403,7 +2403,8 @@ int main(int argc, char** argv) {
       };
       std::vector<Count> traced;
       const ULONGLONG started = GetTickCount64();
-      for (int frame = 0; frame < 600 && traced.size() < 24 && GetTickCount64() - started < 30000; ++frame) {
+      // Two minutes: the helper's first start on a driver without its pipelines, with other jobs beside it, took over 18 s.
+      while (traced.size() < 24 && GetTickCount64() - started < 120000) {
         // The last eight traced frames with Rays Replace Shadow Maps (the first ones keep the game's term: the darker).
         rays.replace_maps = (traced.size() >= 16) ? 1.f : 0.f;
         if (play_frame()) {
