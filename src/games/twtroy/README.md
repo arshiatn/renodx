@@ -1,5 +1,10 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Second look at every setting (2026-12-24; built only, not run in game)
+
+- Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
+  ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
 - Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or

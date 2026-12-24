@@ -16,7 +16,8 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
-    @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') })) {
+    @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
+    @{ Exe = 'rarer_rows_late_default'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_LATE_DEFAULT') })) {
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc `
     /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 @($build.Define) -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$($build.Source)" "/Fe:$($build.Exe).exe" `
@@ -29,4 +30,6 @@ foreach ($exe in 'saved_rows', 'rarer_rows') {
 }
 & (Join-Path $testBuild 'rarer_rows_no_clear.exe') | Select-Object -Last 1
 if ($LASTEXITCODE -eq 0) { throw 'the control without the clear passed' }
-'SAVED ROWS: every test PASS, the control caught'
+$late = @(& (Join-Path $testBuild 'rarer_rows_late_default.exe') | Select-String '^FAIL: 64-bit, (Reset|No RT/PT \(Recommended\)|RT/PT) turns it on').Count
+if ($late -ne 3) { throw "the control with the late default: $late of 3 buttons caught" }
+'SAVED ROWS: every test PASS, both controls caught'

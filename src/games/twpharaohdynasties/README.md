@@ -1,5 +1,10 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Second look at every setting (2026-12-24; built only, not run in game)
+
+- Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes of ships, tents and
+  buildings then had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+
 ### Parked fixes (2026-12-22; built only, not run in game)
 
 - Fixed: **VFX Brightness and Fire Brightness** work on every build of the lit particles and of the point and spot lights

@@ -3943,7 +3943,7 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
-                                             .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
+                                             .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),

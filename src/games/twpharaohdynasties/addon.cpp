@@ -2664,7 +2664,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reflections_tooltip = "Reflections on water. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden (turn Water Reflections\n"
                            "on below). Needs an upscaler.",
-    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.\n"
+                                "Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -3328,10 +3329,9 @@ bool AttachAddon() {
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 
-  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  // Rarer Objects in the Rays: on (its row's start value), as the rays always replace the game's shadow maps here.
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
   }
@@ -3348,6 +3348,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
   twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(7, {"RayTracedUntracedCasters"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 

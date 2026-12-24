@@ -1789,7 +1789,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reflections_tooltip = "Reflections on water. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden (turn Water Reflections\n"
                            "on below). Needs an upscaler.",
-    .untraced_casters_tooltip = "Ropes also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "Ropes also cast ray-traced shadows. Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -2130,11 +2130,12 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(3, {"auto_exposure_meter_fix"});
   // Rarer Objects in the Rays, the same.
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(5, {"RayTracedUntracedCasters"});
 
-  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  // Rarer Objects in the Rays: on (its row's start value), as the rays always replace the game's shadow maps here.
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
   }
