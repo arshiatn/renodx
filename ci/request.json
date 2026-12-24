@@ -1,11 +1,15 @@
 {
  "commit": "37d877959fe7837bacb952d1e8b590230724eff7",
  "epoch": 1798127830,
- "asked": 1798138618,
+ "asked": 1798138876,
  "jobs": [
   {
    "target": "twrome2",
    "arch": "x64"
+  },
+  {
+   "target": "twattila",
+   "arch": "x86"
   }
  ]
 }
