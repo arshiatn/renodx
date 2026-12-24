@@ -1778,7 +1778,7 @@ void BuildRuntimeData() {
           .section = aa_section,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "0: off.",
+                     "0: off. The lowest cap is 20.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",
@@ -2568,7 +2568,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     frame_generation = static_cast<uint32_t>(generation_row) + 1u;
   }
   const auto reflex = static_cast<uint32_t>(std::clamp(aa_sliders.reflex, 0.f, 2.f));
-  const auto frame_limit = static_cast<uint32_t>(std::clamp(aa_sliders.frame_limit, 0.f, 240.f));
+  const uint32_t frame_limit = twattila::reflex::FrameLimit(aa_sliders.frame_limit);
   twattila::frame_generation::Update({
       .multiplier = frame_generation,
       .reflex_boost = reflex == 2,

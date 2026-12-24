@@ -656,7 +656,7 @@ void OnPresentFrame(
       ChooseUpscaler();
       ruse::ray_tracing::state.proxy_queue = queue;
       proxy_present_started = true;
-      twattila::reflex::Update(swapchain, static_cast<uint32_t>(generation_sliders.reflex), static_cast<uint32_t>(generation_sliders.frame_limit));
+      twattila::reflex::Update(swapchain, static_cast<uint32_t>(generation_sliders.reflex), twattila::reflex::FrameLimit(generation_sliders.frame_limit));
       auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&context);
       ruse::bridge::KeepFrame(context);
@@ -708,7 +708,7 @@ void OnPresentFrame(
                      : multiplier >= 1.f                             ? static_cast<uint32_t>(multiplier) + 1u
                                                                      : 0u),
       .reflex_boost = generation_sliders.reflex == 2.f,
-      .frame_limit = static_cast<uint32_t>(generation_sliders.frame_limit),
+      .frame_limit = twattila::reflex::FrameLimit(generation_sliders.frame_limit),
       .preset = static_cast<uint32_t>(generation_sliders.preset),
       .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
                                 ? generation_sliders.hud_recomposition_xess
@@ -1626,7 +1626,7 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                     "0: off.",
+                     "0: off. The lowest cap is 20.",
           .min = 0.f,
           .max = 240.f,
           .format = "%d fps",

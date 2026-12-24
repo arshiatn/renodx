@@ -4340,10 +4340,11 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   // FrameGenerationMultiplier 2-6, 0 Dynamic (frame_generation.hpp's 1), 1 off (Reflex alone).
   const bool generation = active && frame_generation.load();
   const uint32_t multiplier = frame_multiplier.load();
+  const uint32_t limit = twattila::reflex::FrameLimit(static_cast<float>(frame_limit.load()));
   twattila::frame_generation::Update({
       .multiplier = (!generation || multiplier == 1) ? 0u : (multiplier == 0 ? 1u : multiplier),
       .reflex_boost = reflex.load() == 2,
-      .frame_limit = frame_limit.load(),
+      .frame_limit = limit,
       .preset = static_cast<uint32_t>(std::clamp(frame_preset.load(), 0, 3)),
       .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
                                 ? hud_recomposition_xess.load()
@@ -4353,7 +4354,7 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
       .sdr_output = sdr_output,
   });
   const auto reflex_mode = static_cast<uint32_t>(std::clamp(reflex.load(), 0, static_cast<int>(REFLEX_CHOICES.size()) - 1));
-  twattila::reflex::Update(swapchain, generation ? std::max(reflex_mode, 1u) : reflex_mode, frame_limit.load());
+  twattila::reflex::Update(swapchain, generation ? std::max(reflex_mode, 1u) : reflex_mode, limit);
   use.frame_format = twattila::frame_generation::Format();
   use.frame_backend = FRAME_BACKENDS[std::clamp(frame_method.load(), 0, static_cast<int>(FRAME_BACKENDS.size()) - 1)];
   upscaling::SetUse(use);
@@ -4544,7 +4545,7 @@ inline void DrawAntiAliasing(bool advanced) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                         "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                        "0: off.");
+                        "0: off. The lowest cap is 20.");
     }
   }
 

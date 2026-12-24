@@ -180,7 +180,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .frame_backend = std::array<uint32_t, 4>{dlaa_bridge::FG_BACKEND_AUTO, dlaa_bridge::FG_BACKEND_DLSS, dlaa_bridge::FG_BACKEND_FSR,
                                                dlaa_bridge::FG_BACKEND_XESS}[std::clamp(static_cast<int>(sliders.frame_backend), 0, 3)],
       .reflex = static_cast<uint32_t>(std::clamp(sliders.reflex, 0.f, 2.f)),
-      .frame_limit = static_cast<uint32_t>(std::clamp(sliders.frame_limit, 0.f, 240.f)),
+      .frame_limit = reflex::FrameLimit(sliders.frame_limit),
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
       .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
@@ -699,7 +699,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                                                       "0: off.",
+                                                       "0: off. The lowest cap is 20.",
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",

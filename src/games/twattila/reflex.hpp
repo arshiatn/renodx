@@ -321,6 +321,12 @@ inline void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchai
 
 }  // namespace internal
 
+// Frame Rate Limit's row as the frames are paced (0: none). At least 20: the slider acts while it is pulled, and 1 or 2 fps would hold the
+// menu with the game.
+inline uint32_t FrameLimit(float row) {
+  return (row < 1.f ? 0u : static_cast<uint32_t>(std::clamp(row, 20.f, 240.f)));
+}
+
 // Every present (anti_aliasing.hpp): Reflex `mode` (0 off, 1 on, 2 on + boost) and its `frame_limit` (rendered frames
 // per second, 0 none; without Reflex too [NV: nvapi.h NvAPI_D3D_SetSleepMode "The settings are not dependent to each
 // other"]) on the game's device, while no frame generation paces the game itself (DLSS's Reflex, XeSS's Xe Low

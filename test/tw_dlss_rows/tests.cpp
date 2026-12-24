@@ -16,6 +16,7 @@
 //    at each step of a pull, is not drawn.
 // D9 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open.
 // D10 (12-24, OLD25 S5) every label's percent sign twice: a slider's labels are formats, a lone sign is not shown.
+// D11 (12-24, OLD25 S6) Frame Rate Limit: 0 off, never below 20.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -224,6 +225,9 @@ int main() {
     }
   }
   Check(lone.empty() && mode != nullptr && mode->labels[2] == "Quality (66.7%%)", "D10 every label's percent sign is shown:" + (lone.empty() ? std::string(" all") : lone));
+  // D11.
+  const auto limit = [](float value) { return feature::AaSettings({.frame_limit = value}).frame_limit; };
+  Check(limit(0.f) == 0u && limit(1.f) == 20u && limit(19.f) == 20u && limit(60.f) == 60u && limit(240.f) == 240u, "D11 Frame Rate Limit: 0 off, else at least 20");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }
