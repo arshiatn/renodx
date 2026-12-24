@@ -43,8 +43,8 @@ struct BridgeUse {
 namespace internal {
 static std::mutex mutex;
 static BridgeUse use;
-// AskOptimalSize's, of this set (PrepareBridge): by feature the requests answered without NGX's sizes, and the frames drawn at
-// another size than NVIDIA's that it kept from the upscaler. The render thread's.
+// AskOptimalSize's: by feature this set's (PrepareBridge) requests answered without NGX's sizes, and the frames in a row
+// drawn at another size than NVIDIA's that it kept from the upscaler. The render thread's.
 static std::array<uint32_t, twattila::dlaa_bridge::RENDER_SIZES_FEATURES> size_asks = {};
 static uint32_t late_frames = 0;
 
@@ -92,10 +92,10 @@ inline bool PrepareBridge(ID3D11Device* device) {
                                                        use.reflections, use.upscaler - 1, use.frame_backend, 0u,
                                                        use.ray_reconstruction != 0 && use.reflection_distance_hint);
   // A new set (its fence not used yet; another output size or device makes one too): NGX may be asked again, as Attila's
-  // (anti_aliasing.hpp PrepareBridge).
+  // (anti_aliasing.hpp PrepareBridge). Not the kept frames' count: with the sizes known already they send no request, the
+  // fence stays unused, and a game that draws its own size would be kept from the upscaler for good.
   if (prepared && twattila::dlaa_bridge::bridge.value == 0) {
     internal::size_asks = {};
-    internal::late_frames = 0;
   }
   return prepared;
 }
@@ -119,11 +119,11 @@ inline std::optional<std::array<uint32_t, 2>> OptimalSize(uint32_t mode) {
 }
 
 // Asks NGX for the render sizes `mode` needs, before each evaluation until they are known (nothing else asks in these
-// add-ons). True: this frame, `drawn`, stays the game's: until the answer, and then while Unreal still draws the size before it
-// (r.ScreenPercentage, written at a present, is read for frames ahead of it), so no DLSS feature is made at a size the answer
-// changes, as Attila's (anti_aliasing.hpp EvaluateScene) [NV: DLSS Programming Guide 3.2, steps 3 to 5: the optimal settings,
-// then the feature]. A helper without an answer after ASKS frames: the mode's share stays. Another size than asked for after
-// LATE_FRAMES: taken as the game draws it.
+// add-ons). True: this frame, `drawn`, stays the game's: until the answer, as Attila's (anti_aliasing.hpp EvaluateScene) [NV:
+// DLSS Programming Guide 3.2, steps 3 to 5: the optimal settings, then the feature]. Unreal still draws the size before it for
+// some frames (r.ScreenPercentage, written at a present, is read for frames ahead of it): DLSS takes them with the mode's
+// feature (ngx_backend.hpp), what has one size alone (Ray Reconstruction, Ultra Performance) waits for them, at most
+// LATE_FRAMES, then the size is taken as the game draws it. A helper without an answer after ASKS frames: the mode's share stays.
 inline bool AskOptimalSize(ID3D11DeviceContext* context, uint32_t mode, const std::array<uint32_t, 2>& drawn) {
   const BridgeUse use = Use();
   if (mode >= twattila::dlaa_bridge::RENDER_SIZES_MODES || use.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS + 1
@@ -136,9 +136,9 @@ inline bool AskOptimalSize(ID3D11DeviceContext* context, uint32_t mode, const st
   if (const auto sizes = twattila::dlaa_bridge::NgxRenderSizes(feature); sizes && (*sizes)[mode].width == 0) {
     feature = twattila::dlaa_bridge::RENDER_SIZES_DLSS;
   }
-  if (twattila::dlaa_bridge::NgxRenderSizes(feature)) {
-    // [OURS OP-372: NVIDIA's callers draw the new size in the frame that asks; Unreal's frames under way have the old one. At most:
-    // the game's thread "a frame or two" ahead of the rendering thread (Epic: Threaded Rendering), the RHI thread one behind that.]
+  if (const auto sizes = twattila::dlaa_bridge::NgxRenderSizes(feature)) {
+    // [OURS OP-372: the number alone. NVIDIA gives none for frames under way; Epic's: the game's thread one frame ahead of the
+    // rendering thread (Low-Latency Frame Syncing), the RHI thread behind that (Parallel Rendering Overview), and one to spare.]
     constexpr uint32_t LATE_FRAMES = 3;
     const auto optimal = OptimalSize(mode);
     if (!optimal) return false;
@@ -146,6 +146,13 @@ inline bool AskOptimalSize(ID3D11DeviceContext* context, uint32_t mode, const st
     const auto rendered = [&](uint32_t side) { return static_cast<uint32_t>(std::ceil(static_cast<float>(side) * (percentage / 100.f))); };
     if (drawn == std::array<uint32_t, 2>{rendered(size[0]), rendered(size[1])}) {
       internal::late_frames = 0;
+      return false;
+    }
+    // [NV: DLSS Programming Guide 3.2.2, 3.2.2.1: any size in the mode's range; Streamline 2.14.16 sl.dlss dlssEntry.cpp:733-734,
+    // each frame's own size. Ray Reconstruction: DLSS-RR Integration Guide 3.3, no dynamic resolution.]
+    const auto& range = (*sizes)[mode];
+    if (feature == twattila::dlaa_bridge::RENDER_SIZES_DLSS && drawn[0] >= range.min_width && drawn[0] <= range.max_width
+        && drawn[1] >= range.min_height && drawn[1] <= range.max_height) {
       return false;
     }
     if (internal::late_frames >= LATE_FRAMES) return false;
