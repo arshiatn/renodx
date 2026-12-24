@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 
 #include "./data.hpp"
 #include "./log.hpp"
+#include "./platform.hpp"
 
 namespace renodx::utils::windowing {
 
@@ -27,11 +29,14 @@ using WindowMessageCallback = bool (*)(
 
 struct WindowProcHookData {
   WNDPROC original_proc = nullptr;
+  // The A calls would turn a Unicode window's typed text into the PC's code page.
+  bool is_unicode = false;
   WindowMessageCallback callback = nullptr;
   void* callback_context = nullptr;
 };
 
 static data::ParallelNodeHashMap<HWND, WindowProcHookData, std::shared_mutex> g_wndprocs;
+static std::shared_mutex g_wndproc_hook_mutex;
 
 static bool TryGetClientRect(HWND hwnd, RECT* rect) {
   if (hwnd == nullptr || rect == nullptr) return false;
@@ -57,11 +62,20 @@ static bool DefaultSwapchainWindowMessageCallback(
   return false;
 }
 
+// The topmost procedure, read with the window's present kind: the other kind's call gives a handle, not the address.
+static WNDPROC GetWindowProc(HWND hwnd) {
+  const auto get_window_long = (IsWindowUnicode(hwnd) != FALSE ? GetWindowLongPtrW : GetWindowLongPtrA);
+  return reinterpret_cast<WNDPROC>(get_window_long(hwnd, GWLP_WNDPROC));
+}
+
 static LRESULT CALLBACK SwapchainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   WindowProcHookData hook_data = {};
   g_wndprocs.if_contains(hwnd, [&hook_data](const std::pair<const HWND, WindowProcHookData>& pair) {
     hook_data = pair.second;
   });
+  if (msg == WM_NCDESTROY) {
+    g_wndprocs.erase(hwnd);
+  }
 
   if (hook_data.callback != nullptr) {
     LRESULT callback_result = 0;
@@ -71,9 +85,11 @@ static LRESULT CALLBACK SwapchainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPA
   }
 
   if (hook_data.original_proc != nullptr) {
-    return CallWindowProc(hook_data.original_proc, hwnd, msg, wparam, lparam);
+    const auto call_window_proc = (hook_data.is_unicode ? CallWindowProcW : CallWindowProcA);
+    return call_window_proc(hook_data.original_proc, hwnd, msg, wparam, lparam);
   }
-  return DefWindowProc(hwnd, msg, wparam, lparam);
+  const auto def_window_proc = (IsWindowUnicode(hwnd) != FALSE ? DefWindowProcW : DefWindowProcA);
+  return def_window_proc(hwnd, msg, wparam, lparam);
 }
 
 static bool HookSwapchainWindowProc(
@@ -81,36 +97,62 @@ static bool HookSwapchainWindowProc(
     WindowMessageCallback callback = DefaultSwapchainWindowMessageCallback,
     void* callback_context = nullptr) {
   if (hwnd == nullptr) return false;
+  if (callback == nullptr) {
+    callback = DefaultSwapchainWindowMessageCallback;
+  }
 
-  const bool already_hooked =
-      g_wndprocs.if_contains(hwnd, [](const std::pair<const HWND, WindowProcHookData>&) {});
+  const std::scoped_lock lock(g_wndproc_hook_mutex);
+  const bool already_hooked = g_wndprocs.modify_if(
+      hwnd,
+      [callback, callback_context](std::pair<const HWND, WindowProcHookData>& pair) {
+        // Left below another procedure by UnhookSwapchainWindowProc.
+        if (pair.second.callback == nullptr) {
+          pair.second.callback = callback;
+          pair.second.callback_context = callback_context;
+        }
+      });
   if (already_hooked) return true;
 
-  const auto original = reinterpret_cast<WNDPROC>(
-      SetWindowLongPtr(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SwapchainWndProc)));
-  if (original == nullptr) {
+  const auto current_proc = GetWindowProc(hwnd);
+  if (current_proc == nullptr || current_proc == SwapchainWndProc) {
     reshade::log::message(reshade::log::level::warning,
                           "utils::windowing::HookSwapchainWindowProc(failed)");
     return false;
   }
 
-  if (callback == nullptr) {
-    callback = DefaultSwapchainWindowMessageCallback;
-  }
-
+  // Before the procedure is in: a message in between would miss the window's own one.
+  const bool is_unicode = IsWindowUnicode(hwnd) != FALSE;
   g_wndprocs.insert_or_assign(
       hwnd,
       WindowProcHookData{
-          .original_proc = original,
+          .original_proc = current_proc,
+          .is_unicode = is_unicode,
           .callback = callback,
           .callback_context = callback_context,
       });
+
+  const auto set_window_long = (is_unicode ? SetWindowLongPtrW : SetWindowLongPtrA);
+  const auto original = reinterpret_cast<WNDPROC>(
+      set_window_long(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SwapchainWndProc)));
+  if (original == nullptr || original == SwapchainWndProc) {
+    g_wndprocs.erase(hwnd);
+    reshade::log::message(reshade::log::level::warning,
+                          "utils::windowing::HookSwapchainWindowProc(failed)");
+    return false;
+  }
+
+  if (original != current_proc) {
+    g_wndprocs.modify_if(hwnd, [original](std::pair<const HWND, WindowProcHookData>& pair) {
+      pair.second.original_proc = original;
+    });
+  }
   return true;
 }
 
 static bool UnhookSwapchainWindowProc(HWND hwnd) {
   if (hwnd == nullptr) return false;
 
+  const std::scoped_lock lock(g_wndproc_hook_mutex);
   WindowProcHookData hook_data = {};
   const bool hooked =
       g_wndprocs.if_contains(hwnd, [&hook_data](const std::pair<const HWND, WindowProcHookData>& pair) {
@@ -118,7 +160,27 @@ static bool UnhookSwapchainWindowProc(HWND hwnd) {
       });
   if (!hooked || hook_data.original_proc == nullptr) return false;
 
-  if (SetWindowLongPtr(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hook_data.original_proc)) == 0) {
+  if (IsWindow(hwnd) == FALSE) {
+    g_wndprocs.erase(hwnd);
+    return true;
+  }
+
+  if (GetWindowProc(hwnd) != SwapchainWndProc) {
+    // Putting the old procedure back would cut out the ones above. Ours stays below them and only passes on, so its
+    // code must stay loaded.
+    if (!platform::PinModule(reinterpret_cast<const void*>(&SwapchainWndProc))) {
+      reshade::log::message(reshade::log::level::error,
+                            "utils::windowing::UnhookSwapchainWindowProc(module not pinned)");
+    }
+    g_wndprocs.modify_if(hwnd, [](std::pair<const HWND, WindowProcHookData>& pair) {
+      pair.second.callback = nullptr;
+      pair.second.callback_context = nullptr;
+    });
+    return true;
+  }
+
+  const auto set_window_long = (hook_data.is_unicode ? SetWindowLongPtrW : SetWindowLongPtrA);
+  if (set_window_long(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hook_data.original_proc)) == 0) {
     return false;
   }
 
