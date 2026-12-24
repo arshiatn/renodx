@@ -56,6 +56,7 @@
 #include "./game_dlss.hpp"
 #include "./game_velocity.hpp"
 #include "./grass_distance.hpp"
+#include "./menu_figures.hpp"
 #include "./model_detail.hpp"
 #include "./object_velocity.hpp"
 #include "./particle_resolution.hpp"
@@ -817,6 +818,16 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xF7103E54),  // campaignwater00 (waterplane campaign high / medium / ultra: the map overlay)
       CustomShaderEntry(0x630BA7A4),  // campaignwater01 (waterplane campaign low)
   };
+
+  // The menu figures' clamp only where the game's own target had it (menu_figures.hpp).
+  for (const uint32_t hash : {0xF45347E8u, 0xA406D4BEu}) {
+    custom_shaders[hash].on_replace = [](reshade::api::command_list* cmd_list) {
+      const auto& targets = renodx::utils::swapchain::GetRenderTargets(cmd_list);
+      if (targets.empty() || targets.front().handle == 0u) return true;
+      const reshade::api::resource target = cmd_list->get_device()->get_resource_from_view(targets.front());
+      return target.handle == 0u || twshogun2::menu_figures::ClampedByTheGame(target);
+    };
+  }
 
   // Ambient Occlusion: Visibility Bitmask: the line sweep skipped (its camera kept), the addon's own shader in place of
   // the collect (ao_bitmask_collect, with the collect's depth and the sweep's camera at b0); the collect's replacement

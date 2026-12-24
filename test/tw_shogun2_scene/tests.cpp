@@ -24,6 +24,9 @@
 //    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
 //    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off or on the campaign map, 0xC3E0E939, the darker of the two) at every render pixel, nothing
 //    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
+// 4. The menu figures' clamp (TestMenuFigures, menu_figures.hpp): on a target the game made with 8 bits (in the menus, and the
+//    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
+//    on the back buffer and on a target nobody saw being made; not on the scene's own 16-bit target.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -55,6 +58,7 @@
 #include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
+#include "src/games/twshogun2completeedition/menu_figures.hpp"
 #include "src/games/twshogun2completeedition/object_velocity.hpp"
 #include "src/games/twshogun2completeedition/ray_tracing.hpp"
 
@@ -801,6 +805,40 @@ void TestSunMask() {
   context->ClearState();
 }
 
+// ---- 4. The menu figures.
+
+void TestMenuFigures() {
+  namespace resource = renodx::utils::resource;
+  resource::shared.RegisterModule();
+  resource::ResourceUpgradeInfo upgrade = {
+      .old_format = reshade::api::format::r8g8b8a8_unorm, .new_format = reshade::api::format::r16g16b16a16_float, .use_resource_view_cloning = true};
+  struct TargetCase {
+    const char* name;
+    resource::ResourceInfo info;
+    bool clamped;
+    bool known = true;
+  };
+  const std::array<TargetCase, 5> cases = {{
+      {.name = "the game's 8-bit target with a clone (the menus', the interface's in a battle)", .info = {.clone_target = &upgrade}, .clamped = true},
+      {.name = "that clone", .info = {.is_clone = true}, .clamped = true},
+      {.name = "the back buffer", .info = {.is_swap_chain = true}, .clamped = true},
+      {.name = "a target nobody saw being made", .clamped = true, .known = false},
+      {.name = "the scene's own 16-bit target", .clamped = false},
+  }};
+  uint64_t handle = 0x1000;
+  for (const auto& target : cases) {
+    handle += 0x100;
+    if (target.known) {
+      resource::UpsertResourceInfo({handle}, [&](resource::ResourceInfo* info, bool) {
+        *info = target.info;
+        info->resource = {handle};
+      });
+    }
+    const bool clamped = twshogun2::menu_figures::ClampedByTheGame({handle});
+    Check(clamped == target.clamped, "menu figures: %s: %s", target.name, clamped ? "clamped" : "the game's shader");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -828,6 +866,7 @@ int main(int argc, char** argv) {
   TestSoldiers();
   TestCampaignTree();
   TestSunMask();
+  TestMenuFigures();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

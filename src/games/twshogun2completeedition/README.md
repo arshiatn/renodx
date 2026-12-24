@@ -696,7 +696,9 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 - Menu figures (clan leaders, generals: variantweightedvtf / rigidstandard ps30_main_ui, 0xF45347E8 / 0xA406D4BE)
   turned see-through (ATN debug22): the UI target is 8-bit in the game, upgraded to 16-bit here, and the first writes
   alpha 2 for lit pixels (and both colours above 1). Their output is clamped as the 8-bit target did. (Their other two
-  permutations, variantrigid / variantweighted, already write 0-1.)
+  permutations, variantrigid / variantweighted, already write 0-1.) Since 2026-12-24 only on a target the game made with 8 or 10
+  bits (menu_figures.hpp): the game holds 0xA406D4BE's bytes a second time for see-through things in the scene, whose highlights
+  a clamp would cut. Naval battles draw it into the interface's 8-bit target: clamped there as before.
 - Campaign map below 100% (ATN debug22: roads moving with the camera, in the wrong place): the map overlay (roads,
   borders, rivers) is drawn into a 4800x2700 target at its full size for the whole view, but sunlight02 / 03 and the
   campaign water (waterplane campaign high / medium / ultra 0xF7103E54, low 0x630BA7A4) read it at the projected
