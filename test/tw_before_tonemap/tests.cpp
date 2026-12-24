@@ -605,6 +605,8 @@ int main(int count, char** arguments) {
   }
 
   const auto present = [&](const aa::Settings& settings) {
+    // As a real present: without it D3D11 keeps every released 4K texture to the program's end.
+    context->Flush();
     aa::Update(&swapchain, settings);
     const std::unique_lock lock(runtime.mutex);
     runtime.uploads.clear();
