@@ -2432,6 +2432,7 @@ void ConfigureAddon() {
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyResetPreset,
         .log_name = "[Ryse]",
+        .preset_off_rows = {{"skin_curve", 0.f}},
     });
     settings.push_back(setting);
   }

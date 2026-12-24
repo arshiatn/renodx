@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -48,6 +49,7 @@ struct Config {
   // The HDR output of a setting other than SDR. Null: scRGB where chosen, else HDR10 (Auto: Encoding).
   int (*hdr_encoding)(int setting) = nullptr;
   // The game's SDR preset: a player's first start (no look rows saved yet) on a display without HDR takes it. Null: none.
+  // Also what preset Off shows, with preset_off_rows, unless the add-on hands settings::Use its own function.
   void (*first_start_without_hdr)() = nullptr;
   // The Rendering Mode row's key: a start whose first preset holds no value for it is a first start.
   const char* first_start_key = "tonemapper";
@@ -70,6 +72,8 @@ struct Config {
   // The key of a Peak row the game itself keeps at the display's peak: its value is no change by the player, so Auto's preset
   // switch does not count it. Empty: every row counts.
   const char* peak_key = "";
+  // The look rows the SDR preset leaves at a value of ours (a repair, a smoother edge), at the game's own for preset Off.
+  std::vector<std::pair<std::string, float>> preset_off_rows;
 };
 
 static Config config;
@@ -177,6 +181,12 @@ inline void Configure(const Config& game_config) {
   if (config.first_start_without_hdr != nullptr) {
     float saved_mode = 0.f;
     first_start = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), config.first_start_key, saved_mode);
+    // The graphics rows (rays, AO, shadows, upscaler) stay the player's (ATN 12-24).
+    renodx::utils::settings::default_on_preset_off = [] {
+      config.first_start_without_hdr();
+      renodx::utils::settings::UpdateSettings(config.preset_off_rows);
+    };
+    renodx::utils::settings::preset_off_tooltip = "Off: the game's own SDR picture at Paper White. The graphics rows stay as you set them.";
   }
   Apply(Encoding(config.setting, {}));
 }

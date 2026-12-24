@@ -72,6 +72,10 @@ static const std::vector<std::string> BOOLEAN_STRINGS = {
 };
 
 static std::vector<std::function<void()>> on_preset_off_callbacks;
+// The look of preset Off for an add-on whose Use call names none (null: none). Kept over a detach.
+static void (*default_on_preset_off)() = nullptr;
+// What preset Off shows, on the presets' control. Empty: no tooltip.
+static std::string preset_off_tooltip;
 static std::vector<std::function<void()>> on_preset_changed_callbacks;
 
 static ImVec4 ImVec4FromHex(uint32_t hex) {
@@ -519,6 +523,9 @@ static void OnRegisterOverlay(reshade::api::effect_runtime* runtime) {
             preset_strings[preset_index].c_str(),
             ImGuiSliderFlags_NoInput);
       }
+      if (!preset_off_tooltip.empty()) {
+        ImGui::SetItemTooltip("%s", preset_off_tooltip.c_str());
+      }
     }
 
     if (changed_preset) {
@@ -886,6 +893,9 @@ static void Use(
       attached = true;
 
       settings = new_settings;
+      if (new_on_preset_off == nullptr) {
+        new_on_preset_off = default_on_preset_off;
+      }
       if (new_on_preset_off != nullptr) {
         on_preset_off_callbacks.emplace_back(new_on_preset_off);
       }

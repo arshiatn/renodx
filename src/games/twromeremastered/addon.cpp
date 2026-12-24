@@ -1502,6 +1502,7 @@ void ConfigureAddon() {
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"video_bt709", 0.f}},
     });
     settings.push_back(setting);
   }
