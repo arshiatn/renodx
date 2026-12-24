@@ -890,3 +890,7 @@ size; then:
   DLSS Performance, 0.34 ms at DLAA with the rays in run_124955) is skipped while the rays' AO or Path-Traced Ambient
   traced the last frame: its readers (lighting00-05 t5, toon00-09 t6; census in tools/nontw/tales/tales.tsv) read t41
   then. GT-VBAO off under them too (one AO method).
+- 2026-12-24 (untested in game): Bandai's own screen-space reflections (B81E220D, 91EC6207, 3222F1EF, 1408A232 and CD0979EF
+  twice; 0.16 ms at 1440p, 0.30 ms at DLAA in run_124955, the same with the rays on) are left out while the ray-traced
+  reflections run, their targets cleared (the lighting's t16-t18, where a ray met nothing known). r.SSR.Quality is Unreal's
+  own pass, which the game's traces never show. Test: tests/game_reflections.cpp.
