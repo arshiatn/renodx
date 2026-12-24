@@ -1,19 +1,15 @@
 {
- "commit": "d4dcb1da444801b4793db793f86f2c42b00bf842",
- "epoch": 1798144076,
- "asked": 1798144117,
+ "commit": "8fa635107c55d6f69fc52943c7f59a6ea20d370e",
+ "epoch": 1798142295,
+ "asked": 1798144203,
  "jobs": [
   {
-   "target": "talesofarise",
+   "target": "tests",
    "arch": "x64"
   },
   {
-   "target": "expeditionsrome",
-   "arch": "x64"
-  },
-  {
-   "target": "divinityoriginalsinenhanced",
-   "arch": "x64"
+   "target": "tests",
+   "arch": "x86"
   }
  ],
  "rows": [],
