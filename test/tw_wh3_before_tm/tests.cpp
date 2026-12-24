@@ -52,6 +52,8 @@
 //        Left out: edges that move. A model on the processor alone says .072 / .080 / .098 off at 1.3 pixels a frame, no trail.
 // donut  E2 The kept layers after 8 moving frames are those of NVIDIA Donut's own taa_cs.hlsl (RENODX_TW_TEST_DONUT: the SDK's folder; read
 //        when the test runs) fed with this file's numbers: 1 / 1023, every pixel, all four. The layers are the game's formula's.
+// sheet  (built with RENODX_TW_TEST_SHEET; pictures and their numbers, no bar) NVIDIA's DLSS itself, preset L, at 67 and 50 %: the finished
+//        frame of either place and the right one, standing still and in a slow pan. RENODX_TW_TEST_SHEET: the picture behind the shapes.
 
 #include <d3d11_4.h>
 #include <d3d11sdklayers.h>
@@ -77,6 +79,9 @@
 
 #include "src/games/twwarhammer3/addon.cpp"
 #include "../tw_twin_frame.hpp"
+#ifdef RENODX_TW_TEST_SHEET
+#include "src/games/talesofarise_dlss/ngx_backend.hpp"
+#endif
 
 namespace dlss = twwarhammer3::taa_dlss;
 namespace place = twwarhammer3::taa_dlss::internal;
@@ -2247,6 +2252,303 @@ int main(int argc, char** argv) {
       dlss::particle_smear_row = 0.f;
     }
   }
+
+#ifdef RENODX_TW_TEST_SHEET
+  if (asked("sheet")) {
+    // The far field: a picture of 3840 x 2160 linear RGBA floats, two texels a display pixel, with sparks set into it.
+    constexpr UINT PICTURE_WIDTH = 3840;
+    constexpr UINT PICTURE_HEIGHT = 2160;
+    const char* picture_file = std::getenv("RENODX_TW_TEST_SHEET");
+    REQUIRE(picture_file != nullptr);
+    std::vector<std::array<float, 4>> picture(size_t{PICTURE_WIDTH} * PICTURE_HEIGHT);
+    {
+      std::ifstream file(picture_file, std::ios::binary);
+      file.read(reinterpret_cast<char*>(picture.data()), static_cast<std::streamsize>(picture.size() * sizeof(picture[0])));
+      REQUIRE(file.good());
+    }
+    using Rgb = std::array<double, 3>;
+    // Places are display pixels from the sheet's corner; the window around it is drawn at the render size.
+    constexpr int SHEET_WIDE = 600;
+    constexpr int SHEET_HIGH = 340;
+    constexpr int WINDOW_WIDE = 832;
+    constexpr int WINDOW_HIGH = 552;
+    constexpr std::array<int, 2> CORNER = {116, 106};   // the sheet's in the window, standing still
+    constexpr std::array<int, 2> PANNED = {83, -35};    // the slow pan's way ...
+    constexpr int STILL = 64;
+    constexpr int MOVING = 64;                          // ... over these frames: 1.3 and .55 pixels each
+    constexpr std::array<double, 2> PICTURE_CORNER = {1500., 420.};  // the texel at the sheet's corner
+    uint32_t noise = 11;
+    const auto random = [&noise] {
+      noise = (noise * 1664525u) + 1013904223u;
+      return (noise >> 8u) / 16777216.;
+    };
+    for (int spark = 0; spark < 60; ++spark) {
+      const std::array<double, 2> at = {PICTURE_CORNER[0] - 240. + (random() * 1680.), PICTURE_CORNER[1] - 220. + (random() * 1120.)};
+      const double radius = 2.5 + (random() * 2.5);
+      for (int y = static_cast<int>(at[1] - 6.); y <= static_cast<int>(at[1] + 6.); ++y) {
+        for (int x = static_cast<int>(at[0] - 6.); x <= static_cast<int>(at[0] + 6.); ++x) {
+          if (std::hypot(x + .5 - at[0], y + .5 - at[1]) < radius) picture[(static_cast<size_t>(y) * PICTURE_WIDTH) + static_cast<size_t>(x)] = {24.f, 11.f, 2.5f, 1.f};
+        }
+      }
+    }
+    const auto far_at = [&](double x, double y) {
+      const double u = std::clamp(PICTURE_CORNER[0] + (x * 2.) - .5, 0., PICTURE_WIDTH - 2.);
+      const double v = std::clamp(PICTURE_CORNER[1] + (y * 2.) - .5, 0., PICTURE_HEIGHT - 2.);
+      const size_t texel = (static_cast<size_t>(v) * PICTURE_WIDTH) + static_cast<size_t>(u);
+      const double across = u - std::floor(u);
+      const double down = v - std::floor(v);
+      Rgb colour = {};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        colour[channel] = (((picture[texel][channel] * (1. - across)) + (picture[texel + 1][channel] * across)) * (1. - down))
+                          + (((picture[texel + PICTURE_WIDTH][channel] * (1. - across)) + (picture[texel + PICTURE_WIDTH + 1][channel] * across)) * down);
+      }
+      return colour;
+    };
+    // What stands in focus: a helmet over shoulders, spears of 1, 2, 3 and 4 pixels, a post with a thin bar. False: none here.
+    const auto near_at = [](double x, double y, Rgb* colour) {
+      const double across = (x - 110.) / 62.;
+      const double down = (y - 200.) / 82.;
+      if ((across * across) + (down * down) < 1.) {
+        const double light = .35 + (.65 * std::clamp(.6 - (.7 * across) - (.6 * down), 0., 1.));
+        const bool slit = std::abs(y - 205.) < 5. && std::abs(x - 122.) < 34.;
+        *colour = slit ? Rgb{.01, .01, .01} : Rgb{.34 * light, .3 * light, .24 * light};
+        return true;
+      }
+      if (std::hypot((x - 110.) / 150., (y - 370.) / 105.) < 1.) {
+        *colour = (static_cast<int>(std::floor(y / 9.)) % 2 == 0) ? Rgb{.2, .035, .03} : Rgb{.1, .02, .02};
+        return true;
+      }
+      for (int spear = 0; spear < 4; ++spear) {
+        const double off = std::abs(x - (300. + (60. * spear)) - (.16 * (170. - y)));
+        if (y > 24. && y < 52. && off < (y < 40. ? (y - 24.) : (52. - y) * 1.33) * .35) {
+          *colour = {.5, .5, .52};
+          return true;
+        }
+        if (y >= 48. && off < .5 * (spear + 1)) {
+          *colour = {.15, .08, .04};
+          return true;
+        }
+      }
+      if ((std::abs(x - 556.) < 4.2 && y > 60.) || (std::abs(y - 92.4) < .8 && x > 528. && x < 590.)) {
+        *colour = {.06, .05, .05};
+        return true;
+      }
+      return false;
+    };
+
+    // The right picture, blurred over the display's pixels: the far field alone over the disc, what stands in focus before it by its coverage.
+    constexpr int REACH = 12;
+    constexpr int BORDER = 2 * REACH;
+    constexpr int RIGHT_WIDE = SHEET_WIDE + (2 * BORDER);
+    constexpr int RIGHT_HIGH = SHEET_HIGH + (2 * BORDER);
+    constexpr size_t RIGHT_COUNT = size_t{RIGHT_WIDE} * RIGHT_HIGH;
+    std::vector<double> coverage(RIGHT_COUNT);
+    std::vector<Rgb> in_focus(RIGHT_COUNT);
+    std::vector<Rgb> far_field(RIGHT_COUNT);
+    for (size_t index = 0; index < RIGHT_COUNT; ++index) {
+      const double x = static_cast<double>(index % RIGHT_WIDE) - BORDER;
+      const double y = static_cast<double>(index / RIGHT_WIDE) - BORDER;
+      for (int part = 0; part < 64; ++part) {
+        const std::array<double, 2> at = {x + (((part % 8) + .5) / 8.), y + (((part / 8) + .5) / 8.)};
+        Rgb shade = {};
+        const Rgb behind = far_at(at[0], at[1]);
+        if (near_at(at[0], at[1], &shade)) coverage[index] += 1. / 64.;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          in_focus[index][channel] += shade[channel] / 64.;
+          far_field[index][channel] += behind[channel] / 64.;
+        }
+      }
+    }
+    constexpr double RADIUS_SQUARED = (11.25 * 11.25) + (1. / 3.);
+    std::array<std::array<double, (2 * REACH) + 1>, (2 * REACH) + 1> weights = {};
+    for (int part = 0; part < 200 * 200; ++part) {
+      const double dx = (((part % 200) + .5) / 8.) - 12.5;
+      const double dy = (((part / 200) + .5) / 8.) - 12.5;
+      weights[(part / 200) / 8][(part % 200) / 8] += ((dx * dx) + (dy * dy) < RADIUS_SQUARED) ? 1. : 0.;
+    }
+    std::vector<Texel> right(RIGHT_COUNT);
+    for (int y = 0; y < RIGHT_HIGH; ++y) {
+      for (int x = 0; x < RIGHT_WIDE; ++x) {
+        const size_t index = (static_cast<size_t>(y) * RIGHT_WIDE) + x;
+        Rgb sum = {};
+        double weight = 0.;
+        for (int row = std::max(-REACH, -y); row <= std::min(REACH, RIGHT_HIGH - 1 - y); ++row) {
+          for (int column = std::max(-REACH, -x); column <= std::min(REACH, RIGHT_WIDE - 1 - x); ++column) {
+            const size_t other = (static_cast<size_t>(y + row) * RIGHT_WIDE) + (x + column);
+            const double part = weights[row + REACH][column + REACH] * (1. - coverage[other]);
+            weight += part;
+            for (size_t channel = 0; channel < 3; ++channel) sum[channel] += part * far_field[other][channel];
+          }
+        }
+        for (size_t channel = 0; channel < 3; ++channel) {
+          right[index][channel] = ToHalf(static_cast<float>(in_focus[index][channel] + (weight > 0. ? (1. - coverage[index]) * sum[channel] / weight : 0.)));
+        }
+        right[index][3] = ToHalf(1.f);
+      }
+    }
+
+    const D3D11_TEXTURE2D_DESC staging_desc = {.Width = SHEET_WIDE, .Height = SHEET_HIGH, .MipLevels = 1, .ArraySize = 1, .Format = HALF_FORMAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf())));
+    // The finished frame's sheet (behind the tone mapper and the sharpening), as the screen's 0 to 1.
+    const auto shown = [&](const Chain& chain, const std::array<int, 2>& moved) {
+      const std::array<UINT, 2> at = {static_cast<UINT>(CORNER[0] + moved[0]), static_cast<UINT>(CORNER[1] + moved[1])};
+      const D3D11_BOX box = {.left = at[0], .top = at[1], .right = at[0] + SHEET_WIDE, .bottom = at[1] + SHEET_HIGH, .back = 1};
+      context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, chain.screen.texture.Get(), 0, &box);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      std::vector<std::array<float, 3>> result(size_t{SHEET_WIDE} * SHEET_HIGH);
+      for (size_t index = 0; index < result.size(); ++index) {
+        Texel texel = {};
+        std::memcpy(&texel, static_cast<const std::byte*>(mapped.pData) + ((index / SHEET_WIDE) * mapped.RowPitch) + ((index % SHEET_WIDE) * sizeof(Texel)), sizeof(texel));
+        for (size_t channel = 0; channel < 3; ++channel) result[index][channel] = std::clamp(FromHalf(texel[channel]), 0.f, 1.f);
+      }
+      context->Unmap(staging.Get(), 0);
+      return result;
+    };
+    using Sheet = std::vector<std::array<float, 3>>;
+    const auto save = [&](const Sheet& sheet, const std::string& name) {
+      std::vector<uint8_t> bytes;
+      for (const auto& pixel : sheet) {
+        for (const float value : pixel) bytes.push_back(static_cast<uint8_t>((value * 255.f) + .5f));
+      }
+      std::ofstream(picture_folder / (name + ".rgb"), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    // In 1 / 255 of the screen's scale: over the sheet, and over the pixels the edge of a thing in focus crosses.
+    const auto off = [&](const Sheet& a, const Sheet& b) {
+      std::array<double, 2> sum = {};
+      std::array<size_t, 2> count = {};
+      for (size_t index = 0; index < a.size(); ++index) {
+        const double covered = coverage[(((index / SHEET_WIDE) + BORDER) * RIGHT_WIDE) + (index % SHEET_WIDE) + BORDER];
+        double apart = 0.;
+        for (size_t channel = 0; channel < 3; ++channel) apart += std::abs(a[index][channel] - b[index][channel]) * 85.;
+        for (const size_t which : {0, 1}) {
+          if (which == 1 && (covered == 0. || covered == 1.)) continue;
+          sum[which] += apart;
+          ++count[which];
+        }
+      }
+      return std::array<double, 2>{sum[0] / static_cast<double>(count[0]), sum[1] / static_cast<double>(count[1])};
+    };
+
+    // NVIDIA's DLSS as the helper runs it (dlaa_helper/main.cpp), on what the add-on hands over in each place (P1).
+    talesofarise::dlss::Backend backend;
+    for (const size_t which : {1, 2}) {
+      const Size size = DOF_SIZES[which];
+      const std::array<double, 2> share = {static_cast<double>(size.width) / WIDTH, static_cast<double>(size.height) / HEIGHT};
+      const UINT render_wide = static_cast<UINT>(std::ceil(WINDOW_WIDE * share[0]));
+      const UINT render_high = static_cast<UINT>(std::ceil(WINDOW_HIGH * share[1]));
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height, {.smooth = true, .object_only = true});
+      const std::vector<Texel> grey(size_t{WIDTH} * HEIGHT, Texel{ToHalf(.5f), ToHalf(.5f), ToHalf(.5f), ToHalf(1.f)});
+      context->UpdateSubresource(chain.colour.texture.Get(), 0, nullptr, grey.data(), WIDTH * sizeof(Texel), 0);
+      const auto start_arm = [&](bool before) {
+        before_dof(before);
+        SetPicture(0.f);
+        Pick(Upscaler::L);
+        Forget();
+        ClearHistory(chain);
+        frame_number = 9600;
+      };
+
+      // Two frames of the right picture as the upscaler's answer: the same tone mapper and sharpening behind it.
+      std::array<Sheet, 2> wanted;
+      for (const size_t moving : {0, 1}) {
+        const std::array<int, 2> moved = {moving != 0 ? PANNED[0] : 0, moving != 0 ? PANNED[1] : 0};
+        start_arm(false);
+        const Made answer_picture = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, grey.data(), WIDTH * sizeof(Texel));
+        const UINT left = static_cast<UINT>(CORNER[0] + moved[0] - BORDER);
+        const UINT top = static_cast<UINT>(CORNER[1] + moved[1] - BORDER);
+        Upload(answer_picture, {.left = left, .top = top, .right = left + RIGHT_WIDE, .bottom = top + RIGHT_HIGH, .back = 1}, right.data(), sizeof(Texel));
+        context->CopyResource(bridge.output.texture.Get(), answer_picture.texture.Get());
+        for (int index = 0; index < 5; ++index) play(chain, {.markers = false, .second_luts = false, .bloom = 0.f, .places = Places::HALTON});
+        CHECK("setup", place::state.evaluated_frame + 1 == place::state.frame);
+        wanted[moving] = shown(chain, moved);
+        save(wanted[moving], std::format("sheet_{}_right_{}", size.width, moving != 0 ? "pan" : "still"));
+      }
+
+      for (const bool before : {false, true}) {
+        start_arm(before);
+        Dof dof = MakeDof(chain, {-2.f, -1.f, .5f, .55f}, {0.f, 0.f});
+        const Made depth_handed = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+        const Made motion_handed = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+        constexpr std::array<float, 4> FAR_AWAY = {.9f, .9f, .9f, .9f};
+        context->ClearUnorderedAccessViewFloat(depth_handed.uav.Get(), FAR_AWAY.data());
+        std::vector<Sheet> last;
+        for (int index = 0; index < STILL + MOVING; ++index) {
+          const int step = std::max(0, index - STILL + 1);
+          const std::array<double, 2> pan = {static_cast<double>(PANNED[0]) / MOVING, static_cast<double>(PANNED[1]) / MOVING};
+          const std::array<double, 2> moved = {pan[0] * step, pan[1] * step};
+          if (step < 2) {
+            // Where a pixel was the frame before, in render pixels, and the same in the game's clip space.
+            const std::array<float, 2> motion = {static_cast<float>(step == 0 ? 0. : -pan[0] * share[0]), static_cast<float>(step == 0 ? 0. : -pan[1] * share[1])};
+            context->ClearUnorderedAccessViewFloat(motion_handed.uav.Get(), std::array<float, 4>{motion[0], motion[1], 0.f, 0.f}.data());
+            const std::vector<std::array<uint16_t, 2>> velocity(size_t{size.width} * size.height, {ToHalf(motion[0] * -2.f / static_cast<float>(size.width)), ToHalf(motion[1] * 2.f / static_cast<float>(size.height))});
+            Upload(chain.velocity, {.right = size.width, .bottom = size.height, .back = 1}, velocity.data(), 4);
+          }
+          // One sample a render pixel.
+          const auto jitter = HaltonPlace(frame_number);
+          std::vector<Texel> scene(size_t{render_wide} * render_high);
+          std::vector<float> scene_depth(scene.size(), .9f);
+          std::vector<uint32_t> depth(size_t{WIDTH} * HEIGHT, static_cast<uint32_t>(.9 * 16777215.));
+          for (size_t texel = 0; texel < scene.size(); ++texel) {
+            const size_t column = texel % render_wide;
+            const size_t row = texel / render_wide;
+            const double x = ((static_cast<double>(column) + .5 + jitter[0]) / share[0]) - CORNER[0] - moved[0];
+            const double y = ((static_cast<double>(row) + .5 + jitter[1]) / share[1]) - CORNER[1] - moved[1];
+            Rgb colour = {};
+            if (near_at(x, y, &colour)) {
+              scene_depth[texel] = .3f;
+              depth[(row * WIDTH) + column] = static_cast<uint32_t>(.3 * 16777215.);
+            } else {
+              colour = far_at(x, y);
+            }
+            scene[texel] = {ToHalf(static_cast<float>(colour[0])), ToHalf(static_cast<float>(colour[1])), ToHalf(static_cast<float>(colour[2])), ToHalf(1.f)};
+          }
+          const D3D11_BOX window = {.right = render_wide, .bottom = render_high, .back = 1};
+          Upload(dof.scene, window, scene.data(), sizeof(Texel));
+          Upload(depth_handed, window, scene_depth.data(), 4);
+          const Depth frame_depth = MakeDepth(depth);
+          dof.depths = {frame_depth.texture};
+          const auto upscale = [&](const Made& colour) {
+            context->ClearState();
+            const bool ran = backend.Evaluate(context.Get(), {.color = colour.texture.Get(),
+                                                              .depth = depth_handed.texture.Get(),
+                                                              .motion_vectors = motion_handed.texture.Get(),
+                                                              .output = bridge.output.texture.Get(),
+                                                              .width = size.width,
+                                                              .height = size.height,
+                                                              .jitter_x = static_cast<float>(-jitter[0]),
+                                                              .jitter_y = static_cast<float>(-jitter[1]),
+                                                              .reset = index == 0,
+                                                              .output_width = WIDTH,
+                                                              .output_height = HEIGHT,
+                                                              .mode = talesofarise::dlss::Mode::DLSS_CUSTOM,
+                                                              .preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L,
+                                                              .create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure});
+            if (!ran) std::printf("  DLSS: %s\n", backend.Status());
+            REQUIRE(ran);
+            context->ClearState();
+          };
+          if (before) upscale(dof.scene);
+          Frame frame = {.markers = false, .second_luts = false, .bloom = 0.f, .dof = &dof, .places = Places::HALTON};
+          if (!before) frame.at_blurred = [&] { upscale(chain.colour); };
+          play(chain, frame);
+          if (index >= STILL - 16 && index < STILL) last.push_back(shown(chain, {0, 0}));
+        }
+        CHECK("setup", ran_before() == before && place::state.evaluated_frame + 1 == place::state.frame);
+        const Sheet panned = shown(chain, PANNED);
+        double flicker = 0.;
+        for (size_t index = 1; index < last.size(); ++index) flicker += off(last[index], last[index - 1])[1] / static_cast<double>(last.size() - 1);
+        const auto still_off = off(last.back(), wanted[0]);
+        const auto panned_off = off(panned, wanted[1]);
+        std::printf("SHEET %ux%u, the upscaler %s the depth of field: off the right picture by %.2f (at the edges %.2f), in the pan by %.2f (%.2f); an edge pixel changes by %.2f a frame, all in 1 / 255\n", size.width, size.height,
+                    before ? "in front of" : "behind", still_off[0], still_off[1], panned_off[0], panned_off[1], flicker);
+        save(last.back(), std::format("sheet_{}_{}_still", size.width, before ? "new" : "today"));
+        save(panned, std::format("sheet_{}_{}_pan", size.width, before ? "new" : "today"));
+      }
+    }
+  }
+#endif
   dlss::before_dof_row = 0.f;
 #endif
 
