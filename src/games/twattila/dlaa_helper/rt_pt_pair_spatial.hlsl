@@ -66,7 +66,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       // shares are ReSTCV's, not the pick's above; its count weighs no colour. The two surfaces' base colours scale what is the partner's.
       // src: ReSTCV SpatialReuse.cs.slang:396-443, :476-479, :499-507; whether a move brought light: PathReservoir.slang:327-332.
       // A partner whose path the firefly test emptied (count 0; without Ray Reconstruction only) has no say, as in the pick: the light the
-      // test took away would come back through its colour. The authors have no such test.
+      // test took away would come back through its colour. [OURS OP-343: the authors have no such test; count 0 = not valid is RTXDI's own rule,
+      // spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:96-99]
 #if !defined(MUTANT_RESTCV_EMPTIED_SPEAKS)  // tests only
       if (other.M == 0.f) continue;
 #endif
