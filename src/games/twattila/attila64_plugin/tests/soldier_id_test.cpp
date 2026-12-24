@@ -9,7 +9,10 @@
 //
 // Bars, written before the first run (d_motion.md 8, T-ID and T-KEY):
 // - every key found names its own soldier and its own part: 0 wrong; keys found >= 99.9 % of models and of sprites, and
-//   the ones not found are exactly the ones the plugin counted;
+//   the ones not found are exactly the ones the plugin counted; a soldier the game draws as models, or not at all, has
+//   no sprite's key;
+// - without the rigid parts' test arm every skinned instance and every sprite names the soldier and the part the scene
+//   gave it, and no rigid part has a key of its own;
 // - a movement is the place the stand-in drew in the frame before minus the place it draws now, bit for bit, for each
 //   soldier drawn in both by the same object, and "not known" for each other one: 100 %, the game's forced pose among
 //   them (the record written before the display's loop, after it, or both), a teleport and a recycled index;
@@ -21,7 +24,7 @@
 // Controls, each must fail: the index shifted by one; the part counted per add; a table read without its stamp; the
 // movement read from the game's record (the form before this round); a hand-over that waits for the main view.
 // soldier_id_test.exe; exit code = failures. `-log` keeps the test arm's file (for the log's checker). `-bench` times the
-// two hooks and the rigid part site's stub instead (a quiet PC; no gate).
+// two hooks, the rigid part site's stub and a battle's mix of 47,000 soldiers instead (a quiet PC; no gate).
 
 #include <windows.h>
 #include <d3d11.h>
@@ -151,6 +154,9 @@ struct Instance {
   uint64_t rigid_class = 0;  // the mesh class's add of a rigid part; 0: a skinned one
   bool keyed = true;
 };
+// A set of rigid parts more, each with the rows of a skinned mesh that comes after it: a weapon in front of each model,
+// a harness in front of a chariot's second horse.
+bool shared_rows = false;
 // A class whose add keeps the rows, and one that rearranges them (not keyed).
 constexpr uint64_t RIGID_KEEPS = RIGID_PART_ADDS[0];
 constexpr uint64_t RIGID_REARRANGES = 0x3461510;
@@ -175,6 +181,10 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
   const auto add = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part) {
     instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part};
   };
+  const auto add_rigid = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part, uint64_t rigid_class) {
+    instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part, .rigid_class = rigid_class,
+                                         .keyed = (rigid_class != RIGID_REARRANGES)};
+  };
   const uint32_t detail = Mixed(soldier + (time / 40u * 10007u)) % 3u;
   if (soldier % 100u == 7u) {
     const std::array<float, 12> first_horse = RowsOf(place, turn, 2.f);
@@ -184,6 +194,9 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
     if (detail != 0) {
       add(1, first_horse, 0);
       add(2, first_horse, 0);
+    }
+    if (shared_rows) {
+      add_rigid(43, second_horse, 0, RIGID_KEEPS);
     }
     add(1, second_horse, 1);
     if (detail != 0) {
@@ -195,16 +208,15 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
     return instances;
   }
   if (detail == 0) return instances;
+  if (shared_rows) {
+    add_rigid(44, RowsOf(place, turn, 0.f), 0, RIGID_KEEPS);
+  }
   const uint32_t model = 5u + (soldier % 5u * 3u);
   for (uint32_t mesh = 0; mesh < ((detail == 1) ? 3u : 1u); ++mesh) {
     add(model + mesh, RowsOf(place, turn, 0.f), 0);
   }
   // Rigid parts: a shield on one soldier in nine, a projected decal on one in 17 (not keyed), and on an engine's crew
   // man (one in 100) the engine's two wheels, one mesh.
-  const auto add_rigid = [&instances](uint32_t mesh, const std::array<float, 12>& rows, uint32_t part, uint64_t rigid_class) {
-    instances.list[instances.count++] = {.mesh = &meshes[mesh], .rows = rows, .part = part, .rigid_class = rigid_class,
-                                         .keyed = (rigid_class != RIGID_REARRANGES)};
-  };
   if (soldier % 9u == 4u) {
     add_rigid(40, RowsOf(place, turn, 0.2f), 0, RIGID_KEEPS);
   }
@@ -216,6 +228,13 @@ Instances InstancesOf(uint32_t soldier, const std::array<float, 3>& place, uint3
     add_rigid(42, RowsOf(place, turn + 0.5f, 1.5f), 1, RIGID_PART_ADDS[5]);
   }
   return instances;
+}
+
+// The record's byte that says how the game draws a soldier, as its pose leaves it: with nothing but its sprite as a card,
+// but one in 13 of those out of view (the card bit alone); every other as models.
+uint8_t FlagsOf(uint32_t soldier, const Instances& instances) {
+  if (instances.count != 0) return 0x02;
+  return ((soldier % 13u == 5u) ? uint8_t{0x40} : soldier_id::RECORD_DRAWN_AS_CARD);
 }
 
 // The stand-ins for the game's functions, called through the hooks' originals.
@@ -274,16 +293,31 @@ bool AddRigid(const Instance& instance, uint32_t site) {
 
 // The stand-in of the rigid model add around its first site: mov rax, <a keyed class's add>; the site's own bytes; ret.
 // With `stub_at` (within a jump of `function`) the site is written as main.cpp writes it: a jump to its stub there
-// (trampoline::BuildMidStub with `handler` and `gate`), int3 after it.
+// (trampoline::BuildMidStub with `handler` and `gate`), int3 after it. With `takes_rows` it is a RigidRowsFn: its frame
+// is as large as the sites', and the 12 floats behind its second argument (rsi) lie at its rsp + RIGID_PART_ROWS.
+using RigidRowsFn = void(ATTILA64_GAME_CALL*)(const void* mesh, const float* rows);
 RigidSiteFn WriteRigidSite(uint8_t* function, uint8_t* stub_at, trampoline::MidHandler handler,
-                           const trampoline::MidGate& gate) {
+                           const trampoline::MidGate& gate, bool takes_rows = false) {
+  constexpr auto ENTER = std::to_array<uint8_t>({
+      0x48, 0x81, 0xec, 0x88, 0x02, 0x00, 0x00,        // sub rsp, 0x288
+      0x0f, 0x10, 0x06,                                // movups xmm0, [rsi]
+      0x0f, 0x11, 0x84, 0x24, 0x50, 0x02, 0x00, 0x00,  // movups [rsp + 0x250], xmm0
+      0x0f, 0x10, 0x46, 0x10,                          // movups xmm0, [rsi + 0x10]
+      0x0f, 0x11, 0x84, 0x24, 0x60, 0x02, 0x00, 0x00,  // movups [rsp + 0x260], xmm0
+      0x0f, 0x10, 0x46, 0x20,                          // movups xmm0, [rsi + 0x20]
+      0x0f, 0x11, 0x84, 0x24, 0x70, 0x02, 0x00, 0x00,  // movups [rsp + 0x270], xmm0
+  });
+  constexpr auto LEAVE = std::to_array<uint8_t>({0x48, 0x81, 0xc4, 0x88, 0x02, 0x00, 0x00});  // add rsp, 0x288
+  static_assert(RIGID_PART_ROWS == 0x250);
   const Site& site = SITES[LABEL_RIGID_PART_ADD_1];
-  function[0] = 0x48;  // mov rax, imm64
-  function[1] = 0xb8;
-  std::memcpy(function + 2, &RIGID_KEEPS, sizeof(RIGID_KEEPS));
-  uint8_t* const at = function + 10;
+  uint8_t* at = (takes_rows ? std::ranges::copy(ENTER, function).out : function);
+  *at++ = 0x48;  // mov rax, imm64
+  *at++ = 0xb8;
+  std::memcpy(at, &RIGID_KEEPS, sizeof(RIGID_KEEPS));
+  at += sizeof(RIGID_KEEPS);
   std::memcpy(at, site.window.data() + SITE_MARGIN, site.length);
-  at[site.length] = 0xc3;  // ret
+  uint8_t* const after = (takes_rows ? std::ranges::copy(LEAVE, at + site.length).out : at + site.length);
+  *after = 0xc3;  // ret
   if (stub_at != nullptr) {
     std::array<uint8_t, trampoline::MID_STUB_CAPACITY> stub = {};
     const size_t bytes =
@@ -296,7 +330,7 @@ RigidSiteFn WriteRigidSite(uint8_t* function, uint8_t* stub_at, trampoline::MidH
     std::memcpy(at + 1, &jump, sizeof(jump));
     std::fill(at + trampoline::JUMP_BYTES, at + site.length, uint8_t{0xcc});
   }
-  FlushInstructionCache(GetCurrentProcess(), function, 11 + site.length);
+  FlushInstructionCache(GetCurrentProcess(), function, static_cast<size_t>(after + 1 - function));
   return reinterpret_cast<RigidSiteFn>(function);
 }
 // A handler that counts its calls and the ones without a submit open on its thread.
@@ -335,6 +369,7 @@ ATTILA64_GAME_CALL void GameSubmit(const uint8_t* display, const void* soldier, 
     drawn = {.now = {.time = game.time, .place = place, .object = soldier}, .before = drawn.now};
   }
   const Instances instances = InstancesOf(index, place, game.time);
+  own_record[soldier_id::RECORD_FLAGS] = FlagsOf(index, instances);
   for (uint32_t added = 0; added < instances.count; ++added) {
     if (instances.list[added].rigid_class != 0) {
       if (!AddRigid(instances.list[added], added)) {
@@ -494,6 +529,7 @@ struct Seen {
   uint64_t old_form_wrong = 0;  // CONTROL: the movement read from the record
   uint64_t rigid = 0, rigid_found = 0, crew_second = 0;  // rigid parts keyed, found right, a crew's second ones found
   uint64_t unkeyed_found = 0;   // parts of a class that changes the rows, found
+  uint64_t no_sprite = 0, no_sprite_found = 0;  // soldiers drawn as models or out of view; their sprite's place found
   uint64_t late_calls = 0;      // hand-overs behind a view's draw of their frame
   uint64_t shadow_calls = 0;    // hand-overs in a shadow map's view
   uint64_t shifted_right = 0;   // CONTROL: names the next soldier
@@ -555,10 +591,15 @@ void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slo
           ((first_of_rows && static_cast<uint32_t>(per_add) != (who >> SOLDIER_INDEX_BITS)) ? 1u : 0u);
     }
     const uint32_t sprite = SoldierFind(keys, key_slots, frame, KeyOfSprite(place));
-    ++seen.sprites;
-    seen.sprites_found += ((sprite != 0) ? 1u : 0u);
-    seen.last_missing += ((sprite == 0) ? 1u : 0u);
-    seen.wrong += ((sprite != 0 && sprite != soldier + 1u) ? 1u : 0u);
+    if (FlagsOf(soldier, instances) == soldier_id::RECORD_DRAWN_AS_CARD) {
+      ++seen.sprites;
+      seen.sprites_found += ((sprite != 0) ? 1u : 0u);
+      seen.last_missing += ((sprite == 0) ? 1u : 0u);
+      seen.wrong += ((sprite != 0 && sprite != soldier + 1u) ? 1u : 0u);
+    } else {
+      ++seen.no_sprite;
+      seen.no_sprite_found += ((sprite != 0) ? 1u : 0u);
+    }
 
     // "Not known" says nothing of `move`.
     SoldierMove expected;
@@ -574,9 +615,12 @@ void OnSoldierMoves(uint32_t frame, const SoldierKeySlot* keys, uint32_t key_slo
     seen.moves_wrong += (right(moves[soldier]) ? 0u : 1u);
     seen.old_form_wrong += (right(old_moves[frame % soldier_id::TABLES][soldier]) ? 0u : 1u);
 
-    // CONTROL: the places of three frames ago, whose slots this table held.
-    if (time >= 3 && known_expected && DrawnAt(soldier, time - 3) && PlaceOf(soldier, time - 3) != place) {
-      const SoldierKey old_key = KeyOfSprite(PlaceOf(soldier, time - 3));
+    // CONTROL: the places of three frames ago of the soldiers that were cards then, whose slots this table held.
+    if (time < 3 || !known_expected || !DrawnAt(soldier, time - 3)) continue;
+    const std::array<float, 3> old_place = PlaceOf(soldier, time - 3);
+    if (old_place != place
+        && FlagsOf(soldier, InstancesOf(soldier, old_place, time - 3)) == soldier_id::RECORD_DRAWN_AS_CARD) {
+      const SoldierKey old_key = KeyOfSprite(old_place);
       ++seen.old_keys;
       seen.old_found += ((SoldierFind(keys, key_slots, frame, old_key) != 0) ? 1u : 0u);
       seen.old_found_without_stamp += (FoundWithoutStamp(keys, key_slots, old_key) ? 1u : 0u);
@@ -594,7 +638,7 @@ void PrintSeen(const char* name) {
 // The bars of a run.
 bool BarsHold() {
   return seen.calls != 0 && seen.wrong == 0 && seen.moves != 0 && seen.moves_wrong == 0 && seen.unkeyed_found == 0
-         && seen.shape_ok
+         && seen.no_sprite_found == 0 && seen.shape_ok
          && seen.numbers_rise && seen.zero_stamps == 0 && seen.late_calls == 0
          && seen.models_found * 1000 >= seen.models * 999 && seen.sprites_found * 1000 >= seen.sprites * 999;
 }
@@ -776,6 +820,10 @@ void RunBench() {
   for (auto& rows : bench_rows) {
     for (float& value : rows) value = static_cast<float>(random()) * 1e-6f;
   }
+  // Every arm but the mix below counts a card's key for every soldier, so that two arms differ by their adds alone.
+  for (uint32_t soldier = 0; soldier < SOLDIERS; ++soldier) {
+    game.Record(soldier)[soldier_id::RECORD_FLAGS] = soldier_id::RECORD_DRAWN_AS_CARD;
+  }
   // The game's add as an empty stand-in: no shared counter, whose cache line the threads would pass round and charge
   // to the hooks (review m6b MUST-2).
   const auto empty_add = [](const void* mesh, const void* handle, void* bones, void* bone_rows, const float* rows,
@@ -922,6 +970,109 @@ void RunBench() {
               "on %u threads\n",
               same_rows, new_rows, rigid_keyed, rigid_other, same_add, new_add, slow_path, soldier_ns,
               soldier_ns * 10000. * 1e-6, soldier_ns * 10000. * 1e-6 / THREADS, THREADS);
+
+  // A battle's mix: 47,000 soldiers on their own records, one in five drawn as a card, the others with three skinned
+  // adds of one model's rows and `parts` rigid parts through the rigid model add's stand-in, with the model's rows or
+  // with rows of their own. The same calls four ways, forth and back (A B C D D C B A) in each round: without the hooks;
+  // the row as it was (the parts' stub in, a card's key for every soldier); the parts' sites the game's; that, and a
+  // card's key for the cards alone, as it ships. A form's time in a round is the mean of its two runs less the mean of
+  // the round's two runs without the hooks. No bar.
+  static constexpr uint32_t MIX_SOLDIERS = 47000;
+  enum MixForm : uint8_t { MIX_NO_HOOKS, MIX_BEFORE, MIX_PARTS_OFF, MIX_SHIPPED, MIX_FORMS };
+  static MixForm form = MIX_NO_HOOKS;
+  static uint32_t parts = 0;
+  static bool parts_own_rows = false;
+  static std::vector<uint8_t> records(size_t{MIX_SOLDIERS} * soldier_id::RECORD_BYTES);
+  static std::vector<uint8_t> display(0x500);
+  static std::vector<uint32_t> objects(MIX_SOLDIERS);
+  static const auto plain_part = reinterpret_cast<RigidRowsFn>(WriteRigidSite(code + 0x300, nullptr, nullptr, {}, true));
+  static const auto stub_part = reinterpret_cast<RigidRowsFn>(
+      WriteRigidSite(code + 0x400, code + 0x3000, &RigidPartHandler<LABEL_RIGID_PART_ADD_1>,
+                     MID_SITE_GATES[LABEL_RIGID_PART_ADD_1], true));
+  const uint8_t* const record_array = records.data();
+  std::memcpy(display.data() + soldier_id::DISPLAY_RECORDS, &record_array, sizeof(record_array));
+  for (uint32_t soldier = 0; soldier < MIX_SOLDIERS; ++soldier) {
+    objects[soldier] = soldier;
+    std::fill_n(records.data() + (size_t{soldier} * soldier_id::RECORD_BYTES) + soldier_id::RECORD_DRAWN_FRAME, 4,
+                uint8_t{0xff});
+  }
+  const auto mix_submit = [](const uint8_t* unit_display, const void* soldier, const uint8_t* record, uintptr_t,
+                             const float*, const float*, float, float, uintptr_t) ATTILA64_GAME_CALL noexcept {
+    const uint32_t index = *static_cast<const uint32_t*>(soldier);
+    uint8_t* const own_record = records.data() + (record - records.data());
+    uint32_t counter = 0;
+    std::memcpy(&counter, unit_display + soldier_id::DISPLAY_FRAME, sizeof(counter));
+    const std::array<float, 3> place = {static_cast<float>(index % 217u) + (static_cast<float>(counter % 4096u) * 0.01f),
+                                        12.f, static_cast<float>(index / 217u)};
+    const bool card = index % 5u == 0;
+    std::memcpy(own_record + soldier_id::RECORD_DRAWN_FRAME, &counter, sizeof(counter));
+    std::memcpy(own_record + soldier_id::RECORD_PLACE, place.data(), sizeof(place));
+    own_record[soldier_id::RECORD_FLAGS] =
+        ((card || form == MIX_BEFORE || form == MIX_PARTS_OFF) ? soldier_id::RECORD_DRAWN_AS_CARD : uint8_t{0x02});
+    if (card) return;
+    std::array<float, 12> rows = bench_rows[index % bench_rows.size()];
+    rows[3] = place[0];
+    rows[11] = place[2];
+    const SkinnedAddFn called = ((form == MIX_NO_HOOKS) ? add : reinterpret_cast<SkinnedAddFn>(&SkinnedAddEntry));
+    for (uint32_t added = 0; added < 3; ++added) {
+      called(&meshes[added], handle_bytes.data(), handle_bytes.data() + 1, handle_bytes.data() + 2, rows.data(),
+             clip_bytes.data(), ADD_PARAMS, ADD_FLAG);
+    }
+    const RigidRowsFn part_add = ((form == MIX_BEFORE) ? stub_part : plain_part);
+    for (uint32_t part = 0; part < parts; ++part) {
+      if (parts_own_rows) {
+        rows[7] = static_cast<float>(part);
+      }
+      part_add(&meshes[3 + part], rows.data());
+    }
+  };
+  static const auto mix_called = static_cast<SoldierSubmitFn>(mix_submit);
+  originals[LABEL_SOLDIER_SUBMIT_ENTRY] = reinterpret_cast<void*>(mix_called);
+  uint32_t mix_counter = 0;
+  for (const auto& [part_count, own_rows] : {std::pair(0u, false), std::pair(2u, false), std::pair(2u, true),
+                                             std::pair(6u, false), std::pair(6u, true)}) {
+    parts = part_count;
+    parts_own_rows = own_rows;
+    constexpr uint32_t ROUNDS = 60;
+    std::array<std::vector<double>, MIX_FORMS> times;  // a round's mean of two, in microseconds
+    std::array<soldier_id::Totals, MIX_FORMS> totals;
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+      std::array<double, MIX_FORMS> sums = {};
+      for (uint32_t run = 0; run < 2u * MIX_FORMS; ++run) {
+        form = static_cast<MixForm>((run < MIX_FORMS) ? run : (2u * MIX_FORMS) - 1u - run);
+        soldier_id::state.rigid_parts = form == MIX_BEFORE;
+        bench_submit = ((form == MIX_NO_HOOKS) ? mix_called : submit_hook);
+        const auto start = std::chrono::steady_clock::now();
+        loop.Run(MIX_SOLDIERS, [](uint32_t soldier) {
+          bench_submit(display.data(), &objects[soldier], records.data() + (size_t{soldier} * soldier_id::RECORD_BYTES),
+                       SUBMIT_HANDLE, SUBMIT_FIRST.data(), SUBMIT_SECOND.data(), 7.f, 8.f, SUBMIT_FLAG);
+        });
+        sums[form] += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 2.;
+        ++mix_counter;
+        std::memcpy(display.data() + soldier_id::DISPLAY_FRAME, &mix_counter, sizeof(mix_counter));
+        if (form != MIX_NO_HOOKS) {
+          totals[form] = soldier_id::TotalsOf(
+              soldier_id::state.tables[soldier_id::Unpack(soldier_id::state.frame.load()).number % soldier_id::TABLES]);
+        }
+      }
+      for (size_t index = 0; index < MIX_FORMS; ++index) {
+        times[index].push_back(sums[index] - ((index != MIX_NO_HOOKS) ? sums[MIX_NO_HOOKS] : 0.));
+      }
+    }
+    for (size_t index = 0; index < MIX_FORMS; ++index) {
+      constexpr std::array<const char*, MIX_FORMS> NAMES = {"without the hooks", "as it was", "the parts' sites off",
+                                                            "as it ships"};
+      std::ranges::sort(times[index]);
+      constexpr double NS_A_SOLDIER = 1000. * THREADS / MIX_SOLDIERS;
+      std::printf("bench mix: %u rigid parts (%s), %s: %.0f ns a soldier on its thread (middle half %.0f to %.0f), %.2f ms "
+                  "of thread time a frame; %u keys, %u without a slot\n",
+                  parts, (own_rows ? "own rows" : "the model's rows"), NAMES[index],
+                  times[index][ROUNDS / 2] * NS_A_SOLDIER, times[index][ROUNDS / 4] * NS_A_SOLDIER,
+                  times[index][ROUNDS * 3 / 4] * NS_A_SOLDIER, times[index][ROUNDS / 2] * THREADS * 1e-3,
+                  totals[index].keys, totals[index].dropped);
+    }
+  }
+  Expect(arguments_ok.load(), "bench: every argument passed on");
 }
 
 }  // namespace
@@ -983,7 +1134,10 @@ int wmain(int argc, wchar_t** argv) {
            "the row, its key, off by default, its two sites in one group, its two rigid part sites in another, gated by "
            "the thread's open submit");
   }
-  RunShaderChecks();
+  const bool bench = (argc > 1 && std::wstring_view(argv[1]) == L"-bench");
+  if (!bench) {
+    RunShaderChecks();
+  }
 
   // The row out (no tables), then in but wanted by nobody: each call passed on as it came, no table touched.
   game.SetCounter(5);
@@ -1000,7 +1154,7 @@ int wmain(int argc, wchar_t** argv) {
              && soldier_id::state.tables[1].slots[0].key.load() == 0,
          "the row out, or not wanted: each call passed on with its arguments, nothing written");
 
-  if (argc > 1 && std::wstring_view(argv[1]) == L"-bench") {
+  if (bench) {
     block.hooks_wanted.store(RowBit(ROW_SOLDIER_ID));
     RunBench();
     return failures;
@@ -1057,6 +1211,10 @@ int wmain(int argc, wchar_t** argv) {
          "600 frames of 10,000 soldiers on 16 threads: every key found is its own soldier's and part's, every movement "
          "the last place minus this one, at least 99.9 % of the keys found");
   Expect(dropped == missing, "the keys not found are the ones counted");
+  std::printf("  sprites: %llu of %llu soldiers drawn as models or out of view have a sprite's key\n", seen.no_sprite_found,
+              seen.no_sprite);
+  Expect(seen.sprites > 1000000 && seen.no_sprite > 1000000 && seen.no_sprite_found == 0,
+         "a sprite's key for each soldier drawn as a card and for no other");
   std::printf("  rigid parts: %llu of %llu found as their soldier's part, %llu crews' second parts; %llu of a class that "
               "changes the rows found\n",
               seen.rigid_found, seen.rigid, seen.crew_second, seen.unkeyed_found);
@@ -1381,6 +1539,88 @@ int wmain(int argc, wchar_t** argv) {
                 skinned_found);
     Expect(rigid_found == 0 && skinned_found != 0 && arguments_ok.load(),
            "with the parts' group out only the skinned parts are keyed; the handler writes no register");
+  }
+
+  // The rigid parts' test arm on and off over the same frame, with rigid parts that share a later skinned mesh's rows:
+  // the first insert of a key names it, so a harness names the second horse's rows as its own part 0 and the horse is
+  // then found as part 0. Without the arm each skinned instance and each card names the scene's soldier and part.
+  {
+    struct Names {
+      std::vector<uint32_t> skinned, sprites;  // in the scene's order
+      uint32_t skinned_wrong = 0;    // found, another soldier or part than the scene's
+      uint32_t horses_wrong = 0;     // of these a chariot's second horse, found as its part 0
+      uint32_t sprites_wrong = 0;
+      uint32_t missing = 0;          // skinned instances and cards not found
+      uint32_t rigid_own_found = 0;  // rigid parts whose rows no skinned mesh has
+      uint32_t dropped = 0;
+    };
+    std::array<Names, 2> arms;
+    shared_rows = true;
+    block.callbacks.store(nullptr);
+    RunFrame(&loop);
+    const uint32_t time = game.time;
+    for (const bool rigid_parts : {false, true}) {
+      soldier_id::state.rigid_parts = rigid_parts;
+      game.time = time;
+      loop.Run(SOLDIERS, &SubmitIfDrawn);
+      game.SetCounter(game.Counter() + 1);
+      Names& names = arms[rigid_parts ? 1 : 0];
+      const soldier_id::Frame frame = soldier_id::Unpack(soldier_id::state.frame.load());
+      const soldier_id::Table& table = soldier_id::state.tables[frame.number % soldier_id::TABLES];
+      const auto* keys = reinterpret_cast<const SoldierKeySlot*>(table.slots);
+      names.dropped = soldier_id::TotalsOf(table).dropped;
+      for (uint32_t soldier = 0; soldier < SOLDIERS; ++soldier) {
+        if (!DrawnAt(soldier, time)) continue;
+        const std::array<float, 3>& place = history[soldier].now.place;
+        const Instances instances = InstancesOf(soldier, place, time);
+        for (uint32_t added = 0; added < instances.count; ++added) {
+          const Instance& instance = instances.list[added];
+          const uint32_t who = SoldierFind(keys, frame.slots, frame.number, KeyOfRows(instance.rows));
+          if (instance.rigid_class != 0) {
+            const bool own = std::ranges::none_of(instances.list.begin(), instances.list.begin() + instances.count,
+                                                  [&](const Instance& other) {
+                                                    return other.rigid_class == 0 && other.rows == instance.rows;
+                                                  });
+            names.rigid_own_found += ((own && who != 0) ? 1u : 0u);
+            continue;
+          }
+          names.skinned.push_back(who);
+          names.missing += ((who == 0) ? 1u : 0u);
+          if (who == 0 || who == ((soldier + 1u) | (instance.part << SOLDIER_INDEX_BITS))) continue;
+          ++names.skinned_wrong;
+          names.horses_wrong += ((instance.part == 1u && who == soldier + 1u) ? 1u : 0u);
+        }
+        if (FlagsOf(soldier, instances) != soldier_id::RECORD_DRAWN_AS_CARD) continue;
+        const uint32_t sprite = SoldierFind(keys, frame.slots, frame.number, KeyOfSprite(place));
+        names.sprites.push_back(sprite);
+        names.missing += ((sprite == 0) ? 1u : 0u);
+        names.sprites_wrong += ((sprite != 0 && sprite != soldier + 1u) ? 1u : 0u);
+      }
+    }
+    ++game.time;
+    shared_rows = false;
+    soldier_id::state.rigid_parts = true;
+    block.callbacks.store(&CALLBACKS_V4);
+    const auto& [without, with] = arms;
+    uint32_t differ = 0;
+    for (size_t index = 0; index < without.skinned.size(); ++index) {
+      differ += ((without.skinned[index] != with.skinned[index]) ? 1u : 0u);
+    }
+    std::printf("  rigid parts' arm off and on: %zu skinned instances and %zu cards; %u and %u of another part than the "
+                "scene's (%u and %u a chariot's second horse), %u instances differ; %u and %u not found (%u and %u "
+                "counted); %u and %u rigid parts of their own rows found\n",
+                without.skinned.size(), without.sprites.size(), without.skinned_wrong, with.skinned_wrong,
+                without.horses_wrong, with.horses_wrong, differ, without.missing, with.missing, without.dropped,
+                with.dropped, without.rigid_own_found, with.rigid_own_found);
+    Expect(without.skinned.size() > SOLDIERS / 2u && without.sprites.size() > SOLDIERS / 5u && without.skinned_wrong == 0
+               && without.sprites_wrong == 0 && without.missing == 0 && without.dropped == 0
+               && without.rigid_own_found == 0,
+           "without the rigid parts' arm each skinned instance and each card names the scene's soldier and part, and no "
+           "rigid part has a key");
+    Expect(with.sprites == without.sprites && with.missing == 0 && with.rigid_own_found > SOLDIERS / 100u
+               && with.horses_wrong > SOLDIERS / 200u && with.skinned_wrong == with.horses_wrong
+               && differ == with.horses_wrong,
+           "with the arm the same, but for a chariot's second horse whose harness named its rows first: found as part 0");
   }
 
   // A record that is no entry of the display's array, and one past the most soldiers: passed on, no identity.

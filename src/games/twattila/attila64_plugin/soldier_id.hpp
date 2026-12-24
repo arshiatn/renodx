@@ -24,9 +24,9 @@
 // ROW_SOLDIER_ID (d_motion.md 3.2): which soldier a drawn instance is, for the add-on's motion vectors. One game
 // function submits one soldier's drawing (its sprite or its models); its one caller is the body of a parallel loop over
 // the soldiers, on the game's worker threads. While it runs for a soldier, that thread's adds of instances are the
-// soldier's, so hooks.hpp's hooks write: the key of each instance's world rows -> the soldier, the key of its sprite's
-// place -> the soldier, and how far it moved since the frame before. The table of a finished frame goes to the add-on
-// before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
+// soldier's, so hooks.hpp's hooks write: the key of each skinned instance's world rows -> the soldier, the key of its
+// place -> the soldier where the game drew it as a card, and how far it moved since the frame before. The table of a
+// finished frame goes to the add-on before the frame's first view of models is drawn (hooks.hpp HandOverSoldiers).
 //
 // The hooks run on many threads at once: no lock, no allocation, nothing that throws. Game memory is read only.
 namespace twattila::attila64_plugin::soldier_id {
@@ -43,6 +43,10 @@ inline constexpr size_t DISPLAY_RECORDS = 0x448;
 inline constexpr size_t RECORD_BYTES = 288;
 inline constexpr size_t RECORD_DRAWN_FRAME = 0x8;
 inline constexpr size_t RECORD_PLACE = 0xb0;
+// The byte the submit itself asks, after its pose, whether to draw the soldier at all (bit 1) and whether as a card
+// (bit 6): only with both does it add a card for the main views, and no model then.
+inline constexpr size_t RECORD_FLAGS = 0x11c;
+inline constexpr uint8_t RECORD_DRAWN_AS_CARD = 0x42;
 
 // A table's slot as the hooks write it: soldier_key.h SoldierKeySlot's four words as two atomic pairs. `key` (the key
 // and the frame's low 16 bits) is compared and swapped, so one thread owns the slot, then stores `value`.
@@ -342,7 +346,7 @@ inline void AddInstance(Submit* submit, const void* mesh, const float* rows) noe
   }
 }
 
-// After the game's submit: the soldier's movement, its sprite's key and the counts.
+// After the game's submit: the soldier's movement, its sprite's key where it was drawn as one, and the counts.
 inline void End(Submit* submit) noexcept {
   // The place the game drew this soldier at: the record's after the call, whoever posed it.
   std::array<float, 3> place;
@@ -360,13 +364,19 @@ inline void End(Submit* submit) noexcept {
     }
     last = {.place = place, .number = submit->frame.number, .soldier = submit->soldier};
   }
-  std::array<uint32_t, 12> words = {};
-  words[0] = SoldierKeyWord(std::bit_cast<uint32_t>(place[0]));
-  words[1] = SoldierKeyWord(std::bit_cast<uint32_t>(place[2]));
-  words[2] = SOLDIER_SPRITE_WORD;
-  ++submit->keys;
-  if (!Insert(submit->table, submit->frame, SoldierKeyOf(words.data()), submit->index + 1u)) {
-    ++submit->dropped;
+  // The card's key has one reader, the cards' own draw (motion_draw_imposter.hlsli): a soldier drawn as models or out of
+  // view needs none.
+  uint8_t flags = 0;
+  std::memcpy(&flags, submit->record + RECORD_FLAGS, sizeof(flags));
+  if ((flags & RECORD_DRAWN_AS_CARD) == RECORD_DRAWN_AS_CARD) {
+    std::array<uint32_t, 12> words = {};
+    words[0] = SoldierKeyWord(std::bit_cast<uint32_t>(place[0]));
+    words[1] = SoldierKeyWord(std::bit_cast<uint32_t>(place[2]));
+    words[2] = SOLDIER_SPRITE_WORD;
+    ++submit->keys;
+    if (!Insert(submit->table, submit->frame, SoldierKeyOf(words.data()), submit->index + 1u)) {
+      ++submit->dropped;
+    }
   }
   Shard& shard = submit->table->shards[(GetCurrentThreadId() / 4u) % SHARDS];  // thread numbers are multiples of 4
   shard.keys.fetch_add(submit->keys, std::memory_order_relaxed);
