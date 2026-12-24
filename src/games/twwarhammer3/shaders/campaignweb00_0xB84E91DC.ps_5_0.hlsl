@@ -107,7 +107,7 @@ void main(
   web *= color * v14.xyz;
   web *= pow(abs(v13.w), material.sp_pixel_fade_by_vertex_alpha);
 
-  const float3 global_mask = t_xml_Global_mask.Sample(s_xml_sampler, float2(material.sp_Pulse_speed * time_in_sec + v3.x, v3.y)).xyz;
+  const float3 global_mask = t_xml_Global_mask.Sample(s_xml_sampler, (material.sp_Pulse_speed * time_in_sec) * float2(1.f, 0.f) + v3.xy).xyz;
   o0.xyz = max(material.sp_Global_mask_ON * (global_mask * web - web) + web, 0.f);  // the game: 0 to 1
   o0.w = 0.f;
 }
