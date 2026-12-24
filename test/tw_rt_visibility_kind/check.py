@@ -7,7 +7,7 @@ A leaf without a micromap, or with its solid parts unknown opaque, is a non-opaq
 (RAY_FLAG_CULL_NON_OPAQUE, 128 in its template flags) and never asks again goes through it. RTXPT culls none
 (PathTracerBridgeDonut.hlsli:119-182); RTXDI only its conservative ray (RAB_VisibilityTest.hlsli:37).
 1. No culled query over all the solids and leaves (instance mask 197, NO_GRASS_SMOKE) in any kernel, but the direct light's
-   conservative ray (644: rt_di_*, and the fused rt_pt_primary_f*).
+   conservative ray (644: rt_di_*).
 2. Must fail 1: the control build's paths, bounce, reflections and SHaRC (640) and its trace (644).
 
   python -I test\\tw_rt_visibility_kind\\check.py <build> <control build>   (exit 0: both hold)
@@ -21,7 +21,7 @@ ALLOCATE = re.compile(r'(%\d+) = call i32 @dx\.op\.allocateRayQuery2?\(i32 \d+, 
 TRACE = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 [%\w.]+, i32 (\d+),')
 CULL_NON_OPAQUE = 128
 NO_GRASS_SMOKE = 197
-CONSERVATIVE = ('rt_di_', 'rt_pt_primary_f')
+CONSERVATIVE = ('rt_di_',)
 FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_reuse', 'rt_sharc_update', 'rt_trace')
 
 

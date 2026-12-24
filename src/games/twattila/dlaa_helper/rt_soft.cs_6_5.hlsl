@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The Total War ray-traced soft shadows, after the trace (rt_trace.cs_6_5.hlsl writes each pixel's ray toward the
-// sun's centre: lit 1 / 0, and the distance to what blocks it), as percentage-closer soft shadows on the rays (Fernando
+// The Total War ray-traced soft shadows, after the trace (rt_trace.cs_6_5.hlsl writes each pixel's rays toward the
+// sun's centre: the light that came through, and the blockers' mean distance), as percentage-closer soft shadows on the rays (Fernando
 // 2005's idea, own code; as Tales of Arise's 0x7A1E0D1F): the mean blocker distance within 8 pixels times the tangent
 // of the sun's angular radius gives the penumbra's width there (in pixels from the surface's own pixel size); the rays
 // within it are averaged (tent, on this pixel's plane). No noise and no history: moving shadows (units) stay with
@@ -47,11 +47,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (int x = -SEARCH_RADIUS; x <= SEARCH_RADIUS; x += 2) {
       const float2 ray = sun_rays[clamp(pixel + int2(x, y), 0, last)];
-      // A share without a distance came through smoke alone: no blocker (rt_sun_pixel.hlsli).
-      if (ray.x < 0.5f && ray.y > 0.f) {
-        blocker_distance += ray.y;
-        blockers += 1.f;
-      }
+      // Every blocker found counts, once a ray [Fernando 2005]: a pixel's mean of several rays by the share of light they took, or a thing
+      // thinner than half a pixel, which dims no pixel past a half, had none. Cloth counts as often as it would stop a ray by chance
+      // [NVIDIA: Enderton et al., I3D 2010, stochastic transparency]. A share without a distance came through smoke alone: no blocker
+      // (rt_sun_pixel.hlsli); smoke before a blocker adds to that pixel's share, the two numbers kept do not tell them apart.
+#if defined(CONTROL_SOFT_MOSTLY_BLOCKED)  // tests only: the pixels mostly in shadow alone, each once
+      const float share = (ray.x < 0.5f && ray.y > 0.f) ? 1.f : 0.f;
+#else
+      const float share = (ray.y > 0.f) ? 1.f - ray.x : 0.f;
+#endif
+      blocker_distance += ray.y * share;
+      blockers += share;
     }
   }
   if (blockers == 0.f) {

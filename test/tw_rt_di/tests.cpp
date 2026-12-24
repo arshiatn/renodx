@@ -12,7 +12,7 @@
 //    skinlm one 0 (no skin pixel).
 // 0. rt_di_temporal's DXIL traces the temporal bias ray (a TraceRayInline in this trace's scene, t0, and one in the last
 //    trace's, t15: the pixel's ray origin is rt_di_initial's, di_origin, so no StartPast of its own; none when
-//    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); so does the fused pass; no other
+//    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); no other
 //    pass asks t15.
 // 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (10 km beside the
 //    picture, so a still one, not a body that moved: SurfaceGone; the light places the same; its reservoirs empty with
@@ -37,7 +37,7 @@
 //    pixel. Mutant: independent picks.
 // 10. Always eight candidates (I3): five listed lights, one lit: its W is 5 / 8 or 10 / 8 (the second in 0.6 of the
 //    pixels, mean 1). Mutant: as many candidates as lights.
-// 11. Empty reservoirs (I9): the initial, temporal, spatial and fused passes each over reservoirs full of an old pick, the
+// 11. Empty reservoirs (I9): the initial, temporal and spatial passes each over reservoirs full of an old pick, the
 //    screen's left half no DI pixels: their reservoirs come out empty. Mutants: a pass that leaves them.
 // 12. A cell's light weights (B2): 0 only where the light reaches no surface that reads the cell (within 4.3 radii); the
 //    falloff at the volume's average distance (a Monte Carlo mean) where all of it is well in reach; what the light gives
@@ -822,21 +822,17 @@ int main(int argc, char** argv) {
     // In each scene one conservative ray (DI_CONSERVATIVE: DiVisible's solid query alone) and the sun's
     // (SunSeenConservative).
     constexpr std::array<uint32_t, 3> BIAS_RAY = {2, 2, 0};
-    const Shader fused = {.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}};
-    Pass fused_pass;
-    CHECK(make_pass(fused, &fused_pass));
     const std::array<uint32_t, 3> temporal = rays_by_scene(passes[1].disassembly);
-    const std::array<uint32_t, 3> both = rays_by_scene(fused_pass.disassembly);
     uint32_t others = 0;  // the other passes' rays not in this trace's scene
     for (const size_t pass : {0, 2, 3}) {
       const std::array<uint32_t, 3> rays = rays_by_scene(passes[pass].disassembly);
       // The shading's one ray at the last scene's register is the smoke's (SMOKE_READ).
       others += ((pass == 3) ? ((rays[1] == 1) ? 0 : 1) : rays[1]) + rays[2] + (rays[0] == 0 ? 1 : 0);
     }
-    const bool part0 = temporal == BIAS_RAY && both == BIAS_RAY && others == 0;
-    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere, the fused pass's %u, %u, %u (2, 2, 0 "
-                "each: the conservative rays); the other passes' outside this trace's scene %u (must be 0)\n",
-                part0 ? "PASS" : "FAIL", temporal[0], temporal[1], temporal[2], both[0], both[1], both[2], others);
+    const bool part0 = temporal == BIAS_RAY && others == 0;
+    std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere (2, 2, 0: "
+                "the conservative rays); the other passes' outside this trace's scene %u (must be 0)\n",
+                part0 ? "PASS" : "FAIL", temporal[0], temporal[1], temporal[2], others);
     failures += part0 ? 0 : 1;
   }
 
@@ -1368,12 +1364,10 @@ int main(int argc, char** argv) {
       const char* from;
       const char* to;
     };
-    const std::array<Store, 4> stores = {{
+    const std::array<Store, 3> stores = {{
         {shipped[0], 0, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
         {shipped[1], 0, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
         {shipped[2], 1, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
-        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
-         "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
     }};
     // The left half's reservoirs that are not empty, and the right half's that are.
     const auto kept_picks = [&](const Shader& shader, uint32_t array, uint32_t* kept, uint32_t* emptied) {

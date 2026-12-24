@@ -199,17 +199,13 @@ if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'UNIFIED_PT_CONTROL') 
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -Fh "$out\rt_unified_control.h" -Vn RT_UNIFIED_CONTROL "$PSScriptRoot\rt_cache_resolve.cs_6_5.hlsl"
 }
 # The unified mode's primary (RTXDI builds: the mode needs its DI; U2's verdict, ATN 12-06 / 12-08 Q25): rt_pt_primary
-# (rt_pt_primary.cs_6_5.hlsl), arm F (the DI initial fused) and arm A (rt_di_initial's pass after it: bridge v34 packs
-# the light surface after the trace), each in the lights' four permutations (rt_lights_di's), each with its OMM twin.
-# Arm F's DI rays are the initial samples' (DI_CONSERVATIVE, as rt_di_initial's below).
-$pt_arms = @(@('f', 'PT_DI_FUSED PATH_DI DI_CONSERVATIVE'), @('a', ''))
+# (rt_pt_primary.cs_6_5.hlsl; rt_di_initial's pass after it: bridge v34 packs the light surface after the trace) in the
+# lights' four permutations (rt_lights_di's), each with its OMM twin.
 $pt_lights = @(@('', ''), @('_torch', 'TORCH_IRRADIANCE'), @('_bounce', 'TORCHES_IN_BOUNCE'), @('_bounce_torch', 'TORCHES_IN_BOUNCE TORCH_IRRADIANCE'))
 Remove-Item "$out\rt_pt_primary_*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   $pt_stems = @()
-  foreach ($arm in $pt_arms) {
-    foreach ($light in $pt_lights) { $pt_stems += , @("rt_pt_primary_$($arm[0])$($light[0])", "LIGHTS_DI $($arm[1]) $($light[1])") }
-  }
+  foreach ($light in $pt_lights) { $pt_stems += , @("rt_pt_primary_a$($light[0])", "LIGHTS_DI $($light[1])") }
   foreach ($pt in $pt_stems) {
     $defines = $pt[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
     Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$($pt[0]).h" -Vn $pt[0].ToUpper() "$PSScriptRoot\rt_pt_primary.cs_6_5.hlsl"

@@ -69,16 +69,7 @@ RWTexture2D<float4> di_sun_origin[2] : register(u129);
 RWStructuredBuffer<float4> di_last_sun : register(u181);
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
-#if defined(DI_FUSED)
-// The fused variant (rt_di_spatiotemporal; -D DI_FUSED in every DI pass build of it): it reads the last trace's shading
-// reservoirs while it writes this trace's, so the two take arrays 0 and 1 in turns by the light history's parity
-// (DiParity flips every trace; the history is read only after a flip: DI_HISTORY needs the trace the frame before); the
-// initial reservoir is the shading one's array (the fused pass loads it at its own pixel only and stores over it).
-#define DI_SHADE_ARRAY DiParity()
-#define DI_HISTORY_ARRAY (1u - DiParity())
-#define DI_INITIAL_ARRAY DI_SHADE_ARRAY
-#else
-// The split passes, three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
+// Three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
 // pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over it), the third
 // the spatial pass's and the shading's.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the ReSTIR DI context's buffer indices, temporal and spatial.
@@ -86,7 +77,6 @@ RWStructuredBuffer<float4> di_last_sun : register(u181);
 #define DI_INITIAL_ARRAY ((di_last_array + 1u) % 3u)
 #define DI_TEMPORAL_ARRAY DI_INITIAL_ARRAY
 #define DI_SHADE_ARRAY ((di_last_array + 2u) % 3u)
-#endif
 
 // The light history's set this trace writes (rt_lights' parity_written); the last trace's is the other.
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.

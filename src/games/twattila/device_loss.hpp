@@ -92,7 +92,8 @@ static std::shared_mutex devices_mutex;
 static std::vector<TrackedDevice> devices;
 static std::vector<ID3D11Device*> removed_logged;  // under devices_mutex
 static std::atomic_bool removal_check_wanted = false;
-static std::atomic_bool presenting = false;  // from the present event to its finish_present (a lost device's Present has none)
+// The chain of the last present event until its finish_present (a lost device's Present has none), else null; only compared.
+static std::atomic<reshade::api::swapchain*> presenting = nullptr;
 static std::atomic_bool presented = false;
 static std::atomic_bool awaiting_frame = false;  // a device was lost and no frame has come since
 static bool after_loss = false;
@@ -916,7 +917,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
       if (const HRESULT reason = native->GetDeviceRemovedReason(); FAILED(reason)) {
         LogRemoved(native, reason);
         DropBindings(native);
-        presenting.store(false, std::memory_order_relaxed);
+        presenting.store(nullptr, std::memory_order_relaxed);
         presented.store(false, std::memory_order_relaxed);
         // The new device may be here already, its chain not yet: neither OnInitDevice nor BeforeSwapchainMod then starts
         // the wait.
@@ -1022,7 +1023,7 @@ static bool BeforeSwapchainMod(reshade::api::device_api device_api, reshade::api
     if (!removed.empty()) {
       devices.erase(removed.begin(), removed.end());
       after_loss = true;
-      presenting.store(false, std::memory_order_relaxed);
+      presenting.store(nullptr, std::memory_order_relaxed);
       presented.store(false, std::memory_order_relaxed);
       awaiting_frame.store(true, std::memory_order_relaxed);
     }
@@ -1075,7 +1076,7 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
       }
     }
   }
-  presenting.store(true, std::memory_order_relaxed);
+  presenting.store(swapchain, std::memory_order_relaxed);
   present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   uint64_t no_present = 0;
   first_present_tick.compare_exchange_strong(no_present, GetTickCount64(), std::memory_order_relaxed);
@@ -1090,7 +1091,8 @@ static void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swa
 // DXGI_ERROR_DEVICE_REMOVED / _RESET, nor WAS_STILL_DRAWING). It raises it for a DXGI_PRESENT_TEST too, which draws nothing
 // and has no present event.
 static void OnFinishPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain) {
-  if (!presenting.exchange(false, std::memory_order_relaxed)) return;
+  // The game may still present on a lost chain after the new one is made: that open present is not this chain's.
+  if (reshade::api::swapchain* open = swapchain; !presenting.compare_exchange_strong(open, nullptr, std::memory_order_relaxed)) return;
   presented.store(true, std::memory_order_relaxed);
   last_present_tick.store(GetTickCount64(), std::memory_order_relaxed);
   // Between two presents: the frame drawn next is the first with another output, its colour space with it.
