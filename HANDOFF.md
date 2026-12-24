@@ -1905,6 +1905,7 @@
 - [x] 12-24 01:3x: R-2900: DECIDED: NVIDIA's leaf rule, wired right. Our screen form let a blade of grass light itself (.45 of its light); a ray never can. Light x right / error against every triangle in real grass: today .46 / .81, own blade out .74 / .58, own blade out + thin leaves .52 / .64. A leaf's thin body is a published form; the only own part is the test for the own blade. Card run next, two arms, bars written before it. Off until Light Bounce is on Owner: coord.
 - [x] 12-24 01:3x: R-2958: designed; also Contact Shadows take this light away (No RT/PT switches them on): the small fix cures both; R-2949: designed with NVIDIA's paper of 2025 for the scatter distance; own row, off until ATN has looked; R-2950: designed: hair's own shadow first, then NVIDIA's light through the strand; the front stays as it is Owner: coord.
 - [x] 12-24 01:4x: R-2949: both faults in NVIDIA's code checked twice and reported (NVIDIA-RTX/RTXCR issue 5, NVIDIAGameWorks/rtx-remix issue 1144); our form takes the corrected wiring Owner: coord.
+- [x] 12-24 01:4x: R-2952: both readers YES WITH CHANGES (texts finished); PARKED until a river recording: Attila's own data already has spray and foam rings for wading men and horses, first see whether they are enough Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
