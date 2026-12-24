@@ -95,7 +95,7 @@ void GameMain(
   o3.z = dot(v1.xyzw, motion_rows[2]);
   o3.w = dot(v1.xyzw, motion_rows[3]);
   o4.yz = v1.xz;
-  o5.xyzw = g_sea_uv_scale * v1.xzxz;
+  o5.xyzw = float4(g_sea_uv_scale, g_sea_uv_scale, g_swell_uv_scale, g_swell_uv_scale) * v1.xzxz;
   r0.w = dot(r0.xyz, r0.xyz);
   r0.w = sqrt(r0.w);
   o6.xyz = r0.xyz / r0.www;
