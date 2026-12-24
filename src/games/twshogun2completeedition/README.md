@@ -12,8 +12,8 @@
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
   Its smoothing now follows moving soldiers, banners, grass and leaves by the game's own motion vectors, as NVIDIA's does; ships,
   sails and ropes too while DLSS or FSR runs. Thin moving things keep no old shadow. (Tested on an RTX 5090, not run in game.)
-- Fixed: with ray tracing, the shadows and reflections of **sails, cloth and banners** wave with them; they stood still. The campaign
-  map's flags keep theirs at every Units Ray Tracing Range. (Tested on an RTX 5090, not run in game.)
+- Fixed: with ray tracing, the shadows and reflections of **sails** wave with them; they stood still. **Cloth banners** and the campaign
+  map's **flags** in view now have theirs; they were missing. (Tested on an RTX 5090, not run in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
