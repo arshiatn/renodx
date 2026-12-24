@@ -11,5 +11,21 @@
  "rows": [
   "campaign_ranges"
  ],
- "plants": []
+ "plants": [
+  {
+   "file": "src/games/twattila/dlaa_helper/rt_compact.cs_6_5.hlsl",
+   "old": "f16tof32(sway_flags >> 16)",
+   "new": "f16tof32(sway_flags >> 15)"
+  },
+  {
+   "file": "src/games/twtroy/shared.h",
+   "old": "  float units_per_metre;",
+   "new": "  float added;\n  float units_per_metre;"
+  },
+  {
+   "file": "src/games/twattila/light_bounce.hpp",
+   "old": "return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);",
+   "new": "return runtime.denoise;"
+  }
+ ]
 }
