@@ -30,3 +30,4 @@ foreach ($exe in 'saved_rows', 'rarer_rows') {
 & (Join-Path $testBuild 'rarer_rows_no_clear.exe') | Select-Object -Last 1
 if ($LASTEXITCODE -eq 0) { throw 'the control without the clear passed' }
 'SAVED ROWS: every test PASS, the control caught'
+exit 0  # the last planted fault ended its program with an error, as it must

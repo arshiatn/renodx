@@ -21,3 +21,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Output encoding test failed' }
 & (Join-Path $testBuild 'output_encoding.exe') control
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see a missing "off" mark' }
 'Control failed as it must.'
+exit 0  # the last planted fault ended its program with an error, as it must

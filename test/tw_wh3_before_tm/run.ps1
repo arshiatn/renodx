@@ -37,3 +37,4 @@ try {
 }
 if ($bad.Count -ne 0) { throw "fails: $($bad -join ', ')" }
 'PASS'
+exit 0  # the last planted fault ended its program with an error, as it must

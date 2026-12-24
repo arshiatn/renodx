@@ -95,3 +95,4 @@ try {
   if ($record) { Exit-GpuLock -Record $record }
 }
 if ($wrong -ne 0) { throw "Ryse hair motion test failed ($wrong)" }
+exit 0  # the last planted fault ended its program with an error, as it must

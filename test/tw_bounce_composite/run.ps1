@@ -169,3 +169,4 @@ try {
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
+exit 0  # the last planted fault ended its program with an error, as it must
