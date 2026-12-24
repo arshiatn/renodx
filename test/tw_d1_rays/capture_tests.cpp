@@ -93,10 +93,15 @@ Matrix Placed(double x, double y, double z, double angle) {
   return {{{std::cos(angle), 0.0, std::sin(angle), x}, {0.0, 1.0, 0.0, y}, {-std::sin(angle), 0.0, std::cos(angle), z}, {0.0, 0.0, 0.0, 1.0}}};
 }
 
+// The mask's sampler is asked through the command list's state: none here.
+struct StatelessCommandList : mock::CommandList {
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+};
+
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 mock::Device game_device;
-mock::CommandList cmd_list;
+StatelessCommandList cmd_list;
 
 struct Census {
   std::filesystem::path folder;
@@ -263,6 +268,7 @@ void NextFrame() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it
   REQUIRE(argc == 2);
   const Census census = {argv[1]};
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));

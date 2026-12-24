@@ -5,13 +5,15 @@
 
 // A game that can also start in a DirectX 12 mode (twattila/d3d11_alone.hpp), played by this program under ReShade with
 // the add-on beside it (run.ps1 stages the folders and compares the runs' lines).
-// d3d12_mode.exe <d3d11|d3d12> <Warhammer's light meter .cso, or none> <the game's pixel shaders' .cso ...>
+// d3d12_mode.exe <d3d11|d3d12|d3d12_start> <Warhammer's light meter .cso, or none> <the game's pixel shaders' .cso ...>
 // 1. The bytes of Warhammer's shadow setup (twwarhammer2/shadow_cascades.hpp) stand in a code section of this program, with
 //    the highest setting's 4 cascades, before the device is made: "cascades" once it is there and after the last present.
-// 2. A device and a flip swap chain (RGBA8, as the game asks; its window never shown): "chain" is the format it got.
+// 2. A device and a flip swap chain (RGBA8, as the game asks; its window never shown): "chain" is its back buffers' format
+//    (ReShade's GetDesc1 gives the format the game asked for).
 // 3. Four frames: the light meter dispatched (nothing bound), each pixel shader drawn over a 64 x 64 half-float target
-//    (every 2D texture one noise texture, every cube one cube, every constant from one table, its inputs from a vertex
-//    shader made to its signature), then the present. "picture" is a hash of the last frame's target.
+//    (every 2D texture one noise texture, every cube one cube, every constant from one table, a whole number 1 to 3, its
+//    inputs from a vertex shader made to its signature), then the present. "picture" is a hash of the last frame's target.
+//    d3d12_start: the pipelines made, nothing sent to the card.
 
 #include <windows.h>
 
@@ -67,12 +69,50 @@ struct Shader {
   std::vector<uint8_t> code;
   std::vector<uint8_t> vertex_code;
   std::vector<D3D11_SHADER_INPUT_BIND_DESC> binds;
+  std::vector<std::vector<float>> constants;  // a table for each of `binds` that is a constant buffer
   UINT targets = 0;
 };
 
 std::vector<uint8_t> FileBytes(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+std::vector<float> Constants() {
+  std::vector<float> values(CONSTANT_BYTES / 4);
+  for (size_t index = 0; index < values.size(); ++index) values[index] = 0.25f + (0.125f * static_cast<float>(index % 7));
+  return values;
+}
+
+// The whole numbers of a constant at byte `at` become 1 to 3, all its bytes counted: the table's floats read as a count of
+// lights are a loop of a thousand million rounds, which resets the graphics card for every program on it.
+size_t WriteWholeNumbers(ID3D11ShaderReflectionType* type, size_t at, std::vector<float>* values) {
+  D3D11_SHADER_TYPE_DESC desc = {};
+  type->GetDesc(&desc);
+  size_t bytes = 0;
+  size_t stride = 0;
+  for (UINT element = 0; element < std::max(desc.Elements, 1u); ++element) {
+    const size_t begin = at + (element * stride);
+    if (desc.Class == D3D_SVC_STRUCT) {
+      for (UINT member = 0; member < desc.Members; ++member) {
+        auto* member_type = type->GetMemberTypeByIndex(member);
+        D3D11_SHADER_TYPE_DESC member_desc = {};
+        member_type->GetDesc(&member_desc);
+        bytes = member_desc.Offset + WriteWholeNumbers(member_type, begin + member_desc.Offset, values);
+      }
+    } else {
+      const UINT rows = (desc.Class == D3D_SVC_MATRIX_COLUMNS) ? desc.Columns : desc.Rows;
+      const UINT columns = (desc.Class == D3D_SVC_MATRIX_COLUMNS) ? desc.Rows : desc.Columns;
+      bytes = ((rows - 1) * 16) + (columns * 4);
+      if (desc.Type == D3D_SVT_INT || desc.Type == D3D_SVT_UINT || desc.Type == D3D_SVT_BOOL) {
+        for (size_t index = begin / 4; index < std::min((begin + bytes) / 4, values->size()); ++index) {
+          (*values)[index] = std::bit_cast<float>(1u + static_cast<uint32_t>(index % 3));
+        }
+      }
+    }
+    stride = (bytes + 15) & ~size_t{15};
+  }
+  return ((std::max(desc.Elements, 1u) - 1) * stride) + bytes;
 }
 
 Shader Load(const char* path) {
@@ -85,7 +125,18 @@ Shader Load(const char* path) {
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
   for (UINT index = 0; index < desc.BoundResources; ++index) {
-    reflection->GetResourceBindingDesc(index, &shader.binds.emplace_back());
+    const auto& bind = shader.binds.emplace_back();
+    reflection->GetResourceBindingDesc(index, &shader.binds.back());
+    if (bind.Type != D3D_SIT_CBUFFER) continue;
+    auto* const buffer = reflection->GetConstantBufferByName(bind.Name);
+    D3D11_SHADER_BUFFER_DESC buffer_desc = {};
+    buffer->GetDesc(&buffer_desc);
+    auto& values = shader.constants.emplace_back(Constants());
+    for (UINT variable = 0; variable < buffer_desc.Variables; ++variable) {
+      D3D11_SHADER_VARIABLE_DESC variable_desc = {};
+      buffer->GetVariableByIndex(variable)->GetDesc(&variable_desc);
+      WriteWholeNumbers(buffer->GetVariableByIndex(variable)->GetType(), variable_desc.StartOffset, &values);
+    }
   }
   for (UINT index = 0; index < desc.OutputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC output = {};
@@ -93,22 +144,44 @@ Shader Load(const char* path) {
     if (output.Register != UINT_MAX) shader.targets = std::max(shader.targets, output.Register + 1);
   }
   if (D3D11_SHVER_GET_TYPE(desc.Version) == D3D11_SHVER_COMPUTE_SHADER) return shader;
-  // Its inputs from a vertex shader with the same signature, register by register.
-  std::string members;
-  std::string values;
-  bool has_position = false;
+  // Its inputs from a vertex shader with the same signature: Direct3D 12 links two stages by register and component, so what
+  // the pixel shader leaves free before an input is an output of its own (PAD).
+  std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs;
   for (UINT index = 0; index < desc.InputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC input = {};
     reflection->GetInputParameterDesc(index, &input);
     if (input.SystemValueType == D3D_NAME_IS_FRONT_FACE || input.SystemValueType == D3D_NAME_SAMPLE_INDEX) continue;
+    inputs.push_back(input);
+  }
+  std::ranges::sort(inputs, {}, [](const auto& input) { return (input.Register * 4) + static_cast<UINT>(std::countr_zero(static_cast<uint32_t>(input.Mask))); });
+  std::string members;
+  std::string values;
+  bool has_position = false;
+  UINT next = 0;  // the first free component, registers x 4
+  // A register with a whole number in it is not interpolated, its floats neither: fxc packs like with like.
+  const auto interpolation = [&](UINT place) {
+    return std::ranges::any_of(inputs, [&](const auto& input) { return input.Register == place / 4 && input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32; })
+               ? "nointerpolation " : "";
+  };
+  for (size_t index = 0; index < inputs.size(); ++index) {
+    const auto& input = inputs[index];
+    const UINT place = (input.Register * 4) + static_cast<UINT>(std::countr_zero(static_cast<uint32_t>(input.Mask)));
+    while (next < place) {
+      const UINT width = std::min(place, (next / 4 * 4) + 4) - next;
+      members += std::format("  {}float{} pad{} : PAD{};\n", interpolation(next), width, next, next);
+      values += std::format("  o.pad{} = 0;\n", next);
+      next += width;
+    }
+    const auto width = static_cast<UINT>(std::popcount(static_cast<uint32_t>(input.Mask)));
+    next = place + width;
     const bool position = input.SystemValueType == D3D_NAME_POSITION;
     has_position |= position;
-    const char* type = (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32) ? "float" : "nointerpolation uint";
-    members += std::format("  {}{} v{} : {}{};\n", type, std::bit_width(static_cast<uint32_t>(input.Mask)), index, input.SemanticName, input.SemanticIndex);
+    const char* const type = (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32) ? "float" : ((input.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? "int" : "uint");
+    members += std::format("  {}{}{} v{} : {}{};\n", interpolation(place), type, width, index, input.SemanticName, input.SemanticIndex);
     values += position ? std::format("  o.v{} = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);\n", index)
                        : std::format("  o.v{0} = {1};\n", index,
                                      (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32)
-                                         ? std::format("float4(uv, 0.5, 1).{}", std::string_view("xyzw").substr(0, std::bit_width(static_cast<uint32_t>(input.Mask))))
+                                         ? std::format("float4(uv, 0.5, 1).{}", std::string_view("xyzw").substr(0, width))
                                          : "0");
   }
   if (!has_position) {
@@ -125,13 +198,20 @@ Shader Load(const char* path) {
   }
   const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
   shader.vertex_code.assign(bytes, bytes + code->GetBufferSize());
+  ComPtr<ID3D11ShaderReflection> made;
+  D3DReflect(bytes, shader.vertex_code.size(), IID_PPV_ARGS(made.GetAddressOf()));
+  made->GetDesc(&desc);
+  for (const auto& input : inputs) {
+    bool written = false;
+    for (UINT index = 0; index < desc.OutputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC output = {};
+      made->GetOutputParameterDesc(index, &output);
+      written |= std::string_view(output.SemanticName) == input.SemanticName && output.SemanticIndex == input.SemanticIndex
+                 && output.Register == input.Register && output.Mask == input.Mask;
+    }
+    if (!written) Fail(std::format("{}: its input {}{} is not where its vertex shader writes it", shader.name, input.SemanticName, input.SemanticIndex));
+  }
   return shader;
-}
-
-std::vector<float> Constants() {
-  std::vector<float> values(CONSTANT_BYTES / 4);
-  for (size_t index = 0; index < values.size(); ++index) values[index] = 0.25f + (0.125f * static_cast<float>(index % 7));
-  return values;
 }
 
 std::vector<float> Noise() {
@@ -192,12 +272,6 @@ void PrintCascades(const char* when) {
   std::printf("cascades %s %u\n", when, static_cast<unsigned>(shadow_setup[CASCADE_COUNT_AT]));
 }
 
-void PrintChain(IDXGISwapChain1* chain) {
-  DXGI_SWAP_CHAIN_DESC1 desc = {};
-  chain->GetDesc1(&desc);
-  std::printf("chain %u\n", static_cast<unsigned>(desc.Format));
-}
-
 void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders) {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
@@ -208,15 +282,24 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   HWND window = HiddenWindow();
   ComPtr<IDXGISwapChain1> chain;
   if (FAILED(factory->CreateSwapChainForHwnd(device.Get(), window, &CHAIN_DESC, nullptr, nullptr, chain.GetAddressOf()))) return Fail("the D3D11 swap chain");
-  PrintChain(chain.Get());
+  {
+    ComPtr<ID3D11Texture2D> back_buffer;
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(back_buffer.GetAddressOf())))) return Fail("the D3D11 back buffer");
+    back_buffer->GetDesc(&desc);
+    std::printf("chain %u\n", static_cast<unsigned>(desc.Format));
+  }
 
-  const auto constant_values = Constants();
   const auto noise_values = Noise();
   const auto cube_values = CubeFaces();
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = CONSTANT_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = constant_values.data()};
-  ComPtr<ID3D11Buffer> constants;
-  device->CreateBuffer(&constants_desc, &constants_data, constants.GetAddressOf());
+  std::vector<std::vector<ComPtr<ID3D11Buffer>>> constants(shaders.size());
+  for (size_t index = 0; index < shaders.size(); ++index) {
+    for (const auto& values : shaders[index].constants) {
+      const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = values.data()};
+      device->CreateBuffer(&constants_desc, &constants_data, constants[index].emplace_back().GetAddressOf());
+    }
+  }
   D3D11_TEXTURE2D_DESC texture_desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   const D3D11_SUBRESOURCE_DATA noise_data = {.pSysMem = noise_values.data(), .SysMemPitch = SIZE * 16};
@@ -267,8 +350,9 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
     }
     for (size_t index = 0; index < shaders.size(); ++index) {
       context->ClearState();
+      auto table = constants[index].begin();
       for (const auto& bind : shaders[index].binds) {
-        if (bind.Type == D3D_SIT_CBUFFER) context->PSSetConstantBuffers(bind.BindPoint, 1, constants.GetAddressOf());
+        if (bind.Type == D3D_SIT_CBUFFER) context->PSSetConstantBuffers(bind.BindPoint, 1, (table++)->GetAddressOf());
         if (bind.Type == D3D_SIT_SAMPLER) context->PSSetSamplers(bind.BindPoint, 1, sampler.GetAddressOf());
         if (bind.Type != D3D_SIT_TEXTURE) continue;
         if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) context->PSSetShaderResources(bind.BindPoint, 1, noise_view.GetAddressOf());
@@ -307,7 +391,7 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   DestroyWindow(window);
 }
 
-void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders) {
+void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders, bool start_alone) {
   ComPtr<ID3D12Device> device;
   if (FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) return Fail("D3D12CreateDevice");
   PrintCascades("start");
@@ -317,7 +401,11 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   HWND window = HiddenWindow();
   ComPtr<IDXGISwapChain1> chain;
   if (FAILED(factory->CreateSwapChainForHwnd(queue.Get(), window, &CHAIN_DESC, nullptr, nullptr, chain.GetAddressOf()))) return Fail("the D3D12 swap chain");
-  PrintChain(chain.Get());
+  {
+    ComPtr<ID3D12Resource> back_buffer;
+    if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(back_buffer.GetAddressOf())))) return Fail("the D3D12 back buffer");
+    std::printf("chain %u\n", static_cast<unsigned>(back_buffer->GetDesc().Format));
+  }
 
   const auto buffer = [&](D3D12_HEAP_TYPE heap, UINT64 bytes, D3D12_RESOURCE_STATES state) {
     const D3D12_HEAP_PROPERTIES heap_properties = {.Type = heap};
@@ -341,9 +429,10 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
     std::memcpy(mapped + at, data, bytes);
     resource->Unmap(0, nullptr);
   };
-  const auto constants = buffer(D3D12_HEAP_TYPE_UPLOAD, CONSTANT_BYTES, D3D12_RESOURCE_STATE_GENERIC_READ);
-  const auto constant_values = Constants();
-  fill(constants.Get(), 0, constant_values.data(), CONSTANT_BYTES);
+  size_t tables = (meter != nullptr) ? meter->constants.size() : 0;
+  for (const auto& shader : shaders) tables += shader.constants.size();
+  const auto constants = buffer(D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(CONSTANT_BYTES) * std::max<size_t>(tables, 1), D3D12_RESOURCE_STATE_GENERIC_READ);
+  size_t tables_used = 0;
   const auto noise = texture(SIZE, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   const auto cube = texture(1, 6, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   constexpr UINT NOISE_PITCH = SIZE * 16;  // a multiple of D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
@@ -395,6 +484,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
     Program program = {.first_view = views_used};
     std::vector<D3D12_DESCRIPTOR_RANGE> view_ranges;
     std::vector<D3D12_DESCRIPTOR_RANGE> sampler_ranges;
+    const size_t first_table = tables_used;
     for (const auto& bind : shader.binds) {
       if (bind.Type == D3D_SIT_SAMPLER) {
         sampler_ranges.push_back({.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, .NumDescriptors = bind.BindCount, .BaseShaderRegister = bind.BindPoint,
@@ -413,7 +503,9 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
         const bool raw = bind.Type == D3D_SIT_BYTEADDRESS || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS;
         const bool structured = !raw && !constant && bind.Type != D3D_SIT_TEXTURE && bind.Type != D3D_SIT_UAV_RWTYPED;
         if (constant) {
-          const D3D12_CONSTANT_BUFFER_VIEW_DESC desc = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = CONSTANT_BYTES};
+          const size_t table_at = tables_used * CONSTANT_BYTES;
+          fill(constants.Get(), table_at, shader.constants[tables_used++ - first_table].data(), CONSTANT_BYTES);
+          const D3D12_CONSTANT_BUFFER_VIEW_DESC desc = {.BufferLocation = constants->GetGPUVirtualAddress() + table_at, .SizeInBytes = CONSTANT_BYTES};
           device->CreateConstantBufferView(&desc, handle);
         } else if (read_write) {  // nothing bound
           D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = raw ? DXGI_FORMAT_R32_TYPELESS : (structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_FLOAT),
@@ -438,6 +530,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
               break;
             case D3D_SRV_DIMENSION_TEXTURE2DARRAY: desc.Texture2DArray = {.MipLevels = 1, .ArraySize = 1}; break;
             case D3D_SRV_DIMENSION_TEXTURE3D:      desc.Texture3D.MipLevels = 1; break;
+            case D3D_SRV_DIMENSION_TEXTURECUBEARRAY: desc.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1}; break;
             case D3D_SRV_DIMENSION_BUFFER:
             case D3D_SRV_DIMENSION_BUFFEREX:
               desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
@@ -489,7 +582,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   if (meter != nullptr) meter_program = make_program(*meter);
   std::vector<Program> programs;
   for (const auto& shader : shaders) programs.push_back(make_program(shader));
-  if (failures != 0) return;
+  if (failures != 0 || start_alone) return;
 
   ComPtr<ID3D12CommandAllocator> allocator;
   device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.GetAddressOf()));
@@ -582,7 +675,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("d3d12_mode <d3d11|d3d12> <light meter .cso, or none> <pixel shader .cso ...>\n");
+    std::printf("d3d12_mode <d3d11|d3d12|d3d12_start> <light meter .cso, or none> <pixel shader .cso ...>\n");
     return 2;
   }
   constexpr std::string_view SETUP = twwarhammer2::shadow_cascades::WARHAMMER_SETUP;
@@ -603,8 +696,8 @@ int main(int argc, char** argv) {
     Fail("no adapter");
   } else if (failures == 0) {
     const Shader* const dispatched = (meter.code.empty() ? nullptr : &meter);
-    if (std::strcmp(argv[1], "d3d12") == 0) {
-      RunD3D12(factory.Get(), adapter.Get(), dispatched, shaders);
+    if (std::string_view(argv[1]).starts_with("d3d12")) {
+      RunD3D12(factory.Get(), adapter.Get(), dispatched, shaders, std::strcmp(argv[1], "d3d12_start") == 0);
     } else {
       RunD3D11(factory.Get(), adapter.Get(), dispatched, shaders);
     }

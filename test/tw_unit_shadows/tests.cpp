@@ -280,8 +280,7 @@ int main(int argc, char** argv) {
     present(false, occlusion, GAME_DETAIL);
     return scene::RaysShadowTheSun();
   };
-  CHECK(!scene::CastersSkipped());
-  CHECK(!answer_drawn(false).has_value());  // CONTROL: no sun shadows of the rays asked for: unknown
+  CHECK(!answer_drawn(false).has_value() && !scene::CastersSkipped());  // CONTROL: no sun shadows of the rays asked for: unknown
   casters_drawn = true;
   CHECK(answer_drawn(true) == true && !scene::CastersSkipped() && scene::RaysShadowTheSun() == true);
   for (int frame = 0; frame < 599; ++frame) {

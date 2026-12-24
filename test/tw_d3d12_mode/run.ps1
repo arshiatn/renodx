@@ -1,13 +1,15 @@
 # A game's DirectX 12 mode under the add-on (tests.cpp as d3d12_mode.exe beside ReShade as dxgi.dll), on the graphics card:
 #   d3d11_plain, d3d12_plain        ReShade alone: the game's own pictures and swap chain
 #   d3d11, d3d12                    with -Addon (Warhammer's, or -Game's; its rays' shadows and Two Shadow Cascades Under Rays on)
+#   d3d12_start                     the same up to the pipelines, nothing sent to the card: an add-on that puts its constants into the
+#                                   game's root signatures resets the graphics card at its first draw, so d3d12 then does not run
 #   d3d11_before, d3d12_before      with -Control, the same add-on without d3d11_alone::Configure and its API checks. In d3d12 one
-#                                   tone mapper alone is drawn there: the hooks without a check would call a D3D12 object as a D3D11 one
+#                                   tone mapper alone, nothing sent to the card
 # Without -Control, and for -Game twwarhammer2, twtroy, twpharaohdynasties (its shaders, waters and the readers of the particle layer):
-# PASS: d3d12 = d3d12_plain in every picture and its chain left RGBA8; CONTROL: in d3d11 the same add-on makes an HDR chain and other
+# PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, its root signatures the game's; CONTROL: in d3d11 the same add-on makes an HDR chain and other
 # pictures. Warhammer's cascades too (the test's setup bytes are its): 4 in d3d12 and, without the last session's answer that rays
 # shadow the sun, in d3d11_unanswered; 2 in d3d11.
-# PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, 4 cascades; d3d11 = d3d11_before in every picture, its chain
+# PASS: d3d12 = d3d12_plain in every picture, its chain left RGBA8, its root signatures the game's, 4 cascades; d3d11 = d3d11_before in every picture, its chain
 # an HDR one, some pictures not the game's, 2 cascades, the light meter's fix drawn. CONTROL: d3d12_before must fail that.
 # -Dump: the game's .cso folder (only read). -SkipBuild: the exe built before. RENODX_TW_TEST_STEP=build: the exe alone.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Addon = '', [string]$Control = '',
@@ -31,7 +33,7 @@ if (-not $SkipBuild) {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Push-Location -LiteralPath (Split-Path $exe)
   try {
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" /I "$repoRoot\external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF "$repoRoot\external\Detours\lib.X64\detours.lib" d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib user32.lib advapi32.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" /I "$repoRoot\external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /SECTION:.twsetup,ERW "$repoRoot\external\Detours\lib.X64\detours.lib" d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib user32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw 'd3d12_mode.exe compile failed' }
   } finally { Pop-Location }
 }
@@ -50,16 +52,23 @@ $meter = @(Get-ChildItem -LiteralPath $Dump -Filter "$meterHash.cs_*.cso")[0].Fu
 $toneMapper = Join-Path $Dump '0xD275C403.ps_4_0.cso'
 $arms = [ordered]@{
   d3d11_plain = @('', 'd3d11', $meter, $shaders); d3d12_plain = @('', 'd3d12', $meter, $shaders)
-  d3d11 = @($Addon, 'd3d11', $meter, $shaders); d3d12 = @($Addon, 'd3d12', $meter, $shaders)
-  d3d11_before = @($Control, 'd3d11', $meter, $shaders); d3d12_before = @($Control, 'd3d12', 'none', @($toneMapper))
+  d3d11 = @($Addon, 'd3d11', $meter, $shaders); d3d12_start = @($Addon, 'd3d12_start', $meter, $shaders)
+  d3d12 = @($Addon, 'd3d12', $meter, $shaders)
+  d3d11_before = @($Control, 'd3d11', $meter, $shaders); d3d12_before = @($Control, 'd3d12_start', 'none', @($toneMapper))
 }
 $controlled = $Game -eq 'twwarhammer' -and $Control -ne ''
 if (-not $controlled) {
   $arms.Remove('d3d11_before'); $arms.Remove('d3d12_before')
   if ($Game -eq 'twwarhammer') { $arms.d3d11_unanswered = @($Addon, 'd3d11', 'none', @($toneMapper)) }
 }
+$insertLine = 'mods::shader::OnCreatePipelineLayout(will insert'
 $results = @{}
 foreach ($name in $arms.Keys) {
+  if ($name -eq 'd3d12' -and ($results.d3d12_start.exit -ne 0 -or $results.d3d12_start.log.Contains($insertLine))) {
+    '  d3d12: not run: its start failed, or the add-on puts its constants into the game''s root signatures'
+    $results[$name] = @{ exit = 1; pictures = @{}; cascades = @{}; log = $results.d3d12_start.log }
+    continue
+  }
   $library, $api, $dispatched, $drawn = $arms[$name]
   $dir = Join-Path $OutDir "run\$name"
   if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
@@ -95,6 +104,7 @@ $new12, $new11, $plain12, $plain11, $old12, $old11 = 'd3d12', 'd3d11', 'd3d12_pl
 $equal, $count = Get-Equal $new12 $plain12
 Test-Row "d3d12: $equal of $count pictures the game's, exit $($new12.exit)" ($new12.exit -eq 0 -and $plain12.exit -eq 0 -and $count -eq $shaders.Count -and $equal -eq $count)
 Test-Row "d3d12: the swap chain stays as the game asked, format $($new12.chain)" ($new12.chain -eq $RGBA8 -and $new12.log.Contains('ShouldModifySwapchain(Abort from ignored device api'))
+Test-Row "d3d12: the root signatures stay the game's" (-not $new12.log.Contains($insertLine) -and $new12.log.Contains('mods::shader::OnInitDevice(Abort from ignored device api'))
 if (-not $controlled) {
   $own, $count = Get-Equal $new11 $plain11
   Test-Row "CONTROL d3d11: the add-on at work: chain format $($new11.chain), $($count - $own) of $count pictures not the game's, exit $($new11.exit)" ($new11.exit -eq 0 -and $new11.chain -ne $RGBA8 -and $count -eq $shaders.Count -and ($count - $own) -ge 10)
@@ -113,8 +123,8 @@ $own, $null = Get-Equal $new11 $plain11
 Test-Row "d3d11: $equal of $count pictures as before the change, $($count - $own) not the game's, exit $($new11.exit)" ($new11.exit -eq 0 -and $old11.exit -eq 0 -and $count -eq $shaders.Count -and $equal -eq $count -and ($count - $own) -ge 10)
 Test-Row "d3d11: the HDR swap chain as before, format $($new11.chain); the light meter's fix drawn" ($new11.chain -ne $RGBA8 -and $new11.chain -eq $old11.chain -and $new11.log.Contains($meterLine))
 Test-Row "d3d11: 2 cascades under the rays ($($new11.cascades.start), $($new11.cascades.end))" ($new11.cascades.start -eq 2 -and $new11.cascades.end -eq 2)
-$equal, $null = Get-Equal $old12 $plain12
-Test-Row "CONTROL d3d12 before the change is caught: chain format $($old12.chain), cascades $($old12.cascades.start), $equal of 1 pictures the game's" (($old12.chain -ne $RGBA8) -and $old12.cascades.start -eq 2 -and $equal -eq 0)
+Test-Row "CONTROL d3d12 before the change is caught: chain format $($old12.chain), cascades $($old12.cascades.start), constants put into the root signature" (
+  ($old12.chain -ne $RGBA8) -and $old12.cascades.start -eq 2 -and $old12.log.Contains($insertLine))
 if ($failed) { "D3D12 MODE: $failed FAILED"; exit 1 }
 'D3D12 MODE: ALL PASS'
 exit 0
