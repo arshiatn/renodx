@@ -23,6 +23,9 @@ RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 8u << 20;  // a normal's slot under i
 // (a byte each, vertices of the cluster).
 RT_CORNER_NUMBER CORNER_PLACES_OFFSET = CORNER_STATIC_TRIANGLES * 36u;
 RT_CORNER_NUMBER CORNERS_IN_ORDER = 0xFFFFFFFFu;  // no such bytes: three vertices a triangle, one after the other
+// A severed corner's UV (dlaa_bridge.h RT_SEVERED, alpha-tested parts): rt_capture.hlsli RtHalfBits writes 0x7C00 for a UV that is no
+// number, never this; as one number it is finite.
+RT_CORNER_NUMBER RT_SEVERED_UV = 0x7C017C01u;
 
 #undef RT_CORNER_NUMBER
 #if defined(__cplusplus)
