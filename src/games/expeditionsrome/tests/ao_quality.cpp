@@ -42,6 +42,9 @@ int main() {
                                  context.GetAddressOf()))) {
       throw std::runtime_error("no device");
     }
+    // An empty file stands in for the helper, whose presence alone lets the upscalers' rows count (nothing starts it here).
+    const std::wstring helper = twattila::dlaa_bridge::internal::HelperPath();
+    std::ofstream(helper.c_str()).put('\0');
     mock::Swapchain swapchain;
     swapchain.owner = &device;
     state.device = &device;
@@ -96,6 +99,24 @@ int main() {
     std::ranges::sort(left_out);
     if (!std::ranges::equal(named, left_out)) throw std::runtime_error("the game's ambient occlusion passes are not the 20 named ones");
     std::cout << "the game's 20 ambient occlusion passes: all in the list\n";
+
+    // Live Render Scale off, the game at half the screen's size (its own Screen Percentage): the fog's cell halves.
+    std::array<int32_t, 2> fog_cell = {16, 16};
+    graphics.entries[VOLUMETRIC_FOG_CELL].cvar = {.values = {&fog_cell[0], &fog_cell[1]}, .is_int = true};
+    state.width = 3840;
+    state.height = 2160;
+    aa_sliders.method = 6.f;
+    aa_sliders.dlss_mode = 4.f;
+    aa_sliders.effects_at_output = 1.f;
+    seen_input.store(1920u | (uint64_t{1080} << 32));
+    present();
+    const int half_cell = fog_cell[0];
+    seen_input.store(3840u | (uint64_t{2160} << 32));
+    present();
+    const int full_cell = fog_cell[0];
+    DeleteFileW(helper.c_str());
+    std::cout << "volumetric fog cell of 16, Live Render Scale off: " << half_cell << " at half the size, " << full_cell << " at the full one\n";
+    if (half_cell != 8 || full_cell != 16) throw std::runtime_error("the fog's cell does not follow the size the game draws at");
     std::cout << "PASS ao_quality\n";
     return 0;
   } catch (const std::exception& error) {

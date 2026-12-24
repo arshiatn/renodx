@@ -1587,8 +1587,15 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   const bool gtvbao = ao_method_constant != nullptr && *ao_method_constant >= 1.f;
   const bool our_ao = gtvbao || (ray_tracing_installed && (ray_tracing_settings.ambient_occlusion || ray_tracing_settings.path_ambient));
   bool wrote = false;
-  const bool upscaling = live.controlling && render_percentage > 0.f && render_percentage < 100.f;
-  const float render_scale = (upscaling ? render_percentage / 100.f : 1.f);
+  // Live Render Scale's share of the output; without it (the game's Screen Percentage) the last temporal pass's.
+  float render_scale = 1.f;
+  const auto input_width = static_cast<uint32_t>(seen_input.load());
+  if (live.controlling && render_percentage > 0.f) {
+    render_scale = std::min(render_percentage / 100.f, 1.f);
+  } else if (mode != AAMode::OFF && input_width != 0 && input_width < width) {
+    render_scale = static_cast<float>(input_width) / static_cast<float>(width);
+  }
+  const bool upscaling = render_scale < 1.f;
   for (size_t index = 0; graphics.available && index < GRAPHICS_SETTINGS.size(); ++index) {
     auto& entry = graphics.entries[index];
     if (entry.cvar.values[0] == nullptr) continue;
