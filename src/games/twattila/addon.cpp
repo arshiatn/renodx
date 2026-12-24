@@ -1866,18 +1866,20 @@ float unit_copy_row = 0.f;
 constexpr float FORMATION_SORT_ROW_DEFAULT = (twattila::attila64_plugin::FORMATION_SORT_DEFAULT != 0 ? 1.f : 0.f);
 float formation_sort_row = FORMATION_SORT_ROW_DEFAULT;
 // Battle Step First (the port only): the step pieces row at the next start (MirrorSwitch). Its default is the plugin's
-// key's (off until its in-game bars pass).
+// key's.
 constexpr float STEP_PIECES_ROW_DEFAULT = (twattila::attila64_plugin::STEP_PIECES_FIRST_DEFAULT != 0 ? 1.f : 0.f);
 float step_pieces_row = STEP_PIECES_ROW_DEFAULT;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
-// (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (off): engine_code.hpp's visible particle sum
+// (off, needs the row above): its particle spawns on the pool too. Cached Particle Count (32-bit: off): engine_code.hpp's visible particle sum
 // once per update of a node instead of once per view; on the port the engine plugin's particle sum row at the next start
-// (attila64_plugin_link::MirrorSwitch), off as the plugin's key until its check run has passed.
+// (attila64_plugin_link::MirrorSwitch), its default the plugin's key's.
 float effect_update_row = 0.f;
 float effect_spawns_row = 0.f;
-float particle_count_row = 0.f;
+constexpr float PARTICLE_COUNT_ROW_DEFAULT =
+    ((ATTILA64 && twattila::attila64_plugin::CACHED_PARTICLE_COUNT_DEFAULT != 0) ? 1.f : 0.f);
+float particle_count_row = PARTICLE_COUNT_ROW_DEFAULT;
 // Worker Threads (Experimental): the threads, the render thread included, that worker_pool.hpp's users may use.
 float worker_threads_row = 4.f;
 // Animation Rows on Workers (Experimental, on): animation_rows.hpp, the game's animation texture fill on the worker pool. A
@@ -4395,7 +4397,7 @@ void ConfigureAddon() {
         .default_value = SOLDIERS_AHEAD_DEFAULT,
         .label = "Load Soldiers Ahead (restart)",
         .tooltip = "Loads the next soldiers into the CPU's cache before the game draws them. Needs Faster Game CPU Code.\n"
-                   "+ Less waiting for memory in big battles, same picture. - Not measured in the game yet.",
+                   "+ About 0.4 ms less main-thread time a frame in our biggest battle, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIERS_AHEAD,
         .is_enabled = game_code_on,
@@ -4658,8 +4660,8 @@ void ConfigureAddon() {
         .default_value = PARTICLE_ADD_ROW_DEFAULT,
         .label = "Faster New Particles (restart)",
         .tooltip = "CPU cores no longer wait for each other to add particles. Needs Effects on All Cores.\n"
-                   "+ Less CPU time in arrow volleys and big fires.\n"
-                   "- Small effect details can change; not measured in the game yet.",
+                   "+ About 0.5 ms less effect work a frame in fires with arrow volleys, together with Effects by Kind.\n"
+                   "- Small effect details can change.",
         .plugin_row = PluginRow::PARALLEL_EFFECTS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARTICLE_ADD,
         .is_enabled = [] { return effects_on_all_cores_row != 0.f; },
@@ -4671,19 +4673,20 @@ void ConfigureAddon() {
         .label = "Effects by Kind (restart)",
         .tooltip = "Uses all CPU cores only for kinds of effects with many copies, in any battle.\n"
                    "Needs Effects on All Cores: Automatic.\n"
-                   "+ Effects are ready sooner. - More CPU threads busy; not measured in the game yet.",
+                   "+ About 0.5 ms less effect work a frame in fires with arrow volleys, together with Faster New Particles.\n"
+                   "- More CPU threads busy.",
         .plugin_row = PluginRow::PARALLEL_EFFECTS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EFFECT_TYPES,
         .is_enabled = [] { return effects_on_all_cores_row == 1.f; },
     });
-    // The 32-bit row's key (hidden there, not built here): one key, this row. Off until its check run has passed.
+    // The 32-bit row's key (hidden there, not built here): one key, this row.
     add_switch_row({
         .key = "CachedParticleCount",
         .binding = &particle_count_row,
-        .default_value = 0.f,
-        .label = "Cached Particle Count (Experimental, restart)",
+        .default_value = PARTICLE_COUNT_ROW_DEFAULT,
+        .label = "Cached Particle Count (restart)",
         .tooltip = "Counts effect particles on another CPU thread. Same picture.\n"
-                   "+ Less main-thread time in battles with many effects. - Uses one more thread.",
+                   "+ About 1 ms less main-thread time a frame in our biggest battle. - Uses one more thread.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });
@@ -4713,7 +4716,7 @@ void ConfigureAddon() {
         .default_value = STEP_PIECES_ROW_DEFAULT,
         .label = "Battle Step First (restart)",
         .tooltip = "Runs the battle's own work before drawing work that waits in line. Same battle results.\n"
-                   "+ About 1 % faster big battles (estimate). - A few frames a second take about 0.5 ms longer.",
+                   "+ The end of a battle step is about 1 ms shorter in our biggest battle. - No fps gain of its own measured.",
         .plugin_row = PluginRow::STEP_PIECES_FIRST,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
     });
@@ -5157,6 +5160,9 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightSoftness", saved) && saved != 0.25f;
     });
+    // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
+    // revision of its own (no other row's to wait for).
+    twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

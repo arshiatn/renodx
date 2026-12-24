@@ -1945,10 +1945,11 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
-    // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch): only
-    // checked here; their own cases set the keys.
+    // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch, the soldier
+    // walk's prefetch): only checked here; their own cases set the keys.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"0", ini_path.c_str());
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
@@ -7777,6 +7778,10 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"0", ini_path.c_str());
+      // The step pieces row asks for its relay behind the sound guard's (step_pieces_test.cpp has its cases): off here,
+      // so the code memory these cases count is the other rows'.
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_STEP_PIECES_FIRST, L"0", ini_path.c_str());
       restore_sites();
       return init_case(folder, changed);
     };

@@ -660,8 +660,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The step pieces row's own check (step_pieces.hpp), with the row tried and its site the game's: whether its step
-  // below writes the site. When it does not (the add-on's value key is 0 or not there, or the game code the row stands
-  // on is not the game's), the site loop takes it as a patch site with nothing to write, and the row is in.
+  // below writes the site. When it does not (the add-on's value key is 0, or the game code the row stands on is
+  // not the game's), the site loop takes it as a patch site with nothing to write, and the row is in.
   bool step_pieces_written = false;
   if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEP_PIECES_FIRST)) != 0) {
     if (values_int(INI_STEP_PIECES_FIRST, STEP_PIECES_FIRST_DEFAULT) != 0) {
@@ -2426,8 +2426,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     list_warm_prefetches = false;
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
-  // The particle sum row the same way: with its value key 0 (the default until its check run has passed) its three
-  // hooks stay in and pass every call on. RENODX_TW_COUNT_CHECK (set at all; a bench's, never a player's) is its check
+  // The particle sum row the same way: with its value key 0 its three hooks stay in and pass every
+  // call on. RENODX_TW_COUNT_CHECK (set at all; a bench's, never a player's) is its check
   // mode, under the 32-bit add-on's name for the same check.
   if ((block.rows_applied & RowBit(ROW_PARTICLE_SUM)) != 0) {
     ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,

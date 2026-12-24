@@ -392,7 +392,7 @@ foreach ($variant in @('', 'on', 'off', 'foreign')) {
 # The soldier walk's prefetch stub and the part copy's stub against the game's own code, then the DLL's placement of both,
 # a process per case; the same 77.
 $walk_skipped = $false
-foreach ($variant in @('', 'on', 'off', 'plain', 'no-avx', 'loop-changed', 'copy-changed', 'site-taken')) {
+foreach ($variant in @('', 'on', 'off', 'no-key', 'plain', 'no-avx', 'loop-changed', 'copy-changed', 'site-taken')) {
   $walk_arguments = @(if ($Elf) { $Elf })
   if ($Elf -and $variant) { $walk_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   if ($variant -and -not $Elf) { continue }
@@ -400,10 +400,17 @@ foreach ($variant in @('', 'on', 'off', 'plain', 'no-avx', 'loop-changed', 'copy
   if ($LASTEXITCODE -eq 77) { $walk_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $elf_results += if ($walk_skipped) { 'draw_walk_test SKIPPED' } else { 'draw_walk_test ran' }
-# The step pieces row on the game's own task queue, wait loop and task threads; the same 77 when that part did not run.
-& "$TestOut\step_pieces_test.exe" @runs_arguments
-$elf_results += if ($LASTEXITCODE -eq 77) { 'step_pieces_test game file SKIPPED' } else { 'step_pieces_test ran' }
-if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The step pieces row on the game's own task queue, wait loop and task threads, then the DLL's start with the row's keys, a
+# process per case; the same 77 when a game-file part did not run.
+$pieces_skipped = $false
+foreach ($variant in @('', 'on', 'none', 'key-0', 'out', 'check', 'changed', 'hooked', 'start')) {
+  if ($variant -and -not $Elf) { continue }
+  $pieces_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $pieces_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\step_pieces_test.exe" @pieces_arguments
+  if ($LASTEXITCODE -eq 77) { $pieces_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($pieces_skipped) { 'step_pieces_test game file SKIPPED' } else { 'step_pieces_test ran' }
 # The battle step row against the game's pair resolver; the same 77 when its game-file part did not run.
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf
 $step_result = if ($LASTEXITCODE -eq 77) { 'battle_step_test game file SKIPPED' } else { 'battle_step_test ran' }

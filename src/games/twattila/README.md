@@ -234,11 +234,14 @@
   1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
 - New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
   picture. Not measured in the game yet. Needs a restart.
-- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
-  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
+  game's Distortion option to help. In our biggest test battle the main thread takes about 1 ms less a frame. Needs a restart.
+- New: **Faster New Particles** and **Effects by Kind**, both on: about 0.5 ms less effect work a frame in fires with
+  arrow volleys. Each needs a restart.
 - New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
-- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
-  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
+- New, on, same picture and battle results: **Load Soldiers Ahead** (about 0.4 ms less on the main thread in our biggest test
+  battle) and **Battle Step First** (the end of a battle step about 1 ms shorter there). Each needs a restart.
+- New, off for now: **Early Soldier Sort** and **Faster Soldier Part Copy**. Each needs a restart.
 
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
 

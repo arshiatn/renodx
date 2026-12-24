@@ -586,8 +586,8 @@ static std::vector<uintptr_t> kept_copies;
 // A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
 // scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
 // stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
-// armed then, calls the copy's code. (The plugin's one thread of its own, the node clears pool, needs its row in and
-// its code check passed at the game's start: no case that holds a CaseCopy has both.)
+// armed then, calls the copy's code. (The plugin's threads of its own, the node clears pool and the particle
+// sums' thread, need their row in and its code check passed at the game's start: no case that holds a CaseCopy has both.)
 struct CaseCopy {
   Plugin plugin;
   int result;
@@ -719,6 +719,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const bool sound_guard_in = Logged("renodx_attila64: sound guard: in (5 sites), relay ");
   Expect(sound_guard_in != Logged("renodx_attila64: sound guard: game code at "),
          "the sound guard row: its relay's line, or its stand-aside line");
+  // The step pieces row the same: its relay on the game's own code, else its site only checked.
+  const bool step_pieces_in = Logged("renodx_attila64: step pieces first: on (relay 0x");
+  Expect(step_pieces_in != Logged("renodx_attila64: step pieces first: off (init: "),
+         "the step pieces row: its relay's line, or the line of other game code");
   size_t sites_in = 0;
   constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
   constexpr std::array<uint8_t, 2> JUMP_OPCODE = {0xff, 0x25};  // jmp qword ptr [rip + disp32]: a jump entry form's
@@ -730,8 +734,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     // A rewrite in place (the game code row's patches) is written by its row's step, like a call site.
     const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
     const bool rewritten = code_patch != CODE_PATCHES.end();
-    // Without a key nothing is written at these kinds: the site is in with the game's bytes.
-    const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in);
+    // Without a key nothing is written at these kinds but the two relays' sites: the site is in with the game's bytes.
+    const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in)
+                            || (site.row == ROW_STEP_PIECES_FIRST && step_pieces_in);
     const bool only_checked =
         ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     char applied_line[96];
@@ -793,7 +798,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
       int32_t rel32 = 0;
       std::memcpy(&rel32, reinterpret_cast<const void*>(uintptr_t{site.address}), sizeof(rel32));
       Expect(uintptr_t{site.address} + site.length + rel32 >= GAME_RESERVE_END,
-             "each sound guard site's rel32 leads out of the game, to the relay");
+             "each sound guard site's and the step pieces site's rel32 leads out of the game, to its relay");
     } else {
       Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }
@@ -862,6 +867,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const bool billboard_in = Logged("renodx_attila64: billboard pool: site 0x3541130: applied");
   const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
                              + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0)
+                             + (step_pieces_in ? 1 : 0)
                              + (Logged("renodx_attila64: pose multiply: in, game code unchanged") ? 1 : 0)
                              + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
                              + (vegetation_in ? 2 : 0) + (decal_dirt_in ? 2 : 0) + (billboard_in ? 2 : 0);
@@ -885,9 +891,11 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   Expect(sound_guard_in == Logged("renodx_attila64: sound guard: in, game code unchanged")
              && !Logged("changed after our init"),
          "game start finds the game code beside the sound guard unchanged, where its relay is in");
+  Expect(step_pieces_in == Logged("renodx_attila64: step pieces first: in, game code unchanged"),
+         "game start finds the game code the step pieces row stands on unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
-         "game start captures the render thread once: a second start logs only the sound guard's line, the pose "
+         "game start captures the render thread once: a second start logs only the sound guard's line, the step pieces row's, the pose "
          "multiply's line, the soldier pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
          "engine values too)");
   return plugin;
