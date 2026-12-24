@@ -114,6 +114,7 @@ void ApplyResetPreset() {
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
       {"video_bt709", 1.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -714,7 +715,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "DLSS: NVIDIA's (RTX): DLAA at 100% Resolution Scale, below it in place of the game's upscaler. It replaces\n"
                   "the game's SMAA or FXAA. FSR: AMD's, FSR 4 on Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU. Both in\n"
                   "DLSS's place. Ray tracing needs one of them. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
-    .in_game_aa_note = "In-game MSAA must be Off for DLSS, FSR, XeSS and Bend Screen-Space Shadows. Any other in-game Anti-Aliasing works.",
+    .in_game_aa_note = "In-game MSAA must be Off for DLSS, FSR, XeSS, ray tracing and Bend Screen-Space Shadows. Any other in-game Anti-Aliasing works.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to its default: the game's shadows and AO.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480). The rest of this page at its default.",
     .rays_tooltip = "Ray-traced sun shadows and ambient occlusion at my settings. The rest of this page at its default.\n"
@@ -884,7 +885,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
