@@ -8,6 +8,9 @@
 // which wins over rt_place's link (the same mesh at the same place: in a row of equal stakes that move up, the next one).
 // BODY_PASS_CLOTH: runs of clusters that the processor pairs.
 // src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_accel_manager.cpp:2233-2297 (this frame's number by last frame's, invalid where it is gone).
+// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_draw_call_tracker.cpp:237-331 (who is who: its identity first, then the same mesh at
+// the same place. Here the place is known first, on the card: BODY_PASS_UNLINK takes its link back). Both directions: RTXDI FullSample's
+// PrepareLights.hlsl writes its lights' numbers last -> this and this -> last the same way.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_body_links.h -Vn RT_BODY_LINKS.
 #include "./rt_body_map.hlsli"
 

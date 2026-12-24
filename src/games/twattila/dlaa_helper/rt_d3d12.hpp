@@ -2564,12 +2564,13 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC tint_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(tint_.Get(), nullptr, &tint_view, Descriptor(TINT));
     }
-#if defined(RENODX_RTXDI_DI)
-    // Path-Traced Torch Light (v32): the addon's light surface and its two DI textures, when it made them (the row on; their
-    // views written at each DI trace).
+    // Which of last frame's bodies is which of this one's (v66; its view: WriteBodyViews).
     if (version >= 66 && shared.rt_bodies_texture != 0) {
       open(shared.rt_bodies_texture, &body_answers_);
     }
+#if defined(RENODX_RTXDI_DI)
+    // Path-Traced Torch Light (v32): the addon's light surface and its two DI textures, when it made them (the row on; their
+    // views written at each DI trace).
     if (version >= 32 && shared.rt_light_surface != 0 && shared.rt_di_light[0] != 0 && shared.rt_di_light[1] != 0
         && !(open(shared.rt_light_surface, &light_surface_) && open(shared.rt_di_light[0], &di_light_[0]) && open(shared.rt_di_light[1], &di_light_[1]))) {
       light_surface_.Reset();
@@ -2728,7 +2729,7 @@ class RtScene12 {
     DropPt();
     pt_refused_bytes_ = UINT64_MAX;
     pt_ready_ = false;
-    body_table_ = {};
+    body_table_ = {.scene = body_table_.scene};  // the meshes stay, and each knows the number of the scene it was last in (MeshPlaces)
     body_answers_.Reset();
     own_sky_ = {};
     light_ratio_ = {};
@@ -14445,7 +14446,7 @@ class RtScene12 {
                                   MemoryLine(memory_adapter_.Get(), "ReSTIR PT's memory given back"));
     }
 #if defined(RENODX_PT_REUSE_TESTS)
-    if (body_table_.map && !pt_reservoirs_ && WaitFor(own_value_)) {
+    if ((body_table_.map || body_table_.refused) && !pt_reservoirs_ && WaitFor(own_value_)) {
       body_table_ = {.scene = body_table_.scene};
       bodies_asked_ = false;
       WriteBodyViews();
@@ -14737,7 +14738,7 @@ class RtScene12 {
     // in the compact pass, the still meshes' copied before the place pass, the placed things' in it and after it. Not with the
     // partitioned TLAS or the drop tool, whose instances have other numbers.
     const BodyRecords body_records = BodyRecordsOf(shared, version);
-    bool bodies = bodies_asked_ && body_pipelines_ && ptlas_ == nullptr && !drop_.on && body_records.frame != 0;
+    bool bodies = bodies_asked_ && body_pipelines_ && !body_table_.refused && ptlas_ == nullptr && !drop_.on && body_records.frame != 0;
     if (bodies && (!body_table_.map || body_table_.instances != placed_instances_[0])) {
       // One table of views for every slot: changed once the GPU is past every list that may read it. The paths kept so far know the
       // scene before this one, and nothing here does: two scenes on.
@@ -14748,11 +14749,13 @@ class RtScene12 {
                        .instances = placed_instances_[0], .scene = body_table_.scene + 1};
         if (player_ && !body_answers_) MakePlayedAnswers(list);
         bodies = body_table_.map != nullptr && body_answers_ != nullptr;
-        bodies_asked_ = bodies;
+        if (!bodies) {
+          body_table_ = {.scene = body_table_.scene, .refused = true};
+        }
         slow_report_ += std::format("{}[TW ray tracing] Moving bodies' table: {} KB for {} placed instances{}.", (slow_report_.empty() ? "" : "\n"),
                                     map_bytes >> 10, placed_capacity_, bodies ? "" : ": no memory");
+        WriteBodyViews();
       }
-      WriteBodyViews();
     }
     // The add-on's records are by its own frame's numbers: its answers name those of the frame just before.
     const bool body_records_follow = body_table_.addon_frame != 0 && body_records.frame == body_table_.addon_frame + 1;
@@ -16989,7 +16992,13 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS instance_descs = slot->instances->GetGPUVirtualAddress();
     UINT tlas_instances = instance_count;
     uint32_t placed_drawn = 0;
+#if defined(RENODX_PT_REUSE_TESTS)
+    // With the bodies' table also where no mesh is placed: a kept point's place is read from `placed_instances_`
+    // (rt_body_place.hlsli), so the processor's instances have to stand there too.
+    const bool places = ptlas_ == nullptr && (bodies || std::ranges::any_of(meshes_, [](const auto& entry) { return entry.second.placed; }));
+#else
     const bool places = ptlas_ == nullptr && std::ranges::any_of(meshes_, [](const auto& entry) { return entry.second.placed; });
+#endif
 #if defined(RENODX_PT_REUSE_TESTS)
     // Into the table, with its header, before the place pass, whose own things may take a place that a mesh had last frame.
     if (bodies) {
@@ -17259,7 +17268,9 @@ class RtScene12 {
       body_table_.frame = frame;
       body_table_.list = body_list;
       body_table_.addon_frame = body_records.frame;
-      body_table_.first_cluster_record = first_cluster_record;
+      body_table_.first_cluster_record = (compact_drawn != 0 ? first_cluster_record : BODY_NONE);
+    } else if (body_table_.map) {
+      ++body_table_.scene;  // a scene the table knows nothing of: what the meshes remember is no longer the scene just before
     }
 #endif
     if (vertex_end != 0) {
@@ -22821,7 +22832,9 @@ class RtScene12 {
     uint32_t list = 0;         // its lists by record, and the add-on's number of their frame (0: none)
     uint32_t addon_frame = 0;
     uint32_t first_cluster_record = BODY_NONE;
+    bool refused = false;  // no memory for it: asked again with the next set of textures or once ReSTIR PT's memory was given back
   };
+  static_assert(BODY_MAP_CLUSTER_ROOM == MAX_CLUSTERS);  // a cluster past it would be read among the lists by record
   BodyTable body_table_;
   ComPtr<ID3D12Resource> body_answers_;  // the add-on's (dlaa_bridge.h rt_bodies_texture)
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before

@@ -8,7 +8,8 @@
 // draws in another order: soldiers new, gone, with another cluster set, left out by the range, two with one past; carts that move, a row
 // of equal stakes that moves up by one, a thing drawn twice at one place, meshes captured again, things kept undrawn; and the
 // processor's meshes: one that stays, one of three instances, one new, one gone, one of other triangles. Frame 3 comes after a frame that no trace saw, frame 4 repeats it.
-// Each planted fault has to change the table of frame 2.
+// Each planted fault has to change the table of the last frame it plays: frame 2, or 5 for the table's reset, whose lines in the
+// helper are looked at too.
 // tests.exe <repository> <dxc folder>
 
 #include <algorithm>
@@ -88,9 +89,10 @@ struct Frame {
   std::vector<GroundMesh> ground;
   bool answers = true;  // the add-on's frame follows the last one's
   bool cloth = false;   // the cloth's clusters are paired by a run
+  bool reset = false;   // the table is a new one (a new set of textures, or its memory was given back), the meshes are the same
 };
 
-enum class Fault { NONE, FIRST_RECORD_ONE_ON, PAIRS_AFTER_PLACE, NO_UNLINK, LISTS_SWAPPED };
+enum class Fault { NONE, FIRST_RECORD_ONE_ON, PAIRS_AFTER_PLACE, NO_UNLINK, LISTS_SWAPPED, COUNT_FROM_NOTHING };
 
 struct Desc {
   std::array<float, 12> rows;
@@ -153,6 +155,11 @@ class Scene {
 
   // One request; its table, and beside it the one it should be.
   std::optional<std::array<Table, 2>> Play(const Frame& frame) {
+    if (frame.reset) {
+      map_ = gpu_->Writable(MapBytes());
+      scene_ = ((fault_ == Fault::COUNT_FROM_NOTHING) ? 0 : scene_) + 1;
+      last_.processor = 0;  // it knows none of the processor's meshes; what is placed is still found by its place
+    }
     ++scene_;
     const uint32_t list = 1 - list_;
     const uint32_t written = 1 - placed_last_;
@@ -432,7 +439,11 @@ inline std::vector<Frame> Frames() {
   third.answers = false;
   Frame fourth = third;
   fourth.answers = true;
-  return {first, second, third, fourth};
+  // Mesh 2 again, last seen in scene 1: a count that starts anew makes that the scene just before.
+  Frame fifth = third;
+  fifth.reset = true;
+  fifth.ground.push_back({2, 3, 41, 20});
+  return {first, second, third, fourth, fifth};
 }
 
 // The shaders with one text changed, in a folder of their own beside the program: the helper's, and those of the folder above it that
@@ -483,11 +494,11 @@ inline uint32_t Known(const Table& table, bool clusters) {
   return known;
 }
 
-inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fault fault) {
+inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fault fault, size_t played = 2) {
   Scene scene(gpu, &kernels, fault);
   size_t different = 0;
   const std::vector<Frame> frames = Frames();
-  for (size_t index = 0; index < 2; ++index) {
+  for (size_t index = 0; index < played; ++index) {
     if (index == 1) scene.Release({15, 19});
     const auto tables = scene.Play(frames[index]);
     if (!tables) {
@@ -497,6 +508,17 @@ inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fa
     different = Different(*tables).size();
   }
   Check(different != 0, std::format("planted fault '{}' is seen: {} pairs differ", name, different));
+}
+
+// The helper's lines that give the table a new value: all of them, and those that lose the count of the scenes.
+inline std::array<uint32_t, 2> Resets(const std::string& host) {
+  constexpr std::string_view RESET = "body_table_ = {";
+  std::array<uint32_t, 2> resets = {};
+  for (size_t at = host.find(RESET); at != std::string::npos; at = host.find(RESET, at + 1)) {
+    ++resets[0];
+    resets[1] += host.substr(at, host.find("};", at) - at).contains(".scene = body_table_.scene") ? 0u : 1u;
+  }
+  return resets;
 }
 
 }  // namespace tw_rt_pt
@@ -517,9 +539,9 @@ int main(int count, char** arguments) {
     // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5, 1 and 3 (3 each), the cloth's 4; frame 4: the
     // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 3 plants (one in view), 2 carts,
     // 3 fences, 4 stakes, the one drawn twice, 2 walls out of view, the one of a moving mesh; frames 3 and 4: the processor's 7, and all 21 that
-    // are placed (the carts' old places too).
-    constexpr std::array<uint32_t, 4> CLUSTERS_KNOWN = {0, 17, 0, 30};
-    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 20, 28, 28};
+    // are placed (the carts' old places too); frame 5, with a new table: those that are placed.
+    constexpr std::array<uint32_t, 5> CLUSTERS_KNOWN = {0, 17, 0, 30, 0};
+    constexpr std::array<uint32_t, 5> THINGS_KNOWN = {0, 20, 28, 28, 21};
     for (size_t index = 0; index < frames.size(); ++index) {
       if (index == 1) scene.Release({15, 19});
       const auto tables = scene.Play(frames[index]);
@@ -541,6 +563,15 @@ int main(int count, char** arguments) {
   Faulty(&gpu, kernels, "wiring: the processor's pairs copied after rt_place", Fault::PAIRS_AFTER_PLACE);
   Faulty(&gpu, kernels, "wiring: the links by place not taken back before the answers'", Fault::NO_UNLINK);
   Faulty(&gpu, kernels, "wiring: this frame's list and last frame's swapped", Fault::LISTS_SWAPPED);
+  Faulty(&gpu, kernels, "wiring: the count of the scenes starts anew with a new table", Fault::COUNT_FROM_NOTHING, 5);
+  {
+    std::ifstream input(sources / "rt_d3d12.hpp", std::ios::binary);
+    std::string host((std::istreambuf_iterator<char>(input)), {});
+    const std::array<uint32_t, 2> resets = Resets(host);
+    Check(resets[0] >= 4 && resets[1] == 0, std::format("the helper keeps the count of the scenes at each of the table's {} resets ({} lose it)", resets[0], resets[1]));
+    host += "body_table_ = {};";
+    Check(Resets(host)[1] == 1, "planted fault 'a reset that loses the count' is seen");
+  }
   for (const auto& [name, file, from, to] :
        {std::array<std::string, 4>{"set", "rt_compact.cs_6_5.hlsl", "there.x != BODY_NONE && there.y == body.y", "there.x != BODY_NONE"},
         std::array<std::string, 4>{"left_out", "rt_compact.cs_6_5.hlsl", "if (!left_out && record < BODY_SOLDIER_ROOM)", "if (record < BODY_SOLDIER_ROOM)"},
