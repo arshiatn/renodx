@@ -2718,16 +2718,17 @@ bool HistoryDepthMatches(float4 held, float3 world) {
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
 float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-  // Its screen loads at once (LoadNeighbours).
+  // The two loads every texel needs at once; the neighbours' eight only where the guide holds no normal or BounceOrigin asks `planar`
+  // (places from the map's origin).
   const float4 position = positions[pixel];
   const float3 guide = GuideNormal(pixel);
-  const Neighbours neighbours = LoadNeighbours(int2(pixel));
   normal = 0.f;
   origin = position.xyz;
   if (position.w <= 0.f) return position;
-  normal = PixelNormalOf(pixel, position, guide, neighbours);
+  normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
   const float4 start_place = StartPlace(position);
-  origin = StartPast(BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);
+  const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);
+  origin = StartPast(BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);
   return position;
 }
 
