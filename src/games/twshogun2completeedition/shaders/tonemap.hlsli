@@ -419,7 +419,8 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
     // PsychoV35 (twattila/psycho35.hlsli) behind the map's own film curve, a channel at a time as that curve works: below
     // mid gray the curve itself, above it the larger of it and PsychoV35's straight line at the map's contrast (its slope
     // over the battle maps' 0.88), as Warhammer II's and III's t00; there the game's curve gives way a little toward that
-    // line (V35_GAME_FADE: 0.35 % a stop, under 1 % up to 100 nits). The grading after it.
+    // line (V35_GAME_FADE: 0.35 % a stop, under 1 % up to 100 nits) [OURS OP-399: the published Extended form as input moves
+    // PsychoV35's highlights by 24 %]. The grading after it.
     const float3 curve_input = max(untonemapped, 0.f);
     const float3 game = FilmToneMap(curve_input, white_clip);
     float3 unused_slope;
