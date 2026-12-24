@@ -771,15 +771,21 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
 }
 
 #include "./rt_light_point.hlsli"
-// Whether local light `index` (as RefArriving's) is a real torch: then `light_point` is the point of its sphere that its light and
+// Whether local light `index` (as RefArriving's) is a real torch.
+bool RefReal(bool whole, uint index) {
+#if defined(PATH_REGIR)
+  if (whole) return (ListedLightOf(index, false).kind & TORCH_REAL) != 0u;
+#endif
+  return LightReal(index);
+}
+
+// RefReal, and for a real torch `light_point` is the point of its sphere that its light and
 // its ray both take, drawn as RefLightReaches draws a disk's, seen from `surface`; else its centre.
 bool RefRealPoint(bool whole, uint index, float3 surface, float2 u, out float3 light_point) {
+  const bool real = RefReal(whole, index);
 #if defined(PATH_REGIR)
-  const ListedLight torch = ListedLightOf(index, false);
-  const bool real = whole ? (torch.kind & TORCH_REAL) != 0u : LightReal(index);
-  light_point = whole ? torch.place.xyz : lights[index].xyz;
+  light_point = whole ? ListedLightOf(index, false).place.xyz : lights[index].xyz;
 #else
-  const bool real = LightReal(index);
   light_point = lights[index].xyz;
 #endif
   float chance;
@@ -829,7 +835,10 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
       arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     }
     if (all(arriving <= 0.f)) continue;
-    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
+    // The fog asks the torch's kind, not `real`: REF_DIRECT's sum takes a real torch by its centre, and through the same fog.
+    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) {
+      total += arriving * TorchFogLeft(RefReal(whole, index), surface + direction * light_distance, surface);
+    }
   }
   return total;
 }
@@ -880,7 +889,7 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
       const float reach = length(from_origin);
       if (!RefLightReaches(index, origin, from_origin / reach, reach, !real, u, overflow)) continue;
     }
-    total += arriving;
+    total += arriving * TorchFogLeft(real, place, position);
   }
   return total;
 }

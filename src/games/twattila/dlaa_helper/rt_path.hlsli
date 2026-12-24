@@ -1097,7 +1097,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
   float total;
   const LightPick pick = PickLocalLight(surface, normal, u, total);
   if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
-  return pick.arriving * (total / pick.weight);
+  return pick.arriving * (total / pick.weight) * TorchFogLeft(LightReal(pick.index), surface + pick.direction * pick.light_distance, surface);
 }
 
 // Whether a shadow ray toward the sun leaves a surface facing `normal`: from its `surface` point, or from `behind` it where
@@ -1316,7 +1316,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
     RTXDI_RandomSamplerState point_rng = RabSampler(seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
     const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
     if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
-    return pick.arriving * pick.weight;
+    return pick.arriving * pick.weight * TorchFogLeft((ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u, surface + pick.direction * pick.light_distance, surface);
   }
   return LocalLights(surface, normal, seed);
 }
@@ -1371,7 +1371,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     }
     if (pick.weight <= 0.f) continue;
     if (real) {
-      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight;
+      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight * TorchFogLeft(true, surface + pick.direction * pick.light_distance, surface);
       continue;
     }
     float chance;
@@ -1417,11 +1417,13 @@ float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed)
   float3 light = 0.f;
   [loop]
   for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
-    const NeeatPick pick = NeeatPickLight(light_sampler, torches, rng);
+    NeeatPick pick = NeeatPickLight(light_sampler, torches, rng);
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
-    if (LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+    if (!LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) continue;
+    pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
+    light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
   }
   return light;
 }
@@ -3489,11 +3491,13 @@ void ProbeTexel(uint2 id) {
 #if defined(PATH_REGIR)
         const float3 arriving = TORCH_REGIR ? ListedLightArriving(index, surface, normal, direction, light_distance)
                                             : LightArriving(index, surface, normal, direction, light_distance);
+        const bool real = TORCH_REGIR ? (ListedLightOf(index, false).kind & TORCH_REAL) != 0u : LightReal(index);
 #else
         const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+        const bool real = LightReal(index);
 #endif
         if (Luminance(arriving) <= 0.f || !LightReaches(surface, direction, light_distance)) continue;
-        value += base * arriving;
+        value += base * arriving * TorchFogLeft(real, surface + direction * light_distance, surface);
       }
     }
     bounce[id] = float4(value, 1.f);
@@ -4255,8 +4259,11 @@ void ReuseTexel(uint2 id) {
 #else
       lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, toward_lamp, lamp_distance);
 #endif
-      // Its light over its odds (its luminance over the sum).
-      if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
+      // Its light over its odds (its luminance over the sum), and what the fog leaves of it; the ratio corrects the game's own
+      // shadows, which know no fog.
+      if (lit && lights_mode != LIGHTS_RATIO_MODE) {
+        arriving += picked_light * (total / Luminance(picked_light) * TorchFogLeft(LightReal(picked), origin + toward_lamp * lamp_distance, origin));
+      }
     }
   }
   if (lights_mode == LIGHTS_RATIO_MODE) {
