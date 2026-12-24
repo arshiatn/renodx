@@ -8,7 +8,7 @@
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; the join of atn-mods and the helper
 # branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; the motion lane's first
-# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both, b747092ed): every add-on shader the build
+# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both, a6d1fa785): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -37,9 +37,9 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = 'b747092ed'
-# The readers of the depth target that ask for more than MotionDepthMatches: the debug view (Rome Remastered's aa_scene_finish, new since
-# $GateBase, is that file with its own defines) and the battle sea's pass.
+$GateBase = 'a6d1fa785'
+# The readers of the depth target that ask for more than MotionDepthMatches: the debug view (Rome Remastered's aa_scene_finish
+# is that file with a define of its own, which $GateBase has too: the debug view alone differs) and the battle sea's pass.
 $IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl', 'aa_scene_finish.cs_5_0.hlsl', 'motion_sea_pixels.cs_5_0.hlsl')
 # No comparable base: none.
 $NoBaseShaders = @()
