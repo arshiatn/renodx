@@ -2719,6 +2719,7 @@ void OnDlssPresent(reshade::api::command_queue* queue, reshade::api::swapchain*,
   }
   twshogun2::render_scale::BeginFrame(scaling, display, render, helper_evaluates.load(std::memory_order_relaxed) && dlss_running,
                                       bias != 0.f);
+  twshogun2::game_dlss::SetFrameScaled(scaling);
   twattila::texture_lod_bias::SetTracking(queue, bias != 0.f);
   twattila::texture_lod_bias::SetBias(bias);
 }
