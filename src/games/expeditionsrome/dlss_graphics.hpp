@@ -491,7 +491,7 @@ constexpr uint32_t VIEW_RIGHT = 58;
 constexpr uint32_t VIEW_TRANSLATED_CAMERA_ORIGIN = 64;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 66;
 // The rows read at the TAA dispatch, the world's time (z) the last.
-constexpr size_t VIEW_VECTORS = expeditionsrome::dlss::ray_tracing::VIEW_TIME + 1;
+constexpr size_t VIEW_VECTORS = expeditionsrome::dlss::ray_tracing::internal::VIEW_TIME + 1;
 // UE's world size (metres): frame generation's far plane (the projection's is at infinity).
 constexpr float FAR_PLANE = 2097152.f * talesofarise::dlss::METRES_PER_UNIT;
 // The tonemapper's permutations (the HDR addon's t00-t09): frame generation's hudless colour after them.
@@ -915,7 +915,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
     ID3D11Buffer* buffers[] = {runtime.prepare_constants.Get()};
     const auto leaf_motion = twattila::unreal_motion::Take({
         .frame = frame->frame,
-        .time = frame->view[expeditionsrome::dlss::ray_tracing::VIEW_TIME][2],
+        .time = frame->view[expeditionsrome::dlss::ray_tracing::internal::VIEW_TIME][2],
         .reset = reset,
         .depth = frame->resources[1].Get(),
     });
@@ -1287,12 +1287,12 @@ constexpr std::array<twattila::dxbc::LastPlace::Row, 7> LAST_PLACE_ROWS = {{
     {.now = 2, .last = 89},
     {.now = 3, .last = 90},
     {.now = VIEW_PRE_VIEW_TRANSLATION, .last = 109},
-    {.now = expeditionsrome::dlss::ray_tracing::VIEW_TIME, .last = 133},
+    {.now = expeditionsrome::dlss::ray_tracing::internal::VIEW_TIME, .last = 133},
     {.now = 63, .last = 107},
 }};
 constexpr twattila::unreal_motion::Host LEAF_MOTION = {
     .log = "[Rome AA]",
-    .time_row = expeditionsrome::dlss::ray_tracing::VIEW_TIME,
+    .time_row = expeditionsrome::dlss::ray_tracing::internal::VIEW_TIME,
     .view_rows = LAST_PLACE_ROWS,
     .jitter_row = 122,
     .pixel_shader = __unreal_motion,

@@ -305,7 +305,9 @@ void DrawMotion(Context& command, const void*) {
   context->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
 }
 
-constexpr auto OnMovingDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+constexpr auto OnMovingDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context>
+  requires requires { command.arguments.first_instance; }
+{
   if (!state.host->active()) return {};
   return {.post_callback = DrawMotion<Context>};
 };
