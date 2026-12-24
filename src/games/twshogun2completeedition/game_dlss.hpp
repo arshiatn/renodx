@@ -532,6 +532,11 @@ inline void Uninstall() {
   if (state.hooks.empty()) return;
   try {
     state.hook_lifetime.Uninstall(&state.hooks);
+    // The game's own quality value and feature flags back: a fresh load of the add-on looks for them (Install).
+    if (state.quality_value != nullptr) internal::WriteCode(state.quality_value, &internal::QUALITY_OPCODE[2], 1);
+    for (size_t index = 0; index < internal::FLAGS_IMMEDIATES.size(); ++index) {
+      if (state.flags_values[index] != nullptr) internal::WriteCode(state.flags_values[index], &internal::FLAGS_OPCODES[index][1], 1);
+    }
     // Frame generation keeps the addon's image loaded: a new device attaches the addon again in it, and Install hooks again.
     state.searched = false;
   } catch (const std::exception& error) {
