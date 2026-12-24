@@ -8,9 +8,10 @@
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
 //              (H8): the two pictures within 1/255 (built-in, no filter under Ray Reconstruction) or 4/255 (NRD) on >= 99 % of
 //              the penumbra.
-//   Where the late surface's denoiser and the ground's are not at the same frame of theirs (bed, start, idle), the truth is made first:
-//              the same frames with the ground at the late surface's own place and no late request. NRD turns its blur by each denoiser's
-//              own frame count: so both are at the same turn, with the same rays, and one bar holds for every row.
+//   Where the ground is not the late surface's truth in its own frames (bed, start, idle), the truth is made first: the same frames with
+//              the ground at the late surface's own place and no late request. NRD turns its blur by the frame's number, one for all
+//              denoisers (R-2917), and no turn comes back later: so the late surface's frames get the truth's own numbers again. Both are
+//              at the same turn, with the same rays, and one bar holds for every row.
 //   bed=1 (case=soft with route=nrd or builtin): the ground 2 m under the late surface, so a filter that read the bed's depths,
 //              normals or rays shows. The bar: as above.
 //   move=1 (with bed=1 route=nrd): the camera goes 6.7 cm and turns 0.25 degrees a frame, and the shared motion holds each surface's own
@@ -20,7 +21,8 @@
 //              one frame fewer. The bar: as above.
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
 //              twice and given back once, the late rays given back once and no denoiser of the ropes, and its pipelines were never made again
-//              (the sun's first denoiser makes them; its second and both of the water take them); the shadow after it as above.
+//              (the sun's one denoiser makes them, both of the water take them); the shadow after it as above. A frame number that jumps
+//              ahead by more than 120 counts as so many frames without the sun's denoiser: it goes too, and is made again.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
 //   case=sigma steps=<letter><frames>,... (sigma.ps1 runs the rows and judges them): the camera still, the ground, water 2 m and ropes 4 m over it, both
@@ -33,6 +35,8 @@
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
+// fault=turn (bed=1 route=nrd): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
+// fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
 #define main LifetimeMain
@@ -112,7 +116,9 @@ int main(int argc, char** argv) {
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
+  const uint32_t idle_end = (HasWord(argc, argv, "fault=idle") ? 500 : 3 * 256);
   const bool losing = HasWord(argc, argv, "fault=lost");
+  const bool turned = HasWord(argc, argv, "fault=turn");
   const bool truth_first = bed || apart_start || idle;
   const std::string_view steps = ValueOf(argc, argv, "steps=");  // case=sigma
   const std::string_view guides = ValueOf(argc, argv, "guides=");
@@ -315,7 +321,7 @@ int main(int argc, char** argv) {
       return true;
     };
   }
-  uint32_t frame = 0;
+  uint32_t frame = (apart_start ? 1 : 0);  // apart: the late surface's first frame has the number before the truth's first
   // What the trace asks for; case=sigma changes it from step to step.
   uint32_t route = (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u);
   float softness = (soft ? 1.f : 0.f);
@@ -340,7 +346,7 @@ int main(int argc, char** argv) {
     return answered;
   };
   const uint32_t settling = (soft ? 32u : 4u);
-  // From the first frame on: NRD turns its blur by each denoiser's own frame count, so the two compared start together.
+  // From the first frame on: the two compared start together, so their histories are as long as each other's.
   const auto settle = [&](double ground_y, bool with_late, uint32_t first_step = 0) {
     for (uint32_t step = first_step; step <= settling; ++step) {
       if (moving || step == first_step) look(step, ground_y);
@@ -364,7 +370,7 @@ int main(int argc, char** argv) {
     // The ground's, the water's and the ropes' textures of a frame, copied on the card behind each request.
     std::array<std::array<ComPtr<ID3D11Texture2D>, 2>, 3> copies;
     for (auto& [visibility, tint] : copies) {
-      for (const auto& [source, copy] : {std::pair{bridge.rt_visibility.texture.Get(), &visibility}, {bridge.rt_tint.texture.Get(), &tint}}) {
+      for (const auto& [source, copy] : {std::pair{bridge.rt_visibility.texture.Get(), std::addressof(visibility)}, {bridge.rt_tint.texture.Get(), std::addressof(tint)}}) {
         D3D11_TEXTURE2D_DESC desc = {};
         source->GetDesc(&desc);
         desc.Usage = D3D11_USAGE_STAGING;
@@ -457,20 +463,24 @@ int main(int argc, char** argv) {
     return 0;
   }
   std::vector<uint8_t> truth;
+  uint32_t truth_frame = 0;  // the number of its last frame, and of the late surface's
   if (truth_first) {
     settle(PLATE_Y, false, apart_start ? 1u : 0u);
     truth = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
-    // The late surface's first frame is 256 after the truth's: the same points of the sun again (rt_sun.hlsli SUN_NOISE_FRAMES), and
-    // every history starts anew.
-    frame += 255 - settling;
+    // The truth's frame numbers again: the same points of the sun (rt_sun.hlsli SUN_NOISE_FRAMES) and the same turns of NRD's blur. A
+    // number that does not follow the last one starts every history anew.
+    truth_frame = frame + (turned ? 256 : 0);
+    frame = truth_frame - (settling + 1);
   }
   const double ground_y = ((soft && !bed) ? PLATE_Y : 0.0);
   settle(ground_y, true);
   if (idle) {
-    // More than the 600 it is kept, and the frames after them 3 x 256 from the ones before: the same points of the sun again.
-    for (uint32_t unused = settling + 1; unused < 3 * 256; ++unused) Check(trace(), "a frame traced without a late request");
+    // More than the 600 it is kept, then the truth's frame numbers once more.
+    for (uint32_t unused = settling + 1; unused < idle_end; ++unused) Check(trace(), "a frame traced without a late request");
+    frame = truth_frame - (settling + 1);
     settle(ground_y, true);
   }
+  Check(!truth_first || frame == truth_frame, "the late surface's frames have the truth's numbers");
   const std::vector<uint8_t> traced_ground = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
   const std::vector<uint8_t>& ground = (truth_first ? truth : traced_ground);
   const std::vector<uint8_t> visibility = ReadBack(game, bridge.rt_late_visibility.texture.Get(), 1);
@@ -567,12 +577,12 @@ int main(int argc, char** argv) {
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
       return count;
     };
-    const std::array<size_t, 5> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
+    const std::array<size_t, 6> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
                                          times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): "),
-                                         times(" ms (its pipelines kept)")};
-    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu; %zu made with kept pipelines\n", lines[0], lines[1], lines[2],
-                lines[3], lines[4]);
-    Check(lines == std::array<size_t, 5>{2, 1, 1, 0, 3}, "the late light's memory goes 600 frames after its last request and comes back with the next");
+                                         times("NRD SIGMA: "), times(" ms (its pipelines kept)")};
+    std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu, the sun's %zu; %zu made with kept pipelines\n", lines[0], lines[1],
+                lines[2], lines[3], lines[4], lines[5]);
+    Check(lines == std::array<size_t, 6>{2, 1, 1, 0, 1, 2}, "the late light's memory goes 600 frames after its last request and comes back with the next");
   }
   std::printf("PASS\n");
   return 0;
