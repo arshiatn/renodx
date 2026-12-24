@@ -13,11 +13,16 @@
 //    5 % (of the pixel or of the picture's mean, the larger), after frame 3 and after frame 31. NRD's DXIL shaders use quads, its DXBC ones
 //    can not: equal bits are not expected.
 //    SH1's direction the same way, against SH0's luminance.
-// D4 nrd/reblur_temporal.hlsli's loads against NRD's own shader, which gathers from a R16_UINT texture (neither D3D11 nor D3D12 lists gather4
-//    for a UINT format; this card reads it as NRD means it), after frames 3, 11 and 19, over the whole textures and over a part of them that
-//    grows, the camera moving. The same file with her gathers in the loads' place (run.ps1 makes it): every bit of every output the same.
-//    CHANGED after the first run, against NRD's own bytes: bit for bit the diffuse alone; the specular every pixel within 5 % and the mean
-//    within .01 %: fxc writes one dot product of the specular another way when the file around it changes (13 dp2 against 12), gathers or not.
+// D4 nrd/reblur_temporal.hlsli's loads in the place of the gathers NRD's own shader does from a R16_UINT texture (neither D3D11 nor D3D12 lists
+//    gather4 for a UINT format; this card reads it as NRD means it).
+//    The loads: loads.hlsl, each four of them against this card's gather, at every place of a texture and past its edges: the same numbers.
+//    Our build: the same file with her gathers (run.ps1 makes it) is NRD's own shader, byte for byte.
+//    The pictures against NRD's own shader, after frames 3, 11 and 19, over the whole textures and over a part of them that grows, the camera
+//    moving: the diffuse the same bits; the specular every pixel within 5 % and the mean within .01 %. There fxc writes the first two terms of
+//    one mean of four history lengths as mul + mad beside the loads and as dp2 beside the gathers: the only arithmetic the two listings
+//    do not share, apart from the loads' own places.
+//    CHANGED after the first two runs: the same bits were asked of the specular too, last of a third picture, the same file with her
+//    gathers, which is her own shader once more.
 // W  the wiring: what NRD is told in each of those frames (CommonSettings) is the same on both sides: matrices within 1e-4, the jitter
 //    within 1e-5, all else equal.
 // D3 the compute stage, the render targets and the predicate are the game's again, its target's content untouched, and a predicate that
@@ -86,6 +91,7 @@ inline void CountedDestroyInstance(Instance& instance) {
 #include <gathers_diffuse_sh.h>
 #include <gathers_specular.h>
 #include <gathers_specular_sh.h>
+#include <loads.h>
 #undef SetCommonSettings
 #undef CreateInstance
 #undef DestroyInstance
@@ -622,6 +628,51 @@ void D4() {
   const Refusing refusing(card->device.Get());
   constexpr std::array<std::span<const BYTE>, 3> LOADS = {__reblur_temporal_diffuse_sh, __reblur_temporal_specular, __reblur_temporal_specular_sh};
   constexpr std::array<std::span<const BYTE>, 3> GATHERS = {__gathers_diffuse_sh, __gathers_specular, __gathers_specular_sh};
+  constexpr std::array<uint32_t, 2> PART = {2227, 1253};
+  const D3D11_SAMPLER_DESC nearest = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
+                                      .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .ComparisonFunc = D3D11_COMPARISON_NEVER,
+                                      .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  ComPtr<ID3D11ComputeShader> loads;
+  if (FAILED(card->device->CreateSamplerState(&nearest, sampler.GetAddressOf()))
+      || FAILED(card->device->CreateComputeShader(__loads, sizeof(__loads), nullptr, loads.GetAddressOf()))) {
+    return Judge("D4 setup", false, "no pass for the loads");
+  }
+  for (const std::array<uint32_t, 2>& size : {SMALL, LARGE, PART}) {
+    std::vector<uint16_t> numbers(size_t{size[0]} * size[1]);  // no two near each other alike
+    for (size_t at = 0; at < numbers.size(); ++at) numbers[at] = static_cast<uint16_t>((static_cast<uint32_t>(at) * 0x9E3779B1u) >> 16);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = size[0],
+                                       .Height = size[1],
+                                       .MipLevels = 1,
+                                       .ArraySize = 1,
+                                       .Format = DXGI_FORMAT_R16_UINT,
+                                       .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = numbers.data(), .SysMemPitch = size[0] * static_cast<UINT>(sizeof(uint16_t))};
+    ComPtr<ID3D11Texture2D> history;
+    ComPtr<ID3D11ShaderResourceView> history_view;
+    Nrd11::Texture counts;
+    if (FAILED(card->device->CreateTexture2D(&desc, &data, history.GetAddressOf()))
+        || FAILED(card->device->CreateShaderResourceView(history.Get(), nullptr, history_view.GetAddressOf()))
+        || !Nrd11::Make(card->device.Get(), 2, 1, DXGI_FORMAT_R32_UINT, false, &counts)) {
+      return Judge("D4 setup", false, "no texture for the loads");
+    }
+    const std::array<uint32_t, 2> groups = {(size[0] + 15) / 8, (size[1] + 15) / 8};
+    ID3D11UnorderedAccessView* write = counts.write.Get();
+    card->context->CSSetShader(loads.Get(), nullptr, 0);
+    card->context->CSSetSamplers(0, 1, sampler.GetAddressOf());           // gNearestClamp
+    card->context->CSSetShaderResources(6, 1, history_view.GetAddressOf());  // whole_history
+    card->context->CSSetUnorderedAccessViews(7, 1, &write, nullptr);
+    card->context->Dispatch(groups[0], groups[1], 1);
+    card->context->ClearState();
+    const std::vector<uint32_t> counted = ReadBack<uint32_t, 1>(*card, counts.read.Get());
+    Judge(Text("D4 the loads, %ux%u", size[0], size[1]), counted.size() == 2 && counted[0] == 0 && counted[1] == groups[0] * groups[1] * 64,
+          counted.size() == 2 ? Text("%u of %u places give other numbers than the card's gather", counted[0], counted[1]) : "nothing read back");
+  }
   for (size_t index = 0; index < scene::DENOISERS.size(); ++index) {
     nrd::Instance* instance = nullptr;
     const nrd::DenoiserDesc denoiser_desc = {.identifier = 0, .denoiser = scene::DENOISERS[index]};
@@ -633,15 +684,17 @@ void D4() {
         hers = {static_cast<const BYTE*>(pipeline.computeShaderDXBC.bytecode), pipeline.computeShaderDXBC.size};
       }
     }
-    for (const auto& [size, part] : {std::pair(SMALL, SMALL), std::pair(LARGE, LARGE), std::pair(LARGE, std::array<uint32_t, 2>{2227, 1253})}) {
+    Judge(std::string("D4 our build: ") + scene::SIGNAL_NAMES[index], std::ranges::equal(GATHERS[index], hers),
+          Text("%zu bytes with her gathers, %zu of NRD's own shader, the same", GATHERS[index].size(), hers.size()));
+    for (const auto& [size, part] : {std::pair(SMALL, SMALL), std::pair(LARGE, LARGE), std::pair(LARGE, PART)}) {
       constexpr uint32_t GROWS = 10;
       const Play play = {.signal = static_cast<Signal>(index), .textures = size, .moves = true, .screen_motion = true, .frames = 20};
-      std::array<std::vector<std::vector<uint16_t>>, 3> pictures;  // the loads, the same file with gathers, NRD's own bytes
+      std::array<std::vector<std::vector<uint16_t>>, 2> pictures;  // the loads, NRD's own shader
       Refusing::swapped = 0;
       std::string error;
       for (size_t arm = 0; arm < pictures.size(); ++arm) {
         Refusing::swap_from = (arm == 0) ? std::span<const BYTE>{} : LOADS[index];
-        Refusing::swap_to = (arm == 1) ? GATHERS[index] : hers;
+        Refusing::swap_to = hers;
         Denoiser denoiser;
         bool ran = denoiser.Create(card->device.Get(), play.signal, size, &error);
         for (uint32_t frame = 0; ran && frame < play.frames; ++frame) {
@@ -654,26 +707,23 @@ void D4() {
       }
       const std::string name = Text("%s, %ux%u of %ux%u", scene::SIGNAL_NAMES[index], part[0], part[1], size[0], size[1]);
       const size_t kept = 3 * scene::Outputs(play.signal);
-      for (size_t arm = 1; arm < pictures.size(); ++arm) {
-        size_t other_bits = 0;
-        size_t beyond = 0;
-        double mean = 0.0;
-        double off = 0.0;
-        for (size_t at = 0; at < std::min(pictures[0].size(), pictures[arm].size()); ++at) {
-          const bool direction = scene::Outputs(play.signal) == 2 && (at % 2) == 1;  // SH1, judged against SH0's luminance
-          const Difference seen = Compare(pictures[0][at].data(), pictures[arm][at].data(), size[0], size, nullptr, direction ? mean : 0.0);
-          other_bits += seen.other_bits;
-          beyond += seen.beyond;
-          if (direction) continue;
-          mean = seen.mean_other;
-          off = std::max(off, std::abs((seen.mean / seen.mean_other) - 1.0));
-        }
-        const bool same_file = arm == 1;
-        Judge((same_file ? "D4 same file, gathers: " : "D4 NRD's own: ") + name,
-              Refusing::swapped == 2 && pictures[0].size() == kept && pictures[arm].size() == kept && mean > 0.01
-                  && ((same_file || play.signal == Signal::DIFFUSE_SH) ? (other_bits == 0) : (beyond == 0 && off <= 1e-4)),
-              Text("%zu values of %zu pictures have other bits, %zu pixels beyond 5 %%, the mean %.6f %% off; mean %.4f %s", other_bits, kept, beyond, 100.0 * off, mean, error.c_str()));
+      size_t other_bits = 0;
+      size_t beyond = 0;
+      double mean = 0.0;
+      double off = 0.0;
+      for (size_t at = 0; at < std::min(pictures[0].size(), pictures[1].size()); ++at) {
+        const bool direction = scene::Outputs(play.signal) == 2 && (at % 2) == 1;  // SH1, judged against SH0's luminance
+        const Difference seen = Compare(pictures[0][at].data(), pictures[1][at].data(), size[0], size, nullptr, direction ? mean : 0.0);
+        other_bits += seen.other_bits;
+        beyond += seen.beyond;
+        if (direction) continue;
+        mean = seen.mean_other;
+        off = std::max(off, std::abs((seen.mean / seen.mean_other) - 1.0));
       }
+      Judge("D4 NRD's own: " + name,
+            Refusing::swapped == 1 && pictures[0].size() == kept && pictures[1].size() == kept && mean > 0.01
+                && ((play.signal == Signal::DIFFUSE_SH) ? (other_bits == 0) : (beyond == 0 && off <= 1e-4)),
+            Text("%zu values of %zu pictures have other bits, %zu pixels beyond 5 %%, the mean %.6f %% off; mean %.4f %s", other_bits, kept, beyond, 100.0 * off, mean, error.c_str()));
     }
     Refusing::swap_from = {};
     nrd::DestroyInstance(*instance);

@@ -1,7 +1,7 @@
 # NVIDIA's NRD inside the add-on (tests.cpp): nrd_d3d11.hpp with its library (build\downloads\nrd\NRD_d3d11) against the helper's
 # nrd_d3d12.hpp with the helper's (NRD_8f54396). The header as it is must pass; each of $mutants, one changed copy, must fail in its row,
 # at 640 x 360. amd64, on the graphics card alone, under a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
-# nrd\reblur_temporal*.hlsl are made as CMakeLists.txt makes them; a mutant of reblur_temporal.hlsli has its own.
+# nrd\reblur_temporal*.hlsl are made as CMakeLists.txt makes them; a mutant of reblur_temporal.hlsli has its own, and its own loads.hlsl.
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -Small: D2 at 640 x 360 alone. -Time: the report of
 # the denoisers' cost and nothing else, for a quiet card. -Out: the programs' folder. -External: a checkout's external folder.
 param([string]$Bin = '', [string]$Nrd = '', [string]$HelperNrd = '', [string]$MathLib = '', [string]$External = '', [string]$Out = '', [string]$Lock = '',
@@ -26,7 +26,7 @@ $mutants = @(
   @('3', 'D3', 'const ComputeBindings<VIEWS, 1, WRITES, SAMPLERS> game_bindings(context);', 'const ComputeBindings<VIEWS, 1, WRITES> game_bindings(context);'),  # one sampler put back
   @('6', 'D6', 'settings.maxStabilizedFrameNum = 0;', ''),
   @('6', 'D6', 'restart || failed_', 'restart'),
-  @('4', 'D4', 'floor((uv * size) - 0.5)', 'floor(uv * size)', 'nrd\reblur_temporal.hlsli'),  # half a texel off, as AMD's older cards gather whole numbers
+  @('4', 'D4 the loads,', 'floor((uv * size) - 0.5)', 'floor(uv * size)', 'nrd\reblur_temporal.hlsli'),  # half a texel off, as AMD's older cards gather whole numbers
   @('8', 'D8', 'constexpr UINT ZEROS[4] = {};', 'static UINT start = 0; start = (start + 0x1100) % 0x7B00; const UINT ZEROS[4] = {start, start, start, start};')  # memory as it comes
 )
 
@@ -56,7 +56,7 @@ if (-not $NoCompile) {
       $builds += , @("mutant_$i", $changed)
     }
   }
-  # tests.cpp D4: reblur_temporal.hlsli with NRD's gathers in the loads' place.
+  # tests.cpp D4: reblur_temporal.hlsli with NRD's gathers in the loads' place: her own shader again, if we compile as she does.
   $gathers = Join-Path $testBuild 'gathers'
   New-Item -ItemType Directory -Force -Path $gathers | Out-Null
   $text = $files['nrd\reblur_temporal.hlsli']
@@ -79,6 +79,8 @@ if (-not $NoCompile) {
       & (Join-Path $Bin 'fxc.exe') /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E main /I "$Nrd\Shaders" /I $MathLib /Vn "__$($shader.BaseName)" /Fh "$copy\nrd\$($shader.BaseName).h" "$copy\nrd\$($shader.Name)" | Out-Null
       if ($LASTEXITCODE -ne 0) { throw "$($shader.Name) failed" }
     }
+    & (Join-Path $Bin 'fxc.exe') /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E loads /I "$copy\nrd" /I "$Nrd\Shaders" /I $MathLib /Vn __loads /Fh "$copy\nrd\loads.h" "$PSScriptRoot\loads.hlsl" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'loads.hlsl failed' }
     & $clang @flags /DRENODX_NRD_D3D11=1 -I $copy "-imsvc$copy\nrd" "-imsvc$gathers" -I $addon -I $PSScriptRoot -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "-imsvc$External\reshade" "-imsvc$External\frozen\include" "-imsvc$External\Detours\include" "-imsvc$External\gtl\include" "$PSScriptRoot\tests.cpp" "/Fo:$($build[0]).obj" "/Fe:$($build[0]).exe" /link d3d11.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
     if ($LASTEXITCODE -ne 0) { throw "tw_nrd11: $($build[0]) failed" }
   }
