@@ -22,6 +22,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <d3d11.h>
@@ -228,8 +229,8 @@ static void Bind(const Scene& scene) {
   arrays[0] = 32.f;
   for (size_t layer = 0; layer < 4; ++layer) at(&arrays, 1 + layer, {static_cast<float>(scene.sizes[layer]), 0.f, 0.2f + 0.2f * static_cast<float>(layer), 0.f});
   at(&arrays, 403, {100.f, 100.f, 100.f, 100.f});
-  std::vector<float> mapping(2048);
-  for (size_t entry = 0; entry < 16; ++entry) mapping[entry] = static_cast<float>(entry % 4);
+  std::vector<float> mapping(2048 * 4);  // an array's floats take a register each
+  for (size_t entry = 0; entry < 16; ++entry) mapping[entry * 4] = static_cast<float>(entry % 4);
   std::vector<float> box = {static_cast<float>(scene.middle[0]) - extent_x, static_cast<float>(scene.middle[1]) - extent_y,
                             static_cast<float>(scene.middle[0]) + extent_x, static_cast<float>(scene.middle[1]) + extent_y,
                             scene.turn, 0.f, 0.f, 0.f, 0.f, 1.f, 2.f, 3.f};
