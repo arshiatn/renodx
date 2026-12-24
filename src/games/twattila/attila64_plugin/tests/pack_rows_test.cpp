@@ -552,7 +552,9 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
     Set({.helpers = ((random() % 8 == 0) ? static_cast<uint32_t>(random() % 3) : 3),
          .keep = random() % 2 == 0,
          .check = random() % 8 == 0,
-         .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY)});
+         .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY),
+         // In every eighth scene the row takes whole lists only: the later calls, the views' too, are the game's.
+         .min_parts = ((round % 8 == 7) ? world.list_count : 1)});
     ResetCheck();
     if (random() % 2 == 0) {
       slow = {.point = static_cast<int>(random() % 5), .microseconds = 5u << (random() % 6)};
@@ -600,8 +602,9 @@ void TestRefusedMap() {
     world.fail_at = map;
     const Result game = Run(world, WHO_GAME);
     game_windows[map] = refused_window;
-    for (const bool keep : {false, true}) {
-      Set({.keep = keep});
+    // With the list's length as the least the row takes, the second call (map 1) has too few parts for it.
+    for (const Setup& setup : {Setup{}, Setup{.keep = true}, Setup{.min_parts = world.list_count}}) {
+      Set(setup);
       const Result ours = Run(world, WHO_OURS);
       open += ((refused_window == 0) ? 0 : 1);
       if (!(game == ours)) {

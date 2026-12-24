@@ -649,6 +649,13 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
       if (views.on && reason != REASON_THREAD) {
         NotePack(self, first, end, return_address);
       }
+    } else if (reason == REASON_FEW && return_address == PREPARE_RETURN) {
+      // The list's last parts: a refused map leaves an empty window here too (below).
+      const bool result = state.game(self, context, flag, list, texture, cursor, end, written);
+      if (!result) {
+        *cursor = 0;
+      }
+      return result;
     }
     [[clang::musttail]] return state.game(self, context, flag, list, texture, cursor, end, written);
   }
