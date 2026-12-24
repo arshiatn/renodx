@@ -15,9 +15,15 @@
 // From DLSS's frame generation to FSR's or XeSS's while on (R-2919; main.cpp's open_generation), part `switch`; the
 // helper's memory is read here (Windows' counter of its process, the one its own lines show):
 // W1 FSR's (XeSS's) 14 s after the switch holds at most 144 MB (M1's bar) more than before DLSS's first start.
-// W2 DLSS again 5 s after the switch: no frame missed in 14 s, no release meanwhile, and at least half of the frames of as
-//    long a stretch before the switch (a release that goes on beside it stops it and makes its buffers again after each).
-// Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE.
+// W2 DLSS again 5 s after the switch: no frame missed in 14 s, no release meanwhile, and at least half of the rate
+//    before the switch (a release that goes on beside it stops it and makes its buffers again after each); and DLSS-G is on
+//    at its end (one that stays off misses nothing and is faster).
+// W3 DLSS, FSR for 3 s, then XeSS for 14 s: the release goes on beside the third one, W1's bar and one line.
+// W4 FSR again, the same size: its window is the top one of the game's, over DLSS's hidden one (frame_generation.hpp hides the
+//    first it finds).
+// Without a bar: the first release's steps after a Reflex limit of 5 frames a second (its nine presents are not to be paced).
+// Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
+// must fail W3 and W4: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too: the steps to compare with).
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <winternl.h>
@@ -263,7 +269,10 @@ int Child(bool switch_part) {
         std::printf("NOT RUN: %s's frame generation does not start here (%s)\n", bridge_api::FG_BACKEND_NAMES[other], bridge_api::FrameGenerationStatus().c_str());
       }
     }
-    if (alone[bridge_api::FG_BACKEND_FSR] < 0 || !stretch(bridge_api::FG_BACKEND_DLSS, 2000)) {
+    request.frame_limit = 5;
+    const bool limited = alone[bridge_api::FG_BACKEND_FSR] >= 0 && stretch(bridge_api::FG_BACKEND_DLSS, 2000);
+    request.frame_limit = 0;
+    if (!limited) {
       std::printf("NOT RUN: no switch without both (%s)\n", bridge_api::FrameGenerationStatus().c_str());
       bridge_api::Shutdown();
       return 2;
@@ -284,15 +293,37 @@ int Child(bool switch_part) {
       check(over <= 144, std::format("W1 {} holds {} MB more than before DLSS's first start (at most 144)", name, over));
       check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, std::format("W1 one line of DLSS's release beside {}", name));
     }
+    // A second switch (a new set) while DLSS's release waits for its second step.
+    if (alone[bridge_api::FG_BACKEND_XESS] >= 0) {
+      const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const bool started = stretch(bridge_api::FG_BACKEND_DLSS, 2000) && stretch(bridge_api::FG_BACKEND_FSR, 3000)
+                           && stretch(bridge_api::FG_BACKEND_XESS, 14000);
+      const long over = helper_memory() - alone[bridge_api::FG_BACKEND_XESS];
+      check(started && over <= 144, std::format("W3 DLSS, FSR for 3 s, then XeSS: {} MB more than XeSS alone (at most 144)", over));
+      check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
+    }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
+    const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
     const std::optional<Stretch> between = stretch(bridge_api::FG_BACKEND_FSR, 5000);
     const std::string log_before = ReadLog();
+    // Else W2 tests nothing: the release had ended before DLSS came back.
+    check(Numbers(log_before, LET_GO, "memory now ").size() == lines_before, "W2 the release still waits when DLSS comes back");
     const std::optional<Stretch> again = stretch(bridge_api::FG_BACKEND_DLSS, 14000);
+    const std::string again_status = bridge_api::FrameGenerationStatus();
     const std::string log_after = ReadLog();
     check(before && between && again && again->missed == 0, std::format("W2 DLSS again 5 s after the switch: {} frames missed", (again ? static_cast<int>(again->missed) : -1)));
     check(before && again && again->per_second >= before->per_second / 2.0,
           std::format("W2 {:.1f} frames a second again, {:.1f} before (at least half)", (again ? again->per_second : 0.0), (before ? before->per_second : 0.0)));
+    // fg_d3d12.hpp UpdateStatus: said only while generation is applied (a hidden desktop shows no generated frame).
+    check(again_status.starts_with("Frame generation: on,"), std::format("W2 DLSS-G on again ({})", again_status));
     check(Numbers(log_before, LET_GO, "memory now ").size() == Numbers(log_after, LET_GO, "memory now ").size(), "W2 no release while DLSS runs");
+    const bool fsr_again = stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value();
+    const HWND top = GetWindow(window, GW_CHILD);
+    const HWND under = (top != nullptr ? GetWindow(top, GW_HWNDNEXT) : nullptr);
+    check(fsr_again && under != nullptr && IsWindowVisible(top) && !IsWindowVisible(under), "W4 FSR's window again lies over DLSS's hidden one");
+    const std::vector<long> firsts = Numbers(log_after, LET_GO, "(steps ");
+    const std::vector<long> seconds = Numbers(log_after, LET_GO, " and ");
+    if (!firsts.empty() && !seconds.empty()) std::printf("REFLEX steps %ld and %ld ms after a limit of 5 frames a second\n", firsts.front(), seconds.front());
     for (size_t at = log_after.find(LET_GO); at != std::string::npos; at = log_after.find(LET_GO, at + 1)) {
       std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
     }
