@@ -937,15 +937,25 @@ class RtScene12 {
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); made again (Refused).
-    // RENODX_TW_TEST_SCENE_REFUSED=<k> (tests): the process's first k are refused.
-    static std::atomic_long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_SCENE_REFUSED");
-    const bool test_refused = test_refusals.fetch_sub(1, std::memory_order_relaxed) > 0;
-    if (test_refused) device_.Reset();
-    const HRESULT made = (test_refused ? DXGI_ERROR_DEVICE_REMOVED
-                                       : (device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()))));
-    refused_ = FAILED(made);
-    if (refused_) {
-      status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+    // RENODX_TW_TEST_SCENE_REFUSED=<k> (tests): the process's first k are refused; -1: each, as on a card without feature level 12_0.
+    static const long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_SCENE_REFUSED");
+    static std::atomic_long test_devices = 0;
+    HRESULT made = S_OK;
+    if (test_refusals < 0) {
+      device_.Reset();
+      made = DXGI_ERROR_UNSUPPORTED;
+    } else if (test_devices.fetch_add(1, std::memory_order_relaxed) < test_refusals) {
+      device_.Reset();
+      made = DXGI_ERROR_DEVICE_REMOVED;
+    } else if (!device_) {
+      made = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()));
+    }
+    // "The specified device interface or feature level is not supported on this system" (winerror.h) is the card's answer, for good.
+    refused_ = FAILED(made) && made != DXGI_ERROR_UNSUPPORTED;
+    if (FAILED(made)) {
+      std::string no_device = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+      if (!refused_) return Fail(std::move(no_device));
+      status_ = std::move(no_device);
       return false;
     }
 #if defined(RENODX_AFTERMATH)

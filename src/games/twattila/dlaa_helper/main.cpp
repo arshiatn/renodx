@@ -939,7 +939,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto scene_status = [&]() -> std::string {
     if (scene_off()) return RT_OFF;
     if (scene_too_old()) return "Ray tracing needs a newer version of this game's add-on";
-    if (scene_making.valid()) {
+    // A refused device's remake shows the refusal until the new device stands: one line in the game's log, not two a second.
+    if (scene_making.valid() && (!scene->Refused() || making_scene->DeviceReady())) {
       const auto [ready, asked] = making_scene->ProgramsReady();
       if (asked == 0) return "Ray tracing starts: its device is being made";
       return std::format("Ray tracing starts: {} of {} programs ready", ready, asked);
@@ -2523,7 +2524,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                                              : proxy_generation->Failed())) {
         open_generation();
       }
-      if (!replayable && scene->Refused() && scene_wanted() && !scene_idle && !scene_making.valid()) {
+      // FSR's or XeSS's comes later in this request, and would wait for ray tracing's: first.
+      const bool upscaler_first = other_upscaler() && !upscaler_tried && !upscaler->Settled();
+      if (!replayable && scene->Refused() && scene_wanted() && !scene_idle && !scene_making.valid() && !upscaler_first) {
         scene_tried = false;
         open_scene();
       }

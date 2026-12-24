@@ -7,6 +7,8 @@
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
 
+#include <filesystem>
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -89,6 +91,7 @@ struct Menus {
   UINT width = 1920;
   UINT height = 1080;
   uint32_t features = 0;
+  uint32_t upscaler = bridge_api::UPSCALER_DLSS;
   bool guides = false;
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
@@ -98,7 +101,7 @@ struct Menus {
 
   void Present() {
     const auto started = Clock::now();
-    bridge_api::WarmAhead(game.device.Get(), features, bridge_api::UPSCALER_DLSS, width, height);
+    bridge_api::WarmAhead(game.device.Get(), features, upscaler, width, height);
     longest_present = std::max(longest_present, MsSince(started));
     Sleep(16);
   }
@@ -127,7 +130,7 @@ struct Menus {
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
   }
   bool Prepare() {
-    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false);
+    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler);
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -485,7 +488,9 @@ int RunCase(std::string_view name) {
   if (name == "refused_battle") {
     // Windows refuses ray tracing's device while GPU resets are fresh (R-2938; RENODX_TW_TEST_SCENE_REFUSED=<k>: the first k), and a set of
     // another size comes meanwhile: DLSS answers every frame, no request makes the rays, they come by themselves after the last refusal.
-    // The same battle first without a refusal: its longest request is the other's measure.
+    // The same battle first without a refusal: its longest request is the other's measure. The game's log gets a line each time the part
+    // of ray tracing's status before ": " changes (dlaa_bridge.hpp Evaluate): the first start, the refusal, the start that is not refused,
+    // the rays, and one to spare. RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=300 with it: a remake long enough to be seen.
     std::array<wchar_t, 16> value = {};
     Check(GetEnvironmentVariableW(L"RENODX_TW_TEST_SCENE_REFUSED", value.data(), static_cast<DWORD>(value.size())) != 0, "RENODX_TW_TEST_SCENE_REFUSED=<k> for this case");
     const long refusals = std::wcstol(value.data(), nullptr, 10);
@@ -504,8 +509,15 @@ int RunCase(std::string_view name) {
       menus.features = WARM_DLSS | WARM_RAY_TRACING;
       menus.rays = true;
       unsigned skipped = 0;
+      unsigned said = 0;
+      std::string last_said;
       const auto frame = [&] {
         skipped += menus.Evaluate(false) ? 0u : 1u;
+        const std::string status = TraceStatus();
+        if (const std::string line = status.substr(0, status.find(": ")); line != last_said) {
+          last_said = line;
+          ++said;
+        }
         menus.Trace();
       };
       const auto asked = Clock::now();
@@ -527,27 +539,60 @@ int RunCase(std::string_view name) {
       const size_t made = log.rfind(RAYS_MADE);
       const long making_ms = (made == std::string::npos) ? 0 : std::strtol(log.c_str() + made + RAYS_MADE.size(), nullptr, 10);
       std::printf("RESULT refused_battle, %ld refused: opened %.0f ms after %s, made in %ld ms on its own thread, at most %ld ms of it inside a request; the longest "
-                  "request %.1f ms; %u frames without DLSS; the refusal said %u times, opened %u times\n",
+                  "request %.1f ms; %u frames without DLSS; the refusal said %u times, opened %u times, %u lines in the game's log\n",
                   refused ? refusals : 0L, opened_ms, refused ? "the first refusal" : "the rays were asked for", making_ms, inside, menus.longest_request, skipped, Lines(REFUSED),
-                  Lines(RAYS_OPENED));
+                  Lines(RAYS_OPENED), said);
       if (refused) {
         Check(inside <= 500, "no request makes the refused rays");
         Check(longest[1] <= longest[0] + 500.0, "no request longer than without a refusal");
         Check(skipped == 0, "DLSS answers every frame");
         Check(Lines(REFUSED) == 1 && Lines(RAYS_OPENED) == 1, "the refusal said once, the rays opened once");
+        Check(said <= 5, "the refusal is one line in the game's log, not two a second");
         Check(opened_ms <= (1000.0 * static_cast<double>(refusals)) + 5000.0 + static_cast<double>(making_ms), "the rays back by themselves");
       } else {
         Check(Lines(RAYS_OPENED) != 0, "the rays opened without a refusal");
         Shutdown();
         CheckClosed();
         ForgetEndedHelper();
+        // The next helper's log starts anew; Tell counts its lines from this one's.
+        std::array<wchar_t, MAX_PATH> exe = {};
+        GetModuleFileNameW(nullptr, exe.data(), MAX_PATH);
+        Check(DeleteFileW((std::filesystem::path(exe.data()).parent_path() / L"renodx-tw-dlaa64.log").c_str()) != FALSE, "the ended helper's log removed");
       }
     }
     return end();
   }
+  if (name == "refused_upscaler") {
+    // FSR's and ray tracing's devices both refused at the start (RENODX_TW_TEST_UPSCALER_REFUSED=1, RENODX_TW_TEST_SCENE_REFUSED=1,
+    // RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1: each making says its start): FSR's again first, ray tracing's once FSR has its own. FSR's comes
+    // later in a request than ray tracing's, and would wait for it.
+    menus.upscaler = UPSCALER_FSR;
+    menus.rays = true;
+    const auto makings = [] { return Lines("Test: ray tracing's making held"); };
+    unsigned refused_frames = 0;
+    bool upscaler_refused = false;
+    for (const auto started = Clock::now(); makings() < 2 && MsSince(started) < END_LIMIT;) {
+      menus.Trace();
+      if (makings() == 2) break;
+      menus.Evaluate(false);
+      if (makings() == 2) break;
+      upscaler_refused = std::string_view(bridge.status).starts_with("Upscaling: no D3D12 device");
+      refused_frames += (upscaler_refused ? 1u : 0u);
+    }
+    std::printf("RESULT refused_upscaler: FSR's device refused in %u frames, %s when ray tracing's was asked for again\n", refused_frames,
+                upscaler_refused ? "still refused" : "made");
+    Check(refused_frames != 0 && makings() == 2, "both refused, ray tracing's asked for again");
+    Check(!upscaler_refused, "FSR's device first, then ray tracing's");
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT;) {
+      menus.Evaluate(false);
+      menus.Trace();
+    }
+    Check(Lines(RAYS_OPENED) == 1, "the rays back by themselves");
+    return end();
+  }
   if (name == "other_card") {
-    // A card without ray tracing is no refusal (RENODX_TW_FAKE_VENDOR=1002, RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1: each making says its
-    // start): one making, however long the battle.
+    // A card without ray tracing is no refusal (RENODX_TW_FAKE_VENDOR=1002, or RENODX_TW_TEST_SCENE_REFUSED=-1: no feature level 12_0;
+    // RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1: each making says its start): one making, however long the battle.
     menus.features = WARM_DLSS | WARM_RAY_TRACING;
     menus.rays = true;
     Check(menus.PresentUntil([] { return Lines("Test: ray tracing's making held") != 0; }), "the rays' making started");
@@ -585,6 +630,8 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(true, "Ray Reconstruction answers after a pause");
     Check(Lines("Warmed ahead (the settings): DLSS's runtime in") == 1, "DLSS's runtime not started again beside Ray Reconstruction");
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
+    std::printf("RESULT all_in_battle: the rays opened %u times, made %u times, Ray Reconstruction made %u times, frame generation opened %u times\n", Lines(RAYS_OPENED), RaysMade(),
+                Lines(RECONSTRUCTION_MADE), Lines("Frame generation (DLSS) opened in"));
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
     for (const std::string_view word : {"failed", "refused", "lost"}) Check(Lines(word) == 0, "nothing failed");
