@@ -16,8 +16,8 @@ if (-not (Test-Path -LiteralPath $Census)) { throw "The census's shaders are not
 
 # post: after the tone map (UNORM targets in the game), pre: before it (float targets).
 $passes = [ordered]@{
-  '88B0D842' = 'pre'; '629F6276' = 'pre'; '25539638' = 'pre'
-  'B7FC46C3' = 'post'; 'DDBCD866' = 'post'; '20163A55' = 'post'; '8F114E47' = 'post'
+  '88B0D842' = 'pre'; '629F6276' = 'pre'; '25539638' = 'pre'; 'B7FC46C3' = 'pre'
+  'DDBCD866' = 'post'; '20163A55' = 'post'; '8F114E47' = 'post'
 }
 # The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
 if (-not $Fxc) { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
@@ -50,8 +50,9 @@ foreach ($hash in $passes.Keys) {
   if ($mutantExit -ne 0) { throw "fxc failed: the wrong copy of $($source.Name)" }
   # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
   # projection of the two cascades' widths and far planes, which the trace does not hold); the cascade atlas (Shadow,
-  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048).
-  $row = if ($hash -eq '8F114E47') { " soft cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" } else { '' }
+  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048), the traced camera's rays (noise in their place: every pixel
+  # outside the sun's map, lit). SMAA's edges: the game searched 8-bit pictures, ours the uncut ones (cut).
+  $row = if ($hash -eq '25539638' -or $hash -eq 'B7FC46C3') { ' cut' } elseif ($hash -eq '8F114E47') { " soft camera cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" } else { '' }
   $manifest += "$hash $($passes[$hash]) $game $addon $mutant$row"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'

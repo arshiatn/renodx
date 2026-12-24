@@ -39,7 +39,7 @@ constexpr UINT HEIGHT = 720;
 constexpr const char* SETTINGS = "1:rendering_mode=1;2:rendering_mode=0;3:rendering_mode=1;4:local_light=2;5:local_light=0;6:player_light=2;7:ui_off=1";
 constexpr std::string_view VERTEX_SHADER = R"(
 void main(uint id : SV_VertexID, out float4 position : SV_Position, out float4 a : TEXCOORD0, out float4 b : TEXCOORD1, out float4 c : TEXCOORD2) {
-  position = float4(id == 1 ? 3.f : -1.f, id == 2 ? 3.f : -1.f, 0.f, 1.f);
+  position = float4(id == 2 ? 3.f : -1.f, id == 1 ? 3.f : -1.f, 0.f, 1.f);  // clockwise: a front face
   a = float4(0.f, 0.f, 1.f, 1.f);
   b = float4(0.f, 0.f, 2.f, 1.f);
   c = 0.f;
@@ -249,23 +249,23 @@ int main(int argc, char** argv) {
     const auto& [shaft, lamp, party, interface_white] = steps[index];
     std::printf("second %zu: light shaft %.3f, lamp %.4f, party %.4f, interface %.3f\n", index, shaft, lamp, party, interface_white);
   }
-  const auto near = [](float value, float wanted) { return std::abs(value - wanted) < 0.004f; };
-  const auto sdr_rule = [&](const Step& step) { return near(step.shaft, 1.f); };
-  Check(near(steps[1].shaft, 3.f), "HDR: a light shaft of 3 stays 3");
+  const auto is_near = [](float value, float wanted) { return std::abs(value - wanted) < 0.004f; };
+  const auto sdr_rule = [&](const Step& step) { return is_near(step.shaft, 1.f); };
+  Check(is_near(steps[1].shaft, 3.f), "HDR: a light shaft of 3 stays 3");
   Check(sdr_rule(steps[2]), "Rendering Mode SDR: cut at 1 as in the game");
-  Check(near(steps[3].shaft, 3.f), "HDR again: 3");
+  Check(is_near(steps[3].shaft, 3.f), "HDR again: 3");
   Check(!sdr_rule(steps[1]), "planted fault, SDR on the HDR modes' way: caught");
   const float lamp = steps[1].lamp;
-  Check(near(lamp, 0.9f), "the lamp at 1: the game's");
-  Check(near(steps[4].lamp, 2.f * lamp), "Local Light Intensity 2: twice");
-  Check(near(steps[5].lamp, 0.f), "Local Light Intensity 0: none");
-  Check(near(steps[6].lamp, 0.f), "planted fault, the party's row in its place: caught (it does not light the lamp)");
+  Check(is_near(lamp, 0.9f), "the lamp at 1: the game's");
+  Check(is_near(steps[4].lamp, 2.f * lamp), "Local Light Intensity 2: twice");
+  Check(is_near(steps[5].lamp, 0.f), "Local Light Intensity 0: none");
+  Check(is_near(steps[6].lamp, 0.f), "planted fault, the party's row in its place: caught (it does not light the lamp)");
   const float party = steps[1].party;
-  Check(near(party, 0.9f), "the party's light at 1: the game's");
-  Check(near(steps[6].party, 2.f * party), "Player Light Intensity 2: twice");
-  Check(near(steps[4].party, party) && near(steps[5].party, party), "planted fault, the lamps' row in its place: caught (it does not light the party)");
+  Check(is_near(party, 0.9f), "the party's light at 1: the game's");
+  Check(is_near(steps[6].party, 2.f * party), "Player Light Intensity 2: twice");
+  Check(is_near(steps[4].party, party) && is_near(steps[5].party, party), "planted fault, the lamps' row in its place: caught (it does not light the party)");
   Check(steps[1].interface_white > 0.9f && steps[6].interface_white > 0.9f, "the interface is there");
-  Check(near(steps[7].interface_white, 0.f), "UI Off (Screenshots): it is gone");
+  Check(is_near(steps[7].interface_white, 0.f), "UI Off (Screenshots): it is gone");
   std::printf("%s\n", (failures == 0 ? "PASS" : "FAIL"));
   // ReShade and the add-on go with the process.
   context->ClearState();

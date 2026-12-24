@@ -102,7 +102,7 @@ static int DrawCases(const std::filesystem::path& shader_path, const std::filesy
   constexpr size_t INJECTION_BYTES = 32 * 4;
   constexpr size_t PICTURE_BYTES = size_t{SIZE} * SIZE * 16;
   constexpr std::string_view VERTEX_SHADER =
-      "float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3.f : -1.f, id == 2 ? 3.f : -1.f, 0.f, 1.f); }";
+      "float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.f : -1.f, id == 1 ? 3.f : -1.f, 0.f, 1.f); }";  // clockwise: a front face
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
