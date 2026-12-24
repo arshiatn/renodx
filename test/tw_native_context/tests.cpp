@@ -1033,7 +1033,7 @@ int main() {
       const std::unique_lock lock(runtime.mutex);
       runtime.captured_vertices = 0;
       runtime.captures.clear();
-      runtime.slices.clear();
+      runtime.masks.clear();
       runtime.captured_keys.clear();
     };
     forget_capture();
