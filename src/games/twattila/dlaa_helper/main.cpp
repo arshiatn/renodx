@@ -2884,6 +2884,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .preset = shared->ray_reconstruction_preset,
           .hit_distance = version >= 17 && shared->rr_hit_distance_written != 0,
           .extra_inputs = (version >= 25) ? shared->rr_extra_written : 0u,
+          .mirrors = &scene->Mirrors(),
+          .paths_frame = shared->rt_frame,
       };
       std::copy_n(shared->world_to_view, 16, reconstruct.world_to_view.begin());
       std::copy_n(shared->view_to_clip, 16, reconstruct.view_to_clip.begin());

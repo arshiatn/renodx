@@ -56,6 +56,7 @@
 #include "../rt_material_forms.h"
 #include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
+#include "./pt_psr_share.hpp"
 #include "./rt_body_map.h"
 #include "./rt_body_pairs.hpp"
 #include "./rt_camera.hpp"
@@ -975,7 +976,7 @@ class RtScene12 {
     }
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.
-    pt_formats_ = std::ranges::all_of(std::array{PT_DUP_MAP_FORMAT, PT_SMOOTHED_FORMAT}, [&](DXGI_FORMAT format) {
+    pt_formats_ = std::ranges::all_of(std::array{PT_DUP_MAP_FORMAT, PT_SMOOTHED_FORMAT, PT_PSR_FORMATS[0], PT_PSR_FORMATS[1]}, [&](DXGI_FORMAT format) {
       D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = format};
       return SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
              && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
@@ -1716,6 +1717,10 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HitMaterialData::VIEWS_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + HitMaterialData::VIEWS_READ},
+        // What the mirrors show (rt_pt_psr.hlsli): u148 to u151, u183.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_PSR_DEPTH - PT_PSR_PLANES, .BaseShaderRegister = 148,
+         .OffsetInDescriptorsFromTableStart = PT_PSR_PLANES},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 183, .OffsetInDescriptorsFromTableStart = PT_PSR_DEPTH},
 #if defined(RENODX_PT_REUSE_TESTS)
         // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
@@ -3016,6 +3021,7 @@ class RtScene12 {
     gi_frame_ = UINT32_MAX;
     DropPt();
     pt_refused_bytes_ = UINT64_MAX;
+    pt_psr_refused_bytes_ = UINT64_MAX;
     pt_ready_ = false;
     body_table_ = {.scene = body_table_.scene};  // the meshes stay, and each knows the number of the scene it was last in (MeshPlaces)
     body_answers_.Reset();
@@ -3360,6 +3366,8 @@ class RtScene12 {
 
   // The queue its requests go to (main.cpp's frame boundaries for Nsight Graphics).
   [[nodiscard]] ID3D12CommandQueue* Queue() const { return queue_.Get(); }
+  // What the mirrors show, for Ray Reconstruction (any thread).
+  [[nodiscard]] const PsrShare& Mirrors() const { return mirrors_; }
 
   // The frame's whole list of torches the add-on sent (v46; empty: none), before each request.
   void UseLightList(std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> list) { light_list_ = std::move(list); }
@@ -3652,6 +3660,8 @@ class RtScene12 {
         UseName{"pt_smoothed", PT_SMOOTHED, [](RtScene12* scene) { return scene->pt_smoothed_.data(); }, 2},
         UseName{"pt_previous_surface", PT_PREVIOUS_SURFACE, [](RtScene12* scene) { return scene->pt_previous_surface_.data(); }, 3},
         UseName{"pt_selection", PT_SELECTION, [](RtScene12* scene) { return std::addressof(scene->pt_selection_); }},
+        UseName{"pt_psr", PT_PSR_PLANES, [](RtScene12* scene) { return scene->pt_psr_.data(); }, static_cast<UINT>(PsrShare::COUNT)},
+        UseName{"pt_psr_depth", PT_PSR_DEPTH, [](RtScene12* scene) { return std::addressof(scene->pt_psr_depth_); }},
         UseName{"pt_neighbour_offsets", PT_NEIGHBOUR_PAIRS, [](RtScene12* scene) { return std::addressof(scene->pt_offsets_); }},
 #if defined(RENODX_PT_REUSE_TESTS)
         UseName{"pt_pair_slots", PT_PAIR_SLOTS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_slots_); }},
@@ -6876,6 +6886,7 @@ class RtScene12 {
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
+      pt_psr_refused_bytes_ = UINT64_MAX;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -7006,6 +7017,7 @@ class RtScene12 {
       pt_unasked_ = (pt_asked_last ? 0u : pt_unasked_ + 1);
       if (pt_unasked_ >= 2) {
         pt_refused_bytes_ = UINT64_MAX;  // chosen again, it is tried again
+        pt_psr_refused_bytes_ = UINT64_MAX;
         if (std::exchange(pt_asked_hybrid_, false)) {
           di_ok_.fetch_and(~(dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM));
         }
@@ -8235,8 +8247,17 @@ class RtScene12 {
               words += word;
             }
           }
-          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), frame)) {
+          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame)) {
             words = " memory";
+          }
+          if (words.empty() && lobes_sent && pt_psr_[0]) {
+            // The list's barriers for `textures` went out before the planes were there; the one at its end holds them.
+            std::array<D3D12_RESOURCE_BARRIER, PsrShare::COUNT> to_written = {};
+            for (size_t plane = 0; plane < pt_psr_.size(); ++plane) {
+              to_written[plane] = Transition(pt_psr_[plane].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+              textures.emplace_back(pt_psr_[plane].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            list->ResourceBarrier(static_cast<UINT>(to_written.size()), to_written.data());
           }
           pt_ready_ = words.empty();
           if (words.empty() && frame - pt_from_frame_ >= PT_WAITS) {
@@ -9000,6 +9021,7 @@ class RtScene12 {
           }
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
           pt_frame.lobes = lobes_sent;
+          pt_frame.psr = lobes_sent && pt_psr_[0];
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
           pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
@@ -11567,6 +11589,9 @@ class RtScene12 {
     BODY_TABLE_WRITTEN = LATE_END,
     // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
     GUIDE_NORMALS_WRITTEN,
+    // u148-u151, u183: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
+    PT_PSR_PLANES,
+    PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
     HIT_MATERIALS,
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -11605,6 +11630,7 @@ class RtScene12 {
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }
+  static_assert(PT_PSR_DEPTH - PT_PSR_PLANES + 148 == 152);
   // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
   // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
   // (RG16f+)"]; nrd_bounce_motion_ RG16F or RG32F).
@@ -11617,9 +11643,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 35;
+  static constexpr size_t TABLE_RANGES = 37;
 #else
-  static constexpr size_t TABLE_RANGES = 33;
+  static constexpr size_t TABLE_RANGES = 35;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14301,6 +14327,9 @@ class RtScene12 {
   static constexpr DXGI_FORMAT PT_DUP_MAP_FORMAT = DXGI_FORMAT_R8G8_UNORM;
   static constexpr DXGI_FORMAT PT_SMOOTHED_FORMAT = DXGI_FORMAT_R16_FLOAT;
   static constexpr UINT PT_RESERVOIR_BYTES = 64;
+  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours.
+  static constexpr std::array<DXGI_FORMAT, PsrShare::COUNT> PT_PSR_FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_UINT,
+                                                                               DXGI_FORMAT_R32_UINT};
   // Its views, null where a resource is not there.
   void WritePtViews() const {
     const auto elements = [](const ComPtr<ID3D12Resource>& buffer, UINT bytes) { return buffer ? static_cast<UINT>(buffer->GetDesc().Width / bytes) : 1u; };
@@ -14323,6 +14352,10 @@ class RtScene12 {
     for (UINT plane = 0; plane < pt_previous_surface_.size(); ++plane) {
       Written(pt_previous_surface_[plane].Get(), DXGI_FORMAT_R32_UINT, PT_PREVIOUS_SURFACE + plane);
     }
+    for (UINT plane = 0; plane < pt_psr_.size(); ++plane) {
+      Written(pt_psr_[plane].Get(), PT_PSR_FORMATS[plane], PT_PSR_PLANES + plane);
+    }
+    Written(pt_psr_depth_.Get(), DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
 #if defined(RENODX_PT_REUSE_TESTS)
     const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -15971,6 +16004,12 @@ class RtScene12 {
     return true;
   }
 
+  // What the mirrors show let go of, as DropPt's. Ray Reconstruction holds the planes it has opened until it has waited itself.
+  void DropPsr() {
+    mirrors_.Set({});
+    pt_psr_ = {};
+    pt_psr_depth_.Reset();
+  }
   // ReSTIR PT's memory let go of, once the GPU is past every list that may read it (the caller waited).
   void DropPt() {
     pt_reservoirs_.Reset();
@@ -15980,6 +16019,7 @@ class RtScene12 {
     pt_dup_map_.Reset();
     pt_smoothed_ = {};
     pt_previous_surface_ = {};
+    DropPsr();
 #if defined(RENODX_PT_REUSE_TESTS)
     pt_pair_slots_.Reset();
     pt_pair_words_.Reset();
@@ -16012,8 +16052,9 @@ class RtScene12 {
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
   // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
-  // set, a new scene or the mode chosen again).
-  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame) {
+  // set, a new scene or the mode chosen again). `mirrors`: the planes of what the mirrors show too, kept from then on; without room for
+  // them it runs without (said, tried again like the rest).
+  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
     const PtSizes sizes = PtSizesOf(width, height);
@@ -16043,9 +16084,13 @@ class RtScene12 {
     const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u);
 #endif
     if (bytes >= pt_refused_bytes_) return false;
+    const uint64_t pixels = uint64_t{width} * height;
+    const uint64_t psr_bytes = pixels * (passes.select ? 34 : 32);  // rt_pt_psr.hlsli
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
-    if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps) return true;
+    const auto psr_lacks = [&] { return !pt_psr_[0] || (passes.select && !pt_psr_depth_); };
+    bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_;
+    if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps && !(psr && psr_lacks())) return true;
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
     if (!sized) {
@@ -16053,6 +16098,7 @@ class RtScene12 {
     }
     if (!passes.select) {
       pt_selection_.Reset();
+      pt_psr_depth_.Reset();
     }
     if (!maps) {
       pt_sample_ids_.Reset();
@@ -16073,11 +16119,34 @@ class RtScene12 {
       const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format) {
         return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, {width, height});
       };
+      const auto psr_planes = [&] {
+        if (pt_psr_[0]) return true;
+        constexpr D3D12_HEAP_PROPERTIES HEAP = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+        PsrShare::Handles handles = {};
+        for (size_t plane = 0; plane < pt_psr_.size(); ++plane) {
+          const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = 1, .MipLevels = 1,
+                                            .Format = PT_PSR_FORMATS[plane], .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+          if (FAILED(device_->CreateCommittedResource(&HEAP, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                      IID_PPV_ARGS(pt_psr_[plane].GetAddressOf())))
+              || FAILED(device_->CreateSharedHandle(pt_psr_[plane].Get(), nullptr, GENERIC_ALL, nullptr, &handles[plane]))) {
+            for (const HANDLE made_handle : handles) {
+              if (made_handle != nullptr) {
+                CloseHandle(made_handle);
+              }
+            }
+            pt_psr_ = {};
+            return false;
+          }
+        }
+        mirrors_.Set(handles);
+        return true;
+      };
       return buffer(std::addressof(pt_reservoirs_), sizes.reservoir_bytes)
              && (!passes.select || buffer(std::addressof(pt_selection_), sizes.selection_bytes))
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
+             && (!psr || (psr_planes() && (!passes.select || texture(std::addressof(pt_psr_depth_), DXGI_FORMAT_R16_FLOAT))))
 #if defined(RENODX_PT_REUSE_TESTS)
              // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
              && (test.reuse.partners == 0
@@ -16093,13 +16162,17 @@ class RtScene12 {
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
     // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
     // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
-    const uint64_t pixels = uint64_t{width} * height;
-    const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
-                            + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
-                            + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);      // R32, R8G8, two R16
+    const auto lacks = [&] {
+      return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
+             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
+             + ((maps && !pt_dup_map_) ? pixels * 10 : 0u)       // R32, R8G8, two R16
+             + ((psr && psr_lacks()) ? psr_bytes : 0u);
+    };
+    uint64_t needed = 0;
     constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
     uint64_t room = UINT64_MAX;  // as last read
     const auto fits = [&] {
+      needed = lacks();
       room = UINT64_MAX;
       if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
           memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
@@ -16130,9 +16203,8 @@ class RtScene12 {
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       return needed == 0 || room >= needed + KEPT_FREE;
     };
-    const bool fitted = fits();
-    bool made = fitted && make();
-    if (!fitted) {
+    const auto fit_and_make = [&] {
+      if (fits()) return make();
       // ReSTIR GI's memory goes for it only where that makes the room: refused all the same, its light would start again for nothing.
       uint64_t gi_bytes = 0;
       for (ID3D12Resource* resource : {reuse_samples_[0].Get(), reuse_samples_[1].Get(), reuse_data_[0].Get(), reuse_data_[1].Get(), reuse_surface_[0].Get(),
@@ -16142,9 +16214,20 @@ class RtScene12 {
         const D3D12_RESOURCE_DESC desc = resource->GetDesc();
         gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
       }
-      if (room + gi_bytes >= needed + KEPT_FREE) {
-        DropGi();
-        made = fits() && make();
+      if (room + gi_bytes < needed + KEPT_FREE) return false;
+      DropGi();
+      return fits() && make();
+    };
+    bool made = fit_and_make();
+    if (!made && psr) {
+      psr = false;
+      pt_psr_refused_bytes_ = bytes + psr_bytes;
+      DropPsr();
+      made = fit_and_make();
+      if (made) {
+        slow_report_ += std::format("{}[TW ray tracing] No memory for what the mirrors show ({} MB of video memory with {} MB more left free, {} MB are "
+                                    "free): Ray Reconstruction gets the mirrors' own surfaces.",
+                                    (slow_report_.empty() ? "" : "\n"), psr_bytes >> 20, KEPT_FREE >> 20, room >> 20);
       }
     }
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -24740,6 +24823,12 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
+    // RENODX_TW_PLAY_PT_PSR=1 (tests): with each kept Light Bounce of ReSTIR PT, what its mirrors show.
+    static const bool pt_psr = GetEnvironmentVariableW(L"RENODX_TW_PLAY_PT_PSR", nullptr, 0) != 0;
+    if (pt_psr && outputs_kept && request == 2 && pt_frame_ == frame && pt_psr_[0]) {
+      constexpr std::array<const char*, PsrShare::COUNT> NAMES = {"pt_psr_motion", "pt_psr_normal", "pt_psr_albedo", "pt_psr_specular"};
+      for (size_t plane = 0; plane < pt_psr_.size(); ++plane) CopyToReadback(list, NAMES[plane], pt_psr_[plane].Get(), COMMON, outputs.get());
+    }
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
     static const bool pt_length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_PT_LENGTH", nullptr, 0) != 0;
@@ -25433,6 +25522,10 @@ class RtScene12 {
   bool pt_reuse_said_ = false;       // an unknown RENODX_TW_TEST_PT_REUSE was said
 #endif
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
+  std::array<ComPtr<ID3D12Resource>, PsrShare::COUNT> pt_psr_;  // what the mirrors show (rt_pt_psr.hlsli), all or none; mirrors_ has their handles
+  ComPtr<ID3D12Resource> pt_psr_depth_;
+  PsrShare mirrors_;
+  uint64_t pt_psr_refused_bytes_ = UINT64_MAX;  // as pt_refused_bytes_, for these with the module
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for

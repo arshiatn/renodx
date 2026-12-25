@@ -63,9 +63,14 @@ RWByteAddressBuffer pt_selection : register(u112);
 #define PT_SHINE_ON false
 #else
 #define PT_SHINE_ON ((g_Const.flags & PT_LOBES) != 0u)
+#define PT_PSR_ON   ((g_Const.flags & PT_PSR) != 0u)
 #endif
 #define PT_GUIDE_F0(pixel) specular_f0[pixel].rgb
 #define PT_MIRROR_BOUNCES g_Const.extra_mirror_bounces
+#endif
+// No mirror without the shine's code, and no planes in the lab's kernels.
+#if !defined(PT_PSR_ON)
+#define PT_PSR_ON false
 #endif
 // The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
 #define PT_DIRECT_SKY false
@@ -98,6 +103,18 @@ RWByteAddressBuffer pt_selection : register(u112);
   parameters.prevCameraPos = PT_PREVIOUS_EYE; \
   parameters.prevPrevCameraPos = PT_SECOND_PREVIOUS_EYE;
 
+// The camera's part of the motion of the point that lies on `pixel` at `view_depth`: `clip` is where last frame's camera had it (in front of it).
+float3 PtCameraMotion(uint2 pixel, float4 clip, float view_depth) {
+  // A camera's jitter adds a multiple of its w row to its x and y rows, whose own directions are square to that row.
+  const float3 forward = view_projection[3].xyz;
+  const float3 previous_forward = previous_view_projection[3].xyz;
+  const float2 jitter = float2(dot(view_projection[0].xyz, forward), dot(view_projection[1].xyz, forward)) / dot(forward, forward);
+  const float2 previous_jitter = float2(dot(previous_view_projection[0].xyz, previous_forward), dot(previous_view_projection[1].xyz, previous_forward))
+                                 / dot(previous_forward, previous_forward);
+  const float2 seen = ((clip.xy / clip.w + jitter - previous_jitter) * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
+  return float3(seen - float2(pixel), clip.w - view_depth);
+}
+
 // The motion of the surface at `position` (metres, view depth `view_depth`) on `pixel`: from this pixel to the last
 // frame's in pixels, without either frame's jitter, and its view depth's change (0 behind the last camera: the temporal
 // pass's fallback looks there).
@@ -113,14 +130,7 @@ float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
 #endif
   if (!(clip.w > 0.f)) return 0.f;
   if ((g_Const.flags & PT_GAME_MOTION) != 0u) return float3(render_motion[pixel], clip.w - view_depth);
-  // A camera's jitter adds a multiple of its w row to its x and y rows, whose own directions are square to that row.
-  const float3 forward = view_projection[3].xyz;
-  const float3 previous_forward = previous_view_projection[3].xyz;
-  const float2 jitter = float2(dot(view_projection[0].xyz, forward), dot(view_projection[1].xyz, forward)) / dot(forward, forward);
-  const float2 previous_jitter = float2(dot(previous_view_projection[0].xyz, previous_forward), dot(previous_view_projection[1].xyz, previous_forward))
-                                 / dot(previous_forward, previous_forward);
-  const float2 seen = ((clip.xy / clip.w + jitter - previous_jitter) * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
-  return float3(seen - float2(pixel), clip.w - view_depth);
+  return PtCameraMotion(pixel, clip, view_depth);
 }
 
 // A surface's material as NVIDIA's sample's G-buffer has it (RtxdiApplicationBridge\RAB_Material.hlsli:26-33).

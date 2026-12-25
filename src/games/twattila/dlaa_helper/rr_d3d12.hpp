@@ -30,6 +30,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
+#include "./rr_psr.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
 // driver when the GPU is waited for right after it (as the bridge's fence makes the game wait), so this runs on a D3D12
@@ -101,6 +102,9 @@ struct Request {
   float metres_per_unit = 1.f;
   bool exposure = false;  // XeSS's: the addon's exposure texture holds this frame's
   bool fsr_masks = false;  // FSR's: the addon's two masks hold this frame's
+  // Ray Reconstruction's: what the mirrors show (null: no ray tracing), and the frame whose paths the picture shows (RrPsr::NO_FRAME: none).
+  const PsrShare* mirrors = nullptr;
+  uint32_t paths_frame = RrPsr::NO_FRAME;
 };
 
 class RayReconstruction12 {
@@ -194,6 +198,7 @@ class RayReconstruction12 {
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
     motion_xy_.Close();
+    psr_.Close();
     inputs_ = {};
     hit_distance_.Reset();
     extra_ = {};
@@ -274,6 +279,7 @@ class RayReconstruction12 {
   }
 
  private:
+  static_assert(SLOTS == RrPsr::HEAP_SLOTS);
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -427,6 +433,18 @@ class RayReconstruction12 {
 #endif
     // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
     ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
+    // Then the mirrors' pixels of the guides and of that motion.
+    if (psr_.Stale(request.mirrors)) {
+      WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
+      psr_.Open(device_.Get(), request.mirrors);
+    }
+    motion = psr_.Record(device_.Get(), list, static_cast<size_t>(slot - slots_.data()), request.paths_frame, request.width, request.height,
+                         {.motion = motion,
+                          .shared_motion = inputs_[MOTION].Get(),
+                          .normals = inputs_[NORMALS].Get(),
+                          .roughness = inputs_[ROUGHNESS].Get(),
+                          .diffuse_albedo = inputs_[DIFFUSE_ALBEDO].Get(),
+                          .specular_albedo = inputs_[SPECULAR_ALBEDO].Get()});
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
       std::ostringstream inputs;
@@ -543,6 +561,7 @@ class RayReconstruction12 {
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, INPUT_COUNT> inputs_;
   MotionXy motion_xy_;  // inputs_[MOTION] as NVIDIA takes it
+  RrPsr psr_;           // what the mirrors show, over the inputs
   ComPtr<ID3D12Resource> hit_distance_;  // the specular hit distance (none: not shared)
   std::array<ComPtr<ID3D12Resource>, EXTRA_INPUTS> extra_;  // the optional inputs (none: not shared)
   ComPtr<ID3D12Fence> fence_;  // the addon's
