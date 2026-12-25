@@ -48,6 +48,8 @@
 //            also above 1 in the lowdef ones, past each lobe's limit of 1000, without the ambient occlusion in a frame of
 //            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
 //            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
+//            With b9's bit 16 too (R-2787) their shine is RTXPT's lobe, the probe's own writing of it, the gloss from 0 to 0.5 (what the
+//            G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe.
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real: that part alone]; exit 0
 // when every gate passes and every control fails.
 #include <windows.h>
@@ -203,7 +205,8 @@ enum class Edge : uint8_t {
 };
 
 // `ssao` (W-L1): one value over the screen in place of the random ones (every other input stays the plain run's).
-Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::NONE, std::optional<float> ssao = std::nullopt) {
+// `most_gloss`: channel 1's w from 0 to it.
+Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::NONE, std::optional<float> ssao = std::nullopt, float most_gloss = 1.f) {
   const auto bits = [](std::initializer_list<float> values) {
     std::vector<uint32_t> words;
     for (const float value : values) {
@@ -237,6 +240,9 @@ Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::
     for (size_t pixel = 0; pixel < PIXELS; pixel += 4) {
       std::fill_n(inputs.channels[0].begin() + ptrdiff_t(pixel * 4), 3, 0.5f);
     }
+  }
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    inputs.channels[0][(pixel * 4) + 3] *= most_gloss;
   }
   inputs.ssao.resize(PIXELS * 4);
   for (float& value : inputs.ssao) {
@@ -593,9 +599,9 @@ int RealLights(const std::filesystem::path& repository) {
   };
   const std::filesystem::path probe = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   // The reference at the variants' three targets, right and with each fault.
-  std::map<std::string, std::array<Shader, 5>> truths;
+  std::map<std::string, std::array<Shader, 7>> truths;
   for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-    for (size_t fault = 0; fault < 5; ++fault) {
+    for (size_t fault = 0; fault < 7; ++fault) {
       const std::string number = std::to_string(fault);
       truths[target][fault] = CompilePixel(probe, target, {{"PROBE_REAL", "1"}, {"REAL_FAULT", number.c_str()}});
       if (truths[target][fault].made == nullptr) return 1;
@@ -615,17 +621,20 @@ int RealLights(const std::filesystem::path& repository) {
     float brightness;
     uint32_t words;    // b9's w
     bool dark = false;  // the game's point shadow map shadows every pixel
+    bool Shine() const { return (words & 16u) != 0u; }
   };
-  constexpr std::array<Run, 5> RUNS = {{
+  constexpr std::array<Run, 7> RUNS = {{
       {.what = "HDR", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8},
       {.what = "SDR, brightness 4", .seed = 2, .hdr = false, .colour = 16.f, .brightness = 4.f, .words = 8},
       {.what = "past the limit", .seed = 3, .hdr = true, .colour = 1e8f, .brightness = 1.f, .words = 8},
       {.what = "a frame of Path-Traced Torch Light", .seed = 4, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8 | 2},
       {.what = "in the game's shadow", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8, .dark = true},
+      {.what = "NVIDIA's shine", .seed = 5, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 16 | 8},
+      {.what = "NVIDIA's shine in SDR, past the limit", .seed = 6, .hdr = false, .colour = 1e6f, .brightness = 1.f, .words = 16 | 8 | 2},
   }};
   for (const Run& run : RUNS) {
     context->Flush();
-    Inputs inputs = MakeInputs(run.seed, run.hdr, false);
+    Inputs inputs = MakeInputs(run.seed, run.hdr, false, Edge::NONE, std::nullopt, run.Shine() ? 0.5f : 1.f);
     if (inputs.views.empty()) return 1;
     for (int channel = 0; channel < 3; ++channel) inputs.colour[channel] *= run.colour;
     if (run.dark) {
@@ -645,12 +654,13 @@ int RealLights(const std::filesystem::path& repository) {
     size_t right = 0;
     size_t least_lit = PIXELS * 3;
     float largest = 0.f;
-    std::array<size_t, 5> caught = {};
+    std::array<size_t, 7> caught = {};
+    size_t game_lobe = 0;
     for (const Variant& variant : VARIANTS) {
       const auto& [ours, without] = shaders[variant.index];
       const auto real = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words));
-      const auto off = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~8u));
-      const auto before = Draw(without.made.Get(), without.code.Get(), inputs, words(run.words & ~8u));
+      const auto off = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~24u));
+      const auto before = Draw(without.made.Get(), without.code.Get(), inputs, words(run.words & ~24u));
       if (real.size() != 1 || off.size() != 1 || before.size() != 1) return 1;
       const bool no_light = run.dark && variant.shadow;
       const Distance distance = Compare(before[0], off[0], false);
@@ -658,15 +668,16 @@ int RealLights(const std::filesystem::path& repository) {
       same += equal ? 1 : 0;
       if (!equal) std::printf("  %s, %s, without the bit: %s, %zu pixels lit\n", run.what, Name(variant).c_str(), distance.Text().c_str(), distance.lit);
       const Constants constants = {{"probe_model", {variant.skin ? MODEL_SKIN : MODEL_SLM}}, {"probe_linear", {variant.linear_falloff ? 1u : 0u}},
-                                   {"probe_brightness", {std::bit_cast<uint32_t>(run.brightness)}}, {"probe_no_occlusion", {(run.words & 2u) != 0u ? 1u : 0u}}};
+                                   {"probe_brightness", {std::bit_cast<uint32_t>(run.brightness)}}, {"probe_no_occlusion", {(run.words & 2u) != 0u ? 1u : 0u}},
+                                   {"probe_shine", {run.Shine() ? 1u : 0u}}};
       if (no_light) {
         const bool dark = std::ranges::all_of(real[0], [&, index = size_t{0}](float value) mutable { return (index++ % 4) == 3 || value == 0.f || std::isnan(value); });
         right += dark ? 1 : 0;
         if (!dark) std::printf("  %s, %s: light\n", run.what, Name(variant).c_str());
         continue;
       }
-      std::array<RealRow, 5> rows;
-      for (size_t fault = 0; fault < rows.size(); ++fault) {
+      std::array<RealRow, 7> rows;
+      for (size_t fault = 0; fault < (run.Shine() ? 7u : 5u); ++fault) {
         const Shader& truth = truths[variant.target][fault];
         const auto drawn = Draw(truth.made.Get(), truth.code.Get(), inputs, constants);
         if (drawn.size() != 4) return 1;
@@ -677,6 +688,13 @@ int RealLights(const std::filesystem::path& repository) {
       RealRow no_bit;
       no_bit.Add(off[0], real[0]);
       caught[0] += (no_bit.apart > no_bit.lit / 100) ? 1 : 0;
+      if (run.Shine()) {
+        const auto game = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~16u));
+        if (game.size() != 1) return 1;
+        RealRow lobe;
+        lobe.Add(game[0], real[0]);
+        game_lobe += (lobe.apart > lobe.lit / 100) ? 1 : 0;
+      }
       const bool within = rows[0].apart <= rows[0].lit / 1000 && rows[0].lit > PIXELS * 3 / 20;
       right += within ? 1 : 0;
       if (!within) std::printf("  %s, %s: %zu of %zu lit values apart, largest %g\n", run.what, Name(variant).c_str(), rows[0].apart, rows[0].lit, rows[0].largest);
@@ -689,6 +707,7 @@ int RealLights(const std::filesystem::path& repository) {
     // caught[0]: the draws without the bit (and rows[0], which `right` holds at 0).
     say(caught[0] == compared && caught[1] == compared && caught[2] == compared, Format("CONTROL real, %s: no bit, no window, the other falloff caught in %zu, %zu, %zu of %zu", run.what, caught[0], caught[1], caught[2], compared));
     if (run.colour > 1e5f) say(caught[3] >= 20 && caught[4] == compared, Format("CONTROL real, %s: the limit on the sum caught in %zu, no limit in %zu", run.what, caught[3], caught[4]));
+    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, the game's lobe caught in %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], game_lobe, compared));
     std::fflush(stdout);
   }
   std::printf("%s\n", (wrong == 0) ? "ALL OK (real)" : "FAILED (real)");

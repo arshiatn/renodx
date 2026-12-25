@@ -869,13 +869,14 @@ static bool AsksForTwin(Scene* scene) {
 static bool RealTorches(Scene* scene) {
   constexpr uint32_t REAL = core::internal::LIGHT_WORDS_REAL;
   static_assert(REAL == bridge_api::RT_LIGHT_REAL);
+  constexpr uint32_t SHINE = core::internal::LIGHT_WORDS_SHINE;  // NVIDIA's lobe, with every real torch
   std::vector<core::LocalLight> torches;
   for (uint32_t light = 0; light < LIGHTS; ++light) {
     torches.push_back({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {2.f, 3.f, 4.f, 0.f},
                        .falloff = ((light % 2) != 0) ? bridge_api::RT_LIGHT_LINEAR : bridge_api::RT_LIGHT_SMOOTH});
   }
   uint32_t states = 0;
-  std::array<uint32_t, 6> wrong = {};  // by rule
+  std::array<uint32_t, 7> wrong = {};  // by rule
   for (uint32_t state = 0; state < 192; ++state) {
     auto choice = [rest = state](uint32_t count) mutable { return std::exchange(rest, rest / count) % count; };
     FrameIn in = {.lights = torches, .all = true, .sun_draws = 1};
@@ -910,7 +911,7 @@ static bool RealTorches(Scene* scene) {
     // Rule 1, the lights sent and b9's mark at every draw.
     bool forms = std::ranges::all_of(frame.kinds, [&](uint8_t kind) { return ((kind & REAL) != 0u) == real; })
                  && std::ranges::all_of(frame.all, [&](const auto& light) { return ((light.kind & REAL) != 0u) == real && light.colour[1] == 3.f * brightness; })
-                 && std::ranges::all_of(frame.seen, [&](const Seen& seen) { return ((seen.words & REAL) != 0u) == real; });
+                 && std::ranges::all_of(frame.seen, [&](const Seen& seen) { return (seen.words & (REAL | SHINE)) == (real ? (REAL | SHINE) : 0u); });
     if (in.traced && !in.none_drawn) {
       forms = forms && frame.kinds.size() == LIGHTS && frame.kinds[0] % 8 != frame.kinds[1] % 8 && frame.colour[1] == 3.f * brightness
               && frame.colour[3] == static_cast<float>(frame.kinds[0] & 1u);
@@ -976,9 +977,32 @@ static bool RealTorches(Scene* scene) {
                && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
                   ? 0
                   : 1;
+  // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction.
+  const auto guides_of = [](float torch_light, float reflections, bool reconstructing) {
+    core::Sliders sliders;
+    sliders.torch_light = torch_light;
+    sliders.torch_di = 1.f;
+    sliders.light_bounce = 2.f;
+    sliders.reflections = reflections;
+    twattila::feature_settings::AaSliders aa_sliders;
+    aa_sliders.method = 5.f;
+    aa_sliders.ray_reconstruction = 1.f;
+    const bool before = std::exchange(bridge_api::bridge.reconstructing, reconstructing);
+    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    twattila::anti_aliasing::Settings aa;
+    aa.ray_reconstruction = true;
+    core::Configure(settings, &aa);
+    bridge_api::bridge.reconstructing = before;
+    return std::pair{settings.reflection_squared_lobe, aa.reflection_squared_lobe};
+  };
+  core::internal::whole_ready.store(false);
+  wrong[6] += (guides_of(0.f, 0.f, true) == std::pair{true, true} && guides_of(1.f, 0.f, true) == std::pair{false, false}
+               && guides_of(0.f, 1.f, true) == std::pair{false, false} && guides_of(0.f, 0.f, false) == std::pair{false, false})
+                  ? 0
+                  : 1;
   Restart(scene);
   if (tw_host_mutant == 0) {
-    std::printf("  real torches: %u states; wrong by rule 0: %u, 1: %u, 2: %u, 4: %u, 5: %u\n", states, wrong[0], wrong[1], wrong[2], wrong[4], wrong[5]);
+    std::printf("  real torches: %u states; wrong by rule 0: %u, 1: %u, 2: %u, 4: %u, 5: %u, 6: %u\n", states, wrong[0], wrong[1], wrong[2], wrong[4], wrong[5], wrong[6]);
   }
   return states == 192 && std::ranges::all_of(wrong, [](uint32_t count) { return count == 0; });
 }

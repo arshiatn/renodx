@@ -5821,7 +5821,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
                                              std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u) | (all_ask ? 4u : 0u)
-                                                                  | (torch_real ? LIGHT_WORDS_REAL : 0u) | ((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE : 0u))};
+                                                                  | ((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE : 0u)
+                                                                  | (torch_real ? LIGHT_WORDS_REAL : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }
   const bool lights = !runtime.lights.empty();

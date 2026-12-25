@@ -109,7 +109,9 @@ foreach ($mutant in $lightMutants) {
   $folder = Join-Path $mutants $mutant.Name
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   [IO.File]::WriteAllText((Join-Path $folder 'rt_local_lights.hlsli'), (Edit-Once $include $mutant.Anchor $mutant.Edit $mutant.Name), $utf8)
-  Copy-Item -Force -LiteralPath (Join-Path $twattila 'torch_falloff.hlsli') -Destination $folder  # included by it
+  foreach ($shared in 'torch_falloff.hlsli', 'tw_point_light.hlsli', 'material_shine.hlsli', 'rr_specular.hlsli') {  # included by it
+    Copy-Item -Force -LiteralPath (Join-Path $twattila $shared) -Destination $folder
+  }
   $source = Join-Path $folder 'pointlight00.hlsl'
   [IO.File]::WriteAllText($source, (Edit-Once $light '#include "../rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' $mutant.Name), $utf8)
   $shaders += @{ Name = "ref_pointlight00_$($mutant.Name)"; Source = $source; Target = 'ps_4_0' }

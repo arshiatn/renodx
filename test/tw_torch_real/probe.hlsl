@@ -17,6 +17,10 @@
 #if !defined(POINT_FILE)
 #define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
 #endif
+#if defined(LIGHT_FILE)  // tw_point_light.hlsli as rt_di_surface.hlsli takes it
+#define TW_POINT_LIGHT_NVIDIA_SHINE
+#include LIGHT_FILE
+#endif
 #include FALLOFF_FILE
 #include SCENE_FILE
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
@@ -83,6 +87,18 @@ void Light(uint3 id : SV_DispatchThreadID) {
     }
   }
   results[id.x * 3u + 1u] = float4(worst, material, light_distance);
+}
+
+// One texel's light in its two parts, of its lamp's centre; its falloff; the whole.
+[numthreads(1, 1, 1)]
+void Shine(uint3 id : SV_DispatchThreadID) {
+  const float3 surface = cases[id.x * 2u].xyz;
+  const DiLocalLight light = DiLightOf((uint)cases[id.x * 2u].w, false);
+  float3 matte, shine;
+  DiLight(texels[id.x], surface, light, light.place.xyz, matte, shine);
+  results[id.x * 3u] = float4(matte, RealLightFalloff(light.place, light.colour * sun[uint2(SUN_LIGHT_TEXEL, 0)].w, light.linear_falloff, surface, light.place.xyz));
+  results[id.x * 3u + 1u] = float4(shine, 0.f);
+  results[id.x * 3u + 2u] = float4(DiLight(texels[id.x], surface, light, light.place.xyz), 0.f);
 }
 
 // The kinds 0 to 15 as this trace's list and the last one's say them: linear, real, each.

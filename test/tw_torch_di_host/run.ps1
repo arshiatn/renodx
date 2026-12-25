@@ -138,7 +138,15 @@ $mutants = @(
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
-     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' },
+  @{ N = 58; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: a traced frame''s real torches with the game''s shine'; Anchor = '((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE'
+     Edit = '((torch_real && TorchShines() && tw_host_mutant != 58) ? LIGHT_WORDS_SHINE' },
+  @{ N = 59; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: a real torch without lit bits with the game''s shine'; Anchor = 'LIGHT_WORDS_REAL | (TorchShines() ? LIGHT_WORDS_SHINE'
+     Edit = 'LIGHT_WORDS_REAL | ((TorchShines() && tw_host_mutant != 59) ? LIGHT_WORDS_SHINE' },
+  @{ N = 60; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides at the game''s lobe beside real torches'; Anchor = '|| (settings.torch_real && !settings.reflections'
+     Edit = '|| (settings.torch_real && tw_host_mutant != 60 && !settings.reflections' },
+  @{ N = 61; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides'' pass not told'; Anchor = 'settings.screen_chain || settings.torch_real);'
+     Edit = 'settings.screen_chain || (settings.torch_real && tw_host_mutant != 61));' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

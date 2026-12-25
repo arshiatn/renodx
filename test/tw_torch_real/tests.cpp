@@ -11,7 +11,15 @@
 //    shrunk to 0.99 of the distance (squared) that gives the same light in all (Falcor 2);
 // 4. a wall of 5 cm that stands 0.3 m from the torch: a surface behind it gets no ray through, one on the torch's side all; so
 //    does the wall's own face from a torch 2 cm before it (its rays start 5 mm off the face, its points lie nearer to it).
-// Each planted fault must fail part 3, the three of the rays' end part 4.
+// 5. the shine (R-2787): 1,024 random surfaces, cameras' ways and lamps, both light models, through DiLight in world space, against
+//    RTXPT's specular reflection worked out here in doubles from BxDF.hlsli:245-309 and Microfacet.hlsli:33-38, :232-238: x pi (the
+//    falloff holds a matte surface's 1 / pi), roughness 1 - the gloss as its texture stores it, alpha at least 0.0016 (:744), F0
+//    the reflectance x its colour (skin: the reflectance), the far end of the Fresnel saturate(50 F0.g) (DLSS-RR guide), the normal
+//    pulled back to the view (ShadingData.hlsli:225-229). Bars, written before the first run: each channel within 0.1 % (+ 1e-6 of
+//    the light); F0 0 gives 0; the matte part n.l alone (skin: the game's own, bit for bit); the whole is matte x its colour +
+//    shine; a lamp that is not real, and a real one without DI_NVIDIA_SHINE, shines as the game's does.
+//    The gloss from 0 to 0.5 and the bytes 3, 13, 32, 51, 115: what the G-buffer holds; above it 0.1 % is past a float's last bits.
+// Each planted fault must fail part 3, the three of the rays' end part 4, the shine's part 5.
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -22,6 +30,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -251,6 +260,144 @@ class Test {
     return wrong;
   }
 
+  // Part 5; how many of its bars fail. `fault`: only that number is said.
+  int Shine(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
+    constexpr uint32_t DI_NVIDIA_SHINE = 8192;  // rt_di_surface.hlsli
+    constexpr size_t LAMPS = 128;
+    gpu::Pass pass = Compile("Shine", flags);
+    std::mt19937 random(2787);
+    const auto between = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
+    const auto direction = [&] {
+      for (;;) {
+        const Vector way = {between(-1., 1.), between(-1., 1.), between(-1., 1.)};
+        const double size = std::sqrt(Dot(way, way));
+        if (size > 0.1 && size < 1.) return Vector{way[0] / size, way[1] / size, way[2] / size};
+      }
+    };
+    const Vector camera = {3., 8., -2.};  // sun_'s texel 1
+    size_t shines = 0, turned = 0, not_real = 0, no_f0 = 0;
+    std::array<size_t, 5> wrong = {};  // the shine, F0 0, the matte part, the whole, the game's lobe
+    double worst = 0.;
+    for (int round = 0; round < 8; ++round) {
+      std::array<std::array<float, 4>, 128> lights = {};
+      std::array<std::array<float, 4>, 128> colours = {};
+      std::array<uint8_t, 128> kinds = {};
+      std::vector<std::array<float, 4>> inputs;
+      std::vector<std::array<uint32_t, 4>> texels;
+      for (size_t index = 0; index < LAMPS; ++index) {
+        Vector normal = direction();
+        std::array<uint32_t, 3> bytes = {};
+        for (int axis = 0; axis < 3; ++axis) bytes[axis] = static_cast<uint32_t>(std::lround((normal[axis] * 0.5 + 0.5) * 255.));
+        const Vector place = {between(-20., 20.), between(-2., 6.), between(-20., 20.)};
+        Vector way = direction();
+        if (Dot(way, normal) < 0. && index % 8 != 0) way = {-way[0], -way[1], -way[2]};
+        const double away = between(0.3, 12.);
+        for (int axis = 0; axis < 3; ++axis) lights[index][axis] = static_cast<float>(place[axis] + (way[axis] * away));
+        lights[index][3] = static_cast<float>(between(4., 80.));
+        colours[index] = {static_cast<float>(COLOUR), static_cast<float>(COLOUR * 0.5), static_cast<float>(COLOUR * 0.25), 0.f};
+        const bool real = index % 7 != 3;
+        kinds[index] = static_cast<uint8_t>((real ? twattila::dlaa_bridge::RT_LIGHT_REAL : 0) | ((index % 3 == 0) ? twattila::dlaa_bridge::RT_LIGHT_LINEAR : twattila::dlaa_bridge::RT_LIGHT_SMOOTH));
+        constexpr std::array<uint32_t, 5> HELD = {3, 13, 32, 51, 115};
+        const uint32_t gloss = ((index % 4 == 1) ? HELD[index % 5] : static_cast<uint32_t>(random() % 128));
+        const auto byte = [&] { return static_cast<uint32_t>(random() % 256); };
+        const uint32_t reflectance = ((index % 11 == 5) ? 0u : byte());
+        inputs.push_back({static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2]), static_cast<float>(index)});
+        inputs.push_back({});
+        texels.push_back({bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (gloss << 24), byte() | (byte() << 8) | (byte() << 16) | (reflectance << 24),
+                          byte() | (byte() << 8) | (byte() << 16), (index % 2 == 0) ? 1u : 3u});
+      }
+      const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
+      const gpu::ComPtr<ID3D12Resource> texel_buffer = gpu_->Upload(texels.data(), texels.size() * 16);
+      const gpu::ComPtr<ID3D12Resource> list = List(lights, colours, kinds);
+      const auto run = [&](uint32_t di_flags) {
+        gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
+                           {"texels", {texel_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(texels.size()), 16}},
+                           {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                           {"lights_all", {list.Get(), DXGI_FORMAT_UNKNOWN, LISTED_ROOM * 2, sizeof(twattila::dlaa_bridge::RtLight)}},
+                           {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}});
+        SetLights(&pass, lights, colours, kinds, 0.04f);
+        gpu::Device::Set(&pass, "DiPass", "di_flags", di_flags);
+        gpu_->Dispatch(&pass, static_cast<uint32_t>(LAMPS), 1, 1);
+        gpu_->Execute();
+        return gpu_->Read<std::array<float, 4>>(results_.Get(), LAMPS * 3);
+      };
+      const auto got = run(DI_NVIDIA_SHINE);
+      const auto today = run(0);
+      for (size_t index = 0; index < LAMPS; ++index) {
+        const size_t at = index * 3;
+        if ((kinds[index] & twattila::dlaa_bridge::RT_LIGHT_REAL) == 0) {
+          ++not_real;
+          wrong[4] += (got[at] == today[at] && got[at + 1] == today[at + 1] && got[at + 2] == today[at + 2]) ? 0 : 1;
+          continue;
+        }
+        const auto channel = [&](int texture, int axis) { return ((texels[index][texture] >> (8 * axis)) & 0xFFu) / 255.; };
+        const bool skin = texels[index][3] == 3u;
+        Vector normal, view, light;
+        for (int axis = 0; axis < 3; ++axis) {
+          normal[axis] = (channel(0, axis) * 2.) - 1.;
+          view[axis] = camera[axis] - inputs[index * 2][axis];
+          light[axis] = double{lights[index][axis]} - inputs[index * 2][axis];
+        }
+        const auto unit = [](Vector* way) {
+          const double size = std::sqrt(Dot(*way, *way));
+          for (double& axis : *way) axis /= size;
+        };
+        for (Vector* way : {&normal, &view, &light}) unit(way);
+        const double matte_angle = std::max(Dot(normal, light), 0.);
+        const double behind = -Dot(view, normal);
+        turned += (behind > 0.) ? 1 : 0;
+        const double pull = (std::max(-0.05, behind + 1e-4) + 0.05) / 1.05;
+        for (int axis = 0; axis < 3; ++axis) normal[axis] += pull * view[axis];
+        unit(&normal);
+        Vector half = {view[0] + light[0], view[1] + light[1], view[2] + light[2]};
+        unit(&half);
+        const double n_v = Dot(normal, view), n_l = Dot(normal, light), n_h = Dot(normal, half), v_h = Dot(view, half);
+        const double gloss = channel(0, 3);
+        const double roughness = 1. - ((gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1. / 2.4)) - 0.055));
+        const double alpha = std::max(roughness * roughness, 0.0016);
+        const double square = alpha * alpha;
+        const double base = (n_h * n_h * (square - 1.)) + 1.;
+        const auto masking = [&](double cosine) { return 0.5 * (std::sqrt(1. + (square * std::max(1. - (cosine * cosine), 0.) / (cosine * cosine))) - 1.); };
+        const double lobe = ((std::min(n_v, n_l) < 1e-6) ? 0. : square / (base * base * PI) / (1. + masking(n_v) + masking(n_l)) * 0.25 / n_v);
+        const double far_end = std::min(50. * channel(1, 3) * (skin ? 1. : channel(2, 1)), 1.);
+        const double falloff = got[at][3];
+        for (int axis = 0; axis < 3; ++axis) {
+          const double arriving = double{colours[index][axis]} * DIFFUSE_SCALE * falloff;
+          const double f0 = channel(1, 3) * (skin ? 1. : channel(2, axis));
+          const double fresnel = f0 + ((far_end - f0) * std::pow(std::max(1. - v_h, 0.), 5.));
+          const double bounces = 1. + (f0 * std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * square), n_v));
+          const double shine = PI * bounces * fresnel * lobe * arriving;
+          const double found = got[at + 1][axis];
+          const double off = std::isfinite(found) ? std::abs(found - shine) : 1e30;
+          if (channel(1, 3) == 0.) {
+            no_f0 += (axis == 0) ? 1 : 0;
+            wrong[1] += (found == 0.) ? 0 : 1;
+          } else {
+            shines += (shine > 1e-4 * arriving) ? 1 : 0;
+            wrong[0] += (off <= (BAR * shine) + (1e-6 * arriving)) ? 0 : 1;
+            if (shine > 1e-4 * arriving) worst = std::max(worst, off / shine);
+          }
+          const double matte = got[at][axis];
+          wrong[2] += (skin ? (got[at][axis] == today[at][axis]) : (std::abs(matte - (matte_angle * arriving)) <= 1e-5 * arriving)) ? 0 : 1;
+          const double colour = (skin ? channel(1, axis) : (channel(1, axis) * channel(1, axis) * (1. - channel(1, 3))));
+          wrong[3] += (std::abs(got[at + 2][axis] - ((matte * colour) + found)) <= (1e-5 * std::abs(got[at + 2][axis])) + (1e-6 * arriving)) ? 0 : 1;
+        }
+      }
+    }
+    const size_t all_wrong = wrong[0] + wrong[1] + wrong[2] + wrong[3] + wrong[4];
+    if (!fault.empty()) {
+      Report(all_wrong != 0, std::format("fault {}: {} values outside the bars, {:.2f} % off at most", fault, all_wrong, worst * 100.));
+      return static_cast<int>(all_wrong);
+    }
+    Report(wrong[0] == 0 && shines > 1000, std::format("5 the shine is RTXPT's in {} lit values: {} outside 0.1 %, at most {:.4f} % off", shines, wrong[0], worst * 100.));
+    Report(turned > 100, std::format("5 {} of the surfaces turn away from the view", turned));
+    Report(wrong[1] == 0 && no_f0 > 50, std::format("5 {} surfaces without F0 do not shine ({} values wrong)", no_f0, wrong[1]));
+    Report(wrong[2] == 0, std::format("5 the matte part beside it: {} values wrong", wrong[2]));
+    Report(wrong[3] == 0, std::format("5 the whole is matte x its colour + shine: {} values wrong", wrong[3]));
+    Report(wrong[4] == 0 && not_real > 100, std::format("5 {} lamps that are not real shine as the game's ({} wrong)", not_real, wrong[4]));
+    return static_cast<int>(all_wrong);
+  }
+
   void Kinds() {
     gpu::Pass pass = Compile("Kinds");
     std::array<uint8_t, 128> kinds = {};
@@ -336,7 +483,7 @@ class Test {
       if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in {}", name, file));
       text.replace(at, from.size(), to);
     }
-    std::string folder = paths_.Source("dlaa_helper\\");
+    std::string folder = paths_.Source(file.substr(0, file.rfind('\\') + 1));  // npos + 1: 0
     std::ranges::replace(folder, '\\', '/');
     for (const std::string mark : {"#include \"./", "#include \"../"}) {
       for (size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + folder.size())) text.insert(at + 10, folder);
@@ -405,6 +552,7 @@ int main(int argc, char** argv) {
   test.Light();
   test.Wall();
   test.Wall({"-D", "DI_CONSERVATIVE"});
+  test.Shine();
 
   const std::string smooth_line = "static const float TORCH_FIT_SMOOTH = 0.0131040977f;";
   const std::string linear_line = "static const float TORCH_FIT_LINEAR = 0.0256234743f;";
@@ -431,6 +579,19 @@ int main(int argc, char** argv) {
   wall_fault("rays_end_half_a_metre_short", "reach - min(0.5f, 0.5f * reach)");
   wall_fault("rays_go_past_the_lamp", "reach + 0.5f");
   wall_fault("rays_never_shorter_than_their_offset", "max(offset, reach - 2.f * offset)");
+
+  const auto shine_fault = [&](const std::string& name, const std::string& file, const std::string& macro, const std::string& from, const std::string& to) {
+    test.Shine({"-D", macro + "=" + test.Faulty(file, name, {{from, to}})}, name);
+  };
+  const auto lobe_fault = [&](const std::string& name, const std::string& from, const std::string& to) { shine_fault(name, "tw_point_light.hlsli", "LIGHT_FILE", from, to); };
+  lobe_fault("shine_without_pi", "return 3.14159265f * MaterialShine(", "return MaterialShine(");
+  lobe_fault("shine_from_the_wrong_side", "mul(basis, -light_to_pixel)", "mul(basis, light_to_pixel)");
+  lobe_fault("shine_with_the_decoded_gloss", "GlossRoughness(surface.channel_1.w)", "(1.f - surface.channel_1.w)");
+  lobe_fault("skin_with_the_specular_colour", "(float3)1.f : surface.channel_3.rgb", "surface.channel_3.rgb : surface.channel_3.rgb");
+  lobe_fault("the_normal_not_pulled_back", "+ EARLIER) / (1.f + EARLIER)", "+ EARLIER) * 0.f");
+  lobe_fault("the_games_shine_still_taken_from_the_matte_part", "if (slm) matte_light = lit_n_dot_l * whole;", "");
+  shine_fault("the_games_lamps_too", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "(di_flags & DI_NVIDIA_SHINE) != 0u");
+  shine_fault("the_shine_not_asked_for", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "false");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;
