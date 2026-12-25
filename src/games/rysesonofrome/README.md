@@ -617,4 +617,4 @@ Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armo
 
 SHaRC on by default (2026-12-25; built only, not run in game):
 Changed: SHaRC radiance cache is on by default with Path Tracing and after the Ray Tracing section's Reset, as in NVIDIA's own
-path tracer. A row saved at Off is cleared once.
+path tracer, with cells as fine as RTX Remix's (Radiance Cache Detail 50, was 35). Rows saved before are cleared once.
