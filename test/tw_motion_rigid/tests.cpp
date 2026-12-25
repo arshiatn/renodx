@@ -23,8 +23,11 @@
 //           no 1 mm tie and a claim's winner not settled; the claim of step 1 left out.
 //   T-RIG0  equal standing objects 0.2 to 2.4 m apart, stacked, at random, at the campaign's scale, entering at the
 //           screen's edge (120 frames of pan, 120 still): 0 flagged moved, 0 with a motion of their own; their motion the
-//           camera's: 99.9 % within 1e-2 px, none above 0.1 px. CONTROL: today's two searches, at every spacing (the first
-//           of up to 8 frame phases that fails: today's records follow the frame number).
+//           camera's: 99.9 % within 1e-2 px, none above 0.1 px. The other games' two searches (motion_rigid.cs) at every
+//           spacing but 0.2 m, the campaign's scale too, in four frame phases: 0 flagged moved, 0 wrong. (0.2 m: more equal
+//           objects in reach of a cell than its 8 slots, its known limit; printed.) CONTROL: the same searches when a record
+//           whose object still stands there may be taken, at every spacing (the first of up to 8 frame phases that fails: the
+//           records follow the frame number); the first pass left out (run.ps1 stands_unasked).
 //   T-SCALE a thing of 2 m a frame on the campaign maps (0.1 units a metre: Pharaoh, Troy; 0.04: Attila, Rome II, Thrones,
 //           Warhammer I + II), by place and through today's searches: its own motion within 1e-2 px in each of the last 20 of
 //           80 frames. CONTROLS at 0.1: a twentieth for every game (the search ends at 1.25 m), the scale sent as a yes.
@@ -1030,11 +1033,12 @@ static void TestStanding() {
     std::vector<Rows> objects;
     float scale = 1.f;
     bool control = false;
+    bool crowded = false;  // more of them in reach of a cell than it has slots (motion.hlsli PLACEMENT_SLOTS)
   };
   std::vector<Standing> tests;
   const auto place = [](double x, double y, double z, float scale) { return At(x * scale, y * scale, z * scale); };
   for (const double spacing : {0.2, 0.3, 0.45, 0.8, 1.0, 1.5, 2.0, 2.4}) {
-    Standing test = {.name = std::format("a row {} m apart", spacing), .control = true};
+    Standing test = {.name = std::format("a row {} m apart", spacing), .control = true, .crowded = spacing < 0.25};
     for (double x = -100.0; x < 100.0; x += spacing) test.objects.push_back(place(x, 0.0, 5.2, 1.f));
     tests.push_back(std::move(test));
   }
@@ -1057,14 +1061,16 @@ static void TestStanding() {
   }
   for (const float scale : {0.04f, 0.1f}) {
     for (const double spacing : {0.3, 1.0, 2.0}) {
-      Standing test = {.name = std::format("a row {} m apart on a campaign map of {} units a metre", spacing, scale), .scale = scale};
+      Standing test = {.name = std::format("a row {} m apart on a campaign map of {} units a metre", spacing, scale), .scale = scale, .control = true};
       for (double x = -100.0; x < 100.0; x += spacing) test.objects.push_back(place(x, 0.0, 5.2, test.scale));
       tests.push_back(std::move(test));
     }
   }
   Host host = MakeHost(RIGID_SM3, true, true);
-  Host today = MakeHost(RIGID_SM3, false, true);
+  Host searches = MakeHost(RIGID_SM3, false, true);
+  Host taking = MakeHost(RIGID_SM3, false, true, {{"if (still_there) continue;", ""}});
   for (const Standing& test : tests) {
+    if (!control_header.empty() && test.name != "a row 1 m apart") continue;
     // 60 m wide, from x = 30 down to -30 at 0.5 m a frame.
     const auto centre = [&](int frame) { return 30.0 - (0.5 * std::min(frame, 120)); };
     World world;
@@ -1083,25 +1089,38 @@ static void TestStanding() {
       return result.flagged == 0 && result.none == 0 && result.own == 0 && result.largest <= 0.1f && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
              && result.unknown_value == 0;
     };
-    // (Not known: the camera's motion all the same, held to the same 1e-2 px.)
-    const Result result = Run(&host, RIGID_SM3, world, 1e-2f, camera, true);
-    Report(good(result), "T-RIG0 " + test.name, result);
+    if (control_header.empty()) {
+      // (Not known: the camera's motion all the same, held to the same 1e-2 px.)
+      const Result result = Run(&host, RIGID_SM3, world, 1e-2f, camera, true);
+      Report(good(result), "T-RIG0 " + test.name, result);
+    }
     if (test.control) {
-      // Today's searches record a mesh every RIGID_SAMPLE_PERIOD frames by the frame number (object_motion.hpp), which runs on
+      // The two searches record a mesh every RIGID_SAMPLE_PERIOD frames by the frame number (object_motion.hpp), which runs on
       // from the tests before. Where the pan repeats in a whole number of frames (2 m at 0.5 m a frame: 4), every record can
       // land where both searches happen to pair right (ruling V32's longer T-WORD moved 2 m there): the next frame phases are
       // tried until one fails (+0 to +7, each printed). Ours records every frame (by place), so T-RIG0's own row has no phase.
       const auto fails = [](const Result& result) { return result.flagged != 0 || result.wrong != 0; };
+      for (int phase = 0; phase < 4 && control_header.empty(); ++phase) {
+        const Result held = Run(&searches, RIGID_SM3, world, 1e-2f, camera, true);
+        const std::string name = std::format("T-RIG0 the two searches, {}, frame phase +{}", test.name, phase);
+        if (test.crowded) {
+          std::printf("     %s (no bar, a cell too full): %zu flagged, %zu wrong\n", name.c_str(), held.flagged, held.wrong);
+        } else {
+          Report(!fails(held), name, held);
+        }
+        ++frame_number;
+      }
+      Host* wrong = (control_header.empty() ? &taking : &searches);
       int phase = 0;
-      Result before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
+      Result before = Run(wrong, RIGID_SM3, world, 1e-2f, camera, true);
       while (!fails(before) && phase < 7) {
-        std::printf("     today's two searches (%s) at frame phase +%d: %zu flagged, %zu wrong; the next phase\n", test.name.c_str(), phase,
+        std::printf("     what stands taken (%s) at frame phase +%d: %zu flagged, %zu wrong; the next phase\n", test.name.c_str(), phase,
                     before.flagged, before.wrong);
         ++phase;
         ++frame_number;
-        before = Run(&today, RIGID_SM3, world, 1e-2f, camera, true);
+        before = Run(wrong, RIGID_SM3, world, 1e-2f, camera, true);
       }
-      Report(fails(before), std::format("CONTROL T-RIG0 today's two searches ({}, frame phase +{}) must fail", test.name, phase), before);
+      Report(fails(before), std::format("CONTROL T-RIG0 {} ({}, frame phase +{}) must fail", (control_header.empty() ? "what stands taken" : control_header), test.name, phase), before);
     }
     twattila::frame_history::campaign_frames.store(0);
   }

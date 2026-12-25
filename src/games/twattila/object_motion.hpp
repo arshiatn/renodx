@@ -4147,8 +4147,6 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     FinishPasts(native);
   }
   if (rigid_records) {
-    const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), frame_history::PlacementWord(frame_history::campaign_metre), 0u};
-    native->UpdateSubresource(objects.rigid_constants.Get(), 0, nullptr, rigid.data(), 0, 0);
     constexpr std::array<UINT, 4> EMPTY = {};
     native->ClearUnorderedAccessViewUint(objects.rigid_flags_uav.Get(), EMPTY.data());
     const std::array<ID3D11ShaderResourceView*, 2> previous_table = {objects.placement_key_srvs[current ^ 1].Get(),
@@ -4162,7 +4160,13 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     native->CSSetShaderResources(0, 1, &records);
     native->CSSetShaderResources(PLACEMENT_SRV_SLOT + 3, 2, previous_table.data());
     native->CSSetUnorderedAccessViews(0, 3, outputs.data(), nullptr);
-    native->Dispatch((objects.rigid_record_count + 63) / 64, 1, 1);
+    // What stands first, then the rest, which takes nothing of what stands (motion_rigid.cs).
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+      const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u),
+                                             frame_history::PlacementWord(frame_history::campaign_metre), pass};
+      native->UpdateSubresource(objects.rigid_constants.Get(), 0, nullptr, rigid.data(), 0, 0);
+      native->Dispatch((objects.rigid_record_count + 63) / 64, 1, 1);
+    }
     constexpr std::array<ID3D11UnorderedAccessView*, 3> NO_OUTPUTS = {};
     native->CSSetUnorderedAccessViews(0, 3, NO_OUTPUTS.data(), nullptr);
   }
