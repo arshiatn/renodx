@@ -10,7 +10,7 @@
 // everywhere (visibility 1). The game's DXBC runs with dcl_globalFlags' refactoringAllowed cleared (R-626): with it a GPU
 // driver may fuse or reorder the game's ops, not ours (precise), so bit-exactness is a property of the game's operations
 // as written. The game's bytes as shipped (first run): an info line.
-// W1 fxc, W1 dxc and the model: a smoke bar, their bits information (see byte_gate).
+// W1 fxc, W1 dxc and the model: every value within 1e-4 of the game's, their bits information (see byte_gate).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
 //            4 seeds x HDR on / off; bit-exact on every rgba value (both NaN counts as equal), else at most 2 ulp
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
@@ -31,7 +31,8 @@
 //   table    each variant's DXBC binds s_ssao exactly when the table says slm (the table's model is the shader's).
 // Controls (each must change the light on lit pixels; CONTROL lines): the falloff kind swapped (every variant), the
 // albedo squared on skinlm (Revision 1 S6, the 20 skinlm variants), the model swapped (every variant), lowdef
-// swapped (every variant, on the SDR run, where the light goes above 1), the edge inputs (every variant: each edge
+// swapped (every variant, on the SDR run, where the light goes above 1), ours x 1.01 and ours 0 (every variant, against the
+// 1e-4), the edge inputs (every variant: each edge
 // run's game output lights another number of pixels than its plain run's, so the edits reach the shader). A control
 // draw that fails is a setup failure, never a control that fails as it must.
 //   W-L1     designs/d_r1639_1217.md 6.1, stage 1: both probes take the falloff and lowdef from the variant's bridge v38
@@ -472,7 +473,10 @@ struct Distance {
   size_t values = 0;
   size_t apart = 0;  // bits differ (both NaN: equal)
   uint64_t max_ulp = 0;
+  double largest = 0.0;  // of the differences, relative above 1
+  size_t misses = 0;  // further from the game's than 1e-4 (tw_attila_builds' bar): relative above 1; an infinity against a number
   size_t lit = 0;  // pixels whose rgb in the game's output is finite, >= 0 (not the clear value -7) and not 0
+  size_t ours_lit = 0;  // the same in ours
 
   void Add(float game, float ours) {
     ++values;
@@ -485,12 +489,25 @@ struct Distance {
     };
     const uint64_t ulp = (std::isnan(game) || std::isnan(ours)) ? UINT64_MAX : uint64_t(std::llabs(order_key(game) - order_key(ours)));
     max_ulp = std::max(max_ulp, ulp);
+    if (std::isnan(game) || std::isnan(ours)) return;  // max_ulp's
+    const double difference = std::abs(double(ours) - game);
+    if (std::isinf(game) || std::isinf(ours)) {
+      ++misses;
+    } else {
+      misses += (difference > 1e-4 * std::max(1.0, std::abs(double(game)))) ? 1 : 0;
+      largest = std::max(largest, difference / std::max(1.0, std::abs(double(game))));
+    }
   }
+  // The gate on the graphics card: no NaN against a number, no value a miss.
+  [[nodiscard]] bool Close() const { return max_ulp != UINT64_MAX && misses == 0; }
   void Add(const Distance& other) {
     values += other.values;
     apart += other.apart;
     max_ulp = std::max(max_ulp, other.max_ulp);
+    largest = std::max(largest, other.largest);
+    misses += other.misses;
     lit += other.lit;
+    ours_lit += other.ours_lit;
   }
   [[nodiscard]] std::string Text() const {
     char text[128];
@@ -499,7 +516,8 @@ struct Distance {
     } else if (max_ulp == UINT64_MAX) {
       std::snprintf(text, sizeof(text), "%zu of %zu apart, a NaN against a number", apart, values);
     } else {
-      std::snprintf(text, sizeof(text), "%zu of %zu apart, <= %llu ulp", apart, values, static_cast<unsigned long long>(max_ulp));
+      std::snprintf(text, sizeof(text), "%zu of %zu apart, <= %llu ulp, %zu past 1e-4, largest %.2g", apart, values, static_cast<unsigned long long>(max_ulp),
+                    misses, largest);
     }
     return text;
   }
@@ -511,9 +529,12 @@ Distance Compare(const std::vector<float>& game, const std::vector<float>& ours,
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
     const float* g = &game[pixel * 4];
     const float* o = &ours[pixel * 4];
-    const bool valid = std::isfinite(g[0]) && std::isfinite(g[1]) && std::isfinite(g[2]) && g[0] >= 0.f && g[1] >= 0.f
-                       && g[2] >= 0.f;
-    distance.lit += (valid && (g[0] != 0.f || g[1] != 0.f || g[2] != 0.f)) ? 1 : 0;
+    const auto lit = [](const float* rgb) {
+      return std::isfinite(rgb[0]) && std::isfinite(rgb[1]) && std::isfinite(rgb[2]) && rgb[0] >= 0.f && rgb[1] >= 0.f && rgb[2] >= 0.f
+             && (rgb[0] != 0.f || rgb[1] != 0.f || rgb[2] != 0.f);
+    };
+    distance.lit += lit(g) ? 1 : 0;
+    distance.ours_lit += lit(o) ? 1 : 0;
     for (int channel = 0; channel < (rgb_only ? 3 : 4); ++channel) {
       distance.Add(g[channel], o[channel]);
     }
@@ -950,14 +971,14 @@ int main(int argc, char** argv) {
     std::printf("FAIL setup: %s (device removed reason 0x%08X)\n", what, static_cast<uint32_t>(device->GetDeviceRemovedReason()));
     return 1;
   };
-  // The 5090 runs the game's skinlm two ways itself, shipped against written: W1's and the model's bits are
-  // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
+  // The 5090 runs the game's skinlm two ways itself, shipped against written: W1's and the model's bits are information. The
+  // gate: every value within 1e-4 of the game's (Distance::Close), as many pixels lit, stencil 0 / 2 still 0, the controls.
   int byte_gates = 0;
-  int smoke_only = 0;  // byte gates that pass on the smoke bar alone
-  const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
+  int inexact = 0;  // byte gates that pass with other bits than the game's
+  const auto byte_gate = [&](const std::string& what, bool within, bool close, const std::string& detail) {
     ++byte_gates;
-    smoke_only += (smoke && !within) ? 1 : 0;
-    gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information"));
+    inexact += (close && !within) ? 1 : 0;
+    gate(what, close, detail + (within ? "" : "; the bits information"));
   };
   // W1's bar: bit-exact, else <= BAR_ULP with the instruction named; and the gate line's text.
   const auto bar = [](const Variant& variant, const Distance& total) {
@@ -1218,6 +1239,8 @@ int main(int argc, char** argv) {
     Distance model;
     Distance low_def;
     Distance squared;
+    Distance brighter;  // ours x 1.01
+    Distance black;     // ours 0
   };
   std::vector<Distance> fxc_distances(VARIANTS.size());
   std::vector<Distance> edge_distances(VARIANTS.size());
@@ -1282,6 +1305,11 @@ int main(int argc, char** argv) {
                                                                variant.linear_falloff, variant.low_def, false);
         if (!kind_drawn || !model_drawn) return setup_failed("a control draw");
         controls[variant.index].kind = kind;
+        std::vector<float> faulty = ours[0];
+        for (float& value : faulty) value *= 1.01f;
+        controls[variant.index].brighter = Compare(game[0], faulty, true);
+        std::ranges::fill(faulty, 0.f);
+        controls[variant.index].black = Compare(game[0], faulty, true);
         controls[variant.index].model = swapped_model;
         if (variant.skin) {
           const auto [squared_drawn, squared] = control_draw(inputs, game[0], model, variant.linear_falloff, variant.low_def, true);
@@ -1513,12 +1541,12 @@ int main(int argc, char** argv) {
     const Distance& total = fxc_distances[variant.index];
     const auto [within, text] = bar(variant, total);
     const bool lit = total.lit > total.values / 16;
-    byte_gate("W1 fxc " + Name(variant), within && lit, total.max_ulp != UINT64_MAX && lit,
+    byte_gate("W1 fxc " + Name(variant), within && lit, total.Close() && lit && total.ours_lit == total.lit,
               text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
     const Distance& edge = edge_distances[variant.index];
     const auto [edge_within, edge_text] = bar(variant, edge);
     byte_gate("W1 fxc edge (zero normal, reach 0) " + Name(variant), edge_within && edge.values > 0,
-              edge.max_ulp != UINT64_MAX && edge.values > 0, edge_text);
+              edge.Close() && edge.values > 0, edge_text);
     // Without the edits the edge runs repeat their plain runs and every edge gate passes: each must light another number
     // of the game's pixels than the plain run of its seed and HDR.
     size_t edge_runs = 0;
@@ -1547,6 +1575,8 @@ int main(int argc, char** argv) {
     control("kind swapped " + Name(variant), control_distances.kind.apart > 0, control_distances.kind.Text());
     control("model swapped " + Name(variant), control_distances.model.apart > 0, control_distances.model.Text());
     control("lowdef swapped " + Name(variant), control_distances.low_def.apart > 0, control_distances.low_def.Text());
+    control("ours x 1.01 " + Name(variant), !control_distances.brighter.Close(), control_distances.brighter.Text());
+    control("ours black " + Name(variant), !control_distances.black.Close() && control_distances.black.ours_lit == 0, control_distances.black.Text());
     control_text[variant.index] = Format("kind %zu, model %zu, lowdef %zu", control_distances.kind.apart, control_distances.model.apart,
                                          control_distances.low_def.apart);
     if (variant.skin) {
@@ -1558,14 +1588,14 @@ int main(int argc, char** argv) {
     if (slm.skin) continue;
     const Distance& pair = pair_distances[slm.index];
     byte_gate(Format("model stencil & 3 pointlight%02d and its skinlm twin", slm.index), pair.apart == 0 && zero_apart[slm.index] == 0,
-              pair.max_ulp != UINT64_MAX && zero_apart[slm.index] == 0,
+              pair.Close() && zero_apart[slm.index] == 0,
               pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart[slm.index]));
   }
   std::vector<std::string> dxc_text(VARIANTS.size(), "-");
   for (const Variant& variant : VARIANTS) {
     const auto [within, text] = bar(variant, dxc_distances[variant.index]);
     dxc_text[variant.index] = text;
-    byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].max_ulp != UINT64_MAX, text);
+    byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].Close(), text);
   }
   std::vector<std::string> kind_clip_text(VARIANTS.size(), "-");
   std::vector<std::string> kind_control_text(VARIANTS.size());
@@ -1574,10 +1604,10 @@ int main(int argc, char** argv) {
     const auto [within, text] = bar(variant, total);
     // Lit: over the 16 sets (the slm ones at s 0 are dark), at least 1 / 8 of the pixels.
     const bool lit = total.lit > total.values / 32;
-    byte_gate("W-L1 fxc " + Name(variant), within && lit, total.max_ulp != UINT64_MAX && lit,
+    byte_gate("W-L1 fxc " + Name(variant), within && lit, total.Close() && lit && total.ours_lit == total.lit,
               text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
     const auto [dxc_within, kind_dxc_text] = bar(variant, kind_dxc_distances[variant.index]);
-    byte_gate("W-L1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), dxc_within, kind_dxc_distances[variant.index].max_ulp != UINT64_MAX,
+    byte_gate("W-L1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), dxc_within, kind_dxc_distances[variant.index].Close(),
               kind_dxc_text);
     if (variant.low_def) {
       const size_t clip_lit = kind_clip_lit[variant.index];
@@ -1623,6 +1653,6 @@ int main(int argc, char** argv) {
   std::printf("\npeak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
               controls_passed,
-              Format("the smoke bar, %d of %d byte gates passed on it alone", smoke_only, byte_gates).c_str());
+              Format("%d of %d byte gates passed with other bits, within 1e-4", inexact, byte_gates).c_str());
   return all_ok ? 0 : 1;
 }
