@@ -105,7 +105,7 @@ foreach ($blur in $blurs.Keys) {
 }
 $copy = & $read (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')
 Build-Shader 'copy' 'cs_5_0' $copy
-Build-Shader 'copy.face' 'cs_5_0' (Edit-Once $copy 'faces.Load(int4(id, 0))' 'faces.Load(int4(id.xy, 0, 0))')
+Build-Shader 'copy.face' 'cs_5_0' (Edit-Once $copy 'id.z, 0)).rgb' '0, 0)).rgb')
 Build-Shader 'copy.side' 'cs_5_0' (Edit-Once $copy 'if (any(id.xy >= side)) return;' '')
 $models = & $read (Join-Path $twattila 'aa_rr_guides_models.cs_5_0.hlsl')
 $guides = & $read (Join-Path $twattila 'aa_rr_guides.cs_5_0.hlsl')

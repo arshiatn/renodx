@@ -3427,6 +3427,20 @@ void ConfigureAddon() {
                  "Off: the game's look.",
       .is_visible = [] { return !ATTILA64 && rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
   });
+  // Not in the shared list of rows: Warhammer III has this key already.
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracedReflectionFog",
+        .binding = &rt_sliders.reflection_fog,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Fog in Reflections",
+        .section = twattila::feature_settings::AA_SECTION,
+        .tooltip = "The game's haze also lies over what water and armour reflect.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
+    });
+  }
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
   // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).

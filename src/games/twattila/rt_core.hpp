@@ -192,7 +192,7 @@ struct Settings {
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
   // reflection_squared_lobe the guides hold that roughness without the rays' reflections too.
   bool screen_chain = false;
-  bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
+  bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli, or OnFogDraw: rt_battle_fog.hlsli)
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
@@ -1108,6 +1108,9 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> environment_copy_shader;  // Host::environment_copy's, made at its first cube
   ComPtr<ID3D11ShaderResourceView> environment_faces;    // the reflection pass's cube as six slices
   ID3D11Resource* environment_resource = nullptr;        // held by `environment_faces` (null without it)
+  ComPtr<ID3D11ShaderResourceView> fog_sky_faces;        // the cube the game's fog reads as six slices (OnFogDraw)
+  ID3D11Resource* fog_sky_resource = nullptr;            // held by `fog_sky_faces` (null without it)
+  uint32_t fog_sky_side = 0;                             // its faces' side
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
   ComPtr<ID3D11ComputeShader> fog_numbers_shader;  // Host::fog_numbers', made at its first fog draw
   ComPtr<ID3D11Texture2D> combined;
@@ -1854,6 +1857,10 @@ struct Runtime {
   bool reflect_whole = false;             // whether they were asked for whole (Host::environment_copy)
   bool reflect_whole_logged = false;      // as last logged (with `reflected`)
   uint32_t environment_count = 0;         // the cube's copies (Shared::rt_environment_count)
+  uint32_t environment_size = 0;          // its side in the last reflections request (0: none with it)
+  uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
+  uint32_t fog_sky_size = 0;
+  bool fog_sky_logged = false;
   std::string_view whole_missing;         // what the last frame's whole reflections lacked, as logged
   bool light_copy_logged = false;
   bool light_missing_logged = false;
@@ -7585,6 +7592,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
     }
     // Only behind guides with their lobe and marks: the frame after the first cube on.
     const bool whole = environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();
+    runtime.environment_size = (whole ? environment_side : 0u);
     const bool shares_cache = runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing;
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),
@@ -7608,7 +7616,12 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | (((runtime.settings.reflections && internal::TorchReal()) || (shares_cache && runtime.settings.path_torch_light)) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
-                 | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
+                 | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)
+                     // Attila's numbers and cube are the last frame's fog draw's. Without one, or from a scene with a cube of another side: none.
+                     && (internal::host.fog_numbers.empty()
+                         || (whole && runtime.fog_sky_frame + 1 >= runtime.frame && runtime.fog_sky_size == environment_side)))
+                        ? dlaa_bridge::RT_REFLECTIONS_FOG
+                        : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
                             | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)

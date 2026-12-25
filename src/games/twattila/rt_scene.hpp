@@ -211,6 +211,7 @@ struct Sliders {
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
   float reflection_samples = 1.f;
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
+  float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
   float far_water = 0.f;     // Far Water From Waves (Experimental)
@@ -323,6 +324,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
       .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f)),
+      .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .far_water = far_water,
@@ -425,6 +427,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
+  // Whatever the row says, so that it makes no new textures.
+  aa->fog_sky = aa->whole_reflections && !internal::host.fog_numbers.empty();
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
@@ -2423,6 +2427,46 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
+        // The cube the fog reads (t1), into slices 6 to 11 at the side of this frame's reflections request.
+        ComPtr<ID3D11ShaderResourceView> sky;
+        native->PSGetShaderResources(1, 1, sky.GetAddressOf());
+        const uint32_t side = runtime.environment_size;
+        if (runtime.settings.reflection_fog && side != 0 && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
+          ComPtr<ID3D11Resource> resource;
+          sky->GetResource(resource.GetAddressOf());
+          if (objects.fog_sky_resource != resource.Get()) {
+            objects.fog_sky_faces.Reset();
+            objects.fog_sky_side = 0;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+            sky->GetDesc(&view);
+            ComPtr<ID3D11Texture2D> texture;
+            if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(resource.As(&texture))) {
+              const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {
+                  .Format = view.Format,
+                  .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+                  .Texture2DArray = {.MostDetailedMip = view.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6},
+              };
+              ComPtr<ID3D11Device> device;
+              native->GetDevice(device.GetAddressOf());
+              D3D11_TEXTURE2D_DESC desc = {};
+              texture->GetDesc(&desc);
+              if (SUCCEEDED(device->CreateShaderResourceView(resource.Get(), &faces, objects.fog_sky_faces.GetAddressOf()))) {
+                objects.fog_sky_side = std::max(desc.Width >> view.TextureCube.MostDetailedMip, 1u);
+              }
+            }
+            // Kept only with its view, which holds it: else a later texture at its address would pass for it.
+            objects.fog_sky_resource = (objects.fog_sky_faces ? resource.Get() : nullptr);
+          }
+          if (objects.fog_sky_side != 0 && (objects.fog_sky_side < side || objects.fog_sky_side % side == 0)) {
+            const std::array<uint32_t, 4> copied = {side, objects.fog_sky_side, 6, 0};
+            internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.fog_sky_faces.Get()}, {bridge.rt_environment.uav.Get()}, copied.data(),
+                               sizeof(copied), (side + 7) / 8, (side + 7) / 8);
+            runtime.fog_sky_frame = runtime.frame;
+            runtime.fog_sky_size = side;
+          } else if (!std::exchange(runtime.fog_sky_logged, true)) {
+            renodx::utils::log::w(std::format("[Total War] Fog in Reflections: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+          }
+        }
       }
     }
   }
