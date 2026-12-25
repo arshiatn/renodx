@@ -2038,10 +2038,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
           auto result = internal::CreateBuffer(device12, info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-          if (!result) {
-            micromaps.erase(bake.key);
-            continue;
-          }
+          if (!result) continue;  // its indices are already in this frame's list: given back below
           builds.push_back({.DestAccelerationStructureData = result->GetGPUVirtualAddress(), .Inputs = inputs,
                             .ScratchAccelerationStructureData = scratch_needed});
           scratch_needed = align(scratch_needed + info.ScratchDataSizeInBytes, 256);
@@ -2172,6 +2169,11 @@ inline bool Trace(ID3D11DeviceContext* context) {
         gpu.free_records.push_back(placement.record);
         gpu.free_triangles.Give(placement.normal_offset, capture.vertex_count / 3);
         if (placement.uv_offset != UINT32_MAX) gpu.free_uvs.Give(placement.uv_offset, capture.vertex_count);
+        if (micromap != micromaps.end()) {
+          // Its micromap array and indices are written by this frame's list: kept until the GPU is past it.
+          gpu.releases.push_back({.fence_value = gpu.fence_value + 1, .resource = std::move(micromap->second.first)});
+          gpu.releases.push_back({.fence_value = gpu.fence_value + 1, .resource = std::move(micromap->second.second)});
+        }
         continue;
       }
       builds.push_back({.desc = {.DestAccelerationStructureData = blas->GetGPUVirtualAddress(), .Inputs = inputs,
@@ -2392,6 +2394,13 @@ inline bool Trace(ID3D11DeviceContext* context) {
     auto& [key, character] = entry;
     if (character.seen_frame + internal::CHARACTER_RELEASE_FRAMES >= state.frame) return false;
     if (character.blas) gpu.releases.push_back({.fence_value = gpu.fence_value, .resource = std::move(character.blas)});
+    return true;
+  });
+  // So do the atlas slices, and with them the game's textures they were copied from.
+  std::erase_if(gpu.atlas_slices, [&](const auto& entry) {
+    const uint32_t slice = entry.second.second;
+    if (gpu.slice_used[slice] + internal::RELEASE_FRAMES >= state.frame) return false;
+    gpu.free_slices.push_back(slice);
     return true;
   });
   if (state.tracing) {
