@@ -20,10 +20,12 @@ Texture2D<float> t_history_zonal : register(t59);
 
 #if defined(BOUNCE_OWN_MOTION)
 // BOUNCE_OWN_MOTION (the entries that define it first): where the texel was comes from its thing's own motion where that is known
-// (BounceOwnMotion), else from the camera's; and "the same surface" is NVIDIA's test, NRD's, by the distance from the camera, the facing and the
-// last frame's normal [NV: NRD REBLUR_TemporalAccumulation.cs.hlsl:171-265, Common.hlsli:271, :356, :605]. NRD's depth is the view depth, ours
-// the distance, both sides of the comparison alike.
-Texture2D<float2> t_history_normal : register(t60);  // the last frame's world normals (BouncePackedNormal), as its texels' alpha
+// (BounceOwnMotion), else from the camera's; and "the same surface" is NVIDIA's test, NRD's, by the distance from the camera, the facing, the
+// last frame's normal and its material [NV: NRD REBLUR_TemporalAccumulation.cs.hlsl:171-292, Common.hlsli:248, :271, :324, :356, :605].
+// NRD's depth is the view depth, ours the distance, both sides of the comparison alike.
+// Of the last frame's texels, as t_history's: xy the world normal (BouncePackedNormal), w BounceMaterial / 3 [NV: NRD.hlsli
+// NRD_FrontEnd_PackNormalAndRoughness, R10G10B10A2].
+Texture2D<float4> t_history_surface : register(t60);
 
 float2 BouncePackedNormal(float3 normal) {
   float2 octahedron = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
@@ -38,8 +40,13 @@ float3 BounceUnpackedNormal(float2 packed) {
   return normalize(normal);
 }
 
-// The mean of the texel's and its left, upper and upper left neighbours' normals, not normalized [NV: NRD :87-107 Navg, "needs to be
-// unnormalized", :197 "yes, Navg"]. `NORMAL_AT(texel)`: the pass's own.
+// A texel of t_history_surface: `normal` in view space, `material` BounceMaterial's.
+float4 BouncePackedSurface(float3 normal, float material) {
+  return float4(BouncePackedNormal(BounceWorldDirection(normal)), 0.f, material / 3.f);
+}
+
+// The mean of the texel's and its left, upper and upper left neighbours' normals, not normalized [NV: NRD :92-108 Navg, "needs to be
+// unnormalized", :195 "yes, Navg"]. `NORMAL_AT(texel)`: the pass's own.
 #define BOUNCE_MEAN_NORMAL(NORMAL_AT, texel)                                                                   \
   (0.25f * (NORMAL_AT(texel) + NORMAL_AT(max((texel) - int2(1, 0), 0)) + NORMAL_AT(max((texel) - int2(0, 1), 0)) \
             + NORMAL_AT(max((texel) - int2(1, 1), 0))))
@@ -52,25 +59,29 @@ struct BounceTaps {
 };
 
 // `pixel`, `depth`: the full-size pixel the texel's geometry is of and its depth buffer value; `position`, `normal`, `mean_normal`: in
-// view space. Plants (BouncePlant), whose texels are of another blade each frame, take NRD's test for strands (:225-239; its sample's 0.1,
-// NRDSample.cpp:3477).
+// view space. Plants and cloth (BOUNCE_STRAND), whose texels are of another blade or thread each frame, take NRD's test for strands (:228-239;
+// its sample's 0.1, NRDSample.cpp:3477). A texel of another material never counts [NV: :279-283; the sample asks it of all materials for
+// diffuse light, NRDSample.cpp:532, :550]: the grass a soldier leaves, whose limit is the wide one, takes none of his light.
 BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal, float3 mean_normal) {
   const float3 previous = BouncePrevious(position);
   float2 place = previous.xy;
   float2 motion;
   // The motion holds no change of the distance (OP-257): `previous.z` stays the camera's, as NRD fills it in for a motion in two
-  // dimensions (:125-126).
+  // dimensions (:149-150).
   if (BounceOwnMotion(pixel, depth, motion)) place = float2(pixel) + 0.5f + motion + float2(LB.jitter_change_x, LB.jitter_change_y);
 
   const float distance = length(position);
   const float2 viewport = BounceViewportSize();
-  // How far the camera's own step moves the point on the screen, in texels: against a point so far along the same ray that the step no
-  // longer moves it (NRD's ComputeParallaxInPixels; its second form, "both produce same results", left out).
-  const float parallax = length(BouncePrevious(position * 1e4f).xy - previous.xy) / LB.scale;
+  // How far the point moved on the screen, in texels, less the camera's turn (`turned`: a point so far along the same ray that no step moves
+  // it): the longer of the camera's step alone and of that with the thing's own way [NV: :217-220, both ComputeParallaxInPixels; before a
+  // still camera the first is 0 on whatever walks].
+  const float2 turned = BouncePrevious(position * 1e4f).xy;
+  const float parallax = max(length(turned - previous.xy), length(turned - place)) / LB.scale;
   const float facing = lerp(abs(dot(normal, position)) / distance, 1.f, saturate(parallax / 30.f));
   const float slack = (1.f + LB.jitter_delta) * LB.scale / viewport.y;
   float share = 0.01f + slack;
-  if (BouncePlant(pixel)) {
+  const uint material = BounceMaterial(pixel);
+  if (material == BOUNCE_STRAND) {
     const float moved = saturate(parallax);
     share = lerp(0.25f, 0.1f + slack, moved * moved * (3.f - 2.f * moved));
   }
@@ -80,6 +91,11 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
   const float least_cosine = 0.017452406f - 0.25f * saturate(1.f - parallax / 0.25f);
   const float3 world_normal = BounceWorldDirection(mean_normal);
 
+  // The last frame's view may have had another size, whose texels stay in the texture beyond a smaller one's [NV: :190, :253 gRectSizePrev].
+  const float2 last_viewport = BounceLastViewportSize();
+  const float2 last_texels = ceil(last_viewport / LB.scale);
+  [flatten]
+  if (any(last_viewport != viewport)) place *= last_viewport / viewport;
   const float2 coordinate = (place - 0.5f) / LB.scale;
   const int2 base = int2(floor(coordinate));
   const float2 blend = coordinate - base;
@@ -91,9 +107,11 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
     const int2 tap = int2(index & 1u, index >> 1);
     const int3 texel = int3(base + tap, 0);
     const float last_distance = t_history.Load(texel).a;
+    const float4 last_surface = t_history_surface.Load(texel);
     const float2 weights = (tap == 1) ? blend : (1.f - blend);
-    const bool same = last_distance > 0.f && abs(last_distance - previous.z) <= tolerance
-                      && dot(BounceUnpackedNormal(t_history_normal.Load(texel)), world_normal) > least_cosine;
+    const bool same = last_distance > 0.f && all(float2(texel.xy) < last_texels) && abs(last_distance - previous.z) <= tolerance
+                      && dot(BounceUnpackedNormal(last_surface.xy), world_normal) > least_cosine
+                      && uint(last_surface.w * 3.f + 0.5f) == material;
     taps.weights[index] = same ? (weights.x * weights.y) : 0.f;
   }
   taps.sum = dot(taps.weights, 1.f);

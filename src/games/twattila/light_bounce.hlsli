@@ -28,6 +28,9 @@ cbuffer camera_VS_PS : register(b11) {
 cbuffer previous_camera : register(b10) {
   float3 previous_camera_position : packoffset(c0);
   float4x4 previous_view_projection : packoffset(c9);
+#if defined(BOUNCE_OWN_MOTION)
+  float4 previous_viewport_dimensions : packoffset(c29);
+#endif
 }
 
 // The sun draw's lighting_VS_PS (light_bounce.hpp binds it at b9): what BounceDiffuseBound reads.
@@ -130,6 +133,7 @@ float3 BouncePrevious(float3 view_position) {
 }
 
 #if defined(BOUNCE_OWN_MOTION)
+#include "./material_id.hlsli"
 #include "./motion.hlsli"
 // What moves on its own (light_bounce.hpp SetOwnMotion binds object_motion.hpp's three targets; none: nothing does).
 Texture2D<uint2> bounce_redrawn : register(t61);
@@ -143,9 +147,15 @@ bool BounceOwnMotion(int2 pixel, float depth, out float2 motion) {
   return ObjectMotionAt(bounce_redrawn, bounce_drawn_motion, bounce_drawn_depth, pixel, depth, motion) == MOTION_KNOWN;
 }
 
-// Grass, leaves and far trees, by the mark their draws left (material_id.hpp MARK_STRAND).
-bool BouncePlant(int2 pixel) {
-  return (bounce_stencil.Load(int3(pixel, 0)).g & 0x30u) == 0x10u;
+// NRD's material id (MaterialId): BOUNCE_STRAND grass, leaves, branches, far trees and cloth, 3 soldiers and animals, 0 the rest.
+static const uint BOUNCE_STRAND = 2u;
+uint BounceMaterial(int2 pixel) {
+  return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);
+}
+
+// The last frame's view, in its render pixels.
+float2 BounceLastViewportSize() {
+  return previous_viewport_dimensions.xy;
 }
 
 // A view-space direction in world space.

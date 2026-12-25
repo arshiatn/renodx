@@ -34,7 +34,7 @@ Texture2D<float> t_traced_zonal : register(t57);    // the trace's zonal amplitu
 
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : SV_Target1
 #if defined(BOUNCE_OWN_MOTION)
-          , out float2 o4 : SV_Target4  // the next frame's t_history_normal
+          , out float4 o4 : SV_Target4  // the next frame's t_history_surface
 #endif
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
           , out float4 o2 : SV_Target2, out float o3 : SV_Target3) {
@@ -61,7 +61,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
 #if defined(BOUNCE_OWN_MOTION)
   // Kept also where this frame keeps no history: the next one's may start here.
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
-  o4 = BouncePackedNormal(BounceWorldDirection(geometry.normal));
+  o4 = BouncePackedSurface(geometry.normal, BounceMaterial(texel * (int)LB.scale));
 #endif
   if (!(abs(traced.a) > 0.f) || !(LB.history > 0.f)) return;
 #if defined(BOUNCE_OWN_MOTION)

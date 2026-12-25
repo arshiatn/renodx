@@ -287,7 +287,7 @@ constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1
 constexpr UINT SH_VIEWS_SLOT = 56;
 constexpr UINT SH_VIEW_COUNT = 4;
 // OWN_MOTION_BUILT's views at t60-t64, for the prepare, the trace and the resolve (light_bounce_history.hlsli): the last history's
-// normals, OwnMotion's three, the game's stencil.
+// normals and materials, OwnMotion's three, the game's stencil.
 constexpr UINT OWN_MOTION_SLOT = 60;
 constexpr UINT OWN_MOTION_VIEW_COUNT = 5;
 // The denoiser's and the apply's half transport (light_bounce_denoise.hlsli, light_bounce_apply.hlsli): 0, as no value
@@ -430,7 +430,7 @@ struct DeviceObjects {
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
   std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel
-  std::array<frame_history::Target, 2> history_normals;  // OWN_MOTION_BUILT's: each history's world normals (nothing where its alpha is 0)
+  std::array<frame_history::Target, 2> history_surfaces;  // OWN_MOTION_BUILT's: each history's normals and materials (nothing where its alpha is 0)
   size_t history_index = 0;  // the one the last resolve wrote
   frame_history::Target denoised;
   // Directional Light Bounce's (none while it is off).
@@ -626,7 +626,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
-  objects.history_normals = {};
+  objects.history_surfaces = {};
   objects.denoised = {};
   objects.traced_sh = {};
   objects.history_sh = {};
@@ -753,8 +753,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
                && (!OWN_MOTION_BUILT
-                   || (frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16_UNORM, &objects.history_normals[0])
-                       && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16_UNORM, &objects.history_normals[1])))
+                   || (frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R10G10B10A2_UNORM, &objects.history_surfaces[0])
+                       && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R10G10B10A2_UNORM, &objects.history_surfaces[1])))
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)))
       || (directional
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
@@ -1351,6 +1351,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.settings.checkerboard = 0.f;
       runtime.settings.bounces = 0.f;
     }
+    // The ray tracing resolved the last frame's bounce: the history here stood still since, and is cleared only after the prepare has read
+    // it for Multi-Bounce (below, `was_resolved`). Not NRD's: it leaves each frame's light and surfaces (BounceNrd::Texels).
+    if (objects.resolved_bounce && !nrd) {
+      runtime.settings.bounces = 0.f;
+    }
     // `name`: the pass dump's. Unlike the compute sites, this pass does not stop on a mismatch: the game's draw ran
     // already and our state is half set, so it runs on to the normal end (restore + bypass).
     const auto upload = [&](const char* name) {
@@ -1534,8 +1539,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.history_frames_0", objects.history_frames[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_frames_1", objects.history_frames[1].texture.Get());
       if (internal::OWN_MOTION_BUILT) {
-        pass_dump::Resource(native, "bounce.history_normals_0", objects.history_normals[0].texture.Get());
-        pass_dump::Resource(native, "bounce.history_normals_1", objects.history_normals[1].texture.Get());
+        pass_dump::Resource(native, "bounce.history_surfaces_0", objects.history_surfaces[0].texture.Get());
+        pass_dump::Resource(native, "bounce.history_surfaces_1", objects.history_surfaces[1].texture.Get());
         constexpr std::array<const char*, 3> OWN_MOTION_NAMES = {"bounce.redrawn_motion", "bounce.drawn_motion", "bounce.drawn_motion_depth"};
         for (size_t index = 0; index < own_motion.views.size(); ++index) {
           if (!own_motion.views[index]) continue;
@@ -1671,9 +1676,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       BoundSlots<ID3D11ShaderResourceView, internal::OWN_MOTION_VIEW_COUNT> game_own_motion_views;
       if (internal::OWN_MOTION_BUILT) {
         native->PSGetShaderResources(internal::OWN_MOTION_SLOT, internal::OWN_MOTION_VIEW_COUNT, game_own_motion_views.data());
+        ID3D11ShaderResourceView* last_surfaces = objects.history_surfaces[objects.history_index].srv.Get();
+#if defined(RENODX_NRD_D3D11)
+        if (nrd) {
+          last_surfaces = objects.nrd->Surfaces();
+        }
+#endif
         const std::array<ID3D11ShaderResourceView*, internal::OWN_MOTION_VIEW_COUNT> views = {
-            objects.history_normals[objects.history_index].srv.Get(), own_motion.views[0].Get(), own_motion.views[1].Get(),
-            own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};
+            last_surfaces, own_motion.views[0].Get(), own_motion.views[1].Get(), own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};
         native->PSSetShaderResources(internal::OWN_MOTION_SLOT, internal::OWN_MOTION_VIEW_COUNT, views.data());
       }
       inputs[internal::FRAMES_VIEW] = nullptr;
@@ -1798,6 +1808,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         }
         native->OMSetRenderTargets(0, nullptr, nullptr);
         inputs[internal::RECEIVER_VIEW] = nullptr;
+        // Its last pass writes the surfaces the prepare read.
+        ID3D11ShaderResourceView* const no_view = nullptr;
+        native->PSSetShaderResources(internal::OWN_MOTION_SLOT, 1, &no_view);
         std::string error;
         objects.nrd->Draw(native,
                           {
@@ -1874,7 +1887,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
         pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
              {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal,
-              &objects.history_normals[objects.history_index]},
+              &objects.history_surfaces[objects.history_index]},
              objects.resolve.Get());
         inputs[internal::FRAMES_VIEW] = nullptr;
         // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
@@ -2132,6 +2145,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   // The marks its Back-Face Rejection asks, unless rays traced the last bounce (the screen-space trace is not drawn then).
   material_id::SetMarks(material_id::MARKS_BACKFACE,
                         sliders.strength > 0.f && sliders.backface != 0.f && !internal::runtime.objects.traced_rays);
+  // And all of them for its history, also behind rays: the resolve and Multi-Bounce read it then too.
+  material_id::SetMarks(material_id::MARKS_HISTORY,
+                        internal::OWN_MOTION_BUILT && sliders.strength > 0.f && (keeps_history || sliders.multi_bounce > 0.f));
 #endif
 #if defined(RENODX_NRD_D3D11)
   material_id::SetMarks(material_id::MARKS_LIGHT_BOUNCE, sliders.strength > 0.f && internal::runtime.objects.nrd_view[0] != 0);
@@ -2285,6 +2301,12 @@ inline void SetRayTraced(bool on, float resolution, bool paths, bool per_pixel) 
   internal::runtime.settings.checkerboard = 0.f;
   if (paths) {
     internal::runtime.settings.bounces = 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Under Ray Reconstruction nothing reads the history then: no draw is marked for it.
+    if (!(internal::runtime.settings.history > 0.f)) {
+      material_id::SetMarks(material_id::MARKS_HISTORY, false);
+    }
+#endif
   }
 }
 
