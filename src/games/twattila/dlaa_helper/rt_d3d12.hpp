@@ -4386,6 +4386,11 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
+      if (const uint64_t here = (*resource.member)->GetDesc().Width; resource.name == std::string_view("records") && found->second.size() >= sizeof(recording::BufferHeader)) {
+        recording::BufferHeader part = {};
+        std::memcpy(&part, found->second.data(), sizeof(part));
+        if (part.bytes != here) layout_report += std::format("; records: from a {}-byte buffer into one of {} bytes, at the same places", part.bytes, here);
+      }
       resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
       resource_states.push_back(resource.state);
     }
@@ -25481,7 +25486,10 @@ class RtScene12 {
       recording::BufferHeader part = {};
       if (bytes.size() >= sizeof(part)) std::memcpy(&part, bytes.data(), sizeof(part));
       const uint64_t length = (bytes.size() >= sizeof(part)) ? bytes.size() - sizeof(part) : 0u;
-      if (bytes.size() < sizeof(part) || part.bytes != desc.Width || part.offset + length > desc.Width || !staging(length)) {
+      // A recording from before 12-25 comes from a smaller records buffer: its clusters' began right behind the listed ones. The
+      // listed ones, all it holds, stand at the same places here; each request writes the clusters' anew.
+      const bool listed = name == "records" && part.bytes < desc.Width && part.offset == 0 && length == uint64_t{LISTED_RECORDS} * 16;
+      if (bytes.size() < sizeof(part) || (part.bytes != desc.Width && !listed) || part.offset + length > desc.Width || !staging(length)) {
         *why = std::format("{}: {} bytes at {} of a {}-byte buffer recorded, {} bytes here", name, length, part.offset, part.bytes, desc.Width);
         return false;
       }

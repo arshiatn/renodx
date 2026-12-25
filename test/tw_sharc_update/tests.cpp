@@ -1317,9 +1317,9 @@ int main(int argc, char** argv) {
         {"their hits get the torches' own light", "const bool torch_light = (path_traced || reflections) && torches", "const bool torch_light = path_traced && torches"},
         {"in their SHaRC builds", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(PATH_REGIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
         {"a diffuse ray's width and roughness", "path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
-        {"a reflected ray's", "    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
-                              "                            mirror ? 0.f : sqrt(alpha));\n",
-         "    path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
+        {"a reflected ray's", "      path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
+                              "                              mirror ? 0.f : sqrt(alpha));\n",
+         "      path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"a reflection reservoir's", "path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
          "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
