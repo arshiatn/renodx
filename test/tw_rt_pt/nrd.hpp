@@ -148,6 +148,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   }
 
   // Open ground whose normal leans 115 degrees from its triangle (sky.hpp's overhang): of the first directions 0.71 lie under the triangle, the others meet the sky.
+  // FIELD: off a ground of 6 km triangles one in seventeen of those others met its own triangle and told that hit's distance.
   Picture ground(gpu, repository, include);
   ground.lamps_lit = false;
   ground.sun_up = false;
@@ -155,7 +156,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   ground.more_defines = {"PICTURE_ONE_COLOUR", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)"};
   ground.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R32_FLOAT};
   const PictureCamera above = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
-  if (!ground.CreateUnderSky(SkyScene::OPEN) || !ground.SetDrawnNormals(std::vector<uint32_t>(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false)))) return Check(false, "N-3: the ground");
+  if (!ground.CreateUnderSky(SkyScene::FIELD) || !ground.SetDrawnNormals(std::vector<uint32_t>(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false)))) return Check(false, "N-3: the ground");
   PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = true, .eye = above.eye, .previous_eye = above.eye, .second_previous_eye = above.eye};
   twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &frame);
   const PtConstants constants = MakePtConstants(frame);

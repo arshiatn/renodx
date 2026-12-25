@@ -1,6 +1,8 @@
 # The drawn triangles' normals of the frame before, as the helper keeps them (tests.cpp), against the real helper on the graphics card.
 # -Step build | run | all. -SdkLayers: a d3d12SDKLayers.dll with its D3D12Core.dll beside it; the helper then runs under D3D12's debug layer, and every line of
-# it is told (its count at the end; -Strict: the layer must be on and none may come).
+# it is told (its count at the end; -Strict: the layer must be on and none may come but #989, the newest layer's advice to ask for capabilities by
+# ID3D12Device16::CheckFeatureSupport1). Those are the helper's own 8 questions at its start (rt_d3d12.hpp), asked as NVIDIA asks them [NV: NVRHI 648f745
+# src/d3d12/d3d12-device.cpp:247-252]; the Windows SDK's header the helper is built with does not have the newer call.
 param(
   # A folder with a build.ps1 helper made with RENODX_TW_RECORDER_BUILD set, and its runtime DLLs: the test runs there.
   [Parameter(Mandatory)][string]$RealHelper,
@@ -43,7 +45,7 @@ if ($SdkLayers -ne '') {
   $layer_on = @(Select-String -LiteralPath $log -SimpleMatch 'D3D12 debug layer on').Count -ne 0
   "Debug layer on: $layer_on; its lines: $($said.Count)"
   if ($Strict -and -not $layer_on) { throw 'The debug layer was not on: its silence proves nothing' }
-  if ($Strict -and $said.Count -ne 0) { throw 'The debug layer spoke' }
+  if ($Strict -and @($said | Where-Object { $_ -notmatch 'WARNING #989: ID3D12Device::CheckFeatureSupport is superseded' }).Count -ne 0) { throw 'The debug layer spoke' }
 }
 if ($code -ne 0) { throw 'tw_kept_normals failed' }
 $global:LASTEXITCODE = 0

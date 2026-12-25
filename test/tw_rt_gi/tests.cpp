@@ -1990,7 +1990,7 @@ int main(int argc, char** argv) {
           wrong += (dark || std::abs((length / 50000.0) - 1.0) > 1e-3) ? 1 : 0;
         } else {
           ++under;
-          wrong += (dark && std::isfinite(hits[index].w) && std::abs(length - 1.0) <= 2e-3) ? 0 : 1;  // NaN fails
+          wrong += (dark && std::isfinite(hits[index].w) && std::abs((length / 50000.0) - 1.0) <= 1e-3) ? 0 : 1;  // NaN fails
         }
       }
       ++frame;
@@ -2025,7 +2025,7 @@ int main(int argc, char** argv) {
       const double share = static_cast<double>(under) / TEXELS;
       const double share_nrd = static_cast<double>(under_nrd) / TEXELS;
       const bool kept = wrong == 0 && wrong_nrd == 0 && std::abs(share - (1.0 - SEEN)) < 0.01 && std::abs(share_nrd - (1.0 - SEEN)) < 0.01;
-      std::printf("   %.0f m: %.4f of the rays under the triangle (%.4f), %zu samples not as they should be (dark, 1 m off); NRD's %.4f, %zu not (dark, distance 0)%s\n", distance, share, 1.0 - SEEN, wrong,
+      std::printf("   %.0f m: %.4f of the rays under the triangle (%.4f), %zu samples not as they should be (dark, 50 km off); NRD's %.4f, %zu not (dark, distance 0)%s\n", distance, share, 1.0 - SEEN, wrong,
                   share_nrd, wrong_nrd, kept ? "" : "  OFF");
       holds = holds && kept;
     }
@@ -2152,7 +2152,8 @@ int main(int argc, char** argv) {
       {"N2b no face rule in the paths", "rt_scene.hlsli", "bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTriangle(face, direction); }",
        "bool UnderFace(DrawnFace face, float3 direction) { return false; }", 23},
       {"N2b NRD's distance of a ray under the triangle left alone", "rt_path.hlsli", "nrd_first_hit = 0.f;", "", 23},
-      {"N2b the kept point of a ray under the triangle left alone", "rt_path.hlsli", "first_position = origin + direction;", "", 23},
+      {"N2b the kept point of a ray under the triangle left alone", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "", 23},
+      {"N2b the kept point of a ray under the triangle a metre off", "rt_path.hlsli", "first_position = origin + direction * GI_SKY_DISTANCE;", "first_position = origin + direction;", 23},
       {"N2b a sheet seen from behind not turned", "rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", "", 24},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},

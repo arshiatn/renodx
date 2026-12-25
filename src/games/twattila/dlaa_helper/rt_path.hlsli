@@ -2968,12 +2968,14 @@ void PathTraceTexel(uint2 id) {
     float3 sample_light = 0.f;
     if (UnderFace(face, direction)) {
       // Under a solid's triangle: no ray, no light, hit distance 0; the sample counts and its random numbers are drawn all the same [NV: NRD-Sample_1222
-      // TraceOpaque.cs.hlsl:173 before :188]. Its kept point lies a metre along the ray [any point there: its light is 0 and no receiver's target takes it].
+      // TraceOpaque.cs.hlsl:173 before :188]. Its kept point lies as far along the ray as a miss's, facing back [NV: RTXDI FullSample LightingPasses/
+      // BrdfRayTracing.hlsl:134-138 its ray ends at 0 and meets nothing, :260-261]. Nearer, the reuse throws it out at every other pixel for the angle it is
+      // seen under there (RTXDI_CalculateJacobian), its count with it, and the light that is left comes out too bright (test/tw_rt_gi part 23).
       first_distance = 0.f;
       first_normal = -direction;
 #if defined(GI_RTXDI)
       ray_light = 0.f;
-      first_position = origin + direction;
+      first_position = origin + direction * GI_SKY_DISTANCE;
 #endif
 #if defined(NRD_HIT_CLAMP)
       nrd_first_hit = 0.f;

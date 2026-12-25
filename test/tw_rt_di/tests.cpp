@@ -3860,11 +3860,12 @@ int main(int argc, char** argv) {
         set_bytes(pass, "Paths", "trace_step", STILL.data(), sizeof(STILL));
         set_uint(pass, "Paths", "path_flags", path_flags);
       };
-      // The G-buffer normal in the plane of the wall's and +x: x its part along +x.
+      // The G-buffer normal in the plane of the wall's and +x: x its part along +x. Gloss 0: the game's shine is then 100 degrees wide and every lamp here stands in it;
+      // at `surface`'s gloss of a half it is 1.5 degrees wide, and the rows on the shine would compare 0 with 0.
       const auto show = [&](double x) {
         std::vector<std::array<uint32_t, 4>> shown_surface = surface;
         const auto byte = [](double part) { return static_cast<uint32_t>(std::lround(((part * 0.5) + 0.5) * 255.0)); };
-        for (auto& texel : shown_surface) texel[0] = byte(x) | (byte(std::sqrt(1.0 - (x * x))) << 8) | (128u << 16) | (128u << 24);
+        for (auto& texel : shown_surface) texel[0] = byte(x) | (byte(std::sqrt(1.0 - (x * x))) << 8) | (128u << 16);
         fill(surface_texture.Get(), shown_surface.data(), 16);
         fill(previous_surface_texture.Get(), shown_surface.data(), 16);
         return execute();
