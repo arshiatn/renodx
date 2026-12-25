@@ -1,6 +1,6 @@
 # The drawn triangles' normals of the frame before, as the helper keeps them (tests.cpp), against the real helper on the graphics card.
-# -Step build | run | all. -SdkLayers: a d3d12SDKLayers.dll; the helper then runs under D3D12's debug layer, and every line of it is told
-# (its count at the end; -Strict: none may come).
+# -Step build | run | all. -SdkLayers: a d3d12SDKLayers.dll with its D3D12Core.dll beside it; the helper then runs under D3D12's debug layer, and every line of
+# it is told (its count at the end; -Strict: the layer must be on and none may come).
 param(
   # A folder with a build.ps1 helper made with RENODX_TW_RECORDER_BUILD set, and its runtime DLLs: the test runs there.
   [Parameter(Mandatory)][string]$RealHelper,
@@ -27,7 +27,10 @@ if ($Step -eq 'build') { return }
 $log = Join-Path $folder 'renodx-tw-dlaa64.log'
 Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 if ($SdkLayers -ne '') {
-  Copy-Item -LiteralPath $SdkLayers -Destination (Join-Path $folder 'D3D12') -Force
+  $sdk = Join-Path $folder 'D3D12'
+  if (Test-Path -LiteralPath $sdk -PathType Leaf) { Remove-Item -LiteralPath $sdk }
+  New-Item -ItemType Directory -Force -Path $sdk | Out-Null
+  foreach ($dll in 'D3D12Core.dll', 'd3d12SDKLayers.dll') { Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $SdkLayers) $dll) -Destination $sdk -Force }
   $env:RENODX_TW_D3D12_DEBUG = '1'
 }
 try {
@@ -37,7 +40,9 @@ try {
 if ($SdkLayers -ne '') {
   $said = @(Select-String -LiteralPath $log -Pattern '\] D3D12: ' | ForEach-Object { $_.Line })
   $said | Select-Object -Unique -First 40
-  "Debug layer on: $(@(Select-String -LiteralPath $log -SimpleMatch 'D3D12 debug layer on').Count -ne 0); its lines: $($said.Count)"
+  $layer_on = @(Select-String -LiteralPath $log -SimpleMatch 'D3D12 debug layer on').Count -ne 0
+  "Debug layer on: $layer_on; its lines: $($said.Count)"
+  if ($Strict -and -not $layer_on) { throw 'The debug layer was not on: its silence proves nothing' }
   if ($Strict -and $said.Count -ne 0) { throw 'The debug layer spoke' }
 }
 if ($code -ne 0) { throw 'tw_kept_normals failed' }

@@ -3235,7 +3235,11 @@ int main(int argc, char** argv) {
       const bool holds = count() == times;
       held += holds ? 1 : 0;
       if (!holds) std::printf("  14 %s: %zu of %zu \"%s\"\n", file, count(), times, text);
-      if (const size_t at = source.find(text); at != std::string::npos) source.erase(at, 1);
+      if (const size_t at = source.find(text); at != std::string::npos) {
+        source.erase(at, 1);
+      } else {
+        source += text;
+      }
       caught += (count() != times) ? 1 : 0;
     }
     const bool holds = held == pins.size() && caught == pins.size();

@@ -3921,6 +3921,7 @@ int main(int argc, char** argv) {
       using Steps = std::array<Pass*, 5>;
       const auto look = [&](const Steps& steps, const View& view, Shown* found) {
         if (!put_light(view)) return false;
+        for (const auto& history : history_textures) fill(history.Get(), zero_history.data(), 4);  // rt_lights' own bits (look_by_bits) say there "no surface of the torches' memory"
         std::vector<uint32_t> mask;
         std::vector<std::array<uint32_t, 4>> members;
         mask_and_members(false, &mask, &members);
@@ -4078,9 +4079,9 @@ int main(int argc, char** argv) {
         uint32_t gone = 0;
         uint32_t seeing = 0;
       };
-      const auto moved_wall = [&](const Shader& shader, std::vector<Float4> last_places, Moved* found, const Float4& eye = {}) {
+      const auto moved_wall = [&](const Shader& shader, const View& view, const std::vector<Float4>& last_places, Moved* found, const Float4& eye = {}) {
         fill(last_positions_texture.Get(), last_places.data(), 16);
-        if (!execute() || !put_light(before)) return false;
+        if (!execute() || !put_light(view)) return false;
         std::vector<Float4> asked;
         for (uint32_t y = 1; y <= 9; ++y) {
           for (uint32_t x = 1; x <= 9; ++x) {
@@ -4105,13 +4106,17 @@ int main(int argc, char** argv) {
         }
         return came;
       };
-      Moved stays, creeps, steps_up, comes, by_depth, by_long_step;
-      CHECK(moved_wall(drawn_shader, places, &stays));
-      CHECK(moved_wall(drawn_shader, lower(0.0015f), &creeps));
-      CHECK(moved_wall(drawn_shader, lower(0.005f), &steps_up));
-      CHECK(moved_wall(drawn_shader, lower(0.012f), &comes));
-      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = false ? ("), lower(0.012f), &by_depth));
-      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", "length(place.xyz) / 65536.f", "length(place.xyz) / 256.f"), lower(0.012f), &by_long_step));
+      Moved stays, creeps, steps_up, comes, by_depth, by_long_step, other_triangle, any_plane;
+      CHECK(moved_wall(drawn_shader, before, places, &stays));
+      CHECK(moved_wall(drawn_shader, before, lower(0.0015f), &creeps));
+      CHECK(moved_wall(drawn_shader, before, lower(0.005f), &steps_up));
+      CHECK(moved_wall(drawn_shader, before, lower(0.012f), &comes));
+      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = false ? ("), before, lower(0.012f), &by_depth));
+      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", "length(place.xyz) / 65536.f", "length(place.xyz) / 256.f"), before, lower(0.012f), &by_long_step));
+      View leaning = before;  // another triangle stands there today: 80 degrees over, its plane 2 mm from the last place
+      leaning.face = tw_test::DrawnNormal({std::sin(80.0 * std::numbers::pi / 180.0), std::cos(80.0 * std::numbers::pi / 180.0), 0.0}, false);
+      CHECK(moved_wall(drawn_shader, leaning, lower(0.012f), &other_triangle));
+      CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", "if (exact && dot(normal, face.normal) < 0.999f) continue;", ""), leaning, lower(0.012f), &any_plane));
       Shown coming;  // its last places still 12 mm lower
       fill(last_positions_texture.Get(), lower(0.012f).data(), 16);
       CHECK(execute() && look(shipped_steps, before, &coming));
@@ -4131,15 +4136,16 @@ int main(int argc, char** argv) {
         constexpr Float4 FAR_FROM_THE_MIDDLE = {900.f, 0.f, 0.f, 1.f};
         fill(positions_texture.Get(), near_places().data(), 16);
         const std::vector<Float4> last_near = near_places();
-        CHECK(moved_wall(drawn_shader, last_near, &near_still, FAR_FROM_THE_MIDDLE));
-        CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = exact ? 0.f * ("), last_near, &near_unknown, FAR_FROM_THE_MIDDLE));
+        CHECK(moved_wall(drawn_shader, before, last_near, &near_still, FAR_FROM_THE_MIDDLE));
+        CHECK(moved_wall(with_mutant(drawn_shader, L"rt_camera.hlsli", KNOWN, "const float known = exact ? 0.f * ("), before, last_near, &near_unknown, FAR_FROM_THE_MIDDLE));
         fill(positions_texture.Get(), places.data(), 16);
         fill(last_positions_texture.Get(), places.data(), 16);
         CHECK(execute());
       }
       const bool moves_right = stays.gone == 0 && stays.seeing == 81 && creeps.gone == 0 && creeps.seeing == 81 && steps_up.gone == 81 && steps_up.seeing == 81 && comes.gone == 81
-                               && comes.seeing == 81 && std::abs(coming.history - today.history) <= 0.01 * today.history && near_to(coming.light, today.light) && near_still.gone == 0;
-      const bool moves_faults = by_depth.gone == 0 && by_depth.seeing == 0 && by_long_step.gone == 0 && by_long_step.seeing == 0 && near_unknown.gone > 4;
+                               && comes.seeing == 81 && std::abs(coming.history - today.history) <= 0.01 * today.history && near_to(coming.light, today.light) && near_still.gone == 0 && other_triangle.gone == 81
+                               && other_triangle.seeing == 81;
+      const bool moves_faults = by_depth.gone == 0 && by_depth.seeing == 0 && by_long_step.gone == 0 && by_long_step.seeing == 0 && near_unknown.gone > 4 && any_plane.gone == 0 && any_plane.seeing == 0;
 
       // The card and the torch, the game's light and a real torch's.
       CHECK(show(std::cos(std::numbers::pi / 9.0)));
@@ -4201,9 +4207,11 @@ int main(int argc, char** argv) {
       std::printf("   the Light Bounce's slice%s: a reservoir counts %.3f, %.5f of today's light; mutant (the normals of the other slice) %.3f (1)\n", slices_right ? "" : " WRONG",
                   bounce_slice.history, bounce_slice.light / today.light, wrong_bounce_slice.history);
       std::printf("   the wall comes up%s, of 81 pixels' histories moved / seeing the torch: still %u / %u, 1.5 mm %u / %u (0 / 81), 5 mm %u / %u, 12 mm %u / %u (81 / 81), its light %.5f of today's, a "
-                  "reservoir counts %.3f; still, 4 m away, with float32's noise %u (0); mutants at 12 mm: the depth's error %u / %u, a longer step %u / %u (0 / 0); nothing for the noise %u (over 4)\n",
+                  "reservoir counts %.3f; still, 4 m away, with float32's noise %u (0); mutants at 12 mm: the depth's error %u / %u, a longer step %u / %u (0 / 0); nothing for the noise %u (over 4); another "
+                  "triangle there today %u / %u (81 / 81), its plane asked all the same %u / %u (0 / 0)\n",
                   (moves_right && moves_faults) ? "" : " WRONG", stays.gone, stays.seeing, creeps.gone, creeps.seeing, steps_up.gone, steps_up.seeing, comes.gone, comes.seeing,
-                  coming.light / today.light, coming.history, near_still.gone, by_depth.gone, by_depth.seeing, by_long_step.gone, by_long_step.seeing, near_unknown.gone);
+                  coming.light / today.light, coming.history, near_still.gone, by_depth.gone, by_depth.seeing, by_long_step.gone, by_long_step.seeing, near_unknown.gone, other_triangle.gone, other_triangle.seeing, any_plane.gone,
+                  any_plane.seeing);
       std::printf("   the card%s:%s\n   the sun%s: pixels it does not reach, by the memory's ray and the trace's own: before the wall %u, %u, behind it %u, %u (0 each); mutants behind it: asked as a torch %u, "
                   "%u, from the eye's side %u, %u (all)\n",
                   (card_right && card_faults) ? "" : " WRONG", card_lines.c_str(), (sun_right && sun_faults) ? "" : " WRONG", sun_lit.memory_dark, sun_lit.trace_dark, sun_through.memory_dark,

@@ -336,6 +336,9 @@ bool SurfaceGone(float4 place, float3 start, DrawnFace face) {
     // Between two drawn places the depth's error has no part: it would pass a body that came 10 mm at 200 m, where a start stands 3 mm off, and the ray would start
     // inside that body. What float32 loses of the map's coordinates is left: 2 steps of them (0.2 mm 900 m from the map's middle). [OURS OP-010]
     const bool exact = any(face.normal != 0.f) && any(DrawnFaceAt(at, now).normal != 0.f);
+    // Another triangle's plane passes a place inside the body by chance (far men, triangles about a pixel wide): between two drawn places the same
+    // triangle alone tells. 0.045 rad: two drawn normals, each up to 1.3 degrees off. [OURS OP-010]
+    if (exact && dot(normal, face.normal) < 0.999f) continue;
     const float known = exact ? (length(eye.xyz) + length(sun[uint2(1, 0)].xyz) + place.w) * (2.f / 8388608.f) : abs(dot(error, normal));
     if (abs(dot(now.xyz - place.xyz, normal)) <= max(0.5f * stands_off, known)) return false;
   }
@@ -351,7 +354,8 @@ bool SurfaceGone(float4 place, float3 start, DrawnFace face) {
 //   defaults are 4 m at 200 m): DepthPlaceError lies along the camera's way, twice of it clears a surface up to twice as
 //   edge-on to the ray as to the camera.]
 // A hidden shape around the place (Rays Start Past Hidden Shapes) is looked for from the camera's side of the surface: from a
-// start on its far side the way to the camera meets the surface itself, and a sail lit from behind went dark (38 % of sea1's).
+// start on its far side the way to the camera meets the surface itself, and a sail with the sun behind it read blocked (38 % of
+// sea1's; the game's light is 0 there).
 // On the traced ground (StartPlace) the start is on its surface already: no offset.
 float3 PixelRayStart(float4 position, float3 offset_direction) {
   const float3 place = PastHidden(position);

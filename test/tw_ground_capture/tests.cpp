@@ -496,7 +496,6 @@ int main(int argc, char** argv) {
       for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
       runtime.captures.clear();
       runtime.captured_keys.clear();
-      runtime.slices.clear();
       runtime.drawn.clear();
       runtime.compact.clear();
       runtime.new_sets.clear();

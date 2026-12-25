@@ -300,7 +300,7 @@ int main() {
       good = good && holds && same[0] == pixels && same[1] == pixels;
       std::printf("  %s: %s, normals of step %u in %zu, its places in %zu of %zu\n", name, holds ? "held" : "NOT HELD", expected, same[0], same[1], pixels);
     }
-    const bool history = state.Field("ambient_frame") + 1 == at;
+    const bool history = state.Field("ambient_frame") + 1 == at && ((held >> torches) & 1u) != 0;
     good = good && history == run.history;
     std::printf("  the next trace %s them for its history\n", history ? "takes" : "does not take");
     // Planted faults: the reads that must not find the last frame's normals.
