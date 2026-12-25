@@ -1030,14 +1030,17 @@ static bool UnderPredicate(Scene* scene) {
 
 // The lock order: a sun draw holds the Light Bounce's lock and takes the rays' in it (light_bounce.hpp OnSunDraw), so the torches' pass, under
 // the rays', never waits for the Light Bounce's: a frame of torches while another thread holds that one, as a sun draw there would. Broken,
-// both would stand for ever; here the other thread lets go after 2 s, so that the gate fails and the run goes on.
+// both would stand for ever; here the other thread lets go after 2 s, so that the gate fails and the run goes on. In the composite form, where the
+// torches tell the light (SeeLight).
 static bool LocksOneWay(Scene* scene) {
+  namespace bounce = twattila::light_bounce::internal;
+  bounce::composite_form.store(bounce::FORM_COMPOSITE);
   RunFrame(scene, {});
   std::promise<void> held;
   std::promise<void> drawn;
   bool in_time = false;
   std::thread sun([&] {
-    const std::unique_lock lock(twattila::light_bounce::internal::runtime.mutex);
+    const std::unique_lock lock(bounce::runtime.mutex);
     held.set_value();
     in_time = drawn.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
   });
@@ -1045,6 +1048,7 @@ static bool LocksOneWay(Scene* scene) {
   const bool lit = Lit(RunFrame(scene, {}));
   drawn.set_value();
   sun.join();
+  bounce::composite_form.store(bounce::FORM_PER_DRAW);
   return lit && in_time;
 }
 
