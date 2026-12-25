@@ -61,6 +61,9 @@
 // warm-up's last). Bars: Divinity's twice in 333 and 393 alone (the first frame back after three misses), never dark;
 // Expeditions' never. Controls, each with its exact frames: the resolve's average not started again; the held frame shows the
 // new resolve; the sky's passes ask for this frame's trace. The games' own lines: run.ps1's S7.
+// Part 8 (P8): the twattila caller behind a bounce resolved at every pixel (ResolvedBounce, NRD's SH mode): A traced and resolved, B a miss
+// (the stand-in), C traced and held, D traced and resolved. B's last history is empty, whatever stood in it before A; C shows B's look
+// bit exact; D shows its own bounce.
 // run.ps1 runs this exe twice: without the switch (parts 1-2 on the player's path, P4 skipped) and with it.
 // Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
@@ -1382,8 +1385,73 @@ int main() {
     light_bounce.directional = false;
     context->PSSetShaderResources(0, 1, gbuffer[0].GetAddressOf());
   }
-  bounce::SetRayTracedTrace(nullptr);
   settle("part 6");
+
+  // Part 8 (P8): part 5's stub goes on, now with a bounce of its own resolved at the render pixels where `resolved` holds one.
+  {
+    static ComPtr<ID3D11ShaderResourceView> resolved;
+    bounce::internal::resolved_bounce.store([] { return resolved; });
+    constexpr std::array<float, 4> GAME_LIGHT = {0.25f, 0.25f, 0.25f, 1.f};
+    constexpr std::array<float, 4> OLD = {7.f, 7.f, 7.f, STUB_DISTANCE};
+    constexpr std::array<float, 4> RESOLVED = {3.f, 3.f, 3.f, -STUB_DISTANCE};  // w below 0: resolved (light_bounce_apply.hlsli)
+    constexpr std::array<float, 4> EMPTY = {};
+    const ComPtr<ID3D11Texture2D> resolved_texture = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const ComPtr<ID3D11RenderTargetView> resolved_rtv = make_rtv(resolved_texture.Get());
+    ComPtr<ID3D11ShaderResourceView> resolved_view;
+    CHECK("setup", resolved_rtv && SUCCEEDED(device->CreateShaderResourceView(resolved_texture.Get(), nullptr, resolved_view.GetAddressOf())));
+    context->ClearRenderTargetView(resolved_rtv.Get(), RESOLVED.data());
+    const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+    auto& light_bounce = bounce::internal::runtime;
+    auto& objects = light_bounce.objects;
+    light_bounce.settings.strength = 1.f;
+    light_bounce.settings.scale = 2.f;
+    light_bounce.display_width = RENDER_WIDTH;
+    light_bounce.display_height = RENDER_HEIGHT;
+    light_bounce.denoise = false;
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    const auto look_of = [&](const bounce::SunDraw* draw) {
+      context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
+      context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      sun_draw(draw);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      return light_hash(light.Get());
+    };
+    // A frame's standard draw: the rays' bounce or none, held, resolved.
+    const auto frame_of = [&](bool rays, bool held, bool at_pixels) {
+      ++light_bounce.frame;
+      part5_rays = rays;
+      part5_held = held;
+      resolved = (at_pixels ? resolved_view : nullptr);
+      return look_of(&SUN);
+    };
+    frame_of(true, false, true);  // A
+    context->ClearRenderTargetView(objects.history[objects.history_index].rtv.Get(), OLD.data());
+    const uint64_t stand_in = frame_of(false, false, false);  // B
+    D3D11_TEXTURE2D_DESC history_desc = {};
+    objects.history[0].texture->GetDesc(&history_desc);
+    const ComPtr<ID3D11Texture2D> empty = Texture(device.Get(), history_desc.Width, history_desc.Height, D3D11_BIND_RENDER_TARGET, history_desc.Format);
+    const ComPtr<ID3D11RenderTargetView> empty_rtv = make_rtv(empty.Get());
+    CHECK("setup", empty_rtv != nullptr);
+    context->ClearRenderTargetView(empty_rtv.Get(), EMPTY.data());
+    const bool emptied = light_hash(objects.history[objects.history_index ^ 1].texture.Get()) == light_hash(empty.Get());
+    // B's own history given content (this flat G-buffer has no screen-space bounce), shown by a non-standard draw.
+    context->ClearRenderTargetView(objects.history[objects.history_index].rtv.Get(), OLD.data());
+    const uint64_t shown = look_of(&OTHER_SUN);
+    const uint64_t held_look = frame_of(true, true, false);      // C
+    const uint64_t resolved_look = frame_of(true, false, true);  // D
+    std::printf("Part 8: the history behind a resolved bounce empty %d; the held frame shows the stand-in's look %d, the next one its own bounce %d (texel_centre %.1f)\n",
+                emptied ? 1 : 0, (held_look == shown) ? 1 : 0, (resolved_look != held_look) ? 1 : 0, objects.texel_centre);
+    CHECK("P8", emptied);
+    CHECK("P8", shown != stand_in);  // a look of its own
+    CHECK("P8", held_look == shown);
+    CHECK("P8", resolved_look != held_look && objects.texel_centre < 0.f);
+    resolved = nullptr;
+    part5_held = false;
+  }
+  bounce::SetRayTracedTrace(nullptr);
+  settle("part 8");
 
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);

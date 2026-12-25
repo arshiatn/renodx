@@ -250,6 +250,8 @@ $mutantList = @(
   @{ Name = 'M58'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'from_history = resolved && !traced_kept;'; New = 'from_history = false;' },
   @{ Name = 'M59'; File = 'twattila\rt_core.hpp'; Kills = 'N3'; Old = '} else if (!hold || from_history) {'; New = '} else if (!hold) {' },
   @{ Name = 'M60'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'runtime.bounce_resolved && runtime.held_history_frame != runtime.frame'; New = 'runtime.bounce_resolved' },
+  # What M58's hold stands on: the caller's history from before the resolved bounces not emptied when the stand-in takes over.
+  @{ Name = 'M61'; File = 'twattila\light_bounce.hpp'; Kills = 'P8'; Old = 'if (was_resolved && !objects.resolved_bounce && !nrd) {'; New = 'if (false) {' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
