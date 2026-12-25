@@ -21,7 +21,8 @@
 //    the game's colours that over pi), off 1 / (4 pi) for the modern kind and 1 for the old. CONTROLS: each arm against the
 //    other's level misses. A game without the row (Thrones): off's level in both arms. RENODX_TW_TEST_TORCH=1: L alone.
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
-// A / F: a smoke bar (no NaN, no discard missed), their bits information (see ByteGate). D stays bit for bit.
+// A / F: within 1e-4 of the game's (no NaN, no discard missed), their bits information. D stays bit for bit.
+//    CONTROL the replacement's colour x 1.01 misses.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
 // A. Fog Strength 1, Fog & Sky Smoothing off: the game's within 1e-4 x the value (fxc orders some adds otherwise: a few
@@ -59,7 +60,7 @@ static const UINT W = 3840, H = 2160;
 static const float SENTINEL = -7.f;  // the target's clear: a discarded pixel keeps it
 static ID3D11Device* device = nullptr;
 static ID3D11DeviceContext* context = nullptr;
-static int smoke_only_builds = 0;  // GPU: builds that pass with A / F on the smoke bar alone
+static int inexact_builds = 0;  // GPU: builds that pass with A / F off the game's bits
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
 static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
@@ -182,9 +183,8 @@ struct Tally {
     if (difference > 1e-4 * std::max(1.0, std::fabs(double(want)))) ++misses;
   }
   bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
-  // Against the game's: no NaN against a number, no discard missed; the bits are information on the graphics card (the 5090
-  // runs 'high quality, software' 260 values apart).
-  bool ByteGate() const { return nans == 0 && discards == 0; }
+  // Within 1e-4, no NaN against a number, no discard missed; the bits are information on the graphics card (the 5090 runs
+  // 'high quality, software' 260 values apart from the game's).
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,
@@ -438,7 +438,7 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   ID3D11ShaderResourceView* full = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 2, 1.f);
   ID3D11ShaderResourceView* right_half = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 3, NAN, int(W / 2));
   ID3D11Buffer* layer = MakeConstants({0.f, 0.f, float(W / 2), float(H / 2), 2.f, 0.f, 0.f, 0.f});
-  Tally a, f, b, b_control, c, c_control, d, x;
+  Tally a, a_control, f, b, b_control, c, c_control, d, x;
   uint64_t written = 0, shadow_moves = 0, layer_shadowed = 0, e_moved = 0, e_misses = 0, fog_moves = 0;
   for (int run = 0; run < 12; ++run) {
     std::array<ID3D11Buffer*, 8> buffers = {}, fog_buffers = {}, failing_buffers = {};
@@ -452,6 +452,7 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     for (size_t i = 0; i < game_out.size(); ++i) {
       a.Add(replacement_out[i], game_out[i]);
       if (game_out[i] != SENTINEL) ++written;
+      a_control.Add((i % 4 == 3 || replacement_out[i] == SENTINEL) ? replacement_out[i] : replacement_out[i] * 1.01f, game_out[i]);
     }
     const auto game_fog = fixture.Draw(game, fog_buffers, fog_views, nullptr, nullptr);
     const auto replacement_fog = fixture.Draw(replacement, fog_buffers, fog_views, nullptr, nullptr);
@@ -516,12 +517,13 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   MemoryLine(build.name);
   std::printf("%s: %s / %s (written %llu of %llu values)\n", build.name, build.game, build.built, (unsigned long long)written, (unsigned long long)a.values);
   a.Print("A unbound vs the game's");
+  a_control.Print("A CONTROL the replacement's colour x 1.01 (misses > 0)");
   std::printf("  (fog moves %llu values)\n", (unsigned long long)fog_moves);
   f.Print("F fog on vs the game's");
   std::printf("  E VFX Brightness 1 / 2 / 3: pixels moved %llu (CONTROL > 0); not affine, alpha or discards changed %llu\n",
               (unsigned long long)e_moved, (unsigned long long)e_misses);
-  bool ok = a.ByteGate() && f.ByteGate() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
-  const bool smoke_alone = !(a.Exact() && f.Exact());
+  bool ok = a.Same() && !a_control.Same() && f.Same() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
+  const bool inexact = !(a.Exact() && f.Exact());
   if (shadowed) {
     std::printf("  shadow moves %llu values; in the layer's shadowed half %llu\n", (unsigned long long)shadow_moves, (unsigned long long)layer_shadowed);
     b.Print("B t49 = 1 vs every shadow test failing");
@@ -537,8 +539,8 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     x.Print((std::string("X CONTROL the game's ") + build.control + " (misses > 0)").c_str());
     ok = ok && x.misses > 0;
   }
-  smoke_only_builds += (ok && smoke_alone) ? 1 : 0;
-  std::printf("  %s%s\n", ok ? "PASSED" : "FAILED", ok && smoke_alone ? " (GPU: A / F on the smoke bar alone)" : "");
+  inexact_builds += (ok && inexact) ? 1 : 0;
+  std::printf("  %s%s\n", ok ? "PASSED" : "FAILED", ok && inexact ? " (A / F within 1e-4, with other bits)" : "");
   return ok;
 }
 
@@ -1310,7 +1312,7 @@ int main(int argc, char** argv) {
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("%s: %d of %d (%s%s%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
-              ("the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone").c_str(),
+              (std::to_string(inexact_builds) + " passed with other bits, within 1e-4").c_str(),
               only.empty() ? "" : "; RENODX_TW_TEST_ONLY=", only.c_str());
   return passed == checked && checked > 0 ? 0 : 1;
 }

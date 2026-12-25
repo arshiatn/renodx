@@ -9,8 +9,8 @@
 // and on. When off differs: its size, the build before run again, and both with dcl_globalFlags' refactoringAllowed
 // cleared ("as written", R-641's class: the driver may fold a refactoringAllowed program two ways), printed only.
 // The off bits are information (the 5090 fuses DXBC mad and folds refactoringAllowed programs; Ryse's and R.U.S.E.'s off
-// paths differ that way, r630_G4), and the bar is a smoke bar:
-// the code the same, no NaN in off where the build before has none, and CONTROL on caught.
+// paths differ that way, r630_G4), and the bar is: the code the same, every value of off within 1e-4 of the build before's
+// (relative above 1; a NaN on one side misses), and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 //
 // tests.exe --units <before root> <after root> [<game>]: the campaign map's scale (SI.units_per_metre) in the 13 Total War passes
@@ -864,7 +864,7 @@ int main(int argc, char** argv) {
     return 3;
   }
   int failures = 0;
-  int smoke_only = 0;  // GPU: jobs that pass with off on the smoke bar alone (its bits off the build before's)
+  int inexact = 0;  // jobs that pass with other bits than the build before's in off
   const double cap_gb = tw_test::MaxPrivateGb();  // past it the run stops (a setup failure)
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
               "<0.999", "on", "<0.999");
@@ -926,16 +926,20 @@ int main(int argc, char** argv) {
     const size_t on_diff = Differing(before, on);
     const auto [before_mean, before_under] = Channel0(before);
     const auto [on_mean, on_under] = Channel0(on);
-    const auto nan = [](uint32_t bits) { return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0; };
-    size_t off_nans = 0;
+    size_t off_misses = 0;
     for (size_t o = 0; o < before.outputs.size() && o < off.outputs.size(); ++o) {
-      for (size_t i = 0; i < before.outputs[o].size(); ++i) off_nans += nan(off.outputs[o][i]) && !nan(before.outputs[o][i]) ? 1 : 0;
+      for (size_t i = 0; i < before.outputs[o].size(); ++i) {
+        const double was = std::bit_cast<float>(before.outputs[o][i]);
+        const double is = std::bit_cast<float>(off.outputs[o][i]);
+        if (before.outputs[o][i] == off.outputs[o][i] || (std::isnan(was) && std::isnan(is))) continue;
+        off_misses += (std::abs(is - was) <= 1e-4 * std::max(1.0, std::abs(was)) && std::isfinite(was)) ? 0 : 1;
+      }
     }
-    const bool pass = same_code && on_diff > 0 && off_nans == 0;
+    const bool pass = same_code && on_diff > 0 && off_misses == 0;
     std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s%s\n", job.game, job.cso,
                 same_code ? "same" : "OTHER", off_diff, on_diff, before_mean, before_under, on_mean, on_under,
                 pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"),
-                (off_nans != 0 ? " (GPU smoke: NaN in off)" : (off_diff != 0 ? " (GPU smoke; off bits information)" : "")));
+                (off_diff == 0 ? "" : (" (off: " + std::to_string(off_misses) + " values past 1e-4)").c_str()));
     if (off_diff != 0) {
       PrintMagnitude("off vs before", before, off);
       // Information: the build before against itself, run again (a shader the GPU runs differently each time differs here too).
@@ -949,14 +953,14 @@ int main(int argc, char** argv) {
       PrintMagnitude("as written, off vs before", before_written, off_written);
     }
     failures += pass ? 0 : 1;
-    smoke_only += (pass && off_diff != 0) ? 1 : 0;
+    inexact += (pass && off_diff != 0) ? 1 : 0;
     if (tw_test::PrivateGb(true) > cap_gb) {
       std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
       return 1;
     }
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
-  const std::string gate = " (the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size()) + " passed on it alone)";
+  const std::string gate = " (" + std::to_string(inexact) + " of " + std::to_string(JOBS.size()) + " passed with other bits, within 1e-4)";
   if (failures == 0) {
     std::printf("PASS%s\n", gate.c_str());
   } else {

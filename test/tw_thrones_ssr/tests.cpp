@@ -21,8 +21,8 @@
 //    row / column, as a clamp sampler holds it at 100%), its viewport half its target, the camera's screen size the display's,
 //    its viewport the view's, b12 (0.5, 0.5, 0.5, 0.5): its targets in the viewport bit for bit A's.
 //    On the 5090 its display-size sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1), so B's count is
-//    information and the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
-//    (none discarded at one scale alone). CONTROLS (GPU): 50% with the stencil t8 unbound (every pixel discarded)
+//    information and the gate: every written value of the 50% targets within 1e-4 of 100%'s (relative above 1), and the same
+//    pixels drawn (none discarded at one scale alone). CONTROLS (GPU): 50% with the stencil t8 unbound (every pixel discarded)
 //    is caught at exactly the pixels 100% draws, and with a view-size stencil of all 1 (no pixel discarded) at exactly
 //    those 100% discards (every 16th: 518400 / 259200 missed discards).
 // C. CONTROL: the game's shader the same at 50% differs from A.
@@ -986,9 +986,9 @@ int main(int argc, char** argv) {
     for (size_t texel = 0; texel < WIDTH * HEIGHT; ++texel) ones[texel * 4 + 1] = 1u;
     all_drawn_stencil = Texture(WIDTH, HEIGHT, UINTS, ones.data());
   }
-  // B's rows on the GPU, and those passed on the smoke bar alone (B's pixels apart).
+  // B's rows on the GPU, and those passed with other bits.
   int b_rows = 0;
-  int smoke_only = 0;
+  int inexact = 0;
   for (const Pair& pair : PAIRS) {
     std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, tw_test::PrivateGb(true));
     if (pair.multisampled && !ms_100[0]) {
@@ -1060,14 +1060,23 @@ int main(int argc, char** argv) {
                   "differ; CONTROL C the game's at 50%%: %u differ; CONTROL D SSR Quality 2: %u differ\n",
                   pair.name, buffers_scale, view_w, view_h, written, reflecting, a, b, c, d);
       {
-        // The written components (o0 xyz, o1 xy) not finite at 50% where 100%'s are; the pixels drawn (o1.x not the clear)
-        // at one scale alone: a discard missed or added.
-        UINT not_finite = 0;
+        // The written components (o0 xyz, o1 xy) further than 1e-4 from 100%'s; the pixels drawn (o1.x not the clear) at one
+        // scale alone: a discard missed or added.
+        UINT misses = 0;
+        double largest = 0.0;
+        const auto miss = [&](float at_half, float at_full) {
+          if (std::memcmp(&at_half, &at_full, 4) == 0 || (std::isnan(at_half) && std::isnan(at_full))) return;
+          const double difference = std::abs(double(at_half) - at_full) / std::max(1.0, std::abs(double(at_full)));
+          misses += (difference <= 1e-4) ? 0u : 1u;
+          largest = (difference <= largest) ? largest : difference;
+        };
         for (size_t pixel = 0; pixel < ours_100.o0.size() / 4; ++pixel) {
           for (size_t channel = 0; channel < 3; ++channel) {
             const size_t i = pixel * 4 + channel;
-            not_finite += (!std::isfinite(ours_50.o0[i]) && std::isfinite(ours_100.o0[i])) ? 1u : 0u;
-            not_finite += (channel < 2 && !std::isfinite(ours_50.o1[i]) && std::isfinite(ours_100.o1[i])) ? 1u : 0u;
+            miss(ours_50.o0[i], ours_100.o0[i]);
+            if (channel < 2) {
+              miss(ours_50.o1[i], ours_100.o1[i]);
+            }
           }
         }
         const auto discards_apart = [&](const Targets& at_50_targets) {
@@ -1087,16 +1096,16 @@ int main(int argc, char** argv) {
         };
         const UINT unbound_discards = with_stencil(nullptr);
         const UINT missed_discards = with_stencil(all_drawn_stencil.Get());
-        std::printf("  B on the GPU: %u pixels differ (information), %u values not finite, %u pixels "
+        std::printf("  B on the GPU: %u pixels differ (information), %u values past 1e-4 (largest %.3g), %u pixels "
                     "drawn at one scale alone; CONTROLS t8 unbound: %u (%u drawn at 100%%), t8 all 1: %u (%u discarded)\n", b,
-                    not_finite, discards, unbound_discards, written, missed_discards, view_w * view_h - written);
-        CHECK(not_finite == 0, "%s: 50%% not finite where 100%% is (GPU smoke)", pair.name);
-        CHECK(discards == 0, "%s: 50%% draws other pixels than 100%% (GPU smoke)", pair.name);
+                    misses, largest, discards, unbound_discards, written, missed_discards, view_w * view_h - written);
+        CHECK(misses == 0, "%s: 50%% not within 1e-4 of 100%%", pair.name);
+        CHECK(discards == 0, "%s: 50%% draws other pixels than 100%%", pair.name);
         CHECK(unbound_discards == written, "%s: CONTROL t8 unbound at 50%% not caught at the pixels 100%% draws", pair.name);
         CHECK(missed_discards == view_w * view_h - written, "%s: CONTROL t8 all 1 at 50%% not caught at the pixels 100%% "
               "discards", pair.name);
         b_rows += 1;
-        smoke_only += (b != 0 && not_finite == 0 && discards == 0) ? 1 : 0;
+        inexact += (b != 0 && misses == 0 && discards == 0) ? 1 : 0;
       }
       CHECK(c > 0, "%s: control C does not fail", pair.name);
       if (!pair.occlusion) continue;
@@ -1302,6 +1311,6 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
-  std::printf("%s (B a smoke bar, %d of %d rows passed on it alone)\n", failures == 0 ? "PASS" : "FAIL", smoke_only, b_rows);
+  std::printf("%s (B: %d of %d rows passed with other bits, within 1e-4)\n", failures == 0 ? "PASS" : "FAIL", inexact, b_rows);
   return failures == 0 ? 0 : 1;
 }
