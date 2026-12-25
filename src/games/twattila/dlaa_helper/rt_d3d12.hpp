@@ -4431,7 +4431,7 @@ class RtScene12 {
           entry.bake->mask_data = (mask_data != nullptr) ? mask_data + entry.bake->mask_place.offset : nullptr;
         }
         // As AdvanceMicromaps runs them.
-        std::vector<std::future<void>> workers(MicromapWorkers());
+        std::vector<std::future<void>> workers(WorkersBesideGame());
         for (size_t worker = 0; worker < workers.size(); ++worker) {
           workers[worker] = std::async(std::launch::async, [&, worker] {
             for (size_t index = worker; index < rebakes.size(); index += workers.size()) BakeMicromaps(rebakes[index].bake);
@@ -11300,11 +11300,15 @@ class RtScene12 {
   static constexpr size_t MICROMAP_BAKES = 128;
   // The BLASes a request can build for compaction: a new one each capture, one with its micromaps each bake finished.
   static constexpr size_t COMPACTIONS = dlaa_bridge::RT_CAPTURES + MICROMAP_BAKES;
-  // The CPU baker's bakes at once, each on one thread below normal priority: half of the PC's processors, the others are the game's.
+  // The threads of work beside the running game (programs, the CPU baker's bakes): 5/7 of the other processors, 1 to 32, each at
+  // the lowest priority [NV: dxvk-remix src/dxvk/dxvk_state_cache.cpp:209-226, its compiler threads]. A bake has one thread:
   // "A strategy to speed up the baking is to run multiple baking operations in parallel (baking tasks are thread safe, no need to
   // create multiple Baker handles)"; its internal threads are for where that is not possible [NV: OMM docs/integration_guide.md:434].
   // Four bakes with those, each on a team of every processor, stood in the game's way at a battle's start.
-  static size_t MicromapWorkers() { return std::max(std::thread::hardware_concurrency() / 2, 1u); }
+  static size_t WorkersBesideGame() {
+    const size_t processors = std::max(std::thread::hardware_concurrency(), 1u);
+    return std::clamp<size_t>((processors - 1) * 5 / 7, 1, 32);
+  }
   static constexpr size_t SET_MICROMAP_READS = 32;  // grass sets' micromap reads a request at most
   // GPU Micromap Baking: bakes a request at most and their work (GpuBakeWork; the game waits for them: the rest in the next
   // requests, a battle's few hundred within a second or two), the SDK's descriptors (a ring: about 71 a bake), its scratch. A
@@ -21390,7 +21394,7 @@ class RtScene12 {
       read.reset();
     }
     std::erase(micromap_reads_, nullptr);
-    // MicromapWorkers bakes at once (one at a time, a battle's new grass sets waited seconds for theirs: without, dense grass met
+    // WorkersBesideGame bakes at once (one at a time, a battle's new grass sets waited seconds for theirs: without, dense grass met
     // MAX_CANDIDATES and stayed dark, ATN 2026-10-29); grass sets first.
     for (auto& baking : micromap_baking_) {
       if (Lockstep() && baking.valid()) {
@@ -21416,7 +21420,7 @@ class RtScene12 {
         const auto next = std::ranges::find_if(micromap_queue_, [](const auto& queued) { return queued->set; });
         const auto taken = (next != micromap_queue_.end()) ? next : micromap_queue_.begin();
         baking = std::async(std::launch::async, [this, bake = std::move(*taken)]() mutable {
-          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+          SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
           BakeMicromaps(bake.get());
           SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);  // a thread of the runtime's pool
           return std::move(bake);
@@ -22293,8 +22297,8 @@ class RtScene12 {
   }
 
   // Calls `make` with every index below `count` on threads of its own and waits for them [NVIDIA RTX Remix, which compiles
-  // beside a running game too: dxvk_state_cache.cpp :209-226: 5/7 of the other processors, 1 to 32 threads, the lowest
-  // priority; RTXPT's own pool (PTPipelineBaker.cpp :786-796) takes every processor at normal priority, with no game beside].
+  // beside a running game too: WorkersBesideGame, the lowest priority; RTXPT's own pool (PTPipelineBaker.cpp :786-796) takes
+  // every processor at normal priority, with no game beside].
   static void OnCompilerThreads(size_t count, const auto& make) {
     std::atomic<size_t> next = 0;
     const auto work = [&] {
@@ -22302,8 +22306,7 @@ class RtScene12 {
         make(index);
       }
     };
-    const size_t processors = std::max(std::thread::hardware_concurrency(), 1u);
-    const size_t workers = std::min(std::clamp<size_t>((processors - 1) * 5 / 7, 1, 32), count);
+    const size_t workers = std::min(WorkersBesideGame(), count);
     std::vector<std::jthread> threads;
     try {
       threads.reserve(workers);
@@ -24786,7 +24789,7 @@ class RtScene12 {
   std::vector<MicromapRead> micromap_waiting_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
-  std::vector<std::future<std::unique_ptr<MicromapBake>>> micromap_baking_ = std::vector<std::future<std::unique_ptr<MicromapBake>>>(MicromapWorkers());
+  std::vector<std::future<std::unique_ptr<MicromapBake>>> micromap_baking_ = std::vector<std::future<std::unique_ptr<MicromapBake>>>(WorkersBesideGame());
   std::vector<std::unique_ptr<MicromapBake>> micromaps_baked_;
   std::vector<MicromapArray> micromap_links_;
   // Since the last log line: meshes baked, their data's bytes, failed (or refused: EnoughTrianglesKept), of them
