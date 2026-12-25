@@ -904,11 +904,11 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, u, true, overflow);
+    emitted = RefSunLight() * (n_dot_l * (1.f - transmittance)) * RefSunVisibility(front, normal, u, true, overflow);
   } else if (transmittance > 0.f) {
     emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, true, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, true, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += (1.f - transmittance) * RefLights(front, normal, true, true, u, overflow);
   return albedo * emitted;
 }
 
@@ -1072,7 +1072,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
+      emitted += (1.f - transmittance) * albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {

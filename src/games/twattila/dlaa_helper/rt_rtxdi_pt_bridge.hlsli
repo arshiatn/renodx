@@ -478,6 +478,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
   } else {
     light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
   }
+  light_sample.radiance *= FrontShare(surface.transmittance);  // as SunLit's; none from behind yet
   light_sample.light = light.index;
   return light_sample;
 }

@@ -1127,13 +1127,24 @@ bool SunReaches(float3 surface, float3 behind, float3 normal) {
 #endif
 }
 
+// The share of a light sample that a surface gives back on the side it arrives from: a leaf or sheet gives back what it does not let
+// through, as for the rays' own light, so that both see one material [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895:
+// (1 - diffTrans) in front and diffTrans behind, for a light sample as for a draw].
+float FrontShare(float transmittance) {
+#if defined(MUTANT_LEAF_WHOLE_FRONT)
+  return 1.f;  // tests only
+#else
+  return 1.f - transmittance;
+#endif
+}
+
 // The sun's light a surface sends back (its base colour lit) once the sun's light is known (light_kept[1]: the game's, else
 // learned): by the screen's traced `visibility` there (0 to 1), else (below 0) where SunReaches (from its `surface`, or from
 // `behind` it through leaves, cloth and sails at their `transmittance`).
 float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility) {
   const float4 toward_sun = sun[uint2(0, 0)];
   const float n_dot_l = dot(normal, toward_sun.xyz);
-  const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
+  const float sun_share = (n_dot_l > 0.f) ? (n_dot_l * FrontShare(transmittance)) : (-n_dot_l * transmittance);
   if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
   if (!SunReaches(surface, behind, normal)) return 0.f;
@@ -1472,13 +1483,15 @@ float3 TorchLightSent(float3 light) {
 }
 
 // The light a surface the screen never saw sends back (its base colour lit): the sun's (SunLit) and, where
-// UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
+// UnseenLocalLights, the local lights' (TorchLight by `light_seed`), on the front alone: a torch behind a leaf or sheet gives nothing yet.
+// NEE-AT's votes and firefly filter take the front's colour too, as RTXPT's take the sample's whole reflectance.
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
+  const float3 front = FrontShare(transmittance) * albedo;
 #if defined(PATH_NEEAT)
-  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+  if (UnseenLocalLights()) emitted += front * NeeatTorchLight(surface, normal, front, light_seed);
 #else
-  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
+  if (UnseenLocalLights()) emitted += TorchLightSent(front * HitTorchLight(surface, normal, light_seed));
 #endif
   return emitted;
 }
