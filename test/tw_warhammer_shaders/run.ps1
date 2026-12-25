@@ -38,8 +38,8 @@ $header += "namespace ambient_patch_before {`nusing namespace twattila;`n$slots`
 $water = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\water_effects.hpp'))
 $typesStart = $water.IndexOf('struct WaterOpacity {')
 $typesEnd = $water.IndexOf("// The game's water shaders, read per game", $typesStart)
-$patchStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterCaustics(')
-$patchEnd = $water.IndexOf("`n}", $patchStart)
+$patchStart = $water.IndexOf('inline void DeclareCaustics(')
+$patchEnd = $water.IndexOf("`n}", $water.IndexOf('inline std::vector<uint8_t> PatchWaterCaustics(', $patchStart))
 if ($typesStart -lt 0 -or $typesEnd -lt 0 -or $patchStart -lt 0 -or $patchEnd -lt 0) { throw 'water_effects.hpp changed: update run.ps1' }
 $causticsConstants = ($water -split "`r?`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_CAUSTICS_(SLOT|TILE)' }) -join "`n"
 $header += "namespace water_patch {`nusing namespace twattila;`n$causticsConstants`n$($water.Substring($typesStart, $typesEnd - $typesStart))`n" +

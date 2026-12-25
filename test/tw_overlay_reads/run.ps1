@@ -28,7 +28,7 @@ $header = "#pragma once`n#include <format>`n#include `"$dxbc`"`nnamespace twatti
 $water = [IO.File]::ReadAllText((Join-Path $twattila 'water_effects.hpp'))
 $typesStart = $water.IndexOf('struct WaterOpacity {')
 $typesEnd = $water.IndexOf("// The game's water shaders, read per game", $typesStart)
-$patchStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterCaustics(')
+$patchStart = $water.IndexOf('inline void DeclareCaustics(')
 $lineStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterScaleLine(', $patchStart)
 $patchEnd = $water.IndexOf("`n}", $lineStart)
 if ($typesStart -lt 0 -or $typesEnd -lt 0 -or $patchStart -lt 0 -or $lineStart -lt 0 -or $patchEnd -lt 0) { throw 'water_effects.hpp changed: update run.ps1' }
