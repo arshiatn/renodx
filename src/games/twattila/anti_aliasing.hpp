@@ -1953,9 +1953,8 @@ inline MotionFormats MotionFormatsFor(const Settings& settings) {
   return {.drawn = drawn, .upscaler = settings.motion_format};
 }
 
-// How long what the game showed counts: a buffer that has not held the main view's camera for so many frames is let go (Update)
-// [OURS: the game uploads its camera each frame], and a lit scene that has kept its format for so many has settled (PrepareBridge)
-// [OURS OP-405: NVIDIA's programs know the format from their settings, the game changes it by itself].
+// How long what the game showed counts: its camera's buffers (Update), and the lit scene's format, which has settled after so many frames
+// (PrepareBridge) [OURS OP-405: NVIDIA's programs know the format from their settings, the game changes it by itself].
 constexpr uint64_t UPLOAD_FRAMES = 120;
 
 // The set shared with the helper for the frame's settings; false: not available (yet).
@@ -3563,6 +3562,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     runtime.uploads.clear();
     runtime.focal_projection = 0.f;
   }
+  // A buffer that has not held the main view's camera for so long is let go [OURS: the game uploads its camera each frame].
   std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + internal::UPLOAD_FRAMES < runtime.frame; });
 }
 
