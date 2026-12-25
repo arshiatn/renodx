@@ -588,16 +588,16 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
     if (record.streams[stream] == nullptr) continue;
     const UINT stride = record.strides[stream];
     if (((record.layout->instance_streams >> stream) & 1u) != 0) {
-      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first_instance * stride, record.instances * stride);
+      room = room && keep_bytes(std::addressof(record.streams[stream]), &record.offsets[stream], record.first_instance * stride, record.instances * stride);
     } else if (record.indices == nullptr) {
-      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first * stride, record.count * stride);
+      room = room && keep_bytes(std::addressof(record.streams[stream]), &record.offsets[stream], record.first * stride, record.count * stride);
     } else {
-      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], 0, std::numeric_limits<UINT>::max());
+      room = room && keep_bytes(std::addressof(record.streams[stream]), &record.offsets[stream], 0, std::numeric_limits<UINT>::max());
     }
   }
   if (record.indices != nullptr) {
     const UINT index_size = (record.index_format == DXGI_FORMAT_R32_UINT ? 4 : 2);
-    room = room && keep_bytes(&record.indices, &record.index_offset, record.first * index_size, record.count * index_size);
+    room = room && keep_bytes(std::addressof(record.indices), &record.index_offset, record.first * index_size, record.count * index_size);
   }
   if (!room) {
     ++counts.no_room;
