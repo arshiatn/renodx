@@ -3920,10 +3920,10 @@ inline void WriteLateGuides(ID3D11DeviceContext* native, bool guides) {
 
 // This frame's motion at the reflection pass, of the depth-stencil it reads its stencil from (`depth_stencil`: the water is in
 // it), in pixels to where each was in the last frame, into `motion` (two channels, the render size). False: not written
-// (no upscaler runs, or its camera is not known yet).
+// (no upscaler runs, or its camera is not known yet), or 0 everywhere (the frame after one without the upscaler).
 inline bool WriteReflectionMotion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_stencil, ID3D11UnorderedAccessView* motion) {
   const std::unique_lock lock(internal::runtime.mutex);
-  return internal::WriteMotionOf(native, depth_stencil, motion);
+  return internal::WriteMotionOf(native, depth_stencil, motion) && internal::runtime.objects.motion_joined;
 }
 
 // A draw of a host's shaders that write depth after its reflection pass (Settings::late_guides).
