@@ -79,10 +79,12 @@ static std::atomic<std::optional<int>> decided;
 // No look rows saved at the addon's start (the game's first preset holds no Rendering Mode).
 static bool first_start = false;
 
-// The global ini key of Auto's preset switch: "sdr <hash>" or "hdr <hash>", the preset Auto applied last and the hash of
-// every non-global row right after it; "off": a first start with Windows HDR on, or a row changed since Auto's preset,
-// never again. No key: nothing decided (a first start decides).
+// The global ini key of Auto's preset switch: "sdr rows" or "hdr rows", the preset Auto applied last, its rows as they were right
+// after it kept in PRESET_ROWS_SECTION; "off": a first start with Windows HDR on, or a row changed since Auto's preset, never
+// again. No key: nothing decided (a first start decides). "sdr <hash>" or "hdr <hash>" (add-ons before 12-25): the hash of every
+// non-global row in place of the kept ones, taken once more.
 constexpr const char* PRESET_SWITCH_KEY = "OutputAutoPreset";
+constexpr const char* PRESET_ROWS_SECTION = "-auto-preset";  // after the add-on's global name
 
 // Windows HDR for the display the game's window is on. Not known: Windows gave no answer for it.
 struct WindowsHdr {
@@ -186,7 +188,22 @@ inline void Configure(const Config& game_config) {
 inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first_answer) {
   if (config.setting != AUTO || config.first_start_without_hdr == nullptr || renodx::utils::settings::IsPresetOff()) return;
   const std::string state = renodx::utils::settings::ReadGlobalString(PRESET_SWITCH_KEY);
-  const auto state_of = [](const char* side) {
+  const std::string rows_section = renodx::utils::settings::global_name + PRESET_ROWS_SECTION;
+  const auto keep_rows = [&rows_section](const char* side) {
+    renodx::utils::settings::SaveSettings(rows_section);
+    renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, std::format("{} rows", side));
+  };
+  // A row kept there with another value than it has now, both read as a start reads them. One that is not kept came with a newer
+  // add-on: no change by the player.
+  const auto row_changed = [&rows_section] {
+    return std::ranges::any_of(*renodx::utils::settings::settings, [&rows_section](const renodx::utils::settings::Setting* setting) {
+      if (setting->key.empty() || setting->is_global || !setting->HasNumericValue() || setting->key == config.peak_key) return false;
+      if (float kept = 0.f; !reshade::get_config_value(nullptr, rows_section.c_str(), setting->key.c_str(), kept)) return false;
+      renodx::utils::settings::Setting row = *setting;
+      return row.ReadFromConfig(rows_section)->GetValue() != setting->GetValue();
+    });
+  };
+  const auto hashed_state = [](const char* side) {
     uint32_t hash = 2166136261u;  // FNV-1a
     const auto add = [&hash](std::span<const std::byte> bytes) {
       for (const std::byte byte : bytes) {
@@ -201,13 +218,13 @@ inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first
     }
     return std::format("{} {:08x}", side, hash);
   };
-  const auto apply = [&state_of](void (*preset)(), const char* side) {
+  const auto apply = [&keep_rows](void (*preset)(), const char* side) {
     preset();
-    // Saved and read back as the next start reads them (clamped to each row's range): the hash is that start's.
+    // Saved and read back as the next start reads them (clamped to each row's range): the kept rows are that start's.
     const std::string section = renodx::utils::settings::GetCurrentPresetName();
     renodx::utils::settings::SaveSettings(section);
     renodx::utils::settings::LoadSettings(section);
-    renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, state_of(side));
+    keep_rows(side);
   };
   if (state.empty()) {
     // Only Windows HDR known off: without an answer the output falls to SDR for the chain, the look waits for one.
@@ -218,8 +235,14 @@ inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first
       renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
     }
   } else if (state != "off") {
-    const bool sdr_applied = (state == state_of("sdr"));
-    if (!sdr_applied && state != state_of("hdr")) {
+    const bool sdr_applied = state.starts_with("sdr");
+    const char* const side = (sdr_applied ? "sdr" : "hdr");
+    const bool rows_kept = (state == std::format("{} rows", side));
+    const bool unchanged = (rows_kept ? !row_changed() : (state == hashed_state(side)));
+    if (unchanged && !rows_kept) {
+      keep_rows(side);
+    }
+    if (!unchanged) {
       renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");
       renodx::utils::log::i(config.log_name, " Output Auto: a row changed since the automatic preset, no automatic preset again.");
     } else if (windows_hdr.known && config.recommended_preset != nullptr && sdr_applied && encoding != SDR) {
