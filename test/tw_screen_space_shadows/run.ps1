@@ -329,7 +329,7 @@ foreach ($control in @(@{ Shader = 'sss_bend'; Value = 1 }, @{ Shader = 'sss_ben
 # and the two mutants (dwma_, dwmb_).
 $r621Shaders = Join-Path $testBuild 'r621_cso'
 New-Item -ItemType Directory -Force -Path $r621Shaders | Out-Null
-# df50b413d (the commit before R-621): sss_upsample's byte line and -OwnerGpu's base_.
+# df50b413d (the commit before R-621): -OwnerGpu's base_.
 $upsampleBefore = Join-Path $testBuild 'before_df50b413d'
 if (Test-Path -LiteralPath $upsampleBefore) { Remove-Item -LiteralPath $upsampleBefore -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force -Path $upsampleBefore | Out-Null
@@ -433,28 +433,17 @@ foreach ($name in @('sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D'))
   & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @before621 -Fo (Join-Path $r621Shaders "all_$name.cso") (Join-Path $repairRoot "src\games\twshogun2completeedition\shaders\$name.cs_5_0.hlsl") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: all_$name" }
 }
-# sss_upsample's R8 occlusion takes R-620's round: without it (BEND_SSS_TEST_UNROUNDED) df50b413d's bytes; with it others.
-# This tree's pass around sss_view.hlsli as before R-2826 (a213382b8 gave it NVIDIA's normal on purpose).
-$upsampleNow = Join-Path $testBuild 'upsample_now'
-if (Test-Path -LiteralPath $upsampleNow) { Remove-Item -LiteralPath $upsampleNow -Recurse -Force -Confirm:$false }
-New-Item -ItemType Directory -Force -Path (Join-Path $upsampleNow 'src\games\twattila\svgf') | Out-Null
-Copy-Item -LiteralPath (Join-Path $repairRoot 'src\shaders') -Destination (Join-Path $upsampleNow 'src') -Recurse
-Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.h*') -Destination (Join-Path $upsampleNow 'src\games\twattila')
-Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\svgf\*.h*') -Destination (Join-Path $upsampleNow 'src\games\twattila\svgf')
-& git -C $repairRoot archive --output=$archive 'a213382b8^' src/games/twattila/sss_view.hlsli
-if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
-& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleNow
-if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+# sss_upsample's R8 occlusion takes R-620's round: without it (BEND_SSS_TEST_UNROUNDED) other bytes. Where its taps stand:
+# tw_sss_upsample_place.
 $upsample = @()
-foreach ($side in @(@{ Root = $upsampleBefore; Defines = @() }, @{ Root = $upsampleNow; Defines = $unrounded }, @{ Root = $upsampleNow; Defines = @() })) {
-  $defines = $side.Defines
+foreach ($defines in @(@(), $unrounded)) {
   $out = Join-Path $r621Shaders "upsample_$($upsample.Count).cso"
-  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $side.Root 'src\games\twattila\sss_upsample.cs_5_0.hlsl') | Out-Null
+  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $twattila 'sss_upsample.cs_5_0.hlsl') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: sss_upsample $($upsample.Count)" }
   $upsample += (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash
 }
-if ($upsample[0] -ne $upsample[1] -or $upsample[0] -eq $upsample[2]) { throw "sss_upsample: unrounded not df50b413d's bytes, or the round compiled out" }
-Write-Host 'sss_upsample without the round (BEND_SSS_TEST_UNROUNDED) the same bytes as df50b413d; with it other bytes'
+if ($upsample[0] -eq $upsample[1]) { throw 'sss_upsample: the round compiled out' }
+Write-Host 'sss_upsample with its round: other bytes than without (BEND_SSS_TEST_UNROUNDED)'
 # Case 15 (Resolution at Full; sss_e2's case 12, rebased): the module as 50ba8be34 (the atn-mods tip before the row) had
 # it; these tests built on its headers (SSS_ROW_BEFORE) write their Full outputs next to the shaders (--resolution-dump)
 # for this tree's to compare.

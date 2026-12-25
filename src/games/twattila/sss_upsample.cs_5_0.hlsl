@@ -32,9 +32,15 @@ void main(uint2 id : SV_DispatchThreadID)
 {
   const int2 pixel = int2(id);
   if (any(pixel >= int2(g_sss_render_size))) return;
-  // Its place in the low grid (low pixel q's centre at q + 0.5) and the four low pixels around it.
-  const float2 place = (float2(pixel) + 0.5f) * (g_sss_low_size / g_sss_render_size) - 0.5f;
-  const int2 corner = int2(floor(place));
+  // The four low pixels around it, and its place between the render pixels they were marched from (sss_resolution.hlsli
+  // LowRenderPixel), as Toru counts it [world_svgf_upsample.cs_5_0.hlsl: (px - d / 2) / d]: such a pixel keeps its own value.
+  // From the low pixels' centres the shadow lay up to half a render pixel off (at 1/2 and 1/4: left and up).
+  const float2 span = g_sss_render_size / g_sss_low_size;
+  int2 corner = int2(floor((float2(pixel) + 0.5f) / span - 0.5f));
+  corner -= int2(pixel < int2(floor((float2(corner) + 0.5f) * span)));
+  corner += int2(pixel >= int2(floor((float2(corner) + 1.5f) * span)));
+  const float2 first = floor((float2(corner) + 0.5f) * span);
+  const float2 fraction = (float2(pixel) - first) / (floor((float2(corner) + 1.5f) * span) - first);
   int2 taps[4];
   [unroll] for (int corner_tap = 0; corner_tap < 4; ++corner_tap)
   {
@@ -54,7 +60,7 @@ void main(uint2 id : SV_DispatchThreadID)
       tap_normals[surface_tap] = ViewNormal(rendered, tap_positions[surface_tap]);
     }
     const float3 position = ViewPosition(pixel);
-    weights = JointBilateralWeights(place - corner, position, ViewNormal(pixel, position), tap_positions, tap_normals, valid);
+    weights = JointBilateralWeights(fraction, position, ViewNormal(pixel, position), tap_positions, tap_normals, valid);
   }
   float occlusion = 0.f;
   // The penumbra over the taps that have one (0: lit, no caster): not thinned by the lit pixels beside a shadow.
