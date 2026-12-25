@@ -109,9 +109,7 @@
 #include "src/games/twattila/kept_casters.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
 
-#if !defined(PLANTED_HEADERS)  // (a planted header stands beside the tree's, which this one includes)
 #include "../tw_rt_material/bench.hpp"
-#endif
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW placed materials test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -972,7 +970,6 @@ struct Bars {
   uint32_t most_wrong = 0;  // in one frame
   std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
 };
-#if !defined(PLANTED_HEADERS)
 // ---------------------------------------------------------------- the game's own writers at a path's hit (decoded, counted)
 
 // Smooth textures, one a role and 16 slices for the arrays: a filter's or a UV's rounding moves them by less than a code, a wrong place, map
@@ -2503,7 +2500,6 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
-#endif
 
 }  // namespace
 
@@ -2535,13 +2531,11 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
   static Scene scene;
-#if !defined(PLANTED_HEADERS)
   if (cell == "ground") {
     scene.sea_tile = Ground::SEA_TILE;
     scene.steep_tile = Ground::STEEP_TILE;
     scene.shows_leaf = true;
   }
-#endif
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
@@ -2550,7 +2544,6 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-#if !defined(PLANTED_HEADERS)
   if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
     const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);
@@ -2558,7 +2551,6 @@ int main(int argc, char** arguments) {
     std::fflush(stdout);
     std::_Exit(code);
   }
-#endif
   if (refuses && !grows) {
     scene.frame = REFUSED_FROM - REFUSED_AFTER;
   }
