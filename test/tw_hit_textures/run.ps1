@@ -25,6 +25,10 @@ $Faults = @(
   @{ Name = 'no_floor'; Cell = 'masks_short'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = '32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});'; To = '32 * MIB});' }
   # Wiring: the floor forgets what the materials keep.
   @{ Name = 'no_least'; Cell = 'masks_beside'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'tops + least + largest_top'; To = 'tops + largest_top' }
+  # Wiring: a page that is missing is never asked for; the helper never hears of the next set; new pages in use before it has them open.
+  @{ Name = 'kind_never'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = '    kinds_wanted_ |= 1u << kind;'; To = '' }
+  @{ Name = 'not_told'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = 'input.next_serial = (next_pages_ ? next_pages_->serial : 0);'; To = 'input.next_serial = 0;' }
+  @{ Name = 'swap_early'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = '      next_pages_ = std::move(next);'; To = '      pages_ = std::move(next);' }
   # Wiring: a chunk ahead of its need for masks too.
   @{ Name = 'ahead'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'if (!materials_ || !pool.ahead'; To = 'if (!pool.ahead' }
 )

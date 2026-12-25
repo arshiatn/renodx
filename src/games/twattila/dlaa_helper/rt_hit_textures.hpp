@@ -192,15 +192,16 @@ class HitTextures {
           const auto page_order = std::exchange(page_order_, {});
           lock.unlock();
           if (page_order) {
-            PageSet set = {.serial = page_order->serial, .route = page_order->route};
+            PageSet set = {.serial = page_order->serial};
             for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
-              if (set.route == hit_textures::ROUTE_NONE || !hit_textures::OnRoute(kind, set.route)) continue;
+              if ((page_order->kinds & (1u << kind)) == 0) continue;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
               if (fault_ == HitTextureFault::PAGES_NOT_OPENED) continue;
 #endif
               HANDLE handle = nullptr;
               if (FAILED(device_->OpenSharedHandleByName(hit_textures::PageName(game_process_, set.serial, kind).c_str(), GENERIC_ALL, &handle))) continue;
-              device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf()));  // null where it fails: the probes tell
+              // Null where it fails: the probes tell, or the add-on goes on with the pages it has.
+              set.kinds |= (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf()))) ? 1u << kind : 0u);
               CloseHandle(handle);
             }
             lock.lock();
@@ -367,6 +368,7 @@ class HitTextures {
     }
     output.probe_done = probe_done_;
     output.probe_passed = probe_passed_;
+    output.next_open = next_open_;
     output.textures = resident_count_;
     output.budget_bytes = budget_;
     output.used_bytes = Used();
@@ -578,7 +580,8 @@ class HitTextures {
 
   static constexpr uint64_t TABLE_BYTES = uint64_t{HIT_TEXTURE_COUNT + 1u} * sizeof(HitTextureEntry);
   static constexpr uint64_t FEEDBACK_BYTES = uint64_t{HIT_TEXTURE_COUNT + 1u} * HIT_TEXTURE_FEEDBACK_LEVELS * sizeof(uint32_t);
-  static constexpr uint64_t TRANSIT_BYTES = 32ull << 20;  // between a page and the textures: the largest page whole
+  static constexpr uint64_t TRANSIT_BYTES = 16ull << 20;  // between a page and the textures: the largest page whole
+  static_assert(std::ranges::all_of(hit_textures::PAGES, [](const hit_textures::PageShape& page) { return uint64_t{page.width} * page.height * page.unit_bytes <= TRANSIT_BYTES; }));
   static constexpr uint64_t UNIT = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;  // 4 KiB, a place's smallest step in a heap
   static constexpr uint32_t READBACKS = 6;  // made ahead; more if more lists than that are in flight
   // The textures' memory: Remix's chunks [RX dxvk_memory.cpp:617-684 tryAllocFromType], one kind for textures up to 256 KiB
@@ -636,7 +639,7 @@ class HitTextures {
   };
   struct PageSet {
     uint32_t serial = 0;
-    uint32_t route = hit_textures::ROUTE_NONE;
+    uint32_t kinds = 0;  // bits 1 << PageKind: asked for; those that are open
     std::array<ComPtr<ID3D12Resource>, hit_textures::PAGE_KINDS> pages;
   };
   struct Stored {
@@ -1047,22 +1050,32 @@ class HitTextures {
     worker_wakes_.notify_one();
   }
 
-  // The add-on's pages, opened by the worker (up to 4 ms). False: not yet; this list is not taken, so the add-on sends it again.
+  // The add-on's pages, opened by the worker (up to 4 ms). False: not yet; this list is not taken, so the add-on sends it again. The set that
+  // is to follow is opened meanwhile: the list that comes with it finds it here (`next_open`).
   bool OpenPages(const hit_textures::ToHelper& input) {
-    if (input.pages_serial == pages_serial_) return true;
+    const bool there = input.pages_serial == pages_serial_;
+    PageSet order = {.serial = input.next_serial, .kinds = input.next_kinds};
+    if (!there) {
+      order = {.serial = input.pages_serial};
+      for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) order.kinds |= (hit_textures::OnRoute(kind, input.route) ? 1u << kind : 0u);
+    }
     std::optional<PageSet> opened;
+    bool ordered = false;
     {
       const std::scoped_lock lock(worker_mutex_);
-      if (opened_pages_ && opened_pages_->serial == input.pages_serial) {
+      const bool is_open = order.serial != 0 && opened_pages_ && opened_pages_->serial == order.serial;
+      next_open_ = (there && is_open && opened_pages_->kinds == order.kinds) ? order.serial : 0;
+      if (!there && is_open) {
         opened = std::exchange(opened_pages_, {});
-      } else if (std::exchange(pages_asked_, input.pages_serial) != input.pages_serial) {
-        page_order_ = {.serial = input.pages_serial, .route = input.route};
+      } else if (order.serial != 0 && std::exchange(pages_asked_, order.serial) != order.serial) {
+        page_order_ = std::move(order);
+        ordered = true;
       }
     }
-    if (!opened) {
+    if (ordered) {
       worker_wakes_.notify_one();
-      return false;
     }
+    if (there || !opened) return there;
     pages_serial_ = opened->serial;
     ForgetProbes();
     for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
@@ -1203,7 +1216,7 @@ class HitTextures {
     for (uint32_t mip = texture->load.first; mip < texture->mips; ++mip) {
       const auto units = hit_textures::MipUnits(texture->width, texture->height, mip, shape.unit_texels);
       const uint32_t parts = hit_textures::Units(units.width, shape.width) * hit_textures::Units(units.height, shape.height);
-      texture->missing_parts[mip] = UINT64_MAX >> (64u - parts);  // at most 8 x 8: 16384 texels in pages of 2048
+      texture->missing_parts[mip] = UINT64_MAX >> (64u - parts);  // at most 64: 16384 x 16384 texels in pages of 4 Mi texels
     }
   }
 
@@ -1831,6 +1844,7 @@ class HitTextures {
   uint32_t game_process_ = 0;
   uint32_t pages_serial_ = 0;
   uint32_t pages_asked_ = 0;
+  uint32_t next_open_ = 0;
   std::array<ComPtr<ID3D12Resource>, hit_textures::PAGE_KINDS> pages_;
   std::array<uint64_t, hit_textures::PAGE_KINDS> page_bytes_ = {};
   std::vector<Readback> readbacks_;
