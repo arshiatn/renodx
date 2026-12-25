@@ -1,14 +1,10 @@
 {
- "commit": "4991a16bf8f56584f138246179f577683b1bf71b",
- "epoch": 1798157510,
- "asked": 1798159506,
+ "commit": "d1408a91b0d118d9ea1c2df9f6ae12cd0f554198",
+ "epoch": 1798159533,
+ "asked": 1798162078,
  "jobs": [
   {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
-  {
-   "target": "expeditionsrome",
+   "target": "twattila",
    "arch": "x64"
   }
  ],
