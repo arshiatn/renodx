@@ -8257,7 +8257,7 @@ class RtScene12 {
           }
           if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), frame, false)) {
             words = " memory";
-          } else if ((words == " scale" || words == " scale lights") && pt_refused_bytes_ != UINT64_MAX) {
+          } else if ((words == " scale" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
             EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), frame, true);
           }
           pt_ready_ = words.empty();
@@ -16048,8 +16048,8 @@ class RtScene12 {
   // of. Another size: made again, without a history. False: no memory or too little of it free. The first time what nothing reads any
   // more goes (PtWantsRoom) and it is asked again after PT_ROOM_FRAMES; then it is said, and asked again 60 frames later, then after
   // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
-  // set, a new scene or the mode chosen again. `look_only`: the Light Bounce is not at every pixel, so the look alone where it is due,
-  // and nothing is made.
+  // set, a new scene or the mode chosen again. `look_only`: the Light Bounce is not at every pixel, or its lamps need ReSTIR GI's
+  // samples: the look alone where it is due, and nothing is made.
   bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame, bool look_only) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -16090,7 +16090,7 @@ class RtScene12 {
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
     // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
-    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
+    // budget is read, which does not see the game's memory: R-2801 step 6 cures it before ReSTIR PT is the default there.
     const uint64_t pixels = uint64_t{width} * height;
     const auto needed = [&] {
       return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
