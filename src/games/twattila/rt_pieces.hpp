@@ -32,7 +32,7 @@ using Microsoft::WRL::ComPtr;
 constexpr uint32_t PIECE_CORNERS = 8u << 20;       // 128 MB [OP-113]
 constexpr uint32_t MOST_CORNERS = 32u << 20;       // 512 MB: the most one view holds
 constexpr uint32_t ROWS_TEXELS = 1u << 20;         // 16 MB: the largest battle's far trees need 0.6 M
-constexpr uint32_t SMOKE_CORNERS = 131072u * 6u;   // rt_smoke's most squares
+constexpr uint32_t SMOKE_CORNERS = 524288u * 6u;   // rt_smoke's most squares (Rays: Maximum)
 constexpr uint32_t NO_PLACE = 0xFFFFFFFFu;
 constexpr uint64_t REFUSED_WAIT_FRAMES = 60;
 
@@ -275,20 +275,21 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     LookAhead((place == NO_PLACE) ? texels : 0);
     return place;
   }
-  // With SmokeGood: the smoke's own buffer to be written, made at its first use. Null: refused.
-  ID3D11UnorderedAccessView* SmokeView() {
-    if (Smoke().number == 0 && frame_ >= smoke_retry_frame_) {
-      smoke_view_.Reset();
+  // With SmokeGood: the smoke's own buffer to be written, made at its first use and again where a higher setting asks for more `corners`. Null: refused.
+  ID3D11UnorderedAccessView* SmokeView(uint32_t corners) {
+    if (Smoke().corners < corners && frame_ >= smoke_retry_frame_) {
+      ComPtr<ID3D11UnorderedAccessView> view;
       const D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
-                                                     .Buffer = {.NumElements = SMOKE_CORNERS * 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
-      if (Made made = Make(device_.Get(), SMOKE_CORNERS, D3D11_BIND_UNORDERED_ACCESS);
-          made.buffer && SUCCEEDED(device_->CreateUnorderedAccessView(made.buffer.Get(), &desc, smoke_view_.GetAddressOf()))) {
+                                                     .Buffer = {.NumElements = corners * 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+      if (Made made = Make(device_.Get(), corners, D3D11_BIND_UNORDERED_ACCESS);
+          made.buffer && SUCCEEDED(device_->CreateUnorderedAccessView(made.buffer.Get(), &desc, view.GetAddressOf()))) {
         UseSmoke(std::move(made.buffer), made.handle, made.corners);
+        smoke_view_ = std::move(view);
       } else {
         smoke_retry_frame_ = frame_ + REFUSED_WAIT_FRAMES;
       }
     }
-    return (Smoke().number != 0) ? smoke_view_.Get() : nullptr;
+    return (Smoke().corners >= corners) ? smoke_view_.Get() : nullptr;
   }
 
   // The game made its device anew: the old one's buffers go.
