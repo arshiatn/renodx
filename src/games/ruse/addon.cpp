@@ -1745,6 +1745,7 @@ void ConfigureAddon() {
         .label = "Ray-Traced Ground Shadows (Experimental)",
         .section = SHADOWS_SECTION,
         .tooltip = "Ray-traced sun shadows on the ground, with the game's shadow maps (costs CPU and GPU time).\n"
+                   "The holes in leaves and fences take about 200 MB of video memory.\n"
                    "Needs Anti-Aliasing at DLSS, FSR or XeSS. Restart after changing this setting.",
         .labels = {"Off", "On"},
         .is_global = true,

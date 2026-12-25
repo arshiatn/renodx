@@ -2455,7 +2455,6 @@ int main(int argc, char** argv) {
       // 12f. Cut-outs in the rays.
       if (cut_outs_alone) {
         constexpr UINT SHEET = 2048;
-        constexpr UINT CELL_TEXELS = SHEET / 4;
         // A mask at (u, v) of its cell: a window that is not the same mirrored or upside down, another one, a ramp of alpha 0 to 1 over v
         // (two texels a step), nothing, everything.
         enum class Picture : uint8_t { WINDOW, OTHER_WINDOW, RAMP, EMPTY, FULL };

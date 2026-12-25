@@ -127,6 +127,7 @@ constexpr std::array<uint8_t, 4> WHOLE_SHEET = {0, 0, 255, 255};
 // bake_opacity_micromap.comp.slang:137-140 reads the texture itself, level 0]. A texture the game fills again or destroys loses its
 // entry in State::masks; the next draw makes a new mask with a new serial and a new texture (rt_core knows one by its address).
 // The render thread's, as all of the replay's: the game's device isn't made for several threads (BehaviorFlags 0x52).
+// Its room: 5.6 MB for a 2048 x 2048 texture with its mips, and as much for the helper's copy.
 struct Mask {
   uint32_t serial = 0;  // never reused
   std::array<uint8_t, 4> cell = WHOLE_SHEET;
@@ -214,6 +215,7 @@ struct State {
   renodx::utils::data::ParallelFlatHashMap<uint64_t, Mapping, std::shared_mutex> mappings;
   renodx::utils::data::ParallelNodeHashMap<uint64_t, Declaration, std::shared_mutex> declarations;
   std::atomic<uint64_t> declarations_made = 0;
+  std::atomic<uint64_t> writes = 0;  // the game's buffer writes so far, all buffers (Mirror::written)
   // The render thread's: the bound declaration, streams, indices and topology.
   uint64_t declaration = 0;
   std::array<uint64_t, STREAMS> streams = {};
@@ -1193,8 +1195,10 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
   }
   const std::array<ID3D11Buffer*, 2> no_constants = {};
   constexpr std::array<ID3D11ShaderResourceView*, 1> NO_MASK = {};
+  constexpr std::array<ID3D11SamplerState*, 1> NO_SAMPLER = {};
   context->VSSetConstantBuffers(0, 2, no_constants.data());
   context->PSSetShaderResources(0, 1, NO_MASK.data());
+  context->PSSetSamplers(0, 1, NO_SAMPLER.data());
   context->OMSetRenderTargets(0, nullptr, nullptr);
   context->IASetInputLayout(nullptr);
   const std::array<ID3D11Buffer*, STREAMS> no_streams = {};
@@ -1202,12 +1206,20 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
   context->IASetVertexBuffers(0, STREAMS, no_streams.data(), zeros.data(), zeros.data());
   context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
   if (state.log_capture) {
+    uint64_t mask_bytes = 0;
+    state.masks.for_each([&](const auto& entry) {
+      const auto& [handle, masks] = entry;
+      for (const auto& mask : masks) {
+        if (mask->view == nullptr) continue;
+        mask_bytes += (uint64_t{mask->size[0]} * mask->size[1] * 4) / 3;  // one byte a texel, with its mips
+      }
+    });
     reshade::log::message(reshade::log::level::info,
                           std::format("[R.U.S.E.] Ray tracing: {} scene draws of the last frame, {} kept in the scene, {} captured, {} "
-                                      "skipped (strip or fan, no layout, unmirrored buffer); {} cut out, {} solid instead, {} masks made so far; {} "
-                                      "placement keys",
+                                      "skipped (strip or fan, no layout, unmirrored buffer); {} cut out, {} solid instead, {} masks made so far "
+                                      "({} MB now, as much again in the helper); {} placement keys",
                                       state.previous.size(), kept, captured, skipped, state.previous_counts.cut_outs,
-                                      state.previous_counts.solid_masks, state.mask_serials, state.placements.size())
+                                      state.previous_counts.solid_masks, state.mask_serials, mask_bytes >> 20, state.placements.size())
                               .c_str());
     state.log_capture = false;
   }
