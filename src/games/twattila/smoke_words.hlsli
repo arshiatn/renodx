@@ -51,14 +51,21 @@ struct SmokeWords
   float own_light;  // the game's ps_lighting_legacy_params.z: light in the place of the scene's, all of it from 1 on
 };
 
+// The bits of the half nearest to `value`, 0.0001 to 65000. Not f32tof16: the graphics card cuts off what a half does not hold, and a card
+// stood up to a thousandth of its radius off its place, always toward the same side.
+uint HalfBits(float value)
+{
+  return (asuint(value) + 0x1000u - 0x38000000u) >> 13u;
+}
+
 void PackSmokeWords(SmokeWords smoke, out uint words[6])
 {
   const uint sun = (uint)clamp(round(log2(max(smoke.sun, 1e-3f)) * 10.f + 63.f), 0.f, 63.f);
   const uint own_light = (smoke.own_light > 0.f) ? (uint)clamp(round(log2(smoke.own_light) * 4.f + 32.f), 1.f, 63.f) : 0u;
-  words[0] = min((uint)round(smoke.cell.x * 1024.f), 1023u) | (sun << 10u) | (f32tof16(1.f + smoke.cell.y) << 16u);
-  words[1] = min((uint)round(smoke.next_cell.x * 1024.f), 1023u) | (own_light << 10u) | (f32tof16(1.f + smoke.next_cell.y) << 16u);
-  words[2] = f32tof16(1.f + smoke.cell.z) | (f32tof16(1.f + smoke.cell.w) << 16u);
-  words[3] = f32tof16(smoke.radius) | (f32tof16(1.f + min(smoke.opacity, 2.f)) << 16u);
+  words[0] = min((uint)round(smoke.cell.x * 1024.f), 1023u) | (sun << 10u) | (HalfBits(1.f + smoke.cell.y) << 16u);
+  words[1] = min((uint)round(smoke.next_cell.x * 1024.f), 1023u) | (own_light << 10u) | (HalfBits(1.f + smoke.next_cell.y) << 16u);
+  words[2] = HalfBits(1.f + smoke.cell.z) | (HalfBits(1.f + smoke.cell.w) << 16u);
+  words[3] = HalfBits(smoke.radius) | (HalfBits(1.f + min(smoke.opacity, 2.f)) << 16u);
   const uint glow = (smoke.glow > 0.f) ? (uint)clamp(round(log2(smoke.glow) * 3.f + 11.f), 1.f, 31.f) : 0u;
   words[4] = (smoke.picture & 0xFFFFu) | ((0x3C00u | ((uint)round(saturate(smoke.mix) * 31.f) << 5u) | glow) << 16u);
   const uint3 colour = (uint3)round(saturate(smoke.colour) * float3(15.f, 31.f, 31.f));

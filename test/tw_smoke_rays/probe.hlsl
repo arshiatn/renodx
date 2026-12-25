@@ -26,9 +26,10 @@ StructuredBuffer<float4> origins : register(t0, space7);  // w: which of tests.c
 cbuffer Probe : register(b0, space7) {
   float4 probe_place;   // the sun's direction, or the torch's place
   uint ask_mode;      // 0 the sun's ray, 1 a torch's, 2 a torch's by chance, the mean of `probe_frames`
-  uint probe_frames;
+  uint probe_frames;    // 64 of them a dispatch, from `probe_turn` on
   uint probe_quads;
   uint probe_first;     // the quads' first word
+  uint probe_turn;
 };
 
 [numthreads(64, 1, 1)]
@@ -59,9 +60,9 @@ void Rays(uint3 id : SV_DispatchThreadID) {
     return;
   }
   float sum = 0.f;
-  for (uint turn = 0u; turn < probe_frames; ++turn) {
+  for (uint turn = probe_turn; turn < probe_turn + 64u; ++turn) {
     sum += TorchSmokeLeft(origin, place, uint4(id.xy, turn, DIM_SMOKE_TORCH));
   }
-  light_left[at] = sum / float(probe_frames);
+  light_left[at] = (probe_turn == 0u ? 0.f : light_left[at]) + sum / float(probe_frames);
 }
 #endif
