@@ -23,6 +23,13 @@
 //              (the sun's first denoiser makes them; its second and both of the water take them); the shadow after it as above.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
+//   case=turns the places' textures in turn (dlaa_bridge.hpp TakePlaces; PlacesTurn), the camera as with move=1: six frames of a trace with
+//              ambient occlusion, a Light Bounce and reflections that start on a water 2 m over the ground (Softer), the fourth's never
+//              sent. places=1 write=1: with the helper's copies, the pictures' hashes into turns_pictures.bin; places=1: again. places=3:
+//              in turn. The bars: each request names the texture with this frame's places and the one with last frame's (the water's
+//              after a sent water, else the ground's), to the byte; every ambient, bounce, reflection and occlusion is the copies'.
+//              fault=own_ground, fault=own_water: the trace, the reflections name this frame's as last frame's. They must fail, by the
+//              textures and by the picture (a picture that does not tell: exit 0).
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -93,7 +100,9 @@ int main(int argc, char** argv) {
   const bool blocks = HasWord(argc, argv, "fault=blocks");
   const bool bed_depths = HasWord(argc, argv, "fault=bed");
   const bool far_away = HasWord(argc, argv, "far=1");
-  const bool moving = HasWord(argc, argv, "move=1");
+  const bool turns = HasWord(argc, argv, "case=turns");
+  const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
+  const bool moving = turns || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
@@ -101,7 +110,7 @@ int main(int argc, char** argv) {
   const bool truth_first = bed || apart_start || idle;
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
-  if (truth_first) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  if (truth_first || turns) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -111,8 +120,8 @@ int main(int argc, char** argv) {
         "the game's D3D11 device on the GPU");
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
-    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed, true, DXGI_FORMAT_UNKNOWN, false, UPSCALER_DLSS, FG_BACKEND_DLSS,
-                   0u, false, {.late_light = true});
+    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns, true, DXGI_FORMAT_UNKNOWN, turns, UPSCALER_DLSS,
+                   FG_BACKEND_DLSS, 0u, false, {.late_light = true, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -269,6 +278,7 @@ int main(int argc, char** argv) {
   };
   quad(eye[0] - 500.0, eye[2] - 500.0, eye[0] + 500.0, eye[2] + 500.0, 0.0);
   quad(caster[0], caster[1], caster[2], caster[3], CASTER_Y);
+  if (turns) quad(eye[0] - 8.0, eye[2] + 2.0, eye[0] + 8.0, eye[2] + 20.0, 0.5);  // something near the ground for its ambient occlusion
   if (blocks) quad(eye[0] - 8.0, eye[2] - 2.0, eye[0] + 8.0, eye[2] + 20.0, PLATE_Y);
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
@@ -307,6 +317,126 @@ int main(int argc, char** argv) {
     Check(game.TailReached(), "the game's GPU gets past the late request");
     return answered;
   };
+  if (turns) {
+    using Places = std::vector<std::array<float, 4>>;
+    const bool own_ground = HasWord(argc, argv, "fault=own_ground");
+    const bool own_water = HasWord(argc, argv, "fault=own_water");
+    Check(bridge.places_count == places, "the places' textures made");
+    // Rough, facing up, under a chequered light.
+    const auto half = [](float value) { return DirectX::PackedVector::XMConvertFloatToHalf(value); };
+    fill(bridge.normals.texture.Get(), std::vector<std::array<DirectX::PackedVector::HALF, 4>>(PIXELS, {0, half(1.f), 0, half(0.4f)}).data(), TEXTURE_WIDTH * 8);
+    fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, 102).data(), TEXTURE_WIDTH);
+    std::vector<uint32_t> light(PIXELS);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) light[pixel] = ((((pixel % TEXTURE_WIDTH) ^ (pixel / TEXTURE_WIDTH)) & 32) != 0 ? 0x781E03C0u : 0u);  // 1, 1, 1 or 0
+    fill(bridge.rt_light.texture.Get(), light.data(), TEXTURE_WIDTH * sizeof(light[0]));
+    clear(bridge.color.texture.Get(), 8);
+    const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
+    const auto trace_turn = [&] {
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS, .frame = frame, .width = width, .height = height,
+                                             .captures = captures, .view_projection = view.view_projection, .eye = eye_now()});
+    };
+    const auto bounce = [&] {
+      return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2, .bounce_height = height / 2, .scale = 2,
+                                              .view_projection = view.view_projection, .eye = eye_now()});
+    };
+    const auto reflect = [&] {
+      return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
+                                                   .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_REFLECTIONS_WATER_POSITIONS,
+                                                   .view_projection = view.view_projection, .eye = eye_now(), .guides = true});
+    };
+    const auto finished = [&] {
+      game.QueueTail();
+      Check(game.TailReached(), "the game's GPU gets past the request");
+    };
+    size_t named_wrong = 0;
+    // The last request's textures hold `positions` and `last` (empty: it names none).
+    const auto named = [&](const char* request, uint32_t step, const Places& last) {
+      if (places == 1) return;
+      finished();
+      const auto holds = [&](uint32_t texture, const Places& wanted) {
+        if (texture >= places || wanted.empty()) return texture >= places && wanted.empty();
+        return std::memcmp(ReadBack(game, bridge.rt_places[texture].texture.Get(), 16).data(), wanted.data(), PIXELS * 16) == 0;
+      };
+      const bool now_right = holds(bridge.shared->rt_places_now, positions);
+      const bool last_right = holds(bridge.shared->rt_places_last, last);
+      if (now_right && last_right) return;
+      ++named_wrong;
+      std::printf("  frame %u, %s: this frame's places %s, last frame's %s\n", step, request, (now_right ? "right" : "WRONG"), (last_right ? "right" : "WRONG"));
+    };
+    write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+    look(0, 0.0);
+    frame = 1;
+    Check(Reached(trace_turn) && Reached(bounce) && Reached(reflect), "every kind of request answered once");
+    struct Picture {
+      const char* name;
+      ID3D11Texture2D* texture;
+      UINT pixel_bytes;
+      size_t others = 0;
+    };
+    std::array<Picture, 4> pictures = {{{"ambient", bridge.rt_ambient.texture.Get(), 1},
+                                        {"bounce", bridge.rt_bounce.texture.Get(), 8},
+                                        {"reflection", bridge.rt_reflection.texture.Get(), 8},
+                                        {"specular", bridge.rt_specular.texture.Get(), 1}}};
+    std::vector<size_t> hashes;
+    Places last_ground;
+    Places last_water;
+    frame = 1000;  // no history from the requests before
+    for (uint32_t step = 0; step < 6; ++step) {
+      Check(prepare(), "the set");
+      ++frame;
+      TakePlaces(frame);
+      look(step, 0.0);
+      if (own_ground) {
+        bridge.places_turn.trace_last = bridge.places_turn.now;
+      }
+      Check(trace_turn(), "the trace");
+      named("the trace", step, last_ground);
+      Check(bounce(), "the Light Bounce");
+      named("the Light Bounce", step, last_ground);
+      Places ground = positions;
+      TakePlaces(frame, true, true);
+      look(step, PLATE_Y);
+      if (own_water) {
+        bridge.places_turn.reflect_last = bridge.places_turn.now;
+      }
+      const bool lost = step == 3;
+      if (!lost) {
+        Check(reflect(), "the reflections");
+        named("the reflections", step, last_water.empty() ? last_ground : last_water);
+      }
+      last_ground = std::move(ground);
+      last_water = (lost ? Places{} : positions);
+      finished();
+      for (const Picture& picture : pictures) {
+        const std::vector<uint8_t> bytes = ReadBack(game, picture.texture, picture.pixel_bytes);
+        hashes.push_back(std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
+      }
+    }
+    Shutdown();
+    CheckClosed();
+    const std::streamsize hash_bytes = static_cast<std::streamsize>(hashes.size() * sizeof(hashes[0]));
+    if (HasWord(argc, argv, "write=1")) {
+      std::ofstream file("turns_pictures.bin", std::ios::binary);
+      Check(static_cast<bool>(file.write(reinterpret_cast<const char*>(hashes.data()), hash_bytes)), "the copies' pictures kept");
+    } else {
+      std::vector<size_t> copies(hashes.size());
+      std::ifstream file("turns_pictures.bin", std::ios::binary);
+      Check(static_cast<bool>(file.read(reinterpret_cast<char*>(copies.data()), hash_bytes)), "the copies' pictures, by the row with write=1 before this one");
+      for (size_t index = 0; index < hashes.size(); ++index) pictures[index % pictures.size()].others += (hashes[index] != copies[index] ? 1 : 0);
+    }
+    for (const Picture& picture : pictures) std::printf("  %s: %zu of 6 frames other than with the helper's copies\n", picture.name, picture.others);
+    std::printf("  %zu requests named a wrong texture\n", named_wrong);
+    if (own_ground || own_water) {
+      const bool pictured = (own_ground ? pictures[0].others : pictures[2].others + pictures[3].others) != 0;
+      Check(named_wrong == 0 || !pictured, "the planted fault, told by the textures and by the picture");
+      std::printf("NOT SEEN: the planted fault, by the textures %s, by the picture %s\n", (named_wrong != 0 ? "told" : "not told"), (pictured ? "told" : "not told"));
+      return 0;
+    }
+    Check(named_wrong == 0, "each request names this frame's places and last frame's");
+    Check(std::ranges::all_of(pictures, [](const Picture& picture) { return picture.others == 0; }), "every picture is the one with the helper's copies");
+    std::printf("PASS\n");
+    return 0;
+  }
   const uint32_t settling = (soft ? 32u : 4u);
   // From the first frame on: NRD turns its blur by each denoiser's own frame count, so the two compared start together.
   const auto settle = [&](double ground_y, bool with_late, uint32_t first_step = 0) {
