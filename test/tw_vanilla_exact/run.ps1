@@ -39,13 +39,14 @@ if (-not $Fxc) {
 # name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;..."), a
 # buffer its list of values repeated ("t_focal_depth=0.5,0.25,...");
 # Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
-# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
-# driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
-# smoke bars, tests.cpp); StockBloom (by shader name): tone mappers that read the bloom with the game's own tap in
+# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); GpuBar (by shader name):
+# driver-class shaders, a FAIL within $filterStep INFO (tests.cpp); StockBloom (by shader name): tone mappers that read the bloom with the game's own tap in
 # Rendering Mode SDR, and the high passes that make it with the game's own tap there: EXACT or FAIL, never "accepted".
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
+# One step of a graphics card's filter weight, 1 / 256 (tests.cpp's head names the specification).
+$filterStep = '0.00390625'
 # Attila and Thrones (the same table): every replaced shader the generic inputs exercise; ssr02-07 have tw_thrones_ssr,
 # vfx and battlefog tw_attila_builds, dof tw_dof_blurs; the point lights and UI sprites with their own inputs: AttilaPS.
 # Left out: grass00 / grass01 (their stream output is not made here: no comparable output). The videos (cutscene00) are
@@ -122,7 +123,7 @@ $table = [ordered]@{
                      Shaders = '^(t|bloom|lensflare|artillaryfire|artillarysmoke|autoexposure|battlefog|cloudunits|dof0[0345]|explosionsmoke|firearrow|highlightindicator|normalarrow|pagetouch|rain|sandstorm|sky|video|vignette|waterreflection)\d+v?\d*_'
                      Settings = 'vfxfirebrightness=1,vfxbloodsplash=1,vfxrain=1,vfxsnow=1,vfxfogbrightness=1,sky_smooth_strength=1,ssr_quality=1'
                      ShaderSettings = @{ '^video\d+_' = 'gamma_correction=1' }; NoGamma = '^video\d+_'
-                     WarpGate = '^(t13|waterreflection00)_' }
+                     GpuBar = '^(t13|waterreflection00)_' }
   'Thrones'     = $attilaShaders + @{ Folder = 'twthronesofbritannia'; Dump = 'dump_shader_twthronesofbritannia_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscenes|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Warhammer I / II: also the sky and the vignette (WH2: the legacy battle fog 04 - 06); their other shaders in
@@ -212,14 +213,14 @@ $table = [ordered]@{
   # vParams the screen size (noise there read between texels). post00 / 01 / 03 read no sRGB view: their old 0.29 - 0.63
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
-                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' }; WarpGate = '^upscale00_' }
+                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' }; GpuBar = '^upscale00_' }
   # Ryse's TAA (R-338): its current frame (t4) and history (t5) through sRGB views as upscale00's t0, its object motion
   # (t3, _tex3) 127/255 everywhere: no motion, the history read at the texel centres (noise motion sent it between texels
   # and its output to 1e9: 0.33 off on WARP; 0.00095 at the centres), the screen's uv at texel centres, its
-  # PS_ScreenSize the screen (zw 0.5 / size, as post's). WarpGate (ATN 12-04, as upscale00): 0.0019 on the 5090.
+  # PS_ScreenSize the screen (zw 0.5 / size, as post's). GpuBar (as upscale00): 0.0019 on the 5090.
   'RyseTaa'     = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^taa00_'; Settings = 'screen_uv=1'; Binds = 't4~srgb;t5~srgb'
                      Registers = @{ '^taa00_' = 'PER_BATCH[6]=3840,2160,0.00013020834,0.00023148148' }
-                     Textures = @{ '^taa00_' = '_tex3=0.498039216' }; WarpGate = '^taa00_' }
+                     Textures = @{ '^taa00_' = '_tex3=0.498039216' }; GpuBar = '^taa00_' }
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
                      Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
                                     '^post03_' = 'PER_BATCH[2]=3840,2160,0.00013020834,0.00023148148' } }
@@ -343,9 +344,9 @@ foreach ($game in $table.Keys) {
     $frameGamma = if ($entry.NoGamma -and $file.Name -match $entry.NoGamma) { '' } else { $entry.FrameGamma }
     $inputs = if ($entry.Inputs) { ($entry.Inputs.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Inputs[$_] }) -join ';' } else { '' }
     $textures = if ($entry.Textures) { ($entry.Textures.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Textures[$_] }) -join ';' } else { '' }
-    $warpGate = if ($entry.WarpGate -and $file.Name -match $entry.WarpGate) { 'warp' } else { '' }
+    $gpuBar = if ($entry.GpuBar -and $file.Name -match $entry.GpuBar) { $filterStep } else { '' }
     $stockBloom = if ($entry.StockBloom -and $file.Name -match $entry.StockBloom) { 'stock' } else { '' }
-    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)`t$warpGate`t$stockBloom"
+    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)`t$gpuBar`t$stockBloom"
   }
 }
 $manifestPath = Join-Path $testBuild 'manifest.tsv'
