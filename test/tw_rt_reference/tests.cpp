@@ -785,8 +785,8 @@ int main(int argc, char** argv) {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 10}},  // the masks' table, 0: a leaf without its mask is solid
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &masks_range}},
     }};
-    // s0 and the masks' s2 to s5 (rt_scene.hlsli): no mask is there, so one kind does for all.
-    std::array<D3D12_STATIC_SAMPLER_DESC, 5> samplers = {};
+    // s0 and the masks' s2 to s9 (rt_scene.hlsli): no mask is there, so one kind does for all.
+    std::array<D3D12_STATIC_SAMPLER_DESC, 9> samplers = {};
     for (UINT index = 0; index < samplers.size(); ++index) {
       samplers[index] = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
                          .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
