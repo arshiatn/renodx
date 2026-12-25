@@ -39,7 +39,7 @@ RWTexture2D<float4> bounce : register(u9);
 RWBuffer<uint> cache_keys : register(u10);            // 0: empty
 RWBuffer<float4> cache_radiance : register(u11);      // rgb, the frame it was last seen + 1 (0: never)
 RWBuffer<uint> cache_sums : register(u12);            // this frame's r, g, b (CACHE_SCALE fixed point), count
-RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none), that frame + 1
+RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none, or carried over this frame), that frame + 1
 RWBuffer<uint> light_fit : register(u14);             // count, x, x^2, y rgb, x y rgb, base colour rgb
 RWBuffer<float4> light_kept : register(u15);          // [0] rgb in shade, [1] rgb the sun adds, [2] the ambient, [3] base colour, [4] the game's ambient
                                                       // cube's scale to them (w 1: solved)
@@ -518,21 +518,30 @@ float CacheCellSize(float3 world) {
   return CACHE_CELL * exp2(level);
 }
 
-// A cell's slot and key: its place and size, and the face its surface turns to (the normal's dominant axis and sign). Cells
-// are 0.5 to 2 m where Total War's camera looks: by place alone a step's face in shade, a wall's back, took the light of
-// the sunlit top or front beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
-void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
-  const float size = CacheCellSize(world);
+// The face a surface turns to: its normal's dominant axis and sign.
+uint CacheFace(float3 normal) {
   const float3 magnitude = abs(normal);
   const uint axis = (magnitude.x >= max(magnitude.y, magnitude.z)) ? 0u : ((magnitude.y >= magnitude.z) ? 1u : 2u);
   // The axis's component by selects: indexed by a variable (normal[axis]) the normal went to a local array, a stack store
   // and load in every cache lookup (DXIL alloca; NVIDIA's local memory).
   const float along = (axis == 0u) ? normal.x : ((axis == 1u) ? normal.y : normal.z);
-  const uint face = axis * 2u + ((along < 0.f) ? 1u : 0u);
+  return axis * 2u + ((along < 0.f) ? 1u : 0u);
+}
+
+// The slot and key of the cell `place` (whole steps of its `size` from the map's origin), of the surfaces that turn to `face`.
+// Cells are 0.5 to 2 m where Total War's camera looks: by place alone a step's face in shade, a wall's back, took the light of
+// the sunlit top or front beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
+void CacheCellAt(int3 place, float size, uint face, out uint slot, out uint key) {
   // The size is a power of two: its low mantissa bits are free for the face.
-  const uint4 value = uint4(asuint(int3(floor(GlobalPlace(world) / size))), asuint(size) | face);
+  const uint4 value = uint4(asuint(place), asuint(size) | face);
   slot = CacheHash(value) & (CACHE_ENTRIES - 1u);
   key = CacheHash(value.yzwx + 0x9E3779B9u) | 1u;
+}
+
+// The slot and key of the cell a surface at `world` belongs to, at the size of this frame's distance.
+void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
+  const float size = CacheCellSize(world);
+  CacheCellAt(int3(floor(GlobalPlace(world) / size)), size, CacheFace(normal), slot, key);
 }
 
 #if !defined(CONTROL_CACHE_FIRST_EMPTY)

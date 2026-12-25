@@ -66,6 +66,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   if (entry >= CACHE_ENTRIES || cache_keys[entry] == 0u) return;
+  // A colour the last update carried over from another cell size stands from now on (rt_sharc_update.hlsli).
+  const uint2 carried = cache_albedo[entry];
+  if (carried.x != 0u && (carried.x >> 24) == 0u) cache_albedo[entry] = uint2(carried.x | (255u << 24), carried.y);
   const uint count = cache_sums[entry * 4u + 3u];
   float4 kept = cache_radiance[entry];
   const float unseen = (count != 0u) ? 0.f : max((float)frame + 1.f - max(kept.w, (float)cache_albedo[entry].y), 0.f);

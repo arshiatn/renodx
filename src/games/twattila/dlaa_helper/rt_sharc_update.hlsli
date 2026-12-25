@@ -123,6 +123,34 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     uint asked;
     if (writes && CacheFind(position, normal, asked) && cache_albedo[asked].x != 0u) {
       cache_albedo[asked] = uint2(cache_albedo[asked].x, frame + 1u);
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+    } else if (writes) {
+      // The camera's distance gave this place another cell size: the new cell takes the mean of the smaller cells' colours, else
+      // the larger one's [NV: Binder, Fricke, Keller 2019 3.4.2, copied to the other resolution; the place and the one step up or
+      // down: SHaRC SHARC_BLEND_ADJACENT_LEVELS, SharcCommon.h:947-972, a voxel that an update path's hit made]. Not only in
+      // the frame the camera moves, as SHaRC: it makes its light again by rays, this colour comes from the picture alone.
+      // [OURS OP-000: the smaller cells before the larger one, where both are there.]
+      // Alpha 0: no look-up of this frame takes it, whichever lane came first; the next resolve makes it 255. Every lane writes
+      // the same words.
+      const float size = CacheCellSize(position);
+      const uint face = CacheFace(normal);
+      const int3 place = int3(floor(GlobalPlace(position) / size));
+      float4 carried = 0.f;
+      [loop]
+      for (uint other = (size > CACHE_CELL) ? 0u : 8u; other < 9u && (other < 8u || carried.w == 0.f); ++other) {
+        const bool smaller = other < 8u;
+        const int3 there = smaller ? (place * 2 + int3(other & 1u, (other >> 1u) & 1u, other >> 2u)) : (place >> 1);
+        uint slot, key, from;
+        CacheCellAt(there, smaller ? (size * 0.5f) : (size * 2.f), face, slot, key);
+        if (!CacheFindKey(slot, key, from)) continue;
+        const uint packed = cache_albedo[from].x;
+        if ((packed >> 24) != 0u) carried += float4(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu, 1.f);
+      }
+      if (carried.w > 0.f && CacheClaim(position, normal, asked)) {
+        const uint3 bytes = (uint3)(carried.rgb / carried.w + 0.5f);
+        cache_albedo[asked] = uint2(max(bytes.r | (bytes.g << 8) | (bytes.b << 16), 1u), frame + 1u);
+      }
+#endif
     }
 #endif
     float3 own = 0.f;
