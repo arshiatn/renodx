@@ -82,7 +82,8 @@ constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT / 9)
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
-constexpr float GUIDE_GLINT = 8.f;       // material_id.hlsli
+constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's
+constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
@@ -538,8 +539,8 @@ int main(int argc, char** argv) {
       // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
-      // The material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId); past them the same with the light's two bits (material_id.hlsli).
-      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_LIT_BEHIND, GUIDE_LIT_BEHIND + 2.f, GUIDE_LIT_BEHIND + 3.f, GUIDE_GLINT, GUIDE_GLINT + 3.f}[(index / 5) % 8];
+      // The material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId); past them the same with the light's two marks and what does not shine (material_id.hlsli).
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_LIT_BEHIND, GUIDE_LIT_BEHIND + 2.f, GUIDE_LIT_BEHIND + 3.f, GUIDE_GLINT, GUIDE_GLINT + 3.f, GUIDE_GLINT + NO_SHINE_MARK}[(index / 5) % 9];
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;

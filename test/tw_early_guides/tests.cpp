@@ -115,7 +115,7 @@ constexpr float VISIBLE = 1e-3f;
 constexpr size_t LEAST = 100;
 constexpr uint32_t FOLIAGE = 128u;
 constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
-constexpr float GUIDE_GLINT = 8.f;
+constexpr float GUIDE_GLINT = 16.f;
 
 struct SunShader {
   const char* hash;
@@ -298,6 +298,10 @@ Constants CameraConstants() {
       {"g_skin_curvature_scale_bias", {1.f, 0.f}},
       {"g_skin_translucency_scale_bias", {1.f, 0.f}},
       {"sun_specular", {1.f}},
+      // Some light besides the sun: the shaders divide by the two together, and three of them write the 0 / 0 out.
+      {"ambient_cube_lr", std::vector<float>(8, 1e-6f)},
+      {"ambient_cube_tb", std::vector<float>(8, 1e-6f)},
+      {"ambient_cube_fb", std::vector<float>(8, 1e-6f)},
   };
   for (const char* name : {"g_screen_size", "screen_size", "g_viewport_dimensions", "g_render_target_dimensions"}) constants[name] = {SIZE, SIZE, 1.f / SIZE, 1.f / SIZE};
   std::vector<float>& inverse_view = constants["inv_view"];
@@ -339,7 +343,8 @@ std::vector<Float4> GuidesOf(const std::vector<char>& code, const Constants& con
 bool KeepsRay(const Float4& guide, const Float3& toward_sun) {
   const Float3 normal = {guide[0], guide[1], guide[2]};
   const bool face_away = toward_sun[1] <= 0.f;  // the ground's normal is up
-  return !(Dot(normal, normal) > 0.5f && Dot(normal, toward_sun) <= 0.f && (guide[3] < GUIDE_LIT_BEHIND || (guide[3] >= GUIDE_GLINT && face_away)));
+  const auto has = [&](float mark) { return std::fmod(guide[3], 2.f * mark) >= mark; };  // material_id.hlsli GuideHas
+  return !(Dot(normal, normal) > 0.5f && Dot(normal, toward_sun) <= 0.f && !has(GUIDE_LIT_BEHIND) && (!has(GUIDE_GLINT) || face_away));
 }
 
 int LightTest(const std::string& guide_folder, const std::array<std::string, 2>& game_folders) {
