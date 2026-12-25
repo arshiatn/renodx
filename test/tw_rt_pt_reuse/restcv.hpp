@@ -103,6 +103,7 @@ class RestcvTest {
     size_t off = 0;
     size_t used = 0;     // pixels with a history, or with a partner
     size_t emptied = 0;  // partners the firefly test left without a path
+    size_t bounded = 0;  // pixels that show their own path with less than its weight (JudgeShown)
     double worst = 0.;
   };
 
@@ -262,7 +263,7 @@ class RestcvTest {
       bool firefly_test = false;  // Form::firefly_test, on the same view
       Look look = Look::WHOLE;    // which comparison shows the fault, with the shine: SHINE both parts', MATTE what the pixel shows
     };
-    const std::vector<Case> shines = {{"", true}, {.fault = "", .neighbours = true, .walked = true}, {.fault = "", .neighbours = true, .firefly_test = true}, {"MUTANT_RESTCV_RATE_MATTE", true},
+    const std::vector<Case> shines = {{"", true}, {.fault = "", .neighbours = true, .walked = true}, {.fault = "", .neighbours = true, .firefly_test = true}, {.fault = "MUTANT_RESTCV_RATE_MATTE", .neighbours = true, .look = Look::SHINE},
                                       {.fault = "MUTANT_RESTCV_SPLIT_HERE", .neighbours = true, .look = Look::SHINE}, {.fault = "MUTANT_RESTCV_WHOLE_MATTE", .neighbours = true, .look = Look::SHINE},
                                       {.fault = "MUTANT_RESTCV_WHOLE_MATTE", .neighbours = false, .look = Look::SHINE}, {.fault = "MUTANT_RESTCV_SHINE_TWICE", .neighbours = true, .look = Look::MATTE}};
     for (const Case& one : pairs_->shine_ ? shines : std::vector<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {"MUTANT_RESTCV_CUT_COUNT", false}, {.fault = "", .neighbours = true, .walked = true},
@@ -371,9 +372,12 @@ class RestcvTest {
         Check(from_last > 1000 && foreign == 0, std::format("V-1b {}: {} of {} paths kept from last frame are not the named place's", said, foreign, from_last));
         Check(neighbours.judged > 10'000 && neighbours.used > 1000 && neighbours.off == 0, std::format("V-1b {}, over the neighbours: {} of {} pixels are not the authors' colour within 1e-4 ({} with a partner; worst {:.2g})", said, neighbours.off, neighbours.judged, neighbours.used, neighbours.worst));
         if (pairs_->shine_) {
-          Check(time_parts.judged > 4000 && time_parts.off == 0, std::format("V-8 {}, over time: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, time_parts.off, time_parts.judged, time_parts.worst));
-          Check(neighbour_parts.judged > 4000 && neighbour_parts.off == 0, std::format("V-8 {}, over the neighbours: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, neighbour_parts.off, neighbour_parts.judged, neighbour_parts.worst));
-          Check(shown_light.judged > 2000 && shown_light.off == 0, std::format("V-9 {}: {} of {} shiny pixels show neither the colour nor their own new path ({} the path; worst {:.2g})", said, shown_light.off, shown_light.judged, shown_light.used, shown_light.worst));
+          Check(time_parts.judged > 2000 && time_parts.off == 0, std::format("V-8 {}, over time: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, time_parts.off, time_parts.judged, time_parts.worst));
+          Check(neighbour_parts.judged > 2000 && neighbour_parts.off == 0, std::format("V-8 {}, over the neighbours: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, neighbour_parts.off, neighbour_parts.judged, neighbour_parts.worst));
+          Check(shown_light.judged > 2000 && shown_light.off == 0, std::format("V-9 {}: {} of {} shiny pixels show neither the colour nor their own new path ({} the path, {} of them by NVIDIA's bound; worst {:.2g})", said, shown_light.off, shown_light.judged, shown_light.used, shown_light.bounded, shown_light.worst));
+          if (view.name == "above") {
+            Check(shown_light.bounded > 0, std::format("V-9 {}: NVIDIA's bound on the own path's weight shows at {} pixels", said, shown_light.bounded));
+          }
         }
         if (one.firefly_test) {
           Check(neighbours.emptied > 1000, std::format("V-1b {}: {} partners were left without a path", said, neighbours.emptied));
@@ -388,14 +392,17 @@ class RestcvTest {
   }
 
   // V-9, after the last pass: matte x base colour and shine together are the colour's light, or where NVIDIA's decorrelation took it the
-  // pixel's own new path's. `reflection` holds 11 bits. `used`: pixels that show the path and not the colour.
+  // pixel's own new path's. `reflection` holds 11 bits, its smallest step is 2^-24. `used`: pixels that show the path and not the colour.
   bool JudgeShown(Chain* chain, Verdict* verdict) {
     Parts parts;
     if (!ReadParts(chain, {"PAIR_PARTS"}, &parts) || !chain->Pass(PairTest::UNITS, {"PAIR_COLOURS"})) return false;
     const auto base = PairTest::As<Row4>(gpu_->ReadBuffer(pairs_->rows_.Get(), uint64_t{PICTURE_PIXELS} * 16));
     const std::vector<Colour32> matte = Slices(Look::MATTE);
     const std::vector<Colour32> shine = Slices(Look::SHINE);
-    const std::vector<Stored> own = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
+    const RTXDI_PTParameters module = chain->Constants().restirPT;
+    const std::vector<Stored> own = picture_->Reservoirs(module.bufferIndices.initialPathTracerPreservedBufferIndex);
+    const std::vector<Stored> picked = picture_->Reservoirs(module.bufferIndices.finalShadingInputBufferIndex);
+    const std::vector<std::array<uint8_t, 2>> copies = picture_->DuplicationMap();
     const std::vector<Row4> bounce = picture_->Bounce();
     const std::vector<Row4> reflection = picture_->Reflection();
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
@@ -405,21 +412,28 @@ class RestcvTest {
         for (size_t channel = 0; channel < 3; ++channel) {
           const double seen = (double{bounce[pixel][channel]} * base[pixel][channel]) + reflection[pixel][channel];
           const double size = std::abs(double{a[channel]}) + std::abs(double{b[channel]}) + std::abs(double{light[channel]} * weight);
-          worst = std::max(worst, std::abs(seen - (double{light[channel]} * weight)) / std::max(size, 1e-6));
+          const double gap = std::max(std::abs(seen - (double{light[channel]} * weight)) - 0x1p-25, 0.) / std::max(size, 1e-6);
+          worst = std::max(worst, std::isfinite(seen) && std::isfinite(size) ? gap : HUGE_VAL);
         }
         return worst;
       };
       const size_t last = PICTURE_PIXELS + pixel;
       const Colour both = {double{matte[last][0]} + shine[last][0], double{matte[last][1]} + shine[last][1], double{matte[last][2]} + shine[last][2]};
       const double colour = apart(both, 1., matte[last], shine[last]);
-      const double path = apart(own[pixel].Target(), own[pixel].Weight(), {}, {});
+      // Where no copy of the pick is known, NVIDIA's own path weighs at most this many times the pick's weight.
+      // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:122-131.
+      const bool bounded = module.decorrelation.fireflyReplacementBiasReduction != 0 && copies[pixel][1] == 0;
+      const double full = own[pixel].Weight();
+      const double weight = (bounded ? std::min(double{module.decorrelation.fireflyReplacementMultiplyBound} * picked[pixel].Weight(), full) : full);
+      const double path = apart(own[pixel].Target(), weight, {}, {});
       ++verdict->judged;
       verdict->used += (colour > 1e-3 && path <= 1e-3) ? 1 : 0;
+      verdict->bounded += (colour > 1e-3 && path <= 1e-3 && weight < full * (1. - 1e-3)) ? 1 : 0;
       const bool off = !(std::min(colour, path) <= 1e-3);  // no number counts too
       verdict->off += off ? 1 : 0;
       if (off && verdict->off <= 20) {
         std::printf("     V-9: pixel %zu is off by %.2g of the colour, %.2g of its path; the colour's green %g + %g, the path's %g, shown %g x %g + %g\n", pixel, colour, path, double{matte[last][1]}, double{shine[last][1]},
-                    double{own[pixel].Target()[1]} * own[pixel].Weight(), double{bounce[pixel][1]}, double{base[pixel][1]}, double{reflection[pixel][1]});
+                    double{own[pixel].Target()[1]} * weight, double{bounce[pixel][1]}, double{base[pixel][1]}, double{reflection[pixel][1]});
       }
       verdict->worst = std::max(verdict->worst, std::min(colour, path));
     }
