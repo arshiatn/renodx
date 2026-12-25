@@ -242,7 +242,7 @@ static std::atomic<uint32_t> path_samples = 1;
 // compute paths with micromaps (0x7A1E0D34; Attila measured reordering slower at every size).
 static std::atomic_bool path_reorder = false;
 // The add-on's Agility SDK folder (D3D12Core.dll), set at load; empty or missing: Windows' D3D12 (DXR 1.1).
-static std::string agility_folder;
+static std::filesystem::path agility_folder;
 
 // Ray Reconstruction denoised the last frame (talesofarise/dlss_graphics.hpp): the bounce light (rays and paths) and the
 // reflections keep no history and their filters pass this frame's rays through: RR takes the raw signal, its noise new
@@ -969,7 +969,7 @@ inline bool Initialize(ID3D11Device* game_device) {
   // d3d12.dll is loaded only when ray tracing is turned on; the Agility SDK when it is next to the add-on.
   d3d12_device::Device d3d12;
   std::string agility_reason = "no Agility SDK next to the add-on";
-  if (!agility_folder.empty() && std::filesystem::exists(std::filesystem::path(agility_folder) / "D3D12Core.dll")) {
+  if (!agility_folder.empty() && std::filesystem::exists(agility_folder / L"D3D12Core.dll")) {
     agility_reason = d3d12_device::CreateAgility(device.Get(), agility_folder, &d3d12);
   }
   const bool agility = agility_reason.empty();

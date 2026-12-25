@@ -11,7 +11,10 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <filesystem>
 #include <string>
+
+#include "../../utils/path.hpp"
 
 // A D3D12 device beside the game's D3D11 one (ray tracing, the frame generation presenter), and D3D11 textures opened
 // in it. As Phantom FX by Bustanity (MIT): d3d12.dll is loaded only when needed, and ReShade, which wraps a D3D12
@@ -60,8 +63,10 @@ constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x0
 // As Create, with the Agility SDK's D3D12Core.dll from `folder` (DXR 1.2: opacity micromaps and shader execution
 // reordering, shader model 6.9) through a device factory of its own: no developer mode, no exports in the game's exe,
 // and the process's other D3D12 devices (frame generation) keep Windows' runtime. ReShade does not see this device.
-// An empty string when made, else why not (the caller then uses Create).
-inline std::string CreateAgility(ID3D11Device* device11, const std::string& folder, Device* device) {
+// An empty string when made, else why not (the caller then uses Create). The folder goes to Windows whole and as UTF-8 [REF: DirectX-Specs
+// D3D12Redistributable.md, D3D12SDKPath: UTF-8]: in the code page Windows does not find a folder with an
+// umlaut, and a relative one counts from the game's exe, not from the add-on.
+inline std::string CreateAgility(ID3D11Device* device11, const std::filesystem::path& folder, Device* device) {
   HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
   const auto get_interface = reinterpret_cast<PFN_D3D12_GET_INTERFACE>(
       (d3d12 != nullptr) ? GetProcAddress(d3d12, "D3D12GetInterface") : nullptr);
@@ -77,7 +82,7 @@ inline std::string CreateAgility(ID3D11Device* device11, const std::string& fold
     return "no GPU found.";
   }
   if (FAILED(get_interface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-      || FAILED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, folder.c_str(), IID_PPV_ARGS(factory.GetAddressOf())))) {
+      || FAILED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, renodx::utils::path::ToUtf8(folder).c_str(), IID_PPV_ARGS(factory.GetAddressOf())))) {
     return "the Agility SDK did not load.";
   }
   factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
