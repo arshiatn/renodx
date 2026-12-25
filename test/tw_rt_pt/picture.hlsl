@@ -15,7 +15,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
   const uint first = pixel.y * width + pixel.x;
 #if defined(PICTURE_GBUFFER)
-  const float2 clip = ((float2(pixel) + 0.5f) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
+  const float2 clip = ((float2(pixel) + 0.5f - jitter_words.xy) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
   const float3 right = view_projection[0].xyz;
   const float3 up = view_projection[1].xyz;
   RayDesc ray;

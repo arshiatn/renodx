@@ -1268,7 +1268,7 @@ void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
   const float view_depth = ClipOf(picture, view_projection).w;
   const float4 clip = ClipOf(picture, previous_view_projection);
   pt_psr_depth[pixel] = view_depth;
-  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(pixel, clip, view_depth) : 0.f, PT_PSR_STAMP);
+  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
 }
 
 #else
