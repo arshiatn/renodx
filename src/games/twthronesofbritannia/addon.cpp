@@ -1632,9 +1632,8 @@ constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 51> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = {{
     {.shader_hash = 0x781681E4, .slots = 0b1},  // luma / bloom downsample
-    {.shader_hash = 0x6DF94874, .slots = 0b1},  // the sun's rays: the scene's depth, over the whole half-size target
     {.shader_hash = 0x16390F4F, .slots = 0b11},  // shadow depth analysis
     {.shader_hash = 0xB4026AF2, .slots = 0b11, .whole = true},  // AO blur_x
     {.shader_hash = 0x6203C824, .slots = 0b10, .whole = true},  // AO blur_y

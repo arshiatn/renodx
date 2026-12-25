@@ -129,8 +129,10 @@
 // T2  Particle Resolution Half: the particles are in the picture the upscaler takes at the luma pass, that frame's; the luma pass and
 //     t00 read the result.
 // T3  points the game writes with the CPU, another pair every frame: the exposure is 1 / (white - black) of the frame before's.
-// T4  the sun's rays' shipped bytes with its RENDER_SCALE_READS row, over the whole half-size target: at 50 % the picture that 100 %
-//     gives (at most 0.1 % of the pixels apart; without the patch over 5 %), at 100 % the game's own bytes.
+// T4  the sun's rays (shaders/godrays00_0x6DF94874) over the whole half-size target, the sun in the picture, outside its right edge and
+//     below its bottom edge: at 50 % the picture that 100 % gives (at most 0.1 % of the pixels apart; the game's own shader over 5 %),
+//     at 100 % the game's picture bit for bit. No RENDER_SCALE_READS row beside it: the share would be taken twice.
+//     `before_tonemap.exe W <shipped cso> <our hlsl> [<text> <its replacement>]`: with a fault in our shader.
 // `before_tonemap.exe F` runs these alone (`F cost`: and reports what a frame costs); `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
 // the pictures not cut at white, both of which F1 must refuse.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
@@ -1746,20 +1748,28 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       CHECK("T3", logged_since(log_from, "other black and white points") == 0);
 
       // T4: the depth is ground in blocks of 64 texels of the 50 % picture, or sky (1).
-      if (count > 2) {
+      if (count > 3) {
         std::ifstream file(arguments[2], std::ios::binary);
-        const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        const std::span code(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
-        const auto row = std::ranges::find(RENDER_SCALE_READS, 0x6DF94874u, &twattila::view_share::RegionRead::shader_hash);
-        const auto patched = twattila::view_share::internal::Patch(
-            code, twattila::view_share::internal::Reflect(code, twattila::dxbc::Read(code)), (row != RENDER_SCALE_READS.end() ? row->slots : 0));
-        CHECK("T4", !code.empty() && patched.region == 1 && !patched.code.empty());
+        const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::ifstream our_file(arguments[3], std::ios::binary);
+        std::string our_text((std::istreambuf_iterator<char>(our_file)), std::istreambuf_iterator<char>());
+        if (count > 5) {
+          const size_t at = our_text.find(arguments[4]);
+          CHECK("T4 fault", at != std::string::npos);
+          if (at != std::string::npos) our_text.replace(at, std::string_view(arguments[4]).size(), arguments[5]);
+        }
+        CHECK("T4", std::ranges::find(RENDER_SCALE_READS, 0x6DF94874u, &twattila::view_share::RegionRead::shader_hash) == RENDER_SCALE_READS.end());
+        ComPtr<ID3DBlob> our_code;
+        ComPtr<ID3DBlob> errors;
+        D3DCompile(our_text.data(), our_text.size(), arguments[3], nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_4_0",
+                   D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, our_code.GetAddressOf(), errors.GetAddressOf());
+        if (!our_code && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
         ComPtr<ID3D11PixelShader> game_shader;
-        ComPtr<ID3D11PixelShader> patched_shader;
+        ComPtr<ID3D11PixelShader> our_shader;
         device->CreatePixelShader(code.data(), code.size(), nullptr, game_shader.GetAddressOf());
-        if (!patched.code.empty()) device->CreatePixelShader(patched.code.data(), patched.code.size(), nullptr, patched_shader.GetAddressOf());
-        CHECK("T4", game_shader && (patched.code.empty() || patched_shader));
-        if (!patched_shader) patched_shader = game_shader;
+        if (our_code) device->CreatePixelShader(our_code->GetBufferPointer(), our_code->GetBufferSize(), nullptr, our_shader.GetAddressOf());
+        CHECK("T4", game_shader && our_shader);
+        if (!game_shader || !our_shader) return finish();
         const Target whole_depth = MakeTarget(W, H, DXGI_FORMAT_R32_FLOAT);
         const Target corner_depth = MakeTarget(W, H, DXGI_FORMAT_R32_FLOAT);
         const Target rays = MakeTarget(W / 2, H / 2, DXGI_FORMAT_R16_FLOAT);
@@ -1773,13 +1783,13 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           for (UINT x = 0; x < W; ++x) texels[(size_t{y} * W) + x] = (x < W / 2 && y < H / 2) ? depth_at(x, y) : 1.f;
         }
         context->UpdateSubresource(corner_depth.texture.Get(), 0, nullptr, texels.data(), W * 4, 0);
-        // The pass after the tone mapper: g_screen_size (c27) and the viewport (c29) the display's, the sun a little off the middle.
+        // The pass after the tone mapper: g_screen_size (c27) and the viewport (c29) the display's.
         std::array<float, 4 * 36> screen_camera = {};
         for (const size_t at : {27, 29, 30}) std::ranges::copy(std::array{float(W), float(H), 1.f / float(W), 1.f / float(H)}, screen_camera.begin() + (at * 4));
         const D3D11_SUBRESOURCE_DATA screen_data = {.pSysMem = screen_camera.data()};
         ComPtr<ID3D11Buffer> screen_constants;
         device->CreateBuffer(&camera_desc, &screen_data, screen_constants.GetAddressOf());
-        const ComPtr<ID3D11Buffer> sun_position = constant_buffer({0.55f, 0.4f, 0.f, 0.f});
+        ComPtr<ID3D11Buffer> sun_position;
         const ComPtr<ID3D11Buffer> behind_share = constant_buffer({1.f, 1.f, 0.5f, 0.5f});
         constexpr D3D11_SAMPLER_DESC POINT = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                               .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP};
@@ -1812,14 +1822,18 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           }
           return float(pixels) / float(first.size() / 2);
         };
-        const std::vector<uint8_t> at_full = rays_of(game_shader.Get(), whole_depth, nullptr);
-        const float ours = apart(rays_of(patched_shader.Get(), corner_depth, behind_share.Get()), at_full);
-        const float games = apart(rays_of(game_shader.Get(), corner_depth, behind_share.Get()), at_full);
-        std::printf("  T4 the sun's rays at 50 %%: %.4f %% of the pixels off 100 %%'s with the row, %.2f %% without it\n", 100.f * ours, 100.f * games);
-        CHECK("T4", ours <= 1e-3f && games > 0.05f);
-        CHECK("T4", rays_of(patched_shader.Get(), whole_depth, nullptr) == at_full);
+        for (const auto& sun : std::to_array<std::array<float, 2>>({{0.55f, 0.4f}, {1.12f, 0.3f}, {0.5f, 1.12f}})) {
+          sun_position = constant_buffer({sun[0], sun[1], 0.f, 0.f});
+          const std::vector<uint8_t> at_full = rays_of(game_shader.Get(), whole_depth, nullptr);
+          const float ours = apart(rays_of(our_shader.Get(), corner_depth, behind_share.Get()), at_full);
+          const float games = apart(rays_of(game_shader.Get(), corner_depth, behind_share.Get()), at_full);
+          std::printf("  T4 the sun at %.2f, %.2f, 50 %%: %.4f %% of the pixels off 100 %%'s with our shader, %.2f %% with the game's\n", sun[0], sun[1],
+                      100.f * ours, 100.f * games);
+          CHECK("T4", ours <= 1e-3f && games > 0.05f);
+          CHECK("T4", rays_of(our_shader.Get(), whole_depth, nullptr) == at_full);
+        }
       } else {
-        CHECK("T4", !"the sun's rays' shipped bytes are the second argument");
+        CHECK("T4", !"the sun's rays' shipped bytes and our shader are the second and third argument");
       }
       return finish();
     }
