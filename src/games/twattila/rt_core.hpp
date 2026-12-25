@@ -1583,6 +1583,7 @@ struct Runtime {
   uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
   int64_t set_main_ticks = 0;  // the game's thread's time for the frame's new sets: copies, read-backs, buffers (SetMainTicks)
+  int64_t set_main_worst = 0;  // the most of it in a frame since the scene began, while `sets_wait`
   SceneCounts scene;  // this frame's draws, counted while `timed`
   // Since the scene began, counted while `timed`: the first frame with a draw that can be small, the first where each of them was.
   uint64_t first_set_frame = 0;
@@ -2892,7 +2893,7 @@ inline void KeepMasks() {
 
 // Where the game's thread's time for new cluster sets is added (CpuTime; null: nobody asks). runtime.mutex held.
 inline int64_t* SetMainTicks() {
-  return runtime.timed ? &runtime.set_main_ticks : nullptr;
+  return (runtime.timed || runtime.sets_wait) ? &runtime.set_main_ticks : nullptr;
 }
 
 // A compact draw's mesh (v16) without its cluster set yet: its index range copied for the CPU (new; Capture copies its
@@ -6754,6 +6755,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     const bool ready = (dlaa_bridge::CompactState() != 0) ? runtime.sets_on_way == 0 : runtime.sets_wait_frames >= 3;
     if (ready || runtime.sets_wait_frames >= hit_textures::PROBE_LISTS) {
       runtime.sets_wait = false;
+      LARGE_INTEGER frequency;
+      QueryPerformanceFrequency(&frequency);
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: the scene's meshes are ready after {} traced pictures: {} small forms, {} draws still as triangles, "
+                                        "at most {:.1f} ms a picture on the game's thread.",
+                                        runtime.sets_wait_frames, runtime.cluster_meshes.size(), runtime.sets_on_way,
+                                        static_cast<double>(std::max(runtime.set_main_worst, runtime.set_main_ticks)) * 1000.0 / static_cast<double>(frequency.QuadPart)));
     }
   }
   const bool masks_wait = hit_textures::pages.MasksOnTheirWay();
@@ -7398,6 +7405,7 @@ inline void ForgetScene() {
   runtime.all_small_frame = 0;
   runtime.sets_wait = true;
   runtime.sets_wait_frames = 0;
+  runtime.set_main_worst = 0;
 }
 
 // The game's process's video memory as Windows counts it, and the add-on's own part of it by its descriptions (the captured
@@ -8589,6 +8597,9 @@ inline void Update(const Settings& settings) {
   runtime.tree_corners = 0;
   runtime.trunk_vertices = 0;
   runtime.set_builds = 0;
+  if (runtime.sets_wait) {
+    runtime.set_main_worst = std::max(runtime.set_main_worst, runtime.set_main_ticks);
+  }
   runtime.set_main_ticks = 0;
   runtime.sets_on_way = 0;
   runtime.scene = {};
