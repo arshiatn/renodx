@@ -56,11 +56,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
   // Off this texel's plane by 2% of its distance: another surface.
   const float tolerance = 0.02f * center.a;
-#if defined(LIGHT_BOUNCE_OPEN)
-  const float turn = frac(((uint)abs(LB.frame) % 64u) * 0.618034f) * 6.2831853f;  // below 0 under Ray Reconstruction (the trace)
-#else
-  const float turn = frac(LB.frame * 0.618034f) * 6.2831853f;
-#endif
+  const float turn = frac(((uint)abs(LB.frame) % 4096u) * 0.618034f) * 6.2831853f;  // below 0 under Ray Reconstruction (the trace)
   // Directional: this texel's light.
   const float center_y = dot(center.rgb, BITMASK_SH_LUMINANCE);
   float4 sum = float4(center.rgb, 1.f);

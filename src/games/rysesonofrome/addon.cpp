@@ -521,7 +521,8 @@ void BuildRuntimeData() {
                                                                : power_of_two(traced ? rt_sliders.light_bounce_resolution
                                                                                      : shader_injection.light_bounce_resolution)),
                                            .history = (keeps_history ? 0.95f : 0.f),
-                                           .frame = (temporal ? shader_injection.ssao_frame : 0.f),
+                                           // White noise under Ray Reconstruction (light_bounce_trace.hlsli).
+                                           .frame = (reconstructing ? (-1.f - shader_injection.ssao_frame) : (temporal ? shader_injection.ssao_frame : 0.f)),
                                            // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
                                            .bounces = ((ray_tracing_installed && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
                                            .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),

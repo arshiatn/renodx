@@ -2821,7 +2821,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       // Effects at Output Resolution: the render scale's steps of 2 off the divisor (the detail of 100%).
       .scale = internal::PowerOfTwo(sliders.resolution - frame_history::EffectSteps(), 3.f),
       .history = (keeps_history ? internal::HISTORY_SHARE : 0.f),
-      .frame = (temporal ? static_cast<float>(internal::runtime.frame % 64) : 0.f),
+      // White noise, new in each frame, for Ray Reconstruction, Temporal Smoothing off or not: BitmaskNoise is one pattern every 64 pixels
+      // [NV: DLSS-RR Integration Guide 3.5: no sampling pattern shared across the screen].
+      .frame = (dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u + (internal::runtime.frame % (1u << 20)))
+                                                   : (temporal ? static_cast<float>(internal::runtime.frame % 64) : 0.f)),
       .bounces = std::clamp(sliders.multi_bounce, 0.f, 1.f),
       .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),

@@ -15,7 +15,7 @@ struct LightBounceConstants {
   float slices;     // directions around the view vector
   float scale;      // a trace texel covers scale x scale pixels (1 full, 2 half, 4 quarter, 8 eighth resolution)
   float history;    // share of the last frames' bounce kept (0: none; Temporal Smoothing off or Ray Reconstruction)
-  float frame;      // the noise's frame, 0-63
+  float frame;      // the noise's frame, 0-63 (Ryse 0-4095); below 0: white noise of frame -frame (Ray Reconstruction)
   float bounces;    // Multi-Bounce: the last frame's bounce x albedo the prepare adds to the light, its share (0: off)
   float checkerboard;  // 1: with history, every other 16 x 16 block of texels traced each frame
   float backface;        // 1: light from a surface's back side rejected (GT-VBGI's option)

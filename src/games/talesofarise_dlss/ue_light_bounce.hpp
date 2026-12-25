@@ -120,7 +120,8 @@ inline LightBounceConstants ConstantsOf(const twattila::light_bounce::Sliders& s
       .slices = PowerOfTwo(sliders.directions, 4.f),
       .scale = PowerOfTwo(sliders.resolution, 3.f),
       .history = (keeps_history ? twattila::light_bounce::internal::HISTORY_SHARE : 0.f),
-      .frame = (temporal ? static_cast<float>(frame % 64) : 0.f),
+      .frame = (twattila::dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u + (frame % (1u << 20)))  // white noise (light_bounce_trace.hlsli)
+                                                             : (temporal ? static_cast<float>(frame % 64) : 0.f)),
       .bounces = std::clamp(sliders.multi_bounce, 0.f, 1.f),
       .checkerboard = ((keeps_history && sliders.checkerboard != 0.f) ? 1.f : 0.f),
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),

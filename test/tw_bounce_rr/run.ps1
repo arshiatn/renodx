@@ -1,10 +1,10 @@
 # The ray-traced Light Bounce's texel size under Ray Reconstruction (tests.cpp; d_rrb_1212 T4 (a)): on the CPU, no GPU, no
 # lock. rt_scene.hpp includes the add-on's embedded shaders: build renodx-twattila first (build\twattila.include for amd64,
-# build32\twattila.include for x86). Run as x86 and amd64. Six runs: the gate table, the same with the look key
-# (LightBounceResolutionUnderRR=1), and four mutants that must FAIL (a copy of the headers in the test
+# build32\twattila.include for x86). Run as x86 and amd64. Seven runs: the gate table, the same with the look key
+# (LightBounceResolutionUnderRR=1), and five mutants that must FAIL (a copy of the headers in the test
 # folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
 # evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input); our Denoiser beside NRD's bounce, and it
-# standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths).
+# standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths); the shared noise pattern under Ray Reconstruction.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -40,6 +40,7 @@ $mutants = [ordered]@{
   evaluated = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
   beside_nrd = 'light_bounce.hpp', $smooths, 'true;'
   screen_as_nrd = 'light_bounce.hpp', $smooths, '!dlaa_bridge::bridge.nrd_bounce;'
+  shared_pattern = 'light_bounce.hpp', 'reconstructing ? -static_cast<float>(1u', 'reconstructing ? static_cast<float>(1u'
 }
 $mutantRoot = Join-Path $testBuild 'mutant'
 foreach ($mutant in $mutants.GetEnumerator()) {

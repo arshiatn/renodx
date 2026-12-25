@@ -2903,7 +2903,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const float sun_distance_ratio = ((sun_distance.controlling && sun_distance.game_value > 0.f)
                                         ? sun_distance.written / sun_distance.game_value
                                         : 1.f);
-  ao_frame = (ao_frame + 1u) % 64u;
+  // Exact as a float; each reader takes its own 64 of it (BitmaskNoise, ConstantsOf), the white noise all.
+  ao_frame = (ao_frame + 1u) % (1u << 20);
   // Bend's screen-space shadows (not under the rays' sun shadows) and GT-VBGI (not with the rays' bounce light: Global
   // Illumination's method), the passes' thickness the AO's; the HDR part leaves Bandai's own out while they run.
   auto shadows = twattila::feature_settings::SssSettings(screen_space_shadows_rows);
