@@ -431,6 +431,9 @@ struct DeviceObjects {
   UINT width = 0;
   UINT height = 0;
   Method method = Method::OFF;
+  // The size and method the storage could not be made for, and when it is tried again.
+  std::array<uint32_t, 3> storage_refused = {};
+  uint64_t storage_retry_ms = 0;
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11ShaderResourceView> color_srv;
   // DLAA: the tone mapper's output read as it is (no copy into `color`) where it can be: its view, by its texture.
@@ -1565,6 +1568,8 @@ inline void ReleaseStorage() {
 inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method method) {
   auto& objects = runtime.objects;
   if (objects.width == width && objects.height == height && objects.method == method) return true;
+  const std::array<uint32_t, 3> asked = {width, height, static_cast<uint32_t>(method)};
+  if (objects.storage_refused == asked && GetTickCount64() < objects.storage_retry_ms) return false;
   ReleaseStorage();
   // A texture with a float view (`uav` / `srv` null: no such view).
   const auto texture = [&](UINT texture_width, UINT texture_height, DXGI_FORMAT texture_format, DXGI_FORMAT view_format,
@@ -1663,7 +1668,10 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method me
            && buffer(4, 4, true, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, nullptr, &storage[6], &objects.cmaa2_arguments);
   }
   if (!made) {
-    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, ").");
+    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): tried again in 30 s.");
+    ReleaseStorage();
+    objects.storage_refused = asked;
+    objects.storage_retry_ms = GetTickCount64() + 30000;  // the shared set's wait (dlaa_bridge Prepare)
     return false;
   }
   objects.width = width;
@@ -3213,6 +3221,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
   const bool scaled = internal::scaling.exchange(false);
   internal::main_view.store(false, std::memory_order_relaxed);
+  if (scaled) internal::RestoreGameViewportsAndScissors(native);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!internal::PrepareDevice(device.Get())) return;
@@ -3266,9 +3275,6 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
       sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
     }
     frame_generation::KeepOutput(native, target.Get());
-  }
-  if (scaled) {
-    internal::RestoreGameViewportsAndScissors(native);
   }
   frame_trace::Mark("anti-aliasing done");
 }
