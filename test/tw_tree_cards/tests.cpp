@@ -9,17 +9,22 @@
 //           the fragments with a record = that share and a quarter, 0.1 % at least; it is printed before ours is run. The first share itself
 //           (of each number, the light ratio's by more than a step too) must stay under 5 %, or the wiring is wrong.
 //           The records themselves (UV, normal, material; one of them apart = the record is): 0.1 % asked of one tree is less than one record
-//           of most trees, so one ray that flips by rounding was red. All leafy trees of the cell together: 0.1 % of the records at most; a
-//           bad tree among good ones: no tree with more than two records or 0.2 % of its own, whichever is more.
+//           of most trees, so one ray that flips by rounding was red. All leafy trees of the cell together: 0.1 % of the RAYS, as for the light
+//           below: a record hangs on every ray of its fragment up to the first closed one, n of them, so 1 - 0.999^n of the records; a bad
+//           tree among good ones: no tree with more than two records or 0.2 % of its own, whichever is more.
 //           The processor's bake stores the triangle's material; a leaf record of it gets the band of the crown value at its own hit here, by
 //           the same 8-bit corners as the card's, after a row has proven that the hit of every record is the one found here.
 //           The light has bars of its own: a record holds 32 rays into the tree, and one ray more or less is already "a record apart", so the
 //           0.1 % is of RAYS, as it is for the opacity bits (a bit = a ray). Over all leafy trees together 1 - 0.999^32 = 3.15 % of the records
-//           apart at most; each tree's whole light within 0.2 % of the processor's; no tree with more than 6.2 % of its records apart (0.2 % of
+//           apart at most; each tree's whole light within 0.2 % of the processor's, over the records that stand on the same hit (UV and normal: a
+//           flipped ray moves two records to another hit, 1.5 % of a small tree's; the row above counts them); no tree with more than 6.2 % of its records apart (0.2 % of
 //           its rays: five good trees would hide a bad one). The leaves' holes make rays flip that whole leaves don't: 0.03 % of them in a model
 //           of the same rays in 32 and in 64 bits. Judged on six trees nobody had baked when the bars were written (`others`: the first six `_a`
 //           names of the game's own pack with a trunk that no cell had used); the first six had been seen, their light is told and judged in the
 //           planted faults alone; six more that were seen since are a cell that only tells (`seen`).
+//           One bit of cypress_a differs in every run, and it is no rounding of a ray: the weight of a triangle on a card that fits it badly is
+//           exp(-86), and times the area that is left it falls under the smallest normal 32-bit number. The card makes that 0 (D3D11.3 3.1.3.2), NVIDIA's
+//           processor bake keeps it [NV: ommlod_omm_bake.hlsl:665, :683; ommlod_omm_bake_cpu.cpp candidateCoverage].
 //           The picture's texel at a leaf record's UV or one of its 8 neighbours passes the alpha test: 99 % of the records.
 //           The mean crown value over the records: within 0.02 of the processor's.
 //           The crown value corner by corner: what a ray will read (the band's value in the tree's row, by the material number of the record in
@@ -814,17 +819,27 @@ struct Comparison {
   // With a record in both bakes; `other`: its UV, its normal or its material is apart. Bakes that can't be compared: no small count.
   uint64_t records = 1000;
   uint64_t other = 1000;
+  double flipped = 0.0;  // records apart where 0.1 % of the rays they hang on flip
 };
+
+bool StepsApart(uint32_t a, uint32_t b, uint32_t steps, bool wraps) {
+  const uint32_t distance = (a > b ? a - b : b - a);
+  return (wraps ? std::min(distance, steps - distance) : distance) > 1;
+}
+bool OtherUv(const ommlod_GpuOmmSparseData& a, const ommlod_GpuOmmSparseData& b) {
+  return StepsApart(a.uvAo & 0xFFF, b.uvAo & 0xFFF, 4096, true) || StepsApart((a.uvAo >> 12) & 0xFFF, (b.uvAo >> 12) & 0xFFF, 4096, true);
+}
+bool OtherNormal(const ommlod_GpuOmmSparseData& a, const ommlod_GpuOmmSparseData& b) {
+  return StepsApart(a.nrmMtrl & 0x3FFF, b.nrmMtrl & 0x3FFF, 16383, false) || StepsApart((a.nrmMtrl >> 14) & 0x3FFF, (b.nrmMtrl >> 14) & 0x3FFF, 16383, false);
+}
 
 Comparison Compare(const Baked& ours, const Baked& reference) {
   std::array<uint64_t, NUMBERS.size()> other = {};
   std::array<uint64_t, NUMBERS.size()> all = {};
   uint64_t other_records = 0;
-  const auto apart = [](uint32_t a, uint32_t b, uint32_t steps, bool wraps) {
-    const uint32_t distance = (a > b ? a - b : b - a);
-    return (wraps ? std::min(distance, steps - distance) : distance) > 1;
-  };
+  double flipped = 0.0;
   for (size_t card = 0; card < 3; ++card) {
+    const uint32_t rays = 1u << (2 * (reference.micro_levels[card] - reference.levels[card]));
     if (ours.levels[card] != reference.levels[card] || ours.opacity[card].size() != reference.opacity[card].size()) return {};
     for (size_t byte = 0; byte < ours.opacity[card].size(); ++byte) other[0] += std::popcount(static_cast<uint8_t>(ours.opacity[card][byte] ^ reference.opacity[card][byte]));
     all[0] += ours.opacity[card].size() * 8;
@@ -835,22 +850,26 @@ Comparison Compare(const Baked& ours, const Baked& reference) {
       const bool there = (reference.has[card][fragment / 32] & bit) != 0;
       other[1] += (here != there ? 1 : 0);
       if (!here || !there) continue;
+      // Up to and with the first closed one, as HitsOf.
+      uint32_t used = 1;
+      for (size_t ray = fragment * rays; used < rays && ((reference.opacity[card][ray / 8] >> (ray % 8)) & 1) == 0; ++ray) ++used;
+      flipped += 2.0 * (1.0 - std::pow(0.999, used));
       for (size_t face = 0; face < 2; ++face) {
         const auto& a = ours.records[card][fragment][face];
         const auto& b = reference.records[card][fragment][face];
         for (size_t number = 2; number < NUMBERS.size(); ++number) ++all[number];
-        const bool uv = apart(a.uvAo & 0xFFF, b.uvAo & 0xFFF, 4096, true) || apart((a.uvAo >> 12) & 0xFFF, (b.uvAo >> 12) & 0xFFF, 4096, true);
-        const bool normal = apart(a.nrmMtrl & 0x3FFF, b.nrmMtrl & 0x3FFF, 16383, false) || apart((a.nrmMtrl >> 14) & 0x3FFF, (b.nrmMtrl >> 14) & 0x3FFF, 16383, false);
+        const bool uv = OtherUv(a, b);
+        const bool normal = OtherNormal(a, b);
         const bool material = (a.nrmMtrl >> 28) != (b.nrmMtrl >> 28);
         other[2] += uv ? 1 : 0;
         other[3] += normal ? 1 : 0;
-        other[LIGHT] += apart(a.uvAo >> 24, b.uvAo >> 24, 256, false) ? 1 : 0;
+        other[LIGHT] += StepsApart(a.uvAo >> 24, b.uvAo >> 24, 256, false) ? 1 : 0;
         other[5] += material ? 1 : 0;
         other_records += (uv || normal || material) ? 1 : 0;
       }
     }
   }
-  Comparison result = {.records = all[2], .other = other_records};
+  Comparison result = {.records = all[2], .other = other_records, .flipped = flipped};
   for (size_t number = 0; number < result.shares.size(); ++number) result.shares[number] = static_cast<double>(other[number]) / static_cast<double>(std::max<uint64_t>(all[number], 1));
   return result;
 }
@@ -868,11 +887,13 @@ std::string Text(std::span<const double> shares, size_t left_out = NUMBERS.size(
 struct Apart {
   size_t records = 0;
   size_t other = 0;
+  double whole = 1.0;  // the tree's light against the processor's, less 1, over the records that stand on the same hit
   std::string text;
 };
 Apart LightApart(const Baked& ours, const Baked& reference) {
   if (ours.levels != reference.levels) return {.text = "cards of other levels"};  // other fragments: a read past the smaller one's
   std::array<double, 2> sum = {};
+  std::array<double, 2> same_hit = {};
   size_t records = 0;
   size_t other = 0;
   double apart = 0.0;
@@ -881,11 +902,18 @@ Apart LightApart(const Baked& ours, const Baked& reference) {
     for (size_t fragment = 0; fragment < ours.records[card].size(); ++fragment) {
       if (((ours.has[card][fragment / 32] & reference.has[card][fragment / 32]) >> (fragment % 32) & 1) == 0) continue;
       for (size_t face = 0; face < 2; ++face) {
-        const uint32_t a = ours.records[card][fragment][face].uvAo >> 24;
-        const uint32_t b = reference.records[card][fragment][face].uvAo >> 24;
+        const auto& record = ours.records[card][fragment][face];
+        const auto& other_record = reference.records[card][fragment][face];
+        const uint32_t a = record.uvAo >> 24;
+        const uint32_t b = other_record.uvAo >> 24;
         ++records;
         sum[0] += a;
         sum[1] += b;
+        // Another hit has another light; how many there are is the row before's.
+        if (!OtherUv(record, other_record) && !OtherNormal(record, other_record)) {
+          same_hit[0] += a;
+          same_hit[1] += b;
+        }
         const double share = std::abs(static_cast<double>(a) - b) / std::max(b, 1u);
         other += (std::max(a, b) - std::min(a, b) > 1) ? 1 : 0;
         apart += share;
@@ -895,6 +923,7 @@ Apart LightApart(const Baked& ours, const Baked& reference) {
   }
   return {.records = records,
           .other = other,
+          .whole = (same_hit[1] == 0.0 ? 1.0 : (same_hit[0] / same_hit[1]) - 1.0),
           .text = std::format("{} of {} records, a record {:.3f} % on average and {:.0f} % at most, the whole tree {:+.3f} %", other, records, apart * 100.0 / static_cast<double>(std::max<size_t>(records, 1)), most * 100.0,
                               ((sum[0] / std::max(sum[1], 1.0)) - 1.0) * 100.0)};
 }
@@ -1200,11 +1229,12 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     const Means theirs = Average(reference.alpha, subject);
     // A row of its own: the light of a record hangs on 64 rays past the leaves' holes, the rest on the coverage rays alone.
     const Apart light_apart = LightApart(baked, reference.alpha);
-    const bool light_within = std::abs((ours.light / theirs.light) - 1.0) <= 0.002 && static_cast<double>(light_apart.other) <= 0.062 * static_cast<double>(light_apart.records);
+    const bool light_within = std::abs(light_apart.whole) <= 0.002 && static_cast<double>(light_apart.other) <= 0.062 * static_cast<double>(light_apart.records);
     bool within = static_cast<double>(comparison.other) <= std::max(2.0, 0.002 * static_cast<double>(comparison.records));
     for (size_t number = 0; number < reference.bar.size(); ++number) within = within && comparison.shares[number] <= reference.bar[number];
     Check(within, std::format("{}: cards and records like NVIDIA's processor bake with the alpha test: {}; {} of {} records apart", subject.name, Text(comparison.shares, LIGHT), comparison.other, comparison.records));
-    const std::string light_row = std::format("{}: whole light like NVIDIA's processor bake: {:+.3f} %; told: {}", subject.name, ((ours.light / theirs.light) - 1.0) * 100.0, light_apart.text);
+    const std::string light_row = std::format("{}: whole light like NVIDIA's processor bake, where the hit is the same: {:+.3f} %; told: all records {:+.3f} %, {}", subject.name, light_apart.whole * 100.0,
+                                              ((ours.light / theirs.light) - 1.0) * 100.0, light_apart.text);
     if (set == "others" || !fault.empty()) {
       Check(light_within, light_row);
     } else {
@@ -1221,6 +1251,7 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     if (subject.tree.head.bands != 0) {
       leafy_records.records += comparison.records;
       leafy_records.other += comparison.other;
+      leafy_records.flipped += comparison.flipped;
       leafy_light.records += light_apart.records;
       leafy_light.other += light_apart.other;
       ++leafy;
@@ -1244,7 +1275,8 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
     std::printf("     told: %zu records, mean light ratio %.4f (the processor's %.4f); closed over 26 directions: mesh %.4f, cards %.4f, most apart %.4f; bottom level %llu B\n", ours.records, ours.light,
                 theirs.light, light[0], light[1], light[2], static_cast<unsigned long long>(stands.bytes));
   }
-  Check(leafy_records.other * 1000 <= leafy_records.records, std::format("records like NVIDIA's processor bake with the alpha test, all leafy trees: {} of {}", leafy_records.other, leafy_records.records));
+  Check(static_cast<double>(leafy_records.other) <= leafy_records.flipped,
+        std::format("records like NVIDIA's processor bake with the alpha test, all leafy trees: {} of {}, {:.1f} where 0.1 % of their rays flip", leafy_records.other, leafy_records.records, leafy_records.flipped));
   if (set == "others") {
     Check(static_cast<double>(leafy_light.other) <= static_cast<double>(leafy_light.records) * (1.0 - std::pow(0.999, 32)),
           std::format("light like NVIDIA's processor bake with the alpha test, all leafy trees: {} of {} records apart, {:.3f} %", leafy_light.other, leafy_light.records,
