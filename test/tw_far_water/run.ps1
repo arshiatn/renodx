@@ -30,7 +30,7 @@ if (-not $NoBuild) {
 }
 if ($BuildOnly) { exit 0 }
 Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
-$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_far_water (GPU)' -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 5
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_far_water (GPU)' -Kind shared -SettleS 0 -NeedVramGb 5 -NeedRamGb 7
 try {
   $arguments = @((Join-Path $repoRoot 'src\games\twattila'), $GameShaders, $Waves, $OutDir)
   if ($Parent -ne '') { $arguments += (Join-Path $Parent 'embed\aa_rr_guides_models.cso') }
