@@ -89,6 +89,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       first_position = position;
 #endif
       if (bounce) first_normal = normal;
+    } else {
+      // The haze on this part, as in the paths without SHaRC (rt_path.hlsli) [NV: dx12_forest_ray_tracing
+      // raytrace_beauty_gi.rgen.hlsl:1191-1206]. A cell's light is clear up to its reader, so before CacheRead [NV: dxvk-remix
+      // integrator_indirect.slangh:449-457].
+      const FogOnWay fog = FogBetween(origin, position, false);
+      radiance += throughput * fog.light;
+      throughput *= fog.left;
+#if defined(PATH_NEEAT)
+      path_place.throughput = throughput;  // the votes' weight has the haze in it
+#endif
     }
 #if defined(GI_RTXDI)
     const bool relit = false;

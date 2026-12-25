@@ -972,7 +972,7 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> box_camera_buffer = upload(box_camera_words.data(), box_camera_words.size() * 4);
     constexpr uint32_t CACHE_ENTRIES = 1u << 20;  // rt_path.hlsli's; every key 0: an empty cache
     const ComPtr<ID3D12Resource> cache_buffer = buffer(uint64_t{CACHE_ENTRIES} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 11, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 12, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     ComPtr<ID3D12DescriptorHeap> box_heap;
     CHECK(SUCCEEDED(device->CreateDescriptorHeap(&box_heap_desc, IID_PPV_ARGS(&box_heap))));
     handle = box_heap->GetCPUDescriptorHandleForHeapStart();
@@ -992,12 +992,17 @@ int main(int argc, char** argv) {
       device->CreateUnorderedAccessView(cache_buffer.Get(), nullptr, &desc, handle);
       handle.ptr += handle_step;
     }
-    const std::array<D3D12_DESCRIPTOR_RANGE, 5> box_ranges = {{
+    view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                   .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
+                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                   .TextureCubeArray = {.MipLevels = 1, .NumCubes = 1}});
+    const std::array<D3D12_DESCRIPTOR_RANGE, 6> box_ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 6, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 12, .OffsetInDescriptorsFromTableStart = 6},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 10, .OffsetInDescriptorsFromTableStart = 8},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 13, .OffsetInDescriptorsFromTableStart = 9},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 15, .OffsetInDescriptorsFromTableStart = 10},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = 11},
     }};
     std::array<D3D12_ROOT_PARAMETER, 9> box_parameters = grass_parameters;
     box_parameters[6].DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(box_ranges.size()), .pDescriptorRanges = box_ranges.data()};

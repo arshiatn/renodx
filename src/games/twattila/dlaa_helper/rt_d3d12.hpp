@@ -2857,8 +2857,6 @@ class RtScene12 {
         } else {
           Written(specular_.Get(), DXGI_FORMAT_R8_UNORM, SPECULAR_OCCLUSION);
         }
-        // The game's environment (v37), six slices the add-on writes before a reflections request (EnsureEnvironment).
-        if (version >= 37 && shared.rt_environment != 0) open(shared.rt_environment, &environment_);
         // Ray Reconstruction's specular hit distance (v17).
         if (version >= 17 && shared.rr_hit_distance != 0 && open(shared.rr_hit_distance, &hit_distance_)) {
           Written(hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, HIT_DISTANCE);
@@ -2867,6 +2865,9 @@ class RtScene12 {
         reflection_.Reset();
         specular_.Reset();
       }
+      // The game's environment (v37), six slices the add-on writes before a reflections request; twelve with the cube its fog reads, which the
+      // Light Bounce's haze takes without the reflections too (EnsureEnvironment).
+      if (version >= 37 && shared.rt_environment != 0) open(shared.rt_environment, &environment_);
     }
     pools_said_ = false;
     const D3D12_SHADER_RESOURCE_VIEW_DESC float4_view = {
@@ -7587,6 +7588,10 @@ class RtScene12 {
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      // The haze on a Light Bounce's paths reads the fog's cube, which comes in the same texture. Refused: no haze's sky colour, said once.
+      if (!reflections && !lobes_sent && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0 && environment_size_count[1] != 0) {
+        EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      }
       if (whole_asked && environment_size_count[1] != 0) {
         NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
       }
@@ -8065,7 +8070,7 @@ class RtScene12 {
         if (whole_outputs) flags |= PATH_REFLECT_WHOLE;
         if (environment) flags |= PATH_REFLECT_ENVIRONMENT;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) flags |= PATH_SQUARED_LOBE;
-        if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
+        if ((requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && !whole_outputs && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
         if (denoised_light) flags |= PATH_NRD;
         if (reflections && !whole_outputs && specular_history_valid_ && specular_frame_ + 1 == frame) flags |= PATH_SPECULAR_HISTORY;
@@ -15701,9 +15706,9 @@ class RtScene12 {
     if (new_cube) {
       const D3D12_RESOURCE_DESC sent = (environment_ ? environment_->GetDesc() : D3D12_RESOURCE_DESC{});
       if (sent.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sent.DepthOrArraySize < 6 || size == 0 || size > sent.Width || size > sent.Height
-          || specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT) {
+          || (specular_ && specular_->GetDesc().Format != DXGI_FORMAT_R16_FLOAT)) {  // none: the cube came for the bounce alone
         return refuse(std::format("a cube of {} in {} x {} x {}, format {}; the occlusion's format {}", size, sent.Width, sent.Height, sent.DepthOrArraySize,
-                                  static_cast<uint32_t>(sent.Format), static_cast<uint32_t>(specular_->GetDesc().Format)));
+                                  static_cast<uint32_t>(sent.Format), (specular_ ? static_cast<uint32_t>(specular_->GetDesc().Format) : 0u)));
       }
     }
     // Its views are written into every table: no list on the GPU may still read the last ones (A F6, B N5).

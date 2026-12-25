@@ -118,6 +118,19 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #else
     const float3 colour = HitColour(position, normal);
 #endif
+    // The haze on this part: its own light to every surface before it, then its dimming, then the hit's light, RTX Remix's order [NV:
+    // RXu:206-213]. A cell's light is clear up to its reader: that part is the reader's. Not through SharcUpdateHit's own light, whose
+    // weight has the dimming in it already; no SharcLimited (Remix has none on it).
+    if (vertex != 0u) {
+      const FogOnWay fog = FogBetween(origin, position, false);
+      const float3 haze = SharcInput(fog.light);
+      arriving += throughput * haze;
+      throughput *= fog.left;
+      if (writes && (path_flags & PATH_REFLECT_FOG) != 0u) {
+        SharcUpdateMiss(sharc, state, haze);  // adds light, counts no sample
+        SharcSetThroughput(state, fog.left);
+      }
+    }
     float3 own = 0.f;
     if (vertex != 0u || whole) {
 #if defined(SHARC_ROOM)

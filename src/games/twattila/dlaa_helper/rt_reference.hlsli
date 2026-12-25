@@ -983,6 +983,10 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
     const float3 hit = surface_point.position;
+    // The haze on every part, the first too (rt_path.hlsli FogBetween): rt_reference.cs_6_5.hlsl adds none of its own.
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);
+    radiance += throughput * fog.light;
+    throughput *= fog.left;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
@@ -1057,6 +1061,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       break;
     }
     const float3 hit = surface_point.position;
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);  // RefIncoming's
+    radiance += throughput * fog.light;
+    throughput *= fog.left;
     if (vertex == 0u) throughput *= ContactShade(hit_distance);
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;

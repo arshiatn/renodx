@@ -153,7 +153,7 @@ static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (
 static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request's: `light` is the light buffer the game's pass reads
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
-static const uint PATH_REFLECT_FOG = 16384u;            // reflections: the game's fog between a pixel and what its rays met
+static const uint PATH_REFLECT_FOG = 16384u;            // the game's fog on every part of a path but the camera's own (FogBetween)
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
 // A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
@@ -2156,6 +2156,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(GI_RTXDI)
     if (vertex == 0u) first_position = position;
 #endif
+    // The haze on this part, as on every one after the first [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1191-1206]: its
+    // own light with the weight so far, then all behind it dims. The first part's is the caller's.
+    if (vertex > 0u) {
+      const FogOnWay fog = FogBetween(origin, position, false);
+      radiance += throughput * fog.light;
+      throughput *= fog.left;
+#if defined(PATH_NEEAT)
+      path_place.throughput = throughput;  // the votes' weight has the haze in it
+#endif
+    }
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
