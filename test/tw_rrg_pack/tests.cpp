@@ -1745,7 +1745,7 @@ const std::vector<Mutant> MUTANTS = {
     {"material pack", "material", "rt_rrg_pack.hlsl", {REFLECT}, " && specular_f0_guide[pixel].a < 0.5f", ""},
     {"material flag", "material", "rt_rrg_pack.hlsl", {REFLECT}, "(rrg.flags & RRG_REFLECT_MATERIAL) != 0u && ", ""},
     {"material round trip", "material", "rt_rrg_pack.hlsl", {REFLECT}, "RrgMaterial(albedo_root)", "max(albedo_root * albedo_root, 1e-6f)"},
-    {"material round trip", "material", "rt_rrg_finish.hlsl", {REFLECT}, "  if (share > 1.5f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);\n", ""},
+    {"material round trip", "material", "rt_rrg_finish.hlsl", {REFLECT}, "  if (share > 1.75f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);\n", ""},
     {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "RrgMaterial(packed_specular_albedo[id.xy].rgb)", "packed_specular_albedo[id.xy].rgb"},
     {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "RrgMaterial(packed_specular_albedo[id.xy].rgb)", "(packed_specular_albedo[id.xy].rgb * packed_specular_albedo[id.xy].rgb)"},
     {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "max(min(share, 1.f), 1e-3f)", "max(share, 1e-3f)"},

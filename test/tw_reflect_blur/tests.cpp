@@ -9,7 +9,8 @@
  * around its 2 x 2 tiles', random depths under a perspective camera, random light in the reflection buffer and in t47; of the
  * tiles, a quarter are cut (t47 0, 0, 0, 1), a quarter have no mark, the rest are traced; a quarter are water. The pass's
  * occlusion is as it writes it at half size: 1 where the mark or water is, anything elsewhere. B5's reflection is 1 with holes
- * (0) in half of the other tiles. B6's t47 is the same with the mark at 2 in half of the traced tiles, cut ones among them.
+ * (0) in half of the other tiles. B6's t47 is the same with the mark at 2 in half of the traced tiles, cut ones among them; on
+ * water only while its own reflections are off (the ground's under it, then).
  * Arguments: the game's csos' folder, ours. Exit 0 only when every bar holds and every control fails.
  */
 
@@ -133,9 +134,10 @@ Ground GroundAt(UINT x, UINT y) {
   return ground;
 }
 
-// B6: whether the rays' light there holds its material (a mark of 2). Never on water, as in rt_path.hlsli.
-bool HoldsMaterial(const Ground& ground, UINT x, UINT y) {
-  return XMConvertHalfToFloat(ground.traced[3]) > 0.5f && !ground.water && Hash(x / TILE, y / TILE, 50) % 2 == 0;
+// B6: whether the rays' light there holds its material (a mark of 2). Never on water that was traced itself (rt_path.hlsli: its F0's
+// alpha is 1); on water that was not, the guides and so the mark are the ground's under it.
+bool HoldsMaterial(const Ground& ground, UINT x, UINT y, bool water_traced) {
+  return XMConvertHalfToFloat(ground.traced[3]) > 0.5f && !(ground.water && water_traced) && Hash(x / TILE, y / TILE, 50) % 2 == 0;
 }
 
 struct Cell {
@@ -167,7 +169,7 @@ struct Scene {
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> open_steps;
   ComPtr<ID3D11ShaderResourceView> flat;
   ComPtr<ID3D11ShaderResourceView> traced;
-  ComPtr<ID3D11ShaderResourceView> traced_material;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> traced_material;  // water not traced, traced
   std::vector<Ground> ground;
   std::vector<uint8_t> reflectances;  // the G-buffer's bytes B7 judges by
   std::vector<uint32_t> speculars;
@@ -235,13 +237,15 @@ struct Scene {
                MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth)};
     traced = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
     game_stencil = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8_UINT, stencil);
-    for (UINT y = 0; y < HEIGHT; ++y) {
-      for (UINT x = 0; x < WIDTH; ++x) {
-        const size_t pixel = size_t(y) * WIDTH + x;
-        if (HoldsMaterial(ground[pixel], x, y)) rays[pixel][3] = XMConvertFloatToHalf(2.f);
+    for (const bool water_traced : {false, true}) {
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = size_t(y) * WIDTH + x;
+          rays[pixel][3] = HoldsMaterial(ground[pixel], x, y, water_traced) ? XMConvertFloatToHalf(2.f) : ground[pixel].traced[3];
+        }
       }
+      traced_material[water_traced ? 1 : 0] = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
     }
-    traced_material = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
     for (UINT half = 0; half < 2; ++half) {
       const UINT width = WIDTH >> half;
       const UINT height = HEIGHT >> half;
@@ -353,7 +357,7 @@ struct Scene {
       const std::array<UINT, 4> words = {pass.water, pass.form, pass.chain, 0};
       flags = MakeConstants(words.data(), sizeof(words));
       context->PSSetConstantBuffers(10, 1, flags.GetAddressOf());
-      const std::array<ID3D11ShaderResourceView*, 2> rays = {(pass.material ? traced_material : traced).Get(), gbuffer[2].Get()};
+      const std::array<ID3D11ShaderResourceView*, 2> rays = {(pass.material ? traced_material[pass.water] : traced).Get(), gbuffer[2].Get()};
       context->PSSetShaderResources(47, 2, rays.data());
     }
     context->Draw(3, 0);
@@ -387,7 +391,7 @@ bool SameBytes(const Float4& left, const Float4& right) {
 
 // Every bar on one of our shaders over the top left `width` x `height`; `largest`: B2's largest relative gap.
 Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3D11PixelShader* ours, UINT width, UINT height,
-              double* largest, std::array<size_t, 5>* counts) {
+              double* largest, std::array<size_t, 6>* counts) {
   Verdict verdict;
   const Pass plain;
   const Picture reference = scene.Draw(game, cell, plain, width, height);
@@ -454,9 +458,10 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
       }
     }
   }
-  // B6: beside the marks of 2 every pixel is as with a mark of 1, whatever the screen-space chain (b10.z) asks for.
-  for (const UINT chain : {0u, 1u, 2u}) {
-    const Pass pass = {.water = 1, .form = 3, .chain = chain};
+  // B6: beside the marks of 2, and on water that keeps the game's own reflection, every pixel is as with a mark of 1, whatever the
+  // screen-space chain (b10.z) asks for. The first blur leaves the marked light out: the second takes it from t47.
+  for (UINT form = 0; form < 6; ++form) {
+    const Pass pass = {.water = form % 2, .form = 3, .chain = form / 2};
     Pass marked = pass;
     marked.material = true;
     const Picture without = scene.Draw(ours, cell, pass, width, height);
@@ -466,12 +471,14 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
         const size_t pixel = size_t(y) * width + x;
         const auto [render_x, render_y] = RenderPixel(x, y, cell.first_pass && cell.half);
         const Ground& ground = ground_at(x, y);
-        if (HoldsMaterial(ground, render_x, render_y)) {
-          const Float4 light = {XMConvertHalfToFloat(ground.traced[0]), XMConvertHalfToFloat(ground.traced[1]),
-                                XMConvertHalfToFloat(ground.traced[2]), 0.f};
+        const bool marked_here = HoldsMaterial(ground, render_x, render_y, pass.water != 0);
+        if (marked_here && !ground.water) {
+          Float4 light = {};
+          for (size_t channel = 0; !cell.first_pass && channel < 3; ++channel) light[channel] = XMConvertHalfToFloat(ground.traced[channel]);
           verdict.material += SameBytes(picture[pixel], light) ? 0 : 1;
           ++(*counts)[4];
         } else {
+          (*counts)[5] += marked_here ? 1 : 0;
           verdict.material += SameBytes(picture[pixel], without[pixel]) ? 0 : 1;
         }
       }
@@ -714,7 +721,7 @@ int main(int argc, char** argv) {
     Scene scene;
     scene.Make();
     const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark", "empty",
-                                             "material_late", "material_centre", "material_split", "material_factor"};
+                                             "material_late", "material_centre", "material_split", "material_factor", "material_water"};
     std::vector<Cell> cells = {
         {.name = "X, full size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = false, .faults = shared},
         {.name = "X, half size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = true, .faults = {"corner"}},
@@ -727,14 +734,14 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cell.game + ".ps_4_0.cso");
       const bool small_target = cell.first_pass && cell.half;
       double largest = 0.0;
-      std::array<size_t, 5> counts = {};
+      std::array<size_t, 6> counts = {};
       const Verdict verdict = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + ".cso").Get(),
                                     small_target ? WIDTH / 2 : WIDTH, small_target ? HEIGHT / 2 : HEIGHT, &largest, &counts);
       const bool enough = *std::ranges::min_element(counts) >= 100000;
       std::printf("%s %s: B1 %zu pixels off; B2 %zu values off (largest gap %.6f; bar 0.000977), other pixels %zu off; B3 %zu off; "
-                  "B5 %zu off; B6 %zu off (traced %zu, cut %zu, others %zu, water whose taps meet a hole %zu, with the material %zu)\n",
+                  "B5 %zu off; B6 %zu off (traced %zu, cut %zu, others %zu, water whose taps meet a hole %zu, with the material %zu, water over it %zu)\n",
                   (verdict.Total() == 0 && enough) ? "PASS" : "FAIL", cell.name.c_str(), verdict.unbound, verdict.light, largest,
-                  verdict.others, verdict.flags, verdict.holes, verdict.material, counts[0], counts[1], counts[2], counts[3], counts[4]);
+                  verdict.others, verdict.flags, verdict.holes, verdict.material, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
       failures += (verdict.Total() == 0 && enough) ? 0 : 1;
       for (const std::string& fault : cell.faults) {
         const Verdict planted = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + "." + fault + ".cso").Get(),

@@ -80,7 +80,7 @@ $mutants = @(
   @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'f0_texel.rgb, roughness * roughness)'),
   @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'LobeF0(f0_texel.rgb), roughness)'),
   @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_texel.xyz, sun', 'NrdReflectionFactor(0.f, sun'),
-  @('REFLECT_MATERIAL.default.round_trip', 'if (share > 1.5f) {', 'if (false) {', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'if (share > 1.75f) {', 'if (false) {', 'rt_nrd_finish.hlsl'),
   @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_normals[id.xy].xyz,', 'NrdReflectionFactor(0.f,', 'rt_nrd_finish.hlsl'),
   @('REFLECT_MATERIAL.default.round_trip', 'camera - positions[id.xy].xyz, LobeF0', 'camera + positions[id.xy].xyz, LobeF0', 'rt_nrd_finish.hlsl'),
   @('REFLECT_MATERIAL.default.round_trip', 'max(min(share, 1.f), 1e-3f)', 'max(share, 1e-3f)', 'rt_nrd_finish.hlsl'),

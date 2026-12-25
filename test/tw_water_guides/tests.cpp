@@ -56,6 +56,8 @@
 //    frame's reflection, against the place in double (the texel's centre + the way of the scene pixel it stands for): half
 //    size with a still camera (the texel's own centre), and one that slid 5 cm since the last frame, at 100 % and DLSS 50 %:
 //    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
+// B25 (R-2757) the late guides behind whole reflections traced from the water's own surface (dlaa_bridge.hpp normals_bent): the
+//    normals the helper wrote stay, at every pixel, while the water's other guides are written; without it B9's rows have the water's.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -65,7 +67,8 @@
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
-// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still).
+// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the late pass without
+// LATE_BENT (B25).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -2287,6 +2290,26 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     Bar(as_before && left_out && runs_marked && runs_water && runs_ropes, false,
         std::format("B20 no water and no rope drawn: the late pass left out {}, its run changes nothing {}; it runs with a water draw {}, with a rope draw {}",
                     left_out, as_before, runs_water, runs_ropes));
+  }
+
+  // B25
+  {
+    const auto bent_row = [&](const std::string& what, bool must_fail) {
+      frame({.settings = settings, .after = [&] { bridge.normals_bent = true; }});
+      const Guides given = read_guides();
+      size_t normals_off = 0, others_written = 0;
+      for (size_t at = 0; at < given.normals.size(); ++at) {
+        normals_off += (given.normals[at] != sun_guides.normals[at]) ? 1 : 0;
+        others_written += (scene.kind[at] == WATER && given.specular[at] != sun_guides.specular[at]) ? 1 : 0;
+      }
+      Bar(normals_off == 0 && others_written > 100000, must_fail,
+          std::format("{}: normals written {}, the water's specular albedo {}", what, normals_off, others_written));
+    };
+    bent_row("B25 the helper's normals stay behind whole reflections", false);
+    late_mutant("if ((g_late_layers & LATE_BENT) == 0u) normals", "normals");
+    bent_row("M27 the late pass without LATE_BENT (B25)", true);
+    runtime.objects.rr_late_guides = late_shader;
+    bridge.normals_bent = false;
   }
 
   // K1: bare skin whose third channel has the water flag's bit (stencil 3), dry and under water. K2: ropes with their own surface.

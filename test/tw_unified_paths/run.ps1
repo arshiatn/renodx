@@ -165,7 +165,17 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 100; Gate = 17; File = 'rt_core.hpp'; What = 'the ground''s normals kept on water that was not traced'; Anchor = 'bridge.normals_bent && runtime.water_traced;'
+     Edit = 'bridge.normals_bent && (runtime.water_traced || tw_unified_mutant == 100);' },
+  @{ N = 101; Gate = 17; File = 'rt_core.hpp'; What = 'whole behind guides without their lobe and marks'; Anchor = 'environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();'
+     Edit = 'environment_side != 0 && (runtime.settings.reflection_squared_lobe || tw_unified_mutant == 101) && internal::host.guides_written();' },
+  @{ N = 102; Gate = 17; File = 'rt_core.hpp'; What = 'the marks kept after a frame without a cube'; Anchor = 'internal::whole_ready.store(environment_side != 0, std::memory_order_relaxed);'
+     Edit = 'internal::whole_ready.store(environment_side != 0 || tw_unified_mutant == 102, std::memory_order_relaxed);' },
+  @{ N = 103; Gate = 17; File = 'rt_core.hpp'; What = 'the helper''s refusal not read'; Anchor = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0'
+     Edit = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0 && tw_unified_mutant != 103' },
+  @{ N = 104; Gate = 17; File = 'rt_core.hpp'; What = 'the refusal said in every frame'; Anchor = 'if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {'
+     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 104) && !missing.empty()) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

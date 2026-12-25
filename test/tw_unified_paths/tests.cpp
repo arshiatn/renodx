@@ -30,6 +30,10 @@
 //    stands at an old default goes, what was chosen stays, once.
 // T14 (the other games) Every ray tracing row's default and start value and the RT/PT preset's values: as before Attila 64's change
 //    (other_games_defaults.hpp).
+// T15 (Attila 64) The whole reflections from frame to frame (R-2757), by the reflection pass's own call: the first cube gives the split
+//    once more, the next frame's lobe, marks and request are whole; a frame without a cube sends the split, the one after it has
+//    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
+//    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -80,6 +84,7 @@ static constexpr bool ATTILA64 = false;
 
 static std::map<std::pair<std::string, std::string>, std::string> config;  // ReShade.ini: section and key
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
+static std::atomic_int split_lines = 0;  // the log's lines that the reflections stay on smooth surfaces
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
@@ -87,6 +92,7 @@ __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; 
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
+  split_lines += (std::string_view(text).find("on smooth surfaces alone") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
@@ -124,6 +130,8 @@ struct Words {
   uint32_t paths = 0;
   uint32_t restir = 0;
   uint32_t scene = 0;
+  uint32_t reflection = 0;
+  uint32_t cube = 0;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -1026,12 +1034,130 @@ static bool OtherGames(Scene* /*scene*/) {
   return true;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+static bool WholeReflections(Scene* scene) {
+  auto* device = scene->device.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& host = core::internal::host;
+  constexpr UINT SIDE = 64;
+  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto faces = [&](UINT side, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+  const ComPtr<ID3D11Texture2D> cube_texture = faces(SIDE, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11ShaderResourceView> cube;
+  // The pass's depth as the game has it (a view can read it), and one in a format the water's rays do not take.
+  const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> depth_texture;
+  ComPtr<ID3D11ShaderResourceView> depth;
+  EXPECT(bridge.rt_reflection.srv && bridge.specular_f0.srv && bridge.rt_environment.texture && cube_texture);
+  EXPECT(SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav)));
+  EXPECT(SUCCEEDED(device->CreateShaderResourceView(cube_texture.Get(), nullptr, &cube)));
+  EXPECT(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture)) && SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_view, &depth)));
+
+  const auto host_before = host;
+  host.environment_copy = __rt_environment_copy;
+  host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+  host.guides_written = [] { return true; };
+  host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  sliders.reflections = 1.f;
+  sliders.water_reflections = 1.f;
+
+  struct FrameOut {
+    uint32_t marks = 0;  // aa::Settings::shine_marks of the frame's guides
+    std::optional<Words> asked;
+    uint32_t form = 0;  // the picture's b10.y
+    bool bent = false;
+  };
+  const auto frame = [&](bool with_cube, ID3D11ShaderResourceView* pass_depth) {
+    // As addon.cpp at the present: the sliders' settings, the guides', then Update (Present).
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings guides;
+    guides.ray_reconstruction = true;
+    core::Configure(scene->settings, &guides);
+    Present(scene);
+    bridge.reconstructing = true;
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    core::Reflections(scene->context.Get(), pass_depth, nullptr, with_cube ? cube.Get() : nullptr);
+    const FrameOut out = {.marks = guides.shine_marks, .asked = Asked(3), .form = core::ReflectionForm(), .bent = bridge.normals_bent};
+    bridge.normals_bent = false;  // Evaluate's
+    return out;
+  };
+  constexpr uint32_t WHOLE = bridge_api::RT_REFLECTION_WHOLE | bridge_api::RT_REFLECTION_MATERIAL;
+  const auto is_whole = [&](const FrameOut& out, bool bent) {
+    return out.marks == aa::SHINE_MARKS_NVIDIA && out.asked && (out.asked->reflection & WHOLE) == WHOLE && out.asked->cube == SIDE
+           && (out.asked->paths & bridge_api::RT_REFLECTIONS_SQUARED_LOBE) != 0u && out.form == 3u && out.bent == bent;
+  };
+  // The split, its lobe the frame's guides': `squared` behind a frame that had a cube.
+  const auto is_split = [&](const FrameOut& out, bool squared) {
+    return out.marks == (squared ? aa::SHINE_MARKS_NVIDIA : aa::SHINE_MARKS_NONE) && out.asked && (out.asked->reflection & WHOLE) == 0u && out.asked->cube == 0u
+           && ((out.asked->paths & bridge_api::RT_REFLECTIONS_SQUARED_LOBE) != 0u) == squared && out.form == (squared ? 2u : 0u) && !out.bent;
+  };
+  const auto passes = [&]() -> bool {
+    core::internal::whole_ready.store(false);
+    split_lines.store(0);
+    EXPECT(is_split(frame(true, depth.Get()), false));  // the first cube
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    EXPECT(split_lines.load() == 0);
+    EXPECT(is_split(frame(false, depth.Get()), true));  // no cube: its guides were made for one
+    EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The water keeps the game's own reflection: the ground's normal in the guides is the late pass's to write over.
+    sliders.water_reflections = 0.f;
+    EXPECT(is_whole(frame(true, depth.Get()), false));
+    sliders.water_reflections = 1.f;
+    EXPECT(is_whole(frame(true, scene->depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // A trace refused: no rays' picture, no bent normals.
+    refused_kind.store(3);
+    const FrameOut refused = frame(true, depth.Get());
+    refused_kind.store(0);
+    EXPECT(refused.asked && refused.form == 0u && !refused.bent);
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The helper can not take the cube: said once, the split from the next frame on.
+    split_lines.store(0);
+    bridge.shared->rt_nrd_off |= bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+    EXPECT(is_split(frame(true, depth.Get()), true));
+    for (int again = 0; again < 3; ++again) EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(split_lines.load() == 1);
+    bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+    EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    return true;
+  };
+  const bool passed = passes();
+  refused_kind.store(0);
+  bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+  core::internal::whole_ready.store(false);
+  bridge.rt_reflection = {};
+  bridge.specular_f0 = {};
+  bridge.rt_environment = {};
+  host = host_before;
+  return passed;
+}
+#else
+static bool WholeReflections(Scene* /*scene*/) { return true; }
+#endif
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 17> GATES = {{
+static constexpr std::array<Gate, 18> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1049,6 +1175,7 @@ static constexpr std::array<Gate, 17> GATES = {{
     {"T13 a saved file of an older version", SavedFiles, ATTILA64},
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
+    {"T15 the whole reflections from frame to frame", WholeReflections, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1125,7 +1252,8 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags,
+                         .reflection = shared->rt_reflection_flags, .cube = shared->rt_environment_size});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

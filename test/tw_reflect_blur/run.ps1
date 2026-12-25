@@ -14,7 +14,8 @@
 #     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
 #     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
 #  B6 (R-2757) t47 with the mark at 2 (the light holds its material) in half of the traced tiles: that light's own bytes there, no
-#     factor, with b10.z 0, 1 and 2; every other pixel as with marks of 1; b10.y's bit 2 alone (Squared Lobe behind the split): the
+#     factor (the first pass, X: 0, no light for the taps of the water beside it, 12-25), with b10.z 0, 1 and 2, the water's own
+#     reflections on and off; every other pixel as with marks of 1, the water over marked ground too while they are off; b10.y's bit 2 alone (Squared Lobe behind the split): the
 #     game's bytes. b10.z 2 on a flat reflection of 1: the game's factor within 1/1024 at every pixel.
 #  B7 (R-2757, H8) the guides (aa_rr_guides_models) with g_shine_marks 1 (NVIDIA's) and 2 (the game's look): water -1; every other
 #     pixel's fourth channel today's + 8 exactly where, for 1, reflectance or (off the skin) the specular colour is 0 in all channels,
@@ -24,7 +25,7 @@
 #  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); B6 (each shader): the mark of 2 asked after b10.z 2, its form's number the centre's, b10.y read without its bits,
-#  and the game's factor (X: its taps) on the light that holds its material; the copy with one face for all, and without its side test; B7: red alone, F0 in place of the
+#  the game's factor (X: the light itself, not 0) on the light that holds its material, and the mark taken on water that keeps the game's own; the copy with one face for all, and without its side test; B7: red alone, F0 in place of the
 #  specular colour under the game's look, F0 without its power, water's alpha left 0.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
@@ -76,11 +77,12 @@ $inPass = @{
   empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
   material_late = @('(rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection', 'rt_reflection_flags.z != 2u && (rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection')
   material_centre = @('RT_BLUR_MATERIAL = 4u;', 'RT_BLUR_MATERIAL = 3u;')
+  material_water = @(' && !games_water', '')
   material_split = @('(rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection', 'rt_reflection_flags.y != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection')
 }
 $blurs = [ordered]@{
   x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{ corner = @('ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy)', 'v0.xy / g_buffers_scale')
-                                                          material_factor = @(' || rt_blur == RT_BLUR_MATERIAL', '') } }
+                                                          material_factor = @('o0.xyz = 0.f;', 'o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;') } }
   y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb')
                                                        material_factor = @('Load(int3(v0.xy, 0)).rgb;', 'Load(int3(v0.xy, 0)).rgb * (r3.yyy * r2.xyz);') } }
   y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'

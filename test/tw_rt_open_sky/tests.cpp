@@ -185,11 +185,12 @@ struct MutatedIncludes final : IDxcIncludeHandler {
     ComPtr<IDxcBlobEncoding> text;
     const HRESULT loaded = utils->LoadFile(name, nullptr, &text);
     if (FAILED(loaded)) return loaded;  // the compiler asks for a name in each folder in turn
-    Replace(&text);
+    Replace(std::addressof(text));
     *source = text.Detach();
     return S_OK;
   }
 
+  // `source` by std::addressof: ComPtr's own & lets its object go.
   void Replace(ComPtr<IDxcBlobEncoding>* source) {
     std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
     const size_t at = text.find(mutation->from);
@@ -483,7 +484,7 @@ int main(int argc, char** argv) {
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
     MutatedIncludes mutated(utils.Get(), includes.Get(), mutation);
-    if (mutation != nullptr && std::wstring_view(path).ends_with(mutation->file)) mutated.Replace(&source);
+    if (mutation != nullptr && std::wstring_view(path).ends_with(mutation->file)) mutated.Replace(std::addressof(source));
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
@@ -1860,8 +1861,9 @@ int main(int argc, char** argv) {
         bool filtered;      // the built-in filter's pair; else the samples as they come
         bool in_filter;     // the fault is the filter's
         Mutation mutation = {};
+        bool tilted = false;  // a fault that only tilted normals show
       };
-      const std::array<MaterialArm, 12> material_arms = {{
+      const std::array<MaterialArm, 13> material_arms = {{
           {nullptr, false, false},
           {nullptr, true, false},
           {"over the mean weight too", false, false, {L"rt_path.hlsli", "(mirror || nrd_occlusion || material) ? 1.f", "(mirror || nrd_occlusion) ? 1.f"}},
@@ -1875,6 +1877,7 @@ int main(int argc, char** argv) {
           {"the material on water", false, false, {L"rt_path.hlsli", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}},
           {"divided out, not multiplied in", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "filtered.rgb *= FilterFactor(", "const float3 left_out = FilterFactor("}},
           {"the floor on one side alone", true, true, {L"rt_lobe_material.hlsli", "dot(normal, view)), 0.01f);", "dot(normal, view)), 0.f);"}},
+          {"the lobe's bent normal on one side alone", true, false, {L"rt_path.hlsli", "/= FilterFactor(f0, alpha, pixel_normal, view)", "/= FilterFactor(f0, alpha, normal, view)"}, true},
           {"no mark on the filtered light", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "if (filtered.a > 0.f) filtered.a = 2.f;", ""}},
       }};
       for (const MaterialArm& arm : material_arms) {
@@ -1886,7 +1889,7 @@ int main(int argc, char** argv) {
         Pass* const rays = (arm.fault != nullptr && !arm.in_filter) ? &mutated : &reflect_whole;
         Pass* const filter = !arm.filtered ? nullptr : (arm.in_filter ? &mutated : &filter_whole);
         const double bar = arm.filtered ? 0.02 : 0.01;
-        for (size_t tilt = 0; tilt < ((arm.fault == nullptr) ? 2u : 1u); ++tilt) {
+        for (size_t tilt = arm.tilted ? 1u : 0u; tilt < ((arm.fault == nullptr || arm.tilted) ? 2u : 1u); ++tilt) {
           ID3D12Resource* const guide_normals = (tilt == 0) ? normals_texture.Get() : tilted_away_texture.Get();
           std::vector<std::array<Stats, 3>> strips(roughnesses.size() * view_cosines.size() * SURFACES);
           // The first frame's bytes without the bit, the F0 there or not: today's form at every pixel, and the water's with the bit.
@@ -1916,7 +1919,7 @@ int main(int argc, char** argv) {
               }
             }
           }
-          // Within the bar, or within 4 standard errors where the samples cannot tell the bar.
+          // Within the bar, or within 4 standard errors where the samples cannot tell the bar: at most 2 % of the sums.
           bool holds = true;
           double worst = -1.0;
           std::array<size_t, 4> at = {};
@@ -1938,7 +1941,8 @@ int main(int argc, char** argv) {
               }
             }
           }
-          const bool all_hold = holds && marks_wrong == 0 && water_wrong == 0 && black_wrong == 0 && today_kept;
+          const bool known = arm.fault != nullptr || judged_by_noise * 50 <= roughnesses.size() * view_cosines.size() * (WATER - 1) * 3;
+          const bool all_hold = holds && known && marks_wrong == 0 && water_wrong == 0 && black_wrong == 0 && today_kept;
           const bool passed = all_hold == (arm.fault == nullptr);
           std::printf("%s 20 NVIDIA's material, %s%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known "
                       "less well than the bar); off: %zu marks, %zu water pixels, %zu values at F0 0; without the bit %s\n",
