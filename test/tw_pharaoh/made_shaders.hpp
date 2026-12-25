@@ -58,8 +58,8 @@ static void TestEveryMade(const std::string& list) {
     const char* reason;
   };
   constexpr std::array<Exception, 6> EXCEPTIONS = {{
-      {"rt_capture_campaign_billboard", "", INFINITY, "its card turned to the sun, not the camera, part 18"},
-      {"rt_capture_far_tree", "", INFINITY, "its card turned to the sun, not the camera, part 18"},
+      {"rt_capture_campaign_billboard", "", INFINITY, "its card turned to the sun, not the camera, part 19"},
+      {"rt_capture_far_tree", "", INFINITY, "its card turned to the sun, not the camera, part 19"},
       {"rt_capture_rigid_standard_cut_out", "1C4B8681", 0.2, "the palms' sway left out"},
       {"rt_capture_rigid_standard_cut_out", "54D2CFBD", 0.2, "the trees' sway left out"},
       {"motion_grass_vfx_phar_fire_base_2455", "", 0.005, "a texel's edge of its noise"},
@@ -266,7 +266,7 @@ static void TestCardLean(const std::string& game_folder, const std::string& buil
                            Card{"CE5AA8D1", "rt_capture_campaign_billboard", 0.47f, false, 0}, Card{"E25688ED", "rt_capture_far_tree", 0.f, true, 1},
                            Card{"B320F789", "rt_capture_far_tree", 0.f, true, 0}, Card{"DF8EAF69", "rt_capture_campaign_billboard", 0.011f, true, 0}}) {
     if (card.troy && troy_built_folder.empty()) {
-      std::printf("18 Troy's %s: NOT RUN (no folder of Troy's built csos given)\n", card.game);
+      std::printf("19 Troy's %s: NOT RUN (no folder of Troy's built csos given)\n", card.game);
       continue;
     }
     const auto game = ReadFile((card.troy ? game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso" : game_folder) + "\\0x" + card.game + ".vs_5_0.cso");
@@ -357,16 +357,16 @@ static void TestCardLean(const std::string& game_folder, const std::string& buil
     CHECK(std::isfinite(upright[1]) && std::isfinite(upright[2]) && upright[1] > bar && upright[2] > bar, "lean %s: CONTROL the upright card not seen (%g, %g m)",
           card.game, upright[1], upright[2]);
     CHECK(std::isfinite(turned) && turned > bar, "lean %s: CONTROL rt_sun's sign turned not seen (%g m)", card.game, turned);
-    std::printf("18 %s %s: %s within %.2g m of the game's card (bar %g); CONTROL upright: %.2g, %.2g, %.2g m off at 15, 45, 75 degrees; rt_sun's sign turned: %.2g m\n",
+    std::printf("19 %s %s: %s within %.2g m of the game's card (bar %g); CONTROL upright: %.2g, %.2g, %.2g m off at 15, 45, 75 degrees; rt_sun's sign turned: %.2g m\n",
                 card.troy ? "Troy" : "Pharaoh", card.game, card.capture, error, bar, upright[0], upright[1], upright[2], turned);
     if (campaign) {
       CHECK(hidden > 200 && hidden < 824, "lean %s: the shroud hides %d of 1024 corners", card.game, hidden);
-      std::printf("18 %s %s: the shroud hides %d of 1024 corners at 15 degrees\n", card.troy ? "Troy" : "Pharaoh", card.game, hidden);
+      std::printf("19 %s %s: the shroud hides %d of 1024 corners at 15 degrees\n", card.troy ? "Troy" : "Pharaoh", card.game, hidden);
     } else {
       CHECK(picture <= PICTURE_BAR, "lean %s: picture %g off the nearest view", card.game, picture);
       CHECK(std::isfinite(picture_turned) && picture_turned > PICTURE_BAR, "lean %s: CONTROL the picture under a sun turned by 90 degrees not seen (%g)", card.game,
             picture_turned);
-      std::printf("18 %s %s: its picture within %.2g of the nearest view (bar %g); CONTROL the sun turned by 90 degrees: %.2g\n", card.troy ? "Troy" : "Pharaoh",
+      std::printf("19 %s %s: its picture within %.2g of the nearest view (bar %g); CONTROL the sun turned by 90 degrees: %.2g\n", card.troy ? "Troy" : "Pharaoh",
                   card.game, picture, PICTURE_BAR, picture_turned);
     }
   }
