@@ -807,6 +807,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
                .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                          "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                           "0: off."});
     page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});
     const auto cmaa = [b] { return b.aa->method == 2.f; };

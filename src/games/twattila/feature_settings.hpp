@@ -704,6 +704,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                                                       "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                                                        "0: off.",
                                             .min = 0.f,
                                             .max = 240.f,

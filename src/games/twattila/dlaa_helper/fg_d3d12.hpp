@@ -654,7 +654,7 @@ class FrameGeneration12 {
     UpdateStatus(inputs, shared->fg_hudless_valid != 0);
     // What to generate: off on frames without the inputs (menus, loading), keeping its memory meanwhile, and for the first
     // presents after the buffers changed (NVIDIA: no off and on without a Present between). Dynamic (1): up to the most, as
-    // many as the display's refresh rate takes (else 2x).
+    // many as the player's frame rate limit or the display's refresh rate takes (SetGeneration; else 2x).
     const bool dynamic = shared->fg_multiplier == 1 && dynamic_supported_;
     // 2x until the most is known [NV: ProgrammingGuideDLSS_G.md 6.2 :533-536 "must be verified before use"].
     const uint32_t most = std::max(max_frames_, 2u);
@@ -936,14 +936,25 @@ class FrameGeneration12 {
       dynamic = false;
       ui = applied_ui_;
     }
+    // Dynamic's target is the player's limit, else (0) the display's refresh rate [NV: ProgrammingGuideDLSS_G.md 6.3]. While
+    // it generates, Reflex's limit counts the frames shown (measured: at 60, 10 rendered at 6x), so toward a refresh rate
+    // that the limit never lets it reach Dynamic stays at its most. Tests only (RENODX_TW_CONTROL_DEFINES):
+    // CONTROL_FG_DYNAMIC_NO_TARGET.
+#if defined(CONTROL_FG_DYNAMIC_NO_TARGET)
+    const uint32_t target = 0;
+#else
+    const uint32_t target = (dynamic ? frame_limit_ : 0u);
+#endif
     if (!set_options_
-        || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_)) {
+        || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_
+            && target == applied_target_)) {
       return;
     }
     applied_generated_ = generated;
     applied_hudless_ = hudless;
     applied_dynamic_ = dynamic;
     applied_ui_ = ui;
+    applied_target_ = target;
     sl::DLSSGOptions options = {};
     if (generated == 0) {
       options.mode = sl::DLSSGMode::eOff;
@@ -954,6 +965,7 @@ class FrameGeneration12 {
     options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
     options.hudLessBufferFormat = (hudless ? static_cast<uint32_t>(format_) : 0u);
     options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+    options.dynamicTargetFrameRate = static_cast<float>(target);
     const sl::Result set = set_options_(VIEWPORT, options);
     Report(set, "its options");
     // An Off that failed leaves it running: not applied, sent again with the next present.
@@ -1240,7 +1252,8 @@ class FrameGeneration12 {
     } else if (!inputs) {
       status_ = "Frame generation: paused (DLAA is not running on this frame)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
-      status_ = "Frame generation: on, no generated frames presented yet";
+      status_ = (applied_dynamic_ ? "Frame generation: Dynamic, no generated frames at the moment"
+                                  : "Frame generation: on, no generated frames presented yet");
     } else {
       std::string preset;
       const int preset_result = preset_writer_.Result();
@@ -1341,7 +1354,7 @@ class FrameGeneration12 {
   UINT tearing_ = 0;
   bool reflex_off_ = false;  // by FreeFeature: the next present sets the player's again
   uint32_t reflex_boost_ = 0;
-  uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
+  uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second, with Dynamic those shown; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
   uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
   std::optional<std::chrono::steady_clock::time_point> collecting_since_;  // ReleaseIdle's first step done (none: not begun)
@@ -1353,6 +1366,7 @@ class FrameGeneration12 {
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
   bool applied_dynamic_ = false;
+  uint32_t applied_target_ = 0;  // Dynamic's target, frames shown per second (0: the display's refresh rate)
   bool applied_ui_ = false;
   uint32_t max_frames_ = 0;  // 0: not known yet
   uint32_t least_side_ = 0;  // DLSSGState::minWidthOrHeight

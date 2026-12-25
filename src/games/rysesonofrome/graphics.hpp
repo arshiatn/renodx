@@ -4571,6 +4571,7 @@ inline void DrawAntiAliasing(bool advanced) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                         "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                        "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                         "0: off.");
     }
   }

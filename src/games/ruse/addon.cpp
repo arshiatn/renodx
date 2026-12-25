@@ -1671,6 +1671,7 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                     "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                      "0: off.",
           .min = 0.f,
           .max = 240.f,

@@ -2310,8 +2310,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   ray-traced effect on (alone: off, the game's look).
 - Fix: the Ray-Traced Light Bounce alone (without ray-traced sun shadows or AO) never got its textures.
 - **Frame Rate Limit** (Anti-Aliasing section, with frame generation): NVIDIA Reflex's cap for the rendered frames
-  (frame generation multiplies them). A cap the game always reaches keeps the frame rate steady: less VRR flicker on
-  OLED displays.
+  (frame generation multiplies them; with DLSS's Dynamic the cap is the frame rate shown, and Dynamic's target). A cap
+  the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.
 - renodx-tw-dlaa64.exe **helper19** (in the zip, needed for the above): the paths and reflections as DXR 1.2 ray
   generation shaders with shader execution reordering (DispatchRays), **RTX Mega Geometry** (NVAPI cluster operations:
   the units built every frame as clusters into one cluster BLAS, in place of the refitted BLAS) and a **partitioned
