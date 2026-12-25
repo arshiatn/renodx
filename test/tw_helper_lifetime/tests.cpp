@@ -76,8 +76,9 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 
 // The one end limit of a wait for something that must come (R-607's follow-up, 12-22): each wait ends at its own step (an
 // event, a value, a process's end), however long a loaded PC takes, and only a step that never comes runs into this. What a
-// case says about time is checked by order (what came first) or as a least time, not by a most.
-constexpr DWORD END_LIMIT = 120000;
+// case says about time is checked by order (what came first) or as a least time, not by a most. Ten minutes: with the
+// processor full of builds the first start's pipelines alone took over two.
+constexpr DWORD END_LIMIT = 600000;
 template <typename Step>
 bool Reached(const Step& step, HANDLE answering = nullptr) {
   for (const ULONGLONG until = GetTickCount64() + END_LIMIT; GetTickCount64() < until; Sleep(1)) {

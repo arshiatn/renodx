@@ -63,11 +63,11 @@ try {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
       if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
     }
-    Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 10
+    Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 15
     if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
     # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
     # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
-    Invoke-LifetimeTest $realRoot @('--real', 'old') 10
+    Invoke-LifetimeTest $realRoot @('--real', 'old') 15
     if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
@@ -77,7 +77,7 @@ try {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 10)
+      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 15)
       $output
       if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
       if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
@@ -92,7 +92,7 @@ try {
   Invoke-LifetimeTest $testBuild @('--missing') 1
   if ($LASTEXITCODE -ne 0) { throw 'Missing-helper regression failed' }
   Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $helperPath
-  Invoke-LifetimeTest $testBuild @() 10
+  Invoke-LifetimeTest $testBuild @() 15
   if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
