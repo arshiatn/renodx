@@ -267,13 +267,17 @@ if (-not $helperGiven -and (Test-Path -LiteralPath $staleHelper)) {
   "No helper in $Helper`: the older copy beside the test removed (H2 skipped)."
   Remove-Item -LiteralPath $staleHelper -Force
 }
-foreach ($file in Get-ChildItem -LiteralPath $Helper -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
-  $there = Get-Item -LiteralPath (Join-Path $testBuild $file.Name) -ErrorAction SilentlyContinue
-  if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }  # the last run's copy
-  Copy-Item -LiteralPath $file.FullName -Destination $testBuild -Force
+# D3D12: the Agility SDK's folder, which the helper looks for beside itself.
+foreach ($folder in '.', 'D3D12') {
+  $target = Join-Path $testBuild $folder
+  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $Helper $folder) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+    $there = Get-Item -LiteralPath (Join-Path $target $file.Name) -ErrorAction SilentlyContinue
+    # The last run's copy: its helper may still be closing and hold the file.
+    if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+  }
 }
-# The Agility SDK's folder, which the helper looks for beside itself.
-if (Test-Path -LiteralPath (Join-Path $Helper 'D3D12')) { Copy-Item -LiteralPath (Join-Path $Helper 'D3D12') -Destination $testBuild -Recurse -Force }
 if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
   foreach ($name in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
