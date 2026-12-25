@@ -37,7 +37,8 @@
 // 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
 // 13. Ray-Traced Reflections: the AO dims none of the rays' light in reflection00; the game's own reflections keep it.
 //    CONTROLS: the older build's rays take the AO, and so does the game's water without the rays.
-// 14. The motion of unit banners and of three shaders with a push behind the bones: last frame's place out of their instance record
+// 14. The motion of unit banners, of three shaders with a push behind the bones and of two in the vertex stream (a chalice's liquid, a staff's
+//     tentacles): last frame's place out of their instance record or stream
 //     (dxbc.hpp), against the game's own draw of last frame. And the game's own motion with the test on last frame's w.
 // 15. The end of a device takes its own shaders with the test on last frame's w (object_motion.hpp), not another device's: they are made
 //     while the game loads, never again at a draw.
@@ -2152,7 +2153,8 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
 //     stream without last frame's rows.
 //     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose; with the rows
 //     in the vertex stream each of the three this frame's, and the game's own last place (its wave left out).
-//     C (the banners, the chalice's liquid and marked weapons, each of their pixel shaders): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
+//     The staff's swing is judged with the game's ten points and strengths (its other numbers random); wind is 0 here, so its push is not judged.
+//     C (the banners, the chalice's liquid, the staff and marked weapons, each of their pixel shaders, all of GAP_PS): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
 //     of both places (as they reach the pixel, read by a shader of ours) within 1e-3 px, the game's flag byte with bit 4, every other target the game's
 //     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal); for a
 //     computed flag byte also its bit 4 left out.
@@ -2185,6 +2187,7 @@ constexpr std::array PLACE_SHADERS = {
     PlaceShader{"BC3F3209", "the Cauldron of Blood's liquid", "TEXCOORD10", "TEXCOORD0", true, 5, 36},
     PlaceShader{"42E93502", "the Khorne ram's skulls", "TEXCOORD10", "TEXCOORD0", true, 4, 40},
     PlaceShader{"006F8ED8", "the liquid in a chalice", "TEXCOORD0", "TEXCOORD1", true, 0, 0, true},
+    PlaceShader{"A46C0E71", "the staff's tentacles", "TEXCOORD0", "TEXCOORD1", true, 5, 240, true},
 };
 
 struct PlaceScene {
@@ -2236,13 +2239,16 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+  // The staff's: its material by POSITION8.x, its swing's share in COLOR0.z, its points' places and turns in pictures at t2 to t4.
+  const bool tentacles = shader.stream && shader.material_slot != 0;
+  constexpr UINT COLOUR = 98;
   std::vector<UINT> semantic_indices;
   for (UINT p = 0; p < shader_desc.InputParameters; ++p) {
     D3D11_SIGNATURE_PARAMETER_DESC param = {};
     reflection->GetInputParameterDesc(p, &param);
     if (param.SystemValueType != D3D_NAME_UNDEFINED) continue;
     const bool position = std::string_view(param.SemanticName) == "POSITION";
-    semantic_indices.push_back(position ? param.SemanticIndex : 99u);
+    semantic_indices.push_back(position ? param.SemanticIndex : (std::string_view(param.SemanticName) == "COLOR" ? COLOUR : 99u));
     const DXGI_FORMAT format = (param.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
     const UINT vertex_byte = static_cast<UINT>(elements.size() * 16);
     if (position && shader.stream && param.SemanticIndex >= 1 && param.SemanticIndex <= 3) {
@@ -2263,6 +2269,9 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
       // A four-bone shader's weights: together at most 1.
       if (index == 2) value = {value[0] / 3.f, value[1] / 3.f, value[2] / 3.f, value[3]};
       if (shader.stream && index == 4) value[3] = 2000.f;  // opaque: a fading shader throws away what is below its dither map
+      if (tentacles && index == 8) value = {};
+      // Over the whole screen (`positions`) a share so small that the triangle still covers it.
+      if (tentacles && index == COLOUR) value[2] = (scene.positions.empty() ? 0.5f + (0.5f * value[2]) : 0.001f);
       vertices.push_back(value);
     }
   }
@@ -2304,11 +2313,20 @@ static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8
   const auto records_view = BufferView(bytes.data(), static_cast<UINT>(bytes.size()), 0);
   context->VSSetShaderResources(0, 1, scene.poses.GetAddressOf());
   context->VSSetShaderResources(2, 1, records_view.GetAddressOf());
+  if (tentacles) {
+    context->VSSetShaderResources(1, 1, noise_view.GetAddressOf());
+    context->VSSetShaderResources(2, 1, noise_view.GetAddressOf());
+  }
   context->VSSetShaderResources(3, 1, noise_view.GetAddressOf());
   context->VSSetShaderResources(4, 1, noise_view.GetAddressOf());
   if (shader.material_slot != 0) {
     std::vector<float> materials(4 * shader.material_stride / 4);
     for (float& value : materials) value = 0.1f + share(random);
+    if (tentacles) {
+      materials[49] = 10.f;  // sp_num_points, sp_x_amp and sp_y_amp: as the game's
+      materials[53] = 4.f;
+      materials[56] = 5.f;
+    }
     const auto materials_view = BufferView(materials.data(), static_cast<UINT>(materials.size() * 4), shader.material_stride);
     context->VSSetShaderResources(shader.material_slot, 1, materials_view.GetAddressOf());
   }
@@ -2678,7 +2696,9 @@ static void TestLastPlaces(const std::string& pack, const std::string& repo) {
       taken += (good ? 1 : 0);
     }
     std::printf("GAP_PS: %zu of %zu patched and taken by the runtime\n", taken, listed);
-    CHECK(listed == 94, "GAP_PS has %zu", listed);
+    CHECK(listed == 96, "GAP_PS has %zu", listed);
+    // The staff's two: without either, that draw keeps the camera's motion.
+    CHECK(hashes.find("0xD218586F") != std::string::npos && hashes.find("0xF4C35222") != std::string::npos, "GAP_PS has not both of the staff's pixel shaders");
   }
 
   // C: one triangle over the whole screen, 10 m away, a banner nearly at rest in its pose.
@@ -2706,6 +2726,7 @@ static void TestLastPlaces(const std::string& pack, const std::string& repo) {
                   "float4 now : TEXCOORD0; float4 t1 : TEXCOORD1; float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float2 t4 : TEXCOORD4; float4 t5 : TEXCOORD5;"
                   "float4 c0 : COLOR0; float4 c1 : COLOR1; float4 c2 : COLOR2; float4 c3 : COLOR3; nointerpolation uint number : POSITION1; float3 last : TEXCOORD6;"},
       DrawnFamily{"chalice", PLACE_SHADERS[4], {"C8E424B4", "F367EAB1"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;"},
+      DrawnFamily{"staff", PLACE_SHADERS[5], {"D218586F", "F4C35222"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;"},
       // Its vertex shader stays the game's.
       DrawnFamily{"marked weapon", MARKED_WEAPON, {"7612C28E", "A9F842D5", "AE052520", "C8C4A924", "CCB437C0", "FD3D7A89"}, 1, 2, "float3 last : TEXCOORD0; float4 now : TEXCOORD1;", true},
   };

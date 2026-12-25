@@ -36,6 +36,8 @@
   Their waves and shaking counted as movement whole, every frame, even on a figure that stands still; now only what changed since
   the last frame does.
 - Fixed: **the liquid in Isabella von Carstein's chalice** moves with her hand for DLSS, FSR and XeSS; it had only the camera's motion.
+- Fixed: **the staff of the Cultist of Tzeentch** and its swinging tentacles move with the hero for DLSS, FSR and XeSS; the whole staff had
+  only the camera's motion.
 - Fixed: **weapons and props of a marked unit** keep their motion; it was lost while the outline was on.
 - Fixed: **whatever was behind the camera one frame earlier** (a fast turn, a jump of the camera) gets no motion for that frame; the
   game gave DLSS, FSR and XeSS a mirrored one, for the ground and buildings and for everything that moves (NVIDIA's rule, Donut).
