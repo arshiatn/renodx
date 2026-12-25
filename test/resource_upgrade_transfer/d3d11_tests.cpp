@@ -1817,7 +1817,7 @@ void KeptBindings(Test* test) {
     watch(blend_state.Get());
     context->OMSetBlendState(blend_state.Get(), nullptr, 0xFFFFFFFFu);
     CD3D11_DEPTH_STENCIL_DESC depth_desc(D3D11_DEFAULT);
-    depth_desc.StencilReadMask = 0x5Au;
+    depth_desc.DepthFunc = D3D11_COMPARISON_GREATER;  // a mask without stencil is the default state, which the context keeps
     ComPtr<ID3D11DepthStencilState> depth_state;
     Require(device->CreateDepthStencilState(&depth_desc, &depth_state), "depth stencil state");
     watch(depth_state.Get());
