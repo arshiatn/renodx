@@ -174,15 +174,20 @@ inline constexpr uint32_t ExactRoom(uint64_t clusters, uint32_t limit) {
 
 // No memory for what a thing asked for: that thing alone waits, 60 frames at first, twice as many after each further refusal (3,840 at
 // most), then asks again; memory for it sets the count to 0 [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-194, :215-224, :226,
-// rtx_asset_replacer.h:86-87].
+// rtx_asset_replacer.h:86-87]. Meanwhile a smaller room is still of use to what nothing stands in for: half of the refused growth, in whole
+// steps, then half of that; those tries don't lengthen the wait [NV: dxvk_memory.cpp:666-667, smaller sizes at once after a refusal].
 struct AllocationRetry {
   uint32_t frame = 0;  // the first that may ask again
   uint32_t failures = 0;
+  uint32_t most = 0;  // the largest room still asked for while it waits
 
   [[nodiscard]] constexpr bool Waits(uint32_t now) const { return static_cast<int32_t>(frame - now) > 0; }
-  constexpr void Refused(uint32_t now) {
-    frame = now + (60u << std::min(failures, 6u));
-    ++failures;
+  constexpr void Refused(uint32_t now, uint32_t room, uint32_t asked) {
+    if (!Waits(now)) {
+      frame = now + (60u << std::min(failures, 6u));
+      ++failures;
+    }
+    most = room + ((std::max(asked, room) - room) / 2 / CLUSTER_STEP * CLUSTER_STEP);
   }
 };
 

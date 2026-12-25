@@ -2756,10 +2756,6 @@ class RtScene12 {
     opening_waits_ = true;
     clas_budget_.refused = false;
     // A refused room of clusters is asked for again: the memory may be free by now.
-    // The note goes with it, but one of a limit that stays (the placed instances') doesn't.
-    if (room_note_.ends_with(CLUSTER_NOTE_END)) {
-      room_note_.clear();
-    }
     cluster_needed_retry_ = {};
     cluster_ahead_retry_ = {};
     cluster_exact_next_ = false;
@@ -3219,7 +3215,10 @@ class RtScene12 {
     // The GPU times right after the label: the bridge's line holds 255 characters, a battle's counts run past them.
     const size_t label = status_.find("): ");
     if (label == std::string::npos) return status_ + cpu_timings_;
-    return std::format("{}{}{}{}{}{}", status_.substr(0, label + 3), room_note_, gpu_timings_, gpu_timings_.empty() ? "" : " | ", status_.substr(label + 3), cpu_timings_);
+    const bool room_refused = cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0;
+    return std::format("{}{}{}{}{}{}{}", status_.substr(0, label + 3), room_note_,
+                       (room_refused ? std::format("No memory: {} clusters at most for now | ", cluster_room_) : std::string()), gpu_timings_,
+                       gpu_timings_.empty() ? "" : " | ", status_.substr(label + 3), cpu_timings_);
   }
   // A GPU fault or hang (Windows' timeout detection) removed the device: nothing runs on it again.
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
@@ -10850,7 +10849,6 @@ class RtScene12 {
   static constexpr uint32_t MAX_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS;
   // Mega Geometry's most a frame by the GPU's memory (~9.3 GB at all of it), a failed room's next.
   static constexpr std::array<uint32_t, 4> CLUSTER_TIERS = {MAX_CLUSTERS, MAX_CLUSTERS / 4 * 3, MAX_CLUSTERS / 4, MAX_CLUSTERS / 8};
-  static constexpr std::string_view CLUSTER_NOTE_END = " clusters at most for now | ";  // room_note_'s, a refused growth's
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
   // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>[=<later>]] (GPU harness): each run's compact draws find room for that
   // many clusters alone, every second request for <more> more, from request <request> on for <later> (none: the real room).
@@ -16881,19 +16879,21 @@ class RtScene12 {
     // size after a refused one, never under what is asked [NV: RTX Remix a437ee8 dxvk_memory.cpp:666-667]. False: the device was removed.
     const auto room_refused = [&](AllocationRetry* retry, uint32_t asked) {
       if (RefusedByRemoval("Mega Geometry's room was being made")) return false;
-      retry->Refused(frame);
+      retry->Refused(frame, cluster_room_, asked);
       const bool ahead = retry == std::addressof(cluster_ahead_retry_);
       if (ahead) {
         const uint32_t exact = ExactRoom(clusters_wanted_, cluster_limit_);
         cluster_exact_next_ = exact > cluster_room_ && exact < asked;
       }
-      room_note_ = std::format("No memory: {}{}", cluster_room_, CLUSTER_NOTE_END);
       slow_report_ += std::format("{}[TW ray tracing] No memory for a room of {} clusters{}: {} stay, asked again in {} frames.", (slow_report_.empty() ? "" : "\n"),
                                   asked, (ahead ? " ahead of need" : ""), cluster_room_, retry->frame - frame);
       return true;
     };
-    // The most a growth may ask for now.
-    const auto room_limit = [&](const AllocationRetry& retry) { return retry.Waits(frame) ? cluster_room_ : cluster_limit_; };
+    // The most a growth may ask for now: while it waits nothing more, but smaller rooms for what nothing stands in for.
+    const auto room_limit = [&](const AllocationRetry& retry) {
+      if (!retry.Waits(frame)) return cluster_limit_;
+      return (std::addressof(retry) == std::addressof(cluster_needed_retry_)) ? std::max(cluster_room_, retry.most) : cluster_room_;
+    };
     if (Lockstep() && cluster_growing_.valid()) {
       cluster_growing_.wait();
     }
@@ -16901,12 +16901,12 @@ class RtScene12 {
     // GPU is past this request.
     // `spare`: with room to spare, what a growth ahead of need asks for.
     const auto room_grown = [&](std::string_view how, bool spare) {
-      cluster_needed_retry_.failures = 0;
+      // A room given during the wait is only a part of what was asked.
+      if (!cluster_needed_retry_.Waits(frame)) {
+        cluster_needed_retry_.failures = 0;
+      }
       if (spare) {
         cluster_ahead_retry_.failures = 0;
-      }
-      if (room_note_.ends_with(CLUSTER_NOTE_END)) {
-        room_note_ = ((cluster_ahead_retry_.failures != 0) ? std::format("No memory: {}{}", cluster_room_, CLUSTER_NOTE_END) : std::string());
       }
       slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now{} ({} MB: {}).\n{}",
                                   (slow_report_.empty() ? "" : "\n"), cluster_room_, how,
@@ -16984,7 +16984,8 @@ class RtScene12 {
         refused();
       }
     };
-    if (clusters_ && clusters_crowded_ && !room_opening && !cluster_growing_.valid()) {
+    // In the opening the request grows the room itself (below); only the second try for exactly what is wanted is the worker's there too.
+    if (clusters_ && clusters_crowded_ && (!room_opening || cluster_exact_next_) && !cluster_growing_.valid()) {
       auto made = std::make_unique<ClusterRoom>();
       made->exact = std::exchange(cluster_exact_next_, false);
       const uint32_t needed_limit = room_limit(cluster_needed_retry_);
@@ -25389,7 +25390,7 @@ class RtScene12 {
   uint32_t placed_rule_traces_ = 0;           // traces until the log line after a change (0: said)
   bool placed_recorded_ = false;              // the trace being recorded copies its counter into its slot's readback
   std::future<std::unique_ptr<PlacedRoom>> placed_growing_;
-  std::string room_note_;  // the status's: a room that found no memory
+  std::string room_note_;  // the status's: a limit that stays lower, its room found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
