@@ -167,6 +167,53 @@ inline constexpr uint32_t GrownRoom(uint32_t room, uint64_t wanted, uint32_t lim
   return static_cast<uint32_t>(std::min<uint64_t>((grown + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
 
+// The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
+// memory for them, so they are asked for exactly (`least`) where more was refused; what is to spare past them, and the room of plants that have a
+// still copy, ends at `ahead_limit` [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:477-488, scratch grown inside the frame to what it needs;
+// rtx_scene_manager.cpp:971-989, only a replacement waits]. Not more than `room`: nothing is to be asked.
+struct RoomQuestion {
+  uint32_t asked = 0;
+  uint32_t least = 0;  // 0: the needed ones have room
+};
+inline constexpr RoomQuestion AskForRoom(uint32_t room, uint64_t wanted, uint64_t needed, uint32_t limit, uint32_t ahead_limit) {
+  const uint32_t least =
+      ((needed > room) ? static_cast<uint32_t>(std::min<uint64_t>((needed + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit)) : 0);
+  return {.asked = std::max(least, GrownRoom(room, wanted, std::min(limit, ahead_limit))), .least = least};
+}
+
+// Of the free tiles, those the CLASes' growth leaves alone: what the pools may still take in this request, and what a room under way on
+// the worker takes past the heaps it brings along.
+inline constexpr uint64_t TilesKept(uint64_t pool_tiles, uint64_t room_tiles, uint64_t room_brings) {
+  return pool_tiles + room_tiles - std::min(room_tiles, room_brings);
+}
+
+// Clusters and their blocks in clas_.
+struct ClusterSum {
+  uint64_t clusters = 0;
+  uint64_t blocks = 0;
+};
+
+// The bytes a request's clusters want. `placed`: the templated draws' with known sizes and no still copy, as many as the room lets in: a
+// soldier who can't come in holds no memory. The others' stay within what `limit` leaves of clusters, at the driver's most each.
+struct ClusterMemory {
+  uint64_t known = 0;
+  uint64_t waiting = 0;         // for sets without sizes, at their most
+  uint64_t needed = 0;          // of the known ones, what nothing stands in for
+  uint64_t needed_waiting = 0;  // and of the waiting ones
+};
+inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const ClusterSum& placed, uint64_t built_clusters, uint64_t built_bytes,
+                                         uint32_t limit, uint32_t most_blocks) {
+  const uint64_t most_bytes = most_blocks * CLUSTER_BLOCK_BYTES;
+  const uint64_t left = limit - std::min<uint64_t>(limit, placed.clusters + built_clusters);
+  const uint64_t placed_waiting = std::min(count.placed.waiting_clusters, left);
+  const uint64_t plants_left = left - placed_waiting;
+  const uint64_t needed = built_bytes + (placed.blocks * CLUSTER_BLOCK_BYTES);
+  return {.known = needed + std::min(count.swaying.known * CLUSTER_BLOCK_BYTES, plants_left * most_bytes),
+          .waiting = (placed_waiting + std::min(count.swaying.waiting_clusters, plants_left)) * most_bytes,
+          .needed = needed,
+          .needed_waiting = placed_waiting * most_bytes};
+}
+
 // Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the
 // draws are placed), the templates' instances of the draws without RT_UNIT, then the RT_UNIT ones, the open end. The first two starts
 // are known before the draw loop, the last one behind it. Each run's blocks count from its own start.
@@ -233,15 +280,19 @@ struct ClusterBudget {
 
   // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
   // the clusters still waiting for their size, whose bytes shrink when it is back. After the opening one step a request, however
-  // often it is asked in it [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2646-2661, which counts the loads under way at
+  // often it is asked in it [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2642-2661, which counts the loads under way at
   // their most as well]. `needed`: those of the known bytes that nothing stands in for, whole at once [NV: RTX Remix a437ee8
-  // rtx_accel_manager.cpp:1303, a structure's memory is made at its real size in the frame that builds it].
+  // rtx_accel_manager.cpp:1303, a structure's memory is made at the size the driver answers in the frame that builds it].
   [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting, uint64_t needed) const {
     const auto in_steps = [this](uint64_t bytes) { return std::min((bytes + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit); };
     const uint64_t target = in_steps(std::max(known + waiting, known + STEP_BYTES));
     if (refused) return std::min(target, mapped - grown + STEP_BYTES);
     return all_steps ? target : std::max(std::min(target, mapped - grown + STEP_BYTES), in_steps(needed));
   }
+
+  // The heaps are made inside the request: in the opening, and for what nothing stands in for (`needed` bytes, sets without sizes at
+  // their most). A refused growth is asked again on the worker.
+  [[nodiscard]] constexpr bool GrowsInside(bool opening, uint64_t needed) const { return (opening || needed > mapped) && !refused; }
 
   [[nodiscard]] constexpr uint64_t StepsTo(uint64_t target) const {
     return (target - std::min(target, mapped) + STEP_BYTES - 1) / STEP_BYTES;
