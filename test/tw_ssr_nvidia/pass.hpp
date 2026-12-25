@@ -125,6 +125,10 @@ ComPtr<ID3D11PixelShader> Pixel(const void* code, size_t bytes) {
   return shader;
 }
 
+// A gloss as its map stores it, of what the map's sRGB view reads there (the G-buffer's), and the way back.
+double StoredGloss(double gloss) { return (gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1. / 2.4)) - 0.055); }
+double ReadGloss(double stored) { return (stored <= 0.04045) ? (stored / 12.92) : std::pow((stored + 0.055) / 1.055, 2.4); }
+
 struct Surface {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;

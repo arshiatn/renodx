@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_
 
 #include "../material_shine.hlsli"
+#include "../rr_specular.hlsli"
 #include "../rt_material_forms.h"
 #include "./rt_fire_weight.hlsli"
 
@@ -812,7 +813,7 @@ MaterialSurface MaterialConvert(float3 diffuse, float3 specular, float gloss) {
   surface.base_colour = saturate(lerp(from_diffuse, from_specular, surface.metalness * surface.metalness));
   surface.diffuse = surface.base_colour * (1.f - surface.metalness);
   surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = 1.f - gloss;
+  surface.roughness = GlossRoughness(gloss);
   return surface;
 }
 
@@ -829,14 +830,15 @@ MaterialSurface MaterialSurfaceOf(uint form, MaterialDecoded decoded) {
   if ((form & MATERIAL_SKIN) == 0u && kind != MATERIAL_KIND_GRASS && kind != MATERIAL_KIND_FLOOR) {
     return MaterialConvert(decoded.colour, MaterialF0(form, decoded), decoded.gloss);
   }
-  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7 and
-  // metalness 0.1 [NV: rtx_materials.h:631-638].
+  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7
+  // (their gloss, 0.3, is 1 - it, no gloss map's) and metalness 0.1 [NV: rtx_materials.h:631-638].
+  const bool legacy = kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS;
   MaterialSurface surface;
   surface.base_colour = decoded.colour;
-  surface.metalness = (kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS) ? 0.1f : 0.f;
+  surface.metalness = legacy ? 0.1f : 0.f;
   surface.diffuse = surface.base_colour * (1.f - surface.metalness);
   surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = 1.f - decoded.gloss;
+  surface.roughness = legacy ? (1.f - decoded.gloss) : GlossRoughness(decoded.gloss);
   return surface;
 }
 
