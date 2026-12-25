@@ -167,6 +167,12 @@ inline constexpr uint32_t GrownRoom(uint32_t room, uint64_t wanted, uint32_t lim
   return static_cast<uint32_t>(std::min<uint64_t>((grown + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
 
+// The next lower of `tiers` (falling) after a refusal at `limit`; 0: none.
+inline constexpr uint32_t TierBelow(std::span<const uint32_t> tiers, uint32_t limit) {
+  const auto below = std::ranges::find_if(tiers, [&](uint32_t tier) { return tier < limit; });
+  return (below != tiers.end()) ? *below : 0;
+}
+
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
 // memory for them, so they are asked for exactly (`least`) where more was refused; what is to spare past them, and the room of plants that have a
 // still copy, ends at `ahead_limit` [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:477-488, scratch grown inside the frame to what it needs;
@@ -194,7 +200,8 @@ struct ClusterSum {
 };
 
 // The bytes a request's clusters want. `placed`: the templated draws' with known sizes and no still copy, as many as the room lets in: a
-// soldier who can't come in holds no memory. The others' stay within what `limit` leaves of clusters, at the driver's most each.
+// soldier who can't come in holds no memory. The others' stay within what `limit` leaves of clusters, at the driver's most each, and those
+// of plants with a still copy within `plants_limit` (AskForRoom's `ahead_limit`, or the room): past it no room comes for them.
 struct ClusterMemory {
   uint64_t known = 0;
   uint64_t waiting = 0;         // for sets without sizes, at their most
@@ -202,11 +209,12 @@ struct ClusterMemory {
   uint64_t needed_waiting = 0;  // and of the waiting ones
 };
 inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const ClusterSum& placed, uint64_t built_clusters, uint64_t built_bytes,
-                                         uint32_t limit, uint32_t most_blocks) {
+                                         uint32_t limit, uint32_t plants_limit, uint32_t most_blocks) {
   const uint64_t most_bytes = most_blocks * CLUSTER_BLOCK_BYTES;
   const uint64_t left = limit - std::min<uint64_t>(limit, placed.clusters + built_clusters);
   const uint64_t placed_waiting = std::min(count.placed.waiting_clusters, left);
-  const uint64_t plants_left = left - placed_waiting;
+  const uint64_t plants_left =
+      std::min(left - placed_waiting, plants_limit - std::min<uint64_t>(plants_limit, placed.clusters + built_clusters + placed_waiting));
   const uint64_t needed = built_bytes + (placed.blocks * CLUSTER_BLOCK_BYTES);
   return {.known = needed + std::min(count.swaying.known * CLUSTER_BLOCK_BYTES, plants_left * most_bytes),
           .waiting = (placed_waiting + std::min(count.swaying.waiting_clusters, plants_left)) * most_bytes,

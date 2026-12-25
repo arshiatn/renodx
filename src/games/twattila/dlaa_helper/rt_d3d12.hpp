@@ -2730,6 +2730,11 @@ class RtScene12 {
     room_requests_ = 0;
     opening_waits_ = true;
     clas_budget_.refused = false;
+    // A room refused ahead of need is asked for again: the memory may be free by now, and one try of the worker tells.
+    if (cluster_ahead_limit_ < cluster_limit_) {
+      room_note_.clear();
+    }
+    cluster_ahead_limit_ = cluster_limit_;
     const auto open = [&](uint64_t handle, ComPtr<ID3D12Resource>* resource) {
       return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())));
     };
@@ -16830,8 +16835,7 @@ class RtScene12 {
     };
     const auto clusters_tier_below = [&](uint32_t* limit) {
       if (RefusedByRemoval("Mega Geometry's room was being made")) return;
-      const auto below = std::ranges::find_if(CLUSTER_TIERS, [&](uint32_t tier) { return tier < *limit; });
-      lower_clusters(limit, (below != CLUSTER_TIERS.end()) ? *below : 0);
+      lower_clusters(limit, TierBelow(CLUSTER_TIERS, std::min(*limit, cluster_limit_)));
     };
     if (Lockstep() && cluster_growing_.valid()) {
       cluster_growing_.wait();
@@ -17443,7 +17447,8 @@ class RtScene12 {
       // (Draws a full vertex or triangle pool leaves out further down are still in it.)
       const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
       const ClusterMemory memory = MemoryFor(request_count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked,
-                                             built_need, cluster_limit_, cluster_most_blocks_);
+                                             built_need, cluster_limit_, std::max(cluster_room_, std::min(cluster_limit_, cluster_ahead_limit_)),
+                                             cluster_most_blocks_);
       // What nothing stands in for: its known bytes whole, for a set without sizes a step a request, both inside the request.
       const bool one_step = TestClasGrowth() == ClasGrowthTest::ONE;
       const uint64_t target = clas_budget_.Target(memory.known, memory.waiting, one_step ? 0 : memory.needed);
@@ -17542,6 +17547,9 @@ class RtScene12 {
                                       static_cast<double>(memory.known) / (1 << 20), static_cast<double>(memory.waiting) / (1 << 20), need_.unsized_clusters, growing.count(),
                                       heaps_made, ((room_brings != 0) ? std::format(", {} more coming with a room", cluster_growing_heaps_) : std::string()));
         }
+      } else {
+        // Nothing is short: a refusal from before, the plants' maybe, doesn't leave the next soldiers to the worker.
+        clas_budget_.refused = false;
       }
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
       // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
@@ -25333,7 +25341,7 @@ class RtScene12 {
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
   uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
-  // The smoke's BLAS (built each request; Mega Geometry's in cluster_blases_[3]).
+  // The smoke's BLAS (built each request).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
   ComPtr<ID3D12Resource> sun_cards_blas_;  // the sprite soldiers and far trees only the sun meets (RT_SUN_ONLY)

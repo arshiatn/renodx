@@ -27,7 +27,7 @@ cbuffer Dispatch : register(b1) {
   uint cluster_count;
   uint templated_clusters;  // the first, instantiated
   uint built_arguments;     // where the built ones' arguments start (bytes; rt_cluster_places.hpp ArgumentsLayout)
-  uint grass_first;         // the cluster BLASes' runs: the rest's, the grass's, the rest's, the smoke's
+  uint grass_first;         // the cluster BLASes' runs: the rest's, the grass's, the rest's
   uint grass_end;
   uint units_end;
   uint templated_room;      // the clusters the instantiated run has room for
