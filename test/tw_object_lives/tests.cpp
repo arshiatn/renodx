@@ -276,7 +276,8 @@ int main() {
       refused_format = DXGI_FORMAT_UNKNOWN;
       return smoke::runtime.objects.map_srv != nullptr;
     });
-    // Behind its map: without a sun (the constants are 0) no puff is drawn into it.
+    // Behind its map, made at once at another quality than the refused one above: without a sun (the constants are 0) no puff is drawn into it.
+    smoke::runtime.sliders.quality = 1.f;
     const auto dim = [&](UINT width, DXGI_FORMAT refused_now) {
       const auto depth = make_target(width, DXGI_FORMAT_R32_FLOAT);
       smoke::runtime.computed_frame = UINT64_MAX;
@@ -287,6 +288,7 @@ int main() {
     };
     AskedAgain("smoke's light", &smoke::runtime.frame, smoke::runtime.objects.shade_again,
                [&](bool refused) { return dim((refused ? 128 : 64), (refused ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_UNKNOWN)); });
+    smoke::runtime.objects.shade_again = {};  // the row above left it refused at this one's size
     AskedAgain("smoke's light on water", &smoke::runtime.frame, smoke::runtime.objects.late_again, [&](bool refused) {
       const UINT width = (refused ? 128 : 64);
       const auto depth = make_target(width, DXGI_FORMAT_R32_FLOAT);
