@@ -4,10 +4,13 @@
  "asked": 1798171917,
  "jobs": [
   {
-   "target": "twattila",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "bridge_old_block",
+  "bridge_layout"
+ ],
  "plants": []
 }
