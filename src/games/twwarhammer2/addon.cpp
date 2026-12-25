@@ -2157,6 +2157,10 @@ constexpr std::array<twattila::view_share::RegionRead, 45> RENDER_SCALE_READS = 
     {.shader_hash = 0xEAEECE81, .slots = 0b10000000},  // shaders__campaign_sea.xml ps_main_deferred_opaque_gbuffer (gather_4_1)
     {.shader_hash = 0xEEC75DE8, .slots = 0b10000000},  // shaders__battle_river.xml ps_main_deferred_opaque_gbuffer (pcf)
 }};
+// The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
+constexpr std::array<uint32_t, 3> RENDER_SCALE_VERTEX_SHADERS = {
+    0xE9843C69, 0xA9CDE452, 0x1579878D,  // the sun's flares: the sun's pixels counted at the render size (lensflare04 to 06)
+};
 
 // Path-Traced AO and the paths' sky (rt_sun.cs_5_0.hlsl): each one makes its diffuse ambient in its first if on c11.y
 // (spherical harmonics: t_world_spherical_harmonics one slot below lighting_VS_PS in all 31) and multiplies it by the
@@ -3102,7 +3106,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS, {},
                                    {
                                        .value_hashes = {0x1AB80044, 0x2DCA8E30, 0xA03688A3, 0xC960A275, 0xE091B8C4, 0xF2484739, 0x1494188B,
                                                         0x1579598F, 0x3115B6D3, 0x37237EC7, 0xDF7EA1A3, 0x2333E142, 0xD2A0FF23, 0x5E0BC81E,

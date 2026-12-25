@@ -785,6 +785,9 @@ void BuildRuntimeData() {
       CustomShaderEntry(0x5C6F73D3),  // flare01
       CustomShaderEntry(0x7645BCB0),  // flare02
       CustomShaderEntry(0xE23F06FF),  // flare03
+      CustomShaderEntry(0x4CC60103),  // flare04 (the sun's flares below 100%)
+      CustomShaderEntry(0xCF890C08),  // flare05
+      CustomShaderEntry(0x6BB52578),  // flare06
       CustomShaderEntry(0x658E9237),  // vignette00 (lenseflare vignette)
       CustomShaderEntry(0x77F0657A),  // doffocus00 (depth of field auto focus)
       CustomShaderEntry(0x6449D186),  // dofblur00 (depth of field blur)
@@ -2708,6 +2711,10 @@ void OnDlssPresent(reshade::api::command_queue* queue, reshade::api::swapchain*,
     const bool xess = aa_sliders.method == static_cast<float>(5 + twattila::dlaa_bridge::UPSCALER_XESS);
     bias = std::log2(static_cast<float>(render[0]) / static_cast<float>(display[0])) - twattila::texture_lod_bias::SharperSteps(choice, xess);
   }
+  shader_injection.sun_seen_share = ((scaling && display[0] != 0 && display[1] != 0)
+                                         ? ((static_cast<float>(render[0]) / static_cast<float>(display[0]))
+                                            * (static_cast<float>(render[1]) / static_cast<float>(display[1])))
+                                         : 1.f);
   twshogun2::render_scale::BeginFrame(scaling, display, render, helper_evaluates.load(std::memory_order_relaxed) && dlss_running,
                                       bias != 0.f);
   twattila::texture_lod_bias::SetTracking(queue, bias != 0.f);

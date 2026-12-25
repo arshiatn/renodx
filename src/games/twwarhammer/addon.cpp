@@ -1894,6 +1894,10 @@ constexpr std::array<twattila::view_share::RegionRead, 33> RENDER_SCALE_READS = 
     {.shader_hash = 0xF8A1864D, .slots = 0b10000000},  // waterplane ps40_campaign_low (gather_5_0)
     {.shader_hash = 0xFA8ED5D5, .slots = 0b100000000},  // waterplane ps40_campaign_high (pcf)
 }};
+// The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
+constexpr std::array<uint32_t, 3> RENDER_SCALE_VERTEX_SHADERS = {
+    0xEDAF89F5, 0xD1ED4959, 0xA57C4EE7,  // the sun's flares: the sun's pixels counted at the render size (lensflare04 to 06)
+};
 
 // The 31 sun light shaders. Their diffuse ambient is the spherical harmonics (t_world_spherical_harmonics, if on
 // lighting_VS_PS c11.z: on in every battle and campaign frame of ATN's 2026-11-14 traces) or the ambient cube; the
@@ -2776,7 +2780,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS, {},
                                    {
                                        .value_hashes = {0x230F2241, 0x27AF3D62, 0x2B3F8DC8, 0xC601C862, 0xCF0C5118, 0x9547FB5E, 0x1CE77E85,
                                                         0x4324BBE8, 0xA14D4C74, 0xA359A234, 0xB8F4B964, 0xD275C403, 0x9C8E40E6, 0x7759B956,

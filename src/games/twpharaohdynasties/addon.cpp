@@ -2499,6 +2499,10 @@ constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = 
     {.shader_hash = 0xD5521C8E, .slots = 0b10000},  // phar_campaign_big_river ps_campaign_big_river
     {.shader_hash = 0xF64DBB81, .slots = 0b10000},  // water ps_campaign_sea_low
 }};
+// The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
+constexpr std::array<uint32_t, 4> RENDER_SCALE_VERTEX_SHADERS = {
+    0x4C4DD0C9, 0x02B40369, 0x807D051A, 0xCA6F6919,  // the sun's flares: the sun's pixels counted at the render size (lensflare05 to 08)
+};
 // The game's 3D sprites (sprite.hlsl vertex_3d_gamma: the unit markers) drawn at the display's size after the tone mapper
 // against the scene's depth (battle f07e0, siege 3aa60) and, in the battle, its copy (ec5e0): both stretched below 100%.
 constexpr std::array<uint32_t, 1> FULL_DEPTH_SHADERS = {0x45A3B2DF};
@@ -3437,7 +3441,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS, {},
                                    {
                                        // Also the point light's and the AO's (g_viewport_offset_scale, g_Resolution: their
                                        // 100% values below 100%, assumed until a trace lists them), the particles' PS

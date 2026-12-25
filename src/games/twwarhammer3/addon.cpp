@@ -1927,6 +1927,14 @@ void BuildRuntimeData() {
     shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(cmd_list, native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
     return draw;
   };
+  // The sun's flares: the game counts the sun's pixels at the render size, against a whole sun's at the display's.
+  for (const uint32_t hash : {0x624BD9C9u, 0x7C26FD55u, 0xFAB11FA4u}) {
+    custom_shaders[hash].on_draw = [](reshade::api::command_list*) {
+      const float share = twwarhammer3::taa_dlss::RenderShare();
+      shader_injection.sun_seen_share = share * share;
+      return true;
+    };
+  }
   // The game's strength is clamp(clamp((1 - scale) x 1.5, 0, 1) + its own, 0, 1) (TAA's modes): the first part makes up for its own
   // upscale, and would land on the upscaler's result.
   custom_shaders[0x9D3602F2].on_draw = [](auto* cmd_list) {

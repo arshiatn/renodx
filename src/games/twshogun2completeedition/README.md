@@ -11,6 +11,8 @@
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
   (Tested on an RTX 5090, not run in game.)
+- Fixed: with DLSS, FSR or XeSS below 100 %, the sun's **lens flares** keep their size and brightness: they were
+  too small and too faint (a quarter of the light at Performance). (Not run in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 

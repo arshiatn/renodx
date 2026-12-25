@@ -95,6 +95,8 @@
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: with DLSS, FSR or XeSS below 100 %, the sun's **lens flares** keep their size and brightness: they were
+  too small and too faint (a quarter of the light at Performance). (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

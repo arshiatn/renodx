@@ -151,6 +151,8 @@ struct ShaderInjectData {
   // 100% before the tone mapper); 0 else.
   float whole_picture_share_x;
   float whole_picture_share_y;
+
+  float sun_seen_share;  // lensflare04 to 06: the render share of the screen's area below 100% (0: 1)
 };
 
 #define SI shader_injection

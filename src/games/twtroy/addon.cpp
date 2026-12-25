@@ -1578,6 +1578,10 @@ constexpr std::array<twattila::view_share::RegionRead, 42> RENDER_SCALE_READS = 
     {.shader_hash = 0xDE096B5E, .slots = 0b10000000000},  // shroud_plane troy_shroud_ps_ms1 (baked shadows)
     {.shader_hash = 0xEBE580AB, .slots = 0b10000},  // campaignmapquadonly fragment_shader
 }};
+// The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
+constexpr std::array<uint32_t, 4> RENDER_SCALE_VERTEX_SHADERS = {
+    0xA2F42BEE, 0x259E417F, 0x0499A6E7, 0x53DC7932,  // the sun's flares: the sun's pixels counted at the render size (lensflare05 to 08)
+};
 
 // `shadowless`: the builds the game draws with its Shadows Off read no shadow map, so the rays' and Bend's shadow go on their sun
 // colour. Their skins once, as their shadowed twins (66D6229E: the shadow scales the whole sum at the end), unlike Attila's (no lobe reads).
@@ -2228,7 +2232,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, {},
+                                   RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, {}, {},
                                    {
                                        .value_hashes = {0x049C3CFB, 0x66D6229E, 0x76E178F0, 0x5B17424A, 0x0C12E608, 0x9DF1DC36, 0xD42C3523,
                                                         0x143A02ED, 0x563BA3E8, 0x018FED0C, 0x00645DA1, 0x934FE258, 0x516488AB, 0xA34C0DDA},

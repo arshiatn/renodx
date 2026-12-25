@@ -144,6 +144,8 @@ struct ShaderInjectData {
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
 
   float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+
+  float sun_seen_share;  // flare04 to 06: the render share of the screen's area below 100% (0: 1)
 };
 
 // The penumbra's most for Softer Away from the Caster, render pixels at 2160 rendered lines (Attila's SOFT_RADIUS_2160).
