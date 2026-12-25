@@ -9,7 +9,9 @@
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_spatial.h -Vn RT_GI_SPATIAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_SPATIAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_SPATIAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
+#define RAB_GetConservativeVisibility(surface, place) GiVisible(surface, place, curReservoir.normal)
 #include "Rtxdi/GI/SpatialResampling.hlsli"
+#undef RAB_GetConservativeVisibility
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {

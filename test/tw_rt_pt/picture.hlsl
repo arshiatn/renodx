@@ -130,7 +130,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   surface.behind = LeavingOrigin(surface.position, -surface.normal, 9.f);
   const bool plate = (pixel.x & 1u) != 0u;
   const float3 vertex = float3((0.5f + 3.f * at.x) * (plate ? -1.f : 1.f), 1.f + 6.f * at.y, -209.f);
-  picture_rows[first] = float4(RAB_GetConservativeVisibility(surface, vertex) ? 1.f : 0.f, plate ? 1.f : 0.f, 0.f, 0.f);
+  picture_rows[first] = float4(PtVertexVisible(surface, vertex, 0.f) ? 1.f : 0.f, plate ? 1.f : 0.f, 0.f, 0.f);
 #elif defined(PICTURE_FURNACE)
   // Between two planes whose corners lie 3 km away: cosine-drawn rays from surfaces near the origin, each surface then
   // joined to the point its ray met, as a reconnection joins them. x the rays that met one, y those joined, z the others
@@ -170,7 +170,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     if (next.CommittedStatus() != COMMITTED_TRIANGLE_HIT) continue;
     const float3 vertex = HitSurfacePoint(next.CommittedInstanceID() + next.CommittedGeometryIndex(), next.CommittedPrimitiveIndex(),
                                           next.CommittedTriangleBarycentrics(), next.CommittedObjectToWorld3x4(), ray.Direction).position;
-    const bool joined = RAB_GetConservativeVisibility(surface, vertex);
+    const bool joined = PtVertexVisible(surface, vertex, 0.f);
     count += uint4(1u, joined ? 1u : 0u, (!joined && abs(dot(ray.Direction, across)) < 0.1f) ? 1u : 0u, (abs(dot(vertex - from.position, across)) < 1.5f) ? 1u : 0u);
   }
   picture_rows[first] = float4(count);

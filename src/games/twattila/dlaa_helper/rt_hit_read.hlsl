@@ -46,7 +46,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const Ray ray = rays.Load<Ray>(id.x * 32u);
   Answer answer = (Answer)0;
   answer.frame = hit_frame[0];
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
   RayDesc desc;
   desc.Origin = ray.origin;
   desc.TMin = 0.f;

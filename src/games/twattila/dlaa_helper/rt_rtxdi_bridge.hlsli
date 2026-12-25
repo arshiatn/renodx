@@ -356,8 +356,10 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
       // A place whose triangle was not kept (the first frame, a skipped one) is no last surface: one frame of history less.
       if (all(surface.face.normal == 0.f)) return (RAB_Surface)0;
     } else {
-      surface.face = DrawnFaceOf(geo_normals[pixel]);
+      surface.face = DrawnFaceOf(geo_normals[pixel], pixel, 0u);
     }
+  } else if (!previous) {
+    surface.face.soldier = DrawnFaceOf(geo_normals[pixel], pixel, 0u).soldier;  // he has no normal, so his start is a finished one
   }
   if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
   surface.position = position.xyz;

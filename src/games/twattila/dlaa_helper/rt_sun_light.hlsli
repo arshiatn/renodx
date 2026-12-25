@@ -33,7 +33,11 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
   result.near_grass = near_grass;
-  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) result.sheet = ShownSheet(position);
+  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) {
+    sun_cards_only = true;  // the drawn surface itself is looked for
+    result.sheet = ShownSheet(position);
+    sun_cards_only = false;
+  }
   return result;
 }
 
@@ -48,7 +52,10 @@ bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face, bool l
 bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face) {
 #endif
 #if defined(CONTROL_SUN_SOLID_ALL)
-  return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
+  sun_cards_only = true;
+  const bool blocked = Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
+  sun_cards_only = false;
+  return !blocked;
 #else
   RayDesc ray;
   ray.Origin = LightRayStart(origin, face, direction);
@@ -80,7 +87,9 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
   colour = 1.f;
   smoke = 1.f;
   sun_tint = 1.f;
+  sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
   float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
+  sun_cards_only = false;
   colour = sun_tint;
   if (seen > 0.f && pixel.near_grass) {
     RayDesc ray;

@@ -385,6 +385,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     }
 #endif
+    // The flat soldier its rays leave: the camera ray's hit; the pixel's, by the draw's mark, where a start of the player's or no hit was taken.
+    start_card = ref_met_card;
+    if (variant == REF_SAME_START || met == 0u) {
+      DrawnFace shown = DrawnFaceAt(int2(pixel), position);
+      KnowSoldier(shown);
+      start_card = shown.soldier - 1u;
+    }
 #if defined(REF_PATHS)
     const bool furnace = variant == REF_FURNACE;
     // The furnace's box closed for every ray (no first-ray reach: G1).

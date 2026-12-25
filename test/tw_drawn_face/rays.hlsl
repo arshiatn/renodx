@@ -45,6 +45,9 @@ struct KeptQuery {
 #define RAY_FLAG_NONE 0u
 #define COMMITTED_TRIANGLE_HIT 1u
 #define DIM_LIGHT_DISK 0u
+static uint start_card = 0xFFFFFFFFu;
+static bool ends_on_card = false;
+void EndOn(float3 place, float3 normal) {}
 static const uint scene = 0u;
 static const uint frame = 0u;
 static const float light_size = 0.f;
@@ -123,12 +126,12 @@ void main(uint3 id : SV_DispatchThreadID) {
       Kept(RayStart(ask.place, face, ask.direction), ask.direction, RayBegin(face, PATH_RAY_TMIN), 1e7f);
     } else if (ask.kind == 10u || ask.kind == 11u) {  // toward a kept sample, in the reuse or for the shading, by a way and a length from the place, as its callers give them
       const float3 to_hit = ask.direction - ask.place;
-      SampleHidden(ask.place, face, ask.direction, normalize(to_hit), length(to_hit), (ask.kind == 10u) ? REUSE_RAY_OFFSET : SHADE_RAY_OFFSET);
+      SampleHidden(ask.place, face, ask.direction, 0.f, normalize(to_hit), length(to_hit), (ask.kind == 10u) ? REUSE_RAY_OFFSET : SHADE_RAY_OFFSET);
     } else if (ask.kind == 12u) {  // toward ReSTIR GI's
       RAB_Surface surface = (RAB_Surface)0;
       surface.position = ask.place;
       surface.face = face;
-      GiSampleVisible(surface, ask.direction, REUSE_RAY_OFFSET);
+      GiSampleVisible(surface, ask.direction, 0.f, REUSE_RAY_OFFSET);
     } else if (ask.kind == 13u) {  // toward a path's vertex, by the module
       RAB_Surface surface;
       surface.position = ask.place;
@@ -136,7 +139,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       surface.behind = ask.place;
       surface.normal = face.normal;
       surface.face = face;
-      RAB_GetConservativeVisibility(surface, ask.direction);
+      PtVertexVisible(surface, ask.direction, 0.f);
     } else if (ask.kind == 14u) {  // the torch a texel of the paths picked
       TexelLampLit(ask.place, face, ask.direction);
     } else if (ask.kind == 8u) {

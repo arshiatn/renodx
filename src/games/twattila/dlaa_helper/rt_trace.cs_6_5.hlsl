@@ -123,7 +123,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
     // At the drawn place each ray leaves from its own side of the triangle (RayStart).
-    const DrawnFace face = DrawnFaceAt(int2(id.xy), start_place);
+    DrawnFace face = DrawnFaceAt(int2(id.xy), start_place);
+    KnowSoldier(face);
+    start_card = face.soldier - 1u;
     const bool at_place = any(face.normal != 0.f);
     float3 ambient_origin;
     if (at_place) {
@@ -279,7 +281,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         ao_ray.TMax = NRD_RAY_REACH;
 #endif
         TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
-        bool met = ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        bool met = ao_hit.CommittedStatus() != COMMITTED_NOTHING;
         if (met) ao_ray.TMax = ao_hit.CommittedRayT();
         if (AMBIENT_GRASS) {
           RayDesc grass_ray = ao_ray;
@@ -300,7 +302,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
-      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
+      if (ao_query.CommittedStatus() == COMMITTED_NOTHING
           && !(AMBIENT_GRASS && Occluded(ao_ray.Origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
         ++escaped;
       }

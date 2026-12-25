@@ -59,7 +59,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const DrawnFace face = NO_DRAWN_FACE;
 #else
   const float4 start_place = StartPlace(position);
-  const DrawnFace face = DrawnFaceAt(int2(pixel), start_place);
+  DrawnFace face = DrawnFaceAt(int2(pixel), start_place);
+  KnowSoldier(face);
+  start_card = face.soldier - 1u;
   float3 origin;
   if (any(face.normal != 0.f)) {
     origin = PastHidden(start_place);
@@ -95,7 +97,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     ao_ray.TMin = RayBegin(face, AMBIENT_RAY_TMIN);
     ao_ray.TMax = ambient_range;
     OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
-    if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
+    if (ao_query.CommittedStatus() == COMMITTED_NOTHING
         && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
       ++escaped;
     }

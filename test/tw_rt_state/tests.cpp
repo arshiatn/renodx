@@ -2624,6 +2624,26 @@ int main(int argc, char** argv) {
                 "Off with the sprites not tested %d, Off where tested %d\n",
                 choices[0], choices[1], choices[2], choices[3], choices[4]);
     CHECK(choices == (std::array{3, 3, 3, 1, 0}));
+
+    // Sprite Soldiers in Ray Tracing (Off, Sun Only, Every Ray): a game where the row was On or Off comes to the new one, then starts again
+    // with what the player picked. What is saved after it (-1: nothing, the default).
+    const auto saved_after = [&](const char* before, const char* picked) {
+      config.clear();
+      rows({});
+      if (before != nullptr) config[{preset, "RayTracedSpriteShadows"}] = before;
+      const auto now = rows({.sprites_every_ray = true});
+      if (picked != nullptr) {
+        config[{preset, "RayTracedSpriteShadows"}] = picked;
+        rows({.sprites_every_ray = true});
+      }
+      const auto found = config.find({preset, "RayTracedSpriteShadows"});
+      const auto row = std::ranges::find_if(now, [](const Setting* setting) { return setting->key == "RayTracedSpriteShadows"; });
+      CHECK(row != now.end() && (*row)->default_value == 2.f && (*row)->labels.size() == 3 && (*row)->value_type == renodx::utils::settings::SettingValueType::INTEGER);
+      return found == config.end() ? -1 : std::atoi(found->second.c_str());
+    };
+    const std::array picks = {saved_after(nullptr, nullptr), saved_after("1", nullptr), saved_after("0", nullptr), saved_after("1", "1"), saved_after("1", "0")};
+    std::printf("6 Sprite Soldiers in Ray Tracing, saved after the update: none %d, was On %d, was Off %d; Sun Only picked and started again %d, Off %d\n", picks[0], picks[1], picks[2], picks[3], picks[4]);
+    CHECK(picks == (std::array{-1, -1, 0, 1, 0}));
     config.clear();
 
     core::Sliders sliders;

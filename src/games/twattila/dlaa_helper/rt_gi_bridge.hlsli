@@ -176,8 +176,11 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 static const float GI_VISIBILITY_END = 0.02f;
 
 // Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within reach
-// and no grass beside the start. `offset`: where its ray begins at a drawn place (REUSE_RAY_OFFSET, SHADE_RAY_OFFSET).
-bool GiSampleVisible(RAB_Surface surface, float3 sample_position, float offset) {
+// and no grass beside the start. `offset`: where its ray begins at a drawn place (REUSE_RAY_OFFSET, SHADE_RAY_OFFSET). A flat soldier's own card
+// is passed over where the ray leaves him and where it ends on him, by the sample's stored normal (rt_scene.hlsli EndOn).
+bool GiSampleVisible(RAB_Surface surface, float3 sample_position, float3 sample_normal, float offset) {
+  KnowSoldier(surface.face);
+  start_card = surface.face.soldier - 1u;
   const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
   float3 direction = to_sample / sample_distance;
@@ -192,11 +195,16 @@ bool GiSampleVisible(RAB_Surface surface, float3 sample_position, float offset) 
     reach = length(direction);
     direction /= max(reach, 1e-6f);
   }
-  return !SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, reach - GI_VISIBILITY_END));
+  EndOn(EyePlace(sample_position), sample_normal);
+  const bool blocked = SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, reach - GI_VISIBILITY_END));
+  ends_on_card = false;
+  return !blocked;
 }
 #if defined(GI_BIAS_RAYTRACED)
-bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
-  return GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET);
+// RAB_GetConservativeVisibility and RAB_GetTemporalConservativeVisibility with the sample's normal, which the library's calls leave out: the
+// passes name them so round its resampling, by the reservoir those calls ask for (GI\SpatialResampling.hlsli:159, GI\TemporalResampling.hlsli:195).
+bool GiVisible(RAB_Surface surface, float3 sample_position, float3 sample_normal) {
+  return GiSampleVisible(surface, sample_position, sample_normal, REUSE_RAY_OFFSET);
 }
 // The rule of RTX Remix's direct light without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/
 // RtxdiApplicationBridge.slangh:1026-1049 RAB_GetSurfaceForTemporalBiasCorrection; pass/rtxdi/rtxdi_temporal_reuse.comp.slang:93 alone
@@ -209,9 +217,9 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 // history's own surface: a place just uncovered has not moved).
 static RAB_Surface gi_today;       // the pass's own texel's, set by its main
 static bool gi_history_moved;  // the history whose target was asked for last
-bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
-  if (gi_history_moved) return GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET);
-  return GiSampleVisible(previous_surface, sample_position, REUSE_RAY_OFFSET);
+bool GiVisibleTemporal(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position, float3 sample_normal) {
+  if (gi_history_moved) return GiSampleVisible(surface, sample_position, sample_normal, REUSE_RAY_OFFSET);
+  return GiSampleVisible(previous_surface, sample_position, sample_normal, REUSE_RAY_OFFSET);
 }
 #endif
 

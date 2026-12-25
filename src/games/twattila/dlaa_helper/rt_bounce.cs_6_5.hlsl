@@ -58,6 +58,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool at_place = drawn && !OnTracedGround(start_place);
   const float3 origin = at_place ? position.xyz : BounceOrigin(start_place, normal, Planar(pixel, position, normal), view_projection[1], view_projection[3]);
   const uint rays = max(ambient_rays, 1u);
+  if (geo_normals[pixel] == TEXEL_FLAT_SOLDIER && (flags & CARDS_MET) != 0u) start_card = SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz);
   // NRD's hit distance (NRD_BOUNCE; R-1820, R-2808): each ray's compressed, a miss 2, then their mean [NV: NRD 8f54396
   // README.md:333-373], at this texel's surface (rt_scene.hlsli ReblurCompressed). The rays end nowhere, as NVIDIA's: a hit
   // past the Light Bounce Range gives its distance and no light. HIT_DISTANCE_WORLD (rt_bounce_far, for AMD FSR Ray
@@ -89,13 +90,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if !defined(HIT_DISTANCE_WORLD)
     ray.TMax = ((flags & NRD_BOUNCE) != 0u) ? NRD_RAY_REACH : ambient_range;
     TRACE_SURFACE(query, ray)
-    hit_sum += ReblurCompressed((query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e30f, hit_scale);
+    hit_sum += ReblurCompressed((query.CommittedStatus() != COMMITTED_NOTHING) ? query.CommittedRayT() : 1e30f, hit_scale);
 #else
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
-    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
+    hit_sum += (query.CommittedStatus() != COMMITTED_NOTHING) ? query.CommittedRayT() : ambient_range;
 #endif
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedRayT() > ambient_range) continue;
+    if (query.CommittedStatus() == COMMITTED_NOTHING || query.CommittedRayT() > ambient_range) continue;
     const float4 hit = float4(origin + direction * query.CommittedRayT(), 1.f);
     const float4 clip = float4(dot(hit, view_projection[0]), dot(hit, view_projection[1]), dot(hit, view_projection[2]),
                                dot(hit, view_projection[3]));

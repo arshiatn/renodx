@@ -389,10 +389,11 @@ int main(int count, char** arguments) {
     const std::string functions =
         Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
         + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
+        + "void KnowSoldier(inout DrawnFace face) {}\n"  // no flat soldiers here (test\\tw_rt_cards)
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
         + Between(scene, "bool SampleHidden(", "\n}\n") + "struct RAB_Surface {\n  float3 position;\n  float3 origin;\n  float3 behind;\n  float3 normal;\n  DrawnFace face;\n};\n"
         + Between(module, "#if !defined(PT_VERTEX_CLEARANCE)", "#endif")
-        + Between(module, "bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {", "\n}\n")
+        + Between(module, "bool PtVertexVisible(RAB_Surface surface, float3 position, float3 vertex_normal) {", "\n}\n")
         + Between(paths, "bool LightReaches(float3 surface, float3 direction, float light_distance, float t_min = 0.f) {", "\n}\n")
         // PathTraceTexel's torch from its pick on, the way and the length as the pick gives them.
         + "bool TexelLampLit(float3 origin, DrawnFace face, float3 lamp_point) {\n  bool lit = false;\n  float3 toward_lamp = lamp_point - origin;\n"

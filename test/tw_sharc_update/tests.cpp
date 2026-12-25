@@ -1669,7 +1669,7 @@ int main(int argc, char** argv) {
            std::format("the rays ask everything: {} of {} meet something, instances {:X}, meshes {:X}", answers.met, RAYS, answers.instances, answers.meshes));
     Report(answers.differ == 0, std::format("a ray's hit is its query's: {} rays differ (answers {:X})", answers.differ, answers.which));
     uint32_t answer = 1;
-    for (const auto& [right, wrong] : std::to_array<std::pair<std::string, std::string>>({{"hit.status = COMMITTED_TRIANGLE_HIT;", "hit.status = COMMITTED_NOTHING;"},
+    for (const auto& [right, wrong] : std::to_array<std::pair<std::string, std::string>>({{"hit.status = query.CommittedStatus();", "hit.status = COMMITTED_NOTHING;"},
                                                                                          {"hit.ray_t = query.CommittedRayT();", "hit.ray_t = ray.TMax;"},
                                                                                          {"hit.instance_id = query.CommittedInstanceID();", "hit.instance_id = query.CommittedInstanceIndex();"},
                                                                                          {"hit.instance_index = query.CommittedInstanceIndex();", "hit.instance_index = query.CommittedInstanceID();"},

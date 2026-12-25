@@ -12,6 +12,12 @@
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
   Its Sensitivity row is gone. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
+- New (64-bit): **Sprite Soldiers in Ray Tracing** (was Sprite Soldier Shadows): Off, Sun Only or **Every Ray** (the default). Far flat soldiers
+  are in every ray: ambient light, bounce light, torches and reflections see them; in reflections they have the stand-in colour. An
+  Off you saved stays Off. It needs Object Motion, else it is as Sun Only. Limits: seen from straight above a soldier is a line; a
+  mirror behind him shows his front picture turned round; soldiers the game does not draw are not in the rays; far soldiers who lie on
+  the ground only throw sun shadows; one whose picture is not loaded yet may be missing for some frames; a man who walks can shade his
+  own stored light for a few frames. (Not run in game.)
 - Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
   turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)

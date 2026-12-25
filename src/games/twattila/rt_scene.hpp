@@ -126,7 +126,7 @@ struct Sliders {
   float rays_reflections = 1.f;
   float rays_paths = 1.f;
   float debug_log = 0.f;           // the statistics in the log every 10 s
-  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested)
+  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested); 2: in every ray
   float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
   float leaf_light = 0.f;
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
@@ -380,6 +380,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .scene_test = ((sliders.debug_view != 0.f) ? static_cast<uint32_t>(sliders.scene_test) : 0u),
       .debug_log = sliders.debug_log != 0.f,
       .sprite_shadows = sliders.sprite_shadows != 0.f,
+      .sprite_every_ray = sliders.sprite_shadows == 2.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };

@@ -22,6 +22,7 @@
 #error rt_sun_pixel.hlsli is a kernel main's body: define RT_SUN_PIXEL_BODY around its #include there
 #endif
 
+  sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
   const float4 toward_sun = sun[uint2(0, 0)];
   // The depth's normal: the AO's at every pixel (below). R-061: the AO took the triangle's normal where the sun's part
   // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
@@ -361,5 +362,6 @@
   origin_hash ^= origin_hash >> 8;
   visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
 #endif
+  sun_cards_only = false;
 #undef SUN_TRACED
 #undef GRASS_SEARCH_AGAIN

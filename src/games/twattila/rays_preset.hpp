@@ -30,6 +30,8 @@ constexpr float LIGHT_SOFTNESS_DEFAULT = 0.25f;
 // Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets.
 constexpr float TORCH_LIGHT_DEFAULT = 1.f;
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
+// Sprite Soldiers in Ray Tracing (graphics_page.hpp): 0 Off, 1 Sun Only, 2 Every Ray.
+constexpr float SPRITES_EVERY_RAY = 2.f;
 
 // What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map
 // [NV: Particle Shadow Mapping, GDC 2013: about the same cost in any smoke]; false, rays through every particle [NV: RTXDI,

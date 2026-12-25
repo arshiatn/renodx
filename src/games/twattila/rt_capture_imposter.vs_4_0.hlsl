@@ -34,7 +34,11 @@ void main(
   standing.y += v3.w;
   const float3 flat_card = right * v3.y + float3(standing.x, standing.y - v3.z, standing.z);
   const bool stands = v1.w >= 0.f;
-  const float3 world = stands ? standing : flat_card;
+  float3 world = stands ? standing : flat_card;
+#if !defined(RT_CAPTURE_NO_FALLEN_BIT)  // a game whose cards are the sun's alone
+  // dlaa_bridge.h RT_STANDING_CARDS: bit 0 of x says that he lies.
+  world.x = asfloat((asuint(world.x) & ~1u) | (stands ? 0u : 1u));
+#endif
 
   // The game's UV.
   float4 r0, r1;

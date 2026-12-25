@@ -451,6 +451,10 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
+// With RT_SUN_ONLY: soldiers as cards that stand upright, six corners a card: A (-, -), B (-, +), C (+, +), A, C, D (+, -) along the
+// card's side and up. Bit 0 of A's x as a float's bits: the man lies on the ground (his card stands beside his place; that bit alone,
+// at most 0.03 mm). Under RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it (older helpers ignore it).
+constexpr uint32_t RT_STANDING_CARDS = 65536;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -726,6 +730,10 @@ constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
 // dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
 constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
+// Sprite Soldiers in Ray Tracing at Every Ray: the RT_STANDING_CARDS captures are in the scene of every ray, not in the sun's alone.
+// Only where `rt_geo_normal` marks the soldiers' pixels this frame (Object Motion): a ray that starts on one has to know him.
+// Older helpers ignore it.
+constexpr uint32_t RT_SCENE_SPRITES_EVERY_RAY = 1u << 26;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;

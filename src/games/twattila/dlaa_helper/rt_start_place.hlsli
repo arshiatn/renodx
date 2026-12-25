@@ -140,6 +140,49 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
 #endif
 }
 
+// Which flat soldier a pixel shows that the draw marked as one (TEXEL_FLAT_SOLDIER): the raster says that it is one, not which, for one draw holds
+// hundreds [NV: vk_lod_clusters render_hybridpath_hit.glsl:87-127 has her raster name the instance]. A short ray along `way`, its camera's, through
+// the drawn place `position` asks the boxes: the nearest card whose picture is solid there, else the nearest, else NO_CARD; of two within a step of
+// the 24-bit depth of the place, which it can't tell apart, the one the depth test took: the first. It commits nothing.
+// [OURS OP-464: its length, twice the depth's error and 5 cm to each side.]
+uint SoldierCardAt(float4 position, float3 way) {
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) return NO_CARD;  // no box is met there
+#endif
+#if defined(MUTANT_SOLDIER_UNKNOWN)
+  return NO_CARD;  // tests only
+#endif
+  const float reach = 2.f * DepthPlaceError(position.w) + 0.05f;
+  const float depth_step = position.w * position.w / (16777216.f * NearPlane());
+  RayDesc ray;
+  ray.Direction = normalize(way);
+  ray.Origin = position.xyz - ray.Direction * reach;
+  ray.TMin = 0.f;
+  ray.TMax = 2.f * reach;
+  uint nearest = NO_CARD;
+  float nearest_off = 0.f;
+  float nearest_t = 0.f;
+  bool nearest_passes = false;
+  SCENE_QUERY(RAY_FLAG_SKIP_TRIANGLES) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, SOLIDS, ray);
+  while (query.Proceed()) {
+    float2 at;
+    float t;
+    if (!CardMet(query.CandidateObjectToWorld3x4(), ray.Direction, query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection(), 0.f, ray.TMax, at, t)) continue;
+    const uint record_index = query.CandidateInstanceID();
+    const uint card = CardName(record_index, query.CandidateInstanceContributionToHitGroupIndex());
+    const bool passes = CardPasses(record_index, card, at);
+    const float off = max(abs(t - reach) - depth_step, 0.f);
+    if (nearest == NO_CARD || (passes && !nearest_passes) || (passes == nearest_passes && (off < nearest_off || (off == nearest_off && t < nearest_t)))) {
+      nearest = card;
+      nearest_off = off;
+      nearest_t = t;
+      nearest_passes = passes;
+    }
+  }
+  return nearest;
+}
+
 // Off by default (ruling of 12-23): a player's passes start at the drawn place and carry none of the two rays above;
 // GROUND_START_TRACED (lab builds: RENODX_TW_CONTROL_DEFINES) starts them on the traced ground. The reference's camera ray asks
 // TracedGroundPlace itself, in every build.

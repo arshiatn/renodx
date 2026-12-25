@@ -64,7 +64,7 @@ float ErrorScaleAt(float3 position, float3 normal) {
   ray.TMin = 0.f;
   ray.TMax = 0.002f;
   TRACE_SURFACE(query, ray)
-  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return IdentityExtent(position);
+  if (query.CommittedStatus() == COMMITTED_NOTHING || HIT_CARD(query) != NO_CARD) return IdentityExtent(position);
   float3 v0;
   float3 v1;
   float3 v2;
@@ -134,7 +134,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (reconnects) {
       precise const float3 shifted_target = targets[pass] * RAB_GetPTSampleTargetPdfForSurface(neighbour.translatedWorldPosition, neighbour.radiance, shifted);
       targets[pass] = shifted_target;
-      if (any(targets[pass] > 0.f)) targets[pass] *= RAB_GetConservativeVisibility(shifted, neighbour.translatedWorldPosition) ? 1.f : 0.f;
+      if (any(targets[pass] > 0.f)) targets[pass] *= PtVertexVisible(shifted, neighbour.translatedWorldPosition, neighbour.worldNormal) ? 1.f : 0.f;
 #if defined(MUTANT_VERTEX_RAY_LOST)
       targets[pass] = 0.f;  // tests only: every vertex ray said blocked
 #endif
@@ -199,7 +199,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       // As the initial path kept it: drawn again from the replay's sampler it is a last digit off, enough for some of these.
       pt_drawn_direction = pt_drawn_rays[min((uint)reservoir.rcVertexLength, 15u)];
       drawn_open = length(shift_ray - pt_drawn_direction) <= IdentityTurn(segment, start_scale, vertex_scale)
-                   && RAB_GetConservativeVisibility(replayed, reservoir.translatedWorldPosition);
+                   && PtVertexVisible(replayed, reservoir.translatedWorldPosition, reservoir.worldNormal);
     }
     const float scatter_pdf = RAB_SurfaceEvaluateBrdfPdf(receiver, direction);
     const float before_term = context.GetCheckPreRcInverseGeoTerm();

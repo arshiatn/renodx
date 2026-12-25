@@ -283,8 +283,9 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = PT_REACH;
+    start_card = from.face.soldier - 1u;
     TRACE_SURFACE(query, ray)
-    const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
     if (met == surfaces) {
       float3 sky;
       if (!hit && EscapedSky(throughput, 1u, ray.Origin, PT_SKY_DIRECTION(direction), ray.TMax, 0.f, 0.f, behind ? -from.normal : from.normal, KeptShade(), sky)) {
@@ -296,9 +297,10 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     PT_NOTE(leaving_way, (met == 0u) ? query.CommittedRayT() : pt_note_leaving_way)
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point =
-        HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);
+        HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query));
     PT_NOTE(met_cosine, abs(dot(direction, surface_point.face_normal)))
     from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
+    from.face.soldier = HIT_CARD(query) + 1u;
     from.albedo = HitAlbedo(from.position, from.normal);
   }
 }

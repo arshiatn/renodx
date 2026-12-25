@@ -23,7 +23,10 @@
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 #include "Rtxdi/Utils/Checkerboard.hlsli"  // before the resampling, which calls it without an include of its own
+#include "Rtxdi/PT/HybridShift.hlsli"  // first: its light sample's question keeps its name
+#define RAB_GetConservativeVisibility(surface, place) PtVertexVisible(surface, place, neighborReservoir.worldNormal)
 #include "Rtxdi/PT/SpatialResampling.hlsli"
+#undef RAB_GetConservativeVisibility
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
 
 #if !defined(PT_NEIGHBOURS_BY_HISTORY)

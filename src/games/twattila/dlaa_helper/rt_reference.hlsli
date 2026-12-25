@@ -439,10 +439,11 @@ bool RefBlocked(float3 origin, float3 direction, float range, uint instances, in
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) query;
+  query.TraceRayInline(scene, CardRayFlags(), instances, ray);
   uint candidates = 0u;
   while (query.Proceed()) {
+    CARD_CANDIDATE(query)
     if (++candidates > REF_MAX_CANDIDATES) {
       ++overflow;
       query.CommitNonOpaqueTriangleHit();
@@ -450,7 +451,7 @@ bool RefBlocked(float3 origin, float3 direction, float range, uint instances, in
       query.CommitNonOpaqueTriangleHit();
     }
   }
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+  return query.CommittedStatus() != COMMITTED_NOTHING;
 }
 
 // The transmittance toward the sun along a ray: 0 at an opaque or alpha-passing solid or a leaf, x ThinFilter a sheet's hit
@@ -520,6 +521,9 @@ static uint ref_cap_far_leaks = 0u;
 static uint ref_met_instance = 0u;  // the instance RefNearest's last hit lies on
 #endif
 
+// The flat soldier RefNearest's last hit lies on (rt_scene.hlsli, NO_CARD: none): the rays that leave the hit pass over his card.
+static uint ref_met_card = NO_CARD;
+
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   RayDesc ray;
@@ -527,17 +531,18 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
+  SCENE_QUERY(RAY_FLAG_NONE) query;
+  query.TraceRayInline(scene, CardRayFlags(), instances, ray);
   uint candidates = 0u;
   while (query.Proceed()) {
+    CARD_CANDIDATE(query)
     if (++candidates > REF_MAX_CANDIDATES) {
       ++overflow;
       query.Abort();
       break;
     }
 #if defined(REF_CAP_CENSUS)
-    if ((candidates == REF_CAP_NEAR + 1u || candidates == REF_CAP_FAR + 1u) && query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    if ((candidates == REF_CAP_NEAR + 1u || candidates == REF_CAP_FAR + 1u) && query.CommittedStatus() == COMMITTED_NOTHING) {
       if (candidates == REF_CAP_NEAR + 1u) {
         ++ref_cap_near_leaks;
       } else {
@@ -552,13 +557,23 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   hit_normal = 0.f;
   surface_point = (SurfacePoint)0;
   inside = false;
-  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  ref_met_card = NO_CARD;
+  if (query.CommittedStatus() == COMMITTED_NOTHING) return false;
   hit_distance = query.CommittedRayT();
   record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
 #if defined(REF_GRASS_HITS)
   ref_met_instance = query.CommittedInstanceIndex();
 #endif
   // RTXPT's point, start and face normal at the hit, as the helper's paths (R-1974, R-2365, rt_scene.hlsli HitSurfacePoint).
+  if (query.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT) {
+    ref_met_card = CardName(record_index, query.CommittedInstanceContributionToHitGroupIndex());
+    float2 card_at;
+    float card_t;
+    CardMet(query.CommittedObjectToWorld3x4(), query.WorldRayDirection(), query.CommittedObjectRayOrigin(), query.CommittedObjectRayDirection(), 0.f, 0.f, card_at, card_t);
+    surface_point = HitSurfacePoint(record_index, 0u, card_at, query.CommittedObjectToWorld3x4(), direction, ref_met_card);
+    hit_normal = surface_point.face_normal;
+    return true;  // seen from its front always
+  }
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
   hit_normal = surface_point.face_normal;
@@ -588,6 +603,7 @@ void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float
   ref_grass_hits[kind].x += 1u;
   if (!met) return;
   const uint met_instance = ref_met_instance;
+  const uint met_card = ref_met_card;
   const uint sets[2] = {GRASS, GRASS_STILL_COPIES};
   [unroll]
   for (uint set = 0u; set < 2u; ++set) {
@@ -601,6 +617,7 @@ void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float
                       && ref_met_instance == met_instance;
     ref_grass_hits[kind][set + 1u] += same ? 1u : 0u;
   }
+  ref_met_card = met_card;
 }
 
 // A ray that asks only whether something among `instances` is in its way (`sun`: with the light through leaves): grass blocks it
@@ -953,6 +970,7 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
 // the sky as the helper's paths take it (PathRadiance: SkyLight x SkyCalibration at the surface left; `contact_sky`).
 float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool contact, bool helper_sky,
                    uint2 texel, uint sample_index, inout uint overflow, inout uint cut, inout uint inside) {
+  const uint card_before = start_card;  // the first ray leaves the caller's surface; each hit's rays their own
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = origin_normal;
@@ -995,6 +1013,9 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       }
       break;
     }
+#if !defined(MUTANT_REF_HIT_CARD_LOST)  // tests only
+    start_card = ref_met_card;
+#endif
     if ((ref_word & 0xFFu) == REF_FIRST_SKY) break;
     if (solid_inside) {
       ++inside;
@@ -1028,6 +1049,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
+  start_card = card_before;
   return radiance;
 }
 
@@ -1047,6 +1069,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // lights that the T2 candidate sums: a bias by construction, not a finding.
 // Every surface two-sided, as the helper's HitSurfacePoint (RefNearest's `inside` unused: the route model, not the integral).
 float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, uint2 texel, uint sample_index, inout uint overflow) {
+  const uint card_before = start_card;
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
@@ -1074,6 +1097,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       }
       break;
     }
+#if !defined(MUTANT_REF_HIT_CARD_LOST)  // tests only
+    start_card = ref_met_card;
+#endif
     const float3 hit = surface_point.position;
     if (vertex == 0u) throughput *= ContactShade(hit_distance);
 #if defined(PATH_SEGMENT)
@@ -1119,6 +1145,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
+  start_card = card_before;
   return radiance;
 }
 

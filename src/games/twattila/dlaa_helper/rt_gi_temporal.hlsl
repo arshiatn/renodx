@@ -11,7 +11,9 @@
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
+#define RAB_GetTemporalConservativeVisibility(surface, previous, place) GiVisibleTemporal(surface, previous, place, curReservoir.normal)
 #include "Rtxdi/GI/TemporalResampling.hlsli"
+#undef RAB_GetTemporalConservativeVisibility
 #define RTXDI_ENABLE_BOILING_FILTER
 #define RTXDI_BOILING_FILTER_GROUP_SIZE 8
 #include "Rtxdi/GI/BoilingFilter.hlsli"

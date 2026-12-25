@@ -150,7 +150,7 @@ DrawnFace LastTraceFace(int2 pixel) {
 
 // Last frame's drawn triangle at `pixel`, beside KeptPosition's place.
 DrawnFace FaceBefore(int2 pixel) {
-  return DrawnFaceOf(previous_geo_normals[int3(pixel, previous_positions_slice)]);
+  return DrawnFaceOf(previous_geo_normals[int3(pixel, previous_positions_slice)], uint2(pixel), SOLDIER_BEFORE);
 }
 
 // Last frame's (the paths').
@@ -316,8 +316,26 @@ float3 PastHidden(float4 position) {
 // What the draw gave this frame's pixel. With a normal its rays leave from the drawn place (RayStart).
 DrawnFace DrawnFaceAt(int2 pixel, float4 start_place) {
   DrawnFace face = NO_DRAWN_FACE;
-  if (!OnTracedGround(start_place)) face = DrawnFaceOf(geo_normals[pixel]);
+  if (!OnTracedGround(start_place)) face = DrawnFaceOf(geo_normals[pixel], uint2(pixel), 0u);
   return face;
+}
+
+// Asks for the soldier of `face` where that is still open (SOLDIER_ASK): right before its rays are shot, never while neighbours are only looked
+// at. Last frame's pixel by last frame's camera, whose way through a place its clip rows give; asked of this frame's level, where the rays go.
+void KnowSoldier(inout DrawnFace face) {
+  if ((face.soldier & SOLDIER_ASK) == 0u) return;
+  const uint2 pixel = uint2(face.soldier & 0x7FFFu, (face.soldier >> 15) & 0x7FFFu);
+  const bool before = (face.soldier & SOLDIER_BEFORE) != 0u;
+  face.soldier = 0u;
+  if ((flags & CARDS_MET) == 0u) return;
+  const float4 position = before ? KeptPosition(pixel) : positions[pixel];
+  float3 way = position.xyz - sun[uint2(1, 0)].xyz;
+  if (before) {
+    const float4 clip = ClipOf(position.xyz, previous_view_projection);
+    way = cross(previous_view_projection[0].xyz - clip.x / clip.w * previous_view_projection[3].xyz,
+                previous_view_projection[1].xyz - clip.y / clip.w * previous_view_projection[3].xyz);
+  }
+  face.soldier = SoldierCardAt(position, way) + 1u;
 }
 
 // Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this

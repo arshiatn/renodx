@@ -116,7 +116,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Squared spacing: a point at `along` stands for a stretch in proportion to it.
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
-    if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+    sun_cards_only = true;  // the sun's own cards of the flat soldiers are asked below
+    const bool sun_open = toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE);
+    sun_cards_only = false;
+    if (sun_open) {
       if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {
         // By rays, let through or not by chance [NVIDIA: stochastic transparency, SmokeTransmittance]: the points of the march are
         // random too, and all the particles a ray would be 92 to 300 where all stands in smoke.
