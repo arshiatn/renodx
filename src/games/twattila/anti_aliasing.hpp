@@ -300,12 +300,13 @@ struct GuidesCamera {
   uint32_t water_guide = WATER_GUIDE_CONSTANT;  // Settings::water_guide (Attila's guide)
   float water_fade_motion = 1.f;  // WATER_GUIDE_FADED's motion to the constant: one display pixel in render pixels
   uint32_t water_census = 0;      // 1: a traced frame's water motion census (u4)
-  uint32_t late_layers = 0;       // aa_rr_late_guides: LATE_*
+  uint32_t late_layers = 0;       // aa_rr_late_guides: LATE_*; aa_rr_guides_models: WATER_ALONE
 };
 constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (WaterBed)
 constexpr uint32_t LATE_SEA = 2;         // b2 too
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
 constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
+constexpr uint32_t WATER_ALONE = 32;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
@@ -1061,6 +1062,9 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                   | ((water_bed.frame == runtime.frame && runtime.settings.water_guide != WATER_GUIDE_WATER_ONLY) ? LATE_BED : 0u)
                   | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u)
                   | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u);
+  } else if (targets == nullptr && runtime.objects.sun_guides_frame == runtime.frame
+             && (bridge.hit_distance_filled || bridge.hit_distance_written || !bridge.hit_distance_fill)) {
+    late_layers = WATER_ALONE;
   }
   const GuidesCamera guides_camera = {
       .inverse_view_projection = runtime.camera.inverse_view_projection,

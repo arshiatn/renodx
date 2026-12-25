@@ -2339,7 +2339,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                          wet_count, wet_seen, wet_black), must_fail);
     };
     skin_row("K1 bare skin, dry and under the water", false);
-    late_mutant("(game_stencil[id.xy].g & 3u) == 3u", "false");
+    late_mutant("game_stencil[id.xy].g & 15u", "0u");
     skin_row("K1 arm: the late pass without the models' stencil", true);
     runtime.objects.rr_late_guides = late_shader;
     std::swap(full, skinny);

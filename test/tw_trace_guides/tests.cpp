@@ -36,8 +36,8 @@
 // G2 (12-25, OLBR's review; bars before their data) below 100 %, at 1920 x 1080 and 2227 x 1253: the guides in the render size are, bit for
 //    bit, those of the same shader and constants over the whole display (the form before), by G-1's own digests; nothing is
 //    written beyond the last 8 x 8 group; over the whole display the two differ.
-// L1 the lighting models (12-22, R-2610; bars before their data), a stencil of 1, 3, 2, 0x83 by columns, on the skin (& 3 = 3)
-//    channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
+// L1 the lighting models (12-22, R-2610; bars before their data), a stencil of 1, 3, 2, 0x83, 0xFF (a ship's inside, 12-25: no skin and no
+//    plant) by columns, on the skin (& 15 = 3) channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
 //    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
 //    compute t11 are after it what they were; the stencil read from the game's texture, no copy of it made.
 //    Its normals' fourth channel is GUIDE_SKIN (material_id.hlsli) where the sun of rt_sun lights it, every other pixel's 0 (12-24, bars before
@@ -45,7 +45,8 @@
 //    light, seen where its highlight is 0: none; the same skin facing the sun: the bit. Compute t12 is after it what it was.
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
 // L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
-//    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
+//    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before, with a stencil one less
+//    than before the sea (12-25: a ship's body round it; its alpha has the water flag's bit).
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
 //    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_SKIN more on the skin, which the sun lights, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
@@ -651,22 +652,22 @@ int main(int argc, char** argv) {
 
   // L1 - L3: the lighting models.
   {
-    constexpr std::array<uint32_t, 4> MODELS = {1, 3, 2, 0x83};
-    const auto is_skin = [&](size_t index) { return (MODELS[(index % W) / 8 % 4] & 3) == 3; };
+    constexpr std::array<uint32_t, 5> MODELS = {1, 3, 2, 0x83, 0xFF};
+    const auto is_skin = [&](size_t index) { return (MODELS[(index % W) / 8 % MODELS.size()] & 15) == 3; };
     const auto is_left = [](size_t index) { return index % W < W / 2; };
     const auto row_of = [](size_t index) { return index / W / 8 % 3; };  // turned, turned without wrap light, that facing the sun
     std::vector<uint32_t> stencil(size_t{W} * H);
     std::vector<uint32_t> channel_1(stencil.size());
     std::vector<uint32_t> channel_3(stencil.size());
     for (size_t index = 0; index < stencil.size(); ++index) {
-      stencil[index] = (MODELS[(index % W) / 8 % 4] << 24) | 0x800000u;
+      stencil[index] = (MODELS[(index % W) / 8 % MODELS.size()] << 24) | 0x800000u;
       channel_3[index] = is_skin(index) ? ((row_of(index) == 0) ? SKIN_WRAPPED : SKIN_BARE) : 0x00405060u;
       channel_1[index] = (row_of(index) == 2) ? NORMAL_TO_SUN : NORMAL_TURNED;
     }
     GBuffer modelled = gbuffer;
     modelled.depth = MakeDepth(W, H, 1, stencil.data());
     for (size_t index = 0; index < stencil.size(); ++index) {
-      if (is_left(index)) stencil[index] = (1u << 24) | 0x900000u;
+      stencil[index] = is_left(index) ? ((1u << 24) | 0x900000u) : (stencil[index] - (1u << 24));
     }
     const Depth with_water = MakeDepth(W, H, 1, stencil.data());
     CHECK("setup", modelled.depth.srv != nullptr && with_water.srv != nullptr);

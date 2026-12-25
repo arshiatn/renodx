@@ -48,7 +48,7 @@
 // 13. (12-22, R-2610) Ray Reconstruction's guides (aa_rr_guides_models) over random channel 3 bytes, on skin its mask: a skin pixel
 //     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
 //     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
-//     stencil most skin pixels miss.
+//     stencil most skin pixels miss. (12-25, R-3037) By the stencil's four low bits, as the game's reflections ask: skin 3, water 1 or 0.
 // 14. (12-22, R-1959; written before its data) The samples' planes, through OnSunDraw: with Back-Face Rejection on, the planes' first level has
 //     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
 //     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
@@ -2573,16 +2573,18 @@ void Guides() {
     std::array<size_t, 2> pixels = {};
     std::array<size_t, 2> flagged = {};
     for (size_t index = 0; index < got.size(); ++index) {
-      const size_t skin = (scene.stencil[index] & 3) == 3 ? 1 : 0;
+      const uint32_t game_model = scene.stencil[index] & 15u;
+      const size_t skin = game_model == 3 ? 1 : 0;
       const bool flag = ((bytes[index] >> 24) & 4u) != 0;
+      const bool water = flag && (!bound || game_model <= 1);
       double furthest = 0;
       for (size_t channel = 0; channel < 3; ++channel) {
         const double colour = colours[index][channel] / 255.0;
-        const double standard = flag ? 0.0 : colour * colour * (1.0 - colours[index][3] / 255.0);
+        const double standard = water ? 0.0 : colour * colour * (1.0 - colours[index][3] / 255.0);
         const double wanted = (skin != 0 ? colour : standard);
         furthest = std::max(furthest, std::abs(got[index][channel] - wanted * 255.0));
       }
-      const bool own = (skin != 0 ? specular[index] == grey[index] && roughness[index] == plain_roughness[index] : (roughness[index] == 8) == flag);
+      const bool own = (skin != 0 ? specular[index] == grey[index] && roughness[index] == plain_roughness[index] : (roughness[index] == 8) == water);
       const size_t fits = (furthest <= 0.6 && own) ? 1 : 0;
       ++pixels[skin];
       right[skin] += fits;
