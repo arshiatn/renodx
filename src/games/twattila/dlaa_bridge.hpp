@@ -2687,8 +2687,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
       refusal.refused = bridge.shared->dlss_refused;
       refusal.output = {bridge.width, bridge.height};
       refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
-                          ? std::format("DLSS does not run ({}): FSR runs in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
-                          : std::format("DLSS could not start ({}): FSR runs in its place until the game restarts.", bridge.status));
+                          ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
+                          : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
       renodx::utils::log::w("[Total War] ", refusal.text);
     }
   }
@@ -2748,6 +2748,12 @@ inline bool DlssRefused(const DlssChoice& choice = {}) {
     refusal.choice = choice;
   }
   return refusal.refused != 0;
+}
+
+// The pages' line: why DLSS does not run (empty: it does). Whether FSR took its place says the status below it.
+inline std::string DlssRefusalText() {
+  const std::shared_lock lock(bridge.dlss_refusal.mutex);
+  return (bridge.dlss_refusal.refused != 0) ? bridge.dlss_refusal.text : std::string();
 }
 
 // A present through frame generation (the frame and HUD-less frame written on `context` before this): the helper copies

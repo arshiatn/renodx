@@ -673,7 +673,9 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
     const std::shared_lock lock(internal::state.mutex);
     output = internal::OutputSize(width, height);
   }
-  // AaSettings' method: FSR in DLSS's place when DLSS could not start on this GPU.
+  // DLSS refused is asked for again at another of the game's own scales. AaSettings' method: FSR in DLSS's place while the helper
+  // refuses DLSS.
+  twattila::feature_settings::game_render_scale.store(static_cast<float>(width) / static_cast<float>(output[0]), std::memory_order_relaxed);
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   return twattila::dlaa_bridge::Prepare(device, output[0], output[1], false, rays, twattila::frame_generation::Format(), false,
                                         twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend, 0u, false,

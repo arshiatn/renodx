@@ -4572,6 +4572,10 @@ inline void DrawAntiAliasing(bool advanced) {
     performance = state.performance;
   }
   ImGui::Separator();
+  if (const std::string refusal = twattila::dlaa_bridge::DlssRefusalText();
+      !refusal.empty() && upscaler.load() == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS)) {
+    ImGui::TextWrapped("%s", refusal.c_str());
+  }
   ImGui::TextWrapped("%s", status.c_str());
   if (completed != 0 && status.find(" active") != std::string::npos) {
     if (output != extent) {

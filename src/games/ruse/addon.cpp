@@ -1519,6 +1519,18 @@ void ConfigureAddon() {
       });
     }
     settings.push_back(dlss_preset);
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
+        .section = AA_SECTION,
+        .on_draw = [] {
+          ImGui::TextWrapped("%s", twattila::dlaa_bridge::DlssRefusalText().c_str());
+          return false;
+        },
+        .is_visible = [] {
+          return ruse::bridge::state.enabled && ruse::bridge::state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS
+                 && !twattila::dlaa_bridge::DlssRefusalText().empty();
+        },
+    });
     // The game's MSAA off under ours (Option.ini MainRTAA: RUSE.exe's anti-aliasing list at rva 0x1083AFC pairs 1, 2, 4,
     // 8, 8.5, 16, 16.5 with "1x", "2x", "4x", "8x CSAA", "8x MSAA", "16x CSAA", "16x MSAA"), for the game's next start
     // (it reads the file before its device); its value back with Game's.

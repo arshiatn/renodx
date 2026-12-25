@@ -756,6 +756,13 @@ int RunCase(std::string_view name) {
     };
     refused();
     const DWORD helper_id = GetProcessId(bridge.process);
+    // The page's sizes, asked for before FSR's first frame (DLSQ's NIT 3; bar of 12-25 12:5x, before any run).
+    bool answered = false;
+    for (const auto started = Clock::now(); !answered && MsSince(started) < END_LIMIT;) {
+      answered = menus.Frame([&] { return AskRenderSizes(menus.game.context.Get(), 1u << RENDER_SIZES_DLSS); });
+    }
+    const auto sizes = NgxRenderSizes(RENDER_SIZES_DLSS, {bridge.width, bridge.height});
+    Check(answered && sizes && (*sizes)[RENDER_SIZES_PERFORMANCE].width == 1920 && DlssRefused(choice), "a refused DLSS still has its render sizes");
     menus.upscaler = UPSCALER_FSR;
     menus.EvaluateSoon(false, "FSR in its place");
     bool all = true;

@@ -10,6 +10,7 @@
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
+// D7 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -182,6 +183,20 @@ int main() {
     is_shown = is_shown && (*ground)->is_visible();
   }
   Check(is_shown && (*ground)->section == page::AA_SECTION && more != attila.end() && ground < more, "D6 Sharper Ground: under Anti-Aliasing and Upscaling, always shown, above More Options");
+  // D7.
+  {
+    auto& refusal = bridge_api::bridge.dlss_refusal;
+    const auto runs_fsr = [] { return feature::AaSettings({.method = 5.f}).method == aa::Method::FSR; };
+    feature::game_render_scale.store(0.5f);
+    const bool asked = !runs_fsr();
+    refusal.refused = bridge_api::DLSS_REFUSED_FEATURE;
+    const bool stays = runs_fsr() && runs_fsr();
+    feature::game_render_scale.store(0.77f);
+    const bool again = !runs_fsr() && refusal.refused == 0 && refusal.ask_again;
+    refusal.ask_again = false;
+    feature::game_render_scale.store(0.f);
+    Check(asked && stays && again, "D7 DLSS refused at the game's own scale: FSR there, DLSS asked for again at another scale");
+  }
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

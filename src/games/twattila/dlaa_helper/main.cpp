@@ -2144,8 +2144,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
-  // DLSS's, its runtime started for them.
+  // DLSS's, its runtime started for them; anew after a refused feature (a preset picked in a menu before FSR's first frame asks for them:
+  // all zero, they would be kept as known and the page would lose its DLSS modes). The addon's refusal stands until it takes it back.
   const auto dlss_render_sizes = [&](uint32_t output_width, uint32_t output_height) {
+    if (backend.Unavailable() == twattila::dlaa_bridge::DLSS_REFUSED_FEATURE) {
+      backend.AskAgain();
+    }
     if (!backend.Settled()) {
       wait_scene_device();
     }

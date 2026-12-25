@@ -724,9 +724,9 @@ class Backend {
       const auto& selected = sizes[choice.mode];
       if (feature_ != nullptr) {
         // The card idle first [NV: Donut src/render/DLSS-DX12.cpp:114 waitForIdle; DLSS Programming Guide 5.5], also with what this request queued
-        // before (its wait for the game's own work): Windows defers a destruction until everything queued before it is done [Microsoft:
-        // D3DDDICB_DESTROYALLOCATION2FLAGS, AssumeNotInUse]. Not proven done on a live device (a removed one runs none): this request
-        // only, the next asks again.
+        // before (its wait for the game's own work): Windows defers a destruction until everything queued before it is done, unless the driver
+        // vouches for it [Microsoft: D3DDDICB_DESTROYALLOCATION2FLAGS, AssumeNotInUse; which one NVIDIA's passes is not known]. Not proven
+        // done on a live device (a removed one runs none): this request only, the next asks again.
         if (device_->GetDeviceRemovedReason() == S_OK) {
           idle_context_->Signal(idle_fence_.Get(), ++idle_value_);
           idle_context_->Flush();

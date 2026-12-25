@@ -17,6 +17,10 @@
   Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: when NVIDIA's runtime refuses DLSS (not enough video memory, say), it is asked once more, then FSR is tried in its
+  place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
+- Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
+  memory. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's

@@ -1806,6 +1806,15 @@ void BuildRuntimeData() {
           },
           .is_visible = [] { return aa_sliders.dlss_mode != 0.f && twshogun2::game_dlss::DisplaySize()[0] != 0; },
       },
+      new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .section = aa_section,
+          .on_draw = [] {
+            ImGui::TextWrapped("%s", twattila::dlaa_bridge::DlssRefusalText().c_str());
+            return false;
+          },
+          .is_visible = [] { return aa_sliders.method == 5.f && !twattila::dlaa_bridge::DlssRefusalText().empty(); },
+      },
       // The old add-on's Advanced settings (debugging and extra information).
       twattila::graphics_page::MoreOptions(aa_section, &more_aa, [] { return true; }),
       toggle("Jitter", &aa_sliders.jitter, 1.f, "Camera jitter (fixes the game's DLSS)", aa_section,

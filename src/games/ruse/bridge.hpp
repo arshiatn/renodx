@@ -370,7 +370,10 @@ inline const char* UpscalerName() {
 // format changes). FSR in DLSS's place while the helper refuses DLSS (not saved, so DLSS comes back once it can: Attila's
 // AaSettings).
 inline bool PrepareHelper(ID3D11Device* proxy) {
-  const bool dlss_refused = twattila::dlaa_bridge::DlssRefused({.upscaler = state.upscaler, .preset = state.dlss_preset});
+  // The game owns its scale (its Render size reduction): refused at one, asked for again at another.
+  const bool dlss_refused = twattila::dlaa_bridge::DlssRefused({.upscaler = state.upscaler,
+                                                                .preset = state.dlss_preset,
+                                                                .quality = static_cast<float>(state.width) / static_cast<float>(state.display_width)});
   return twattila::dlaa_bridge::Prepare(
       proxy, state.display_width, state.display_height, state.guides, state.ray_tracing, twattila::frame_generation::Format(), state.reflections,
       ((state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS && dlss_refused) ? twattila::dlaa_bridge::UPSCALER_FSR
