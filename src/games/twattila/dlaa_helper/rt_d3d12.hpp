@@ -5604,7 +5604,16 @@ class RtScene12 {
         Paths(*block, version, request.header.request == 3);
     }
     if (Lost()) {
-      *report = std::format("the device was lost at {}", request.path.filename().string());
+      // Lost() also stands for a wait that ran out on a live device (WaitFor): a crowded card, not a removed one.
+      const HRESULT reason = RemovedReason();
+      std::string why = "a request could not be recorded on a live device";
+      if (FAILED(reason)) {
+        why = std::format("removed, reason 0x{:08X}", static_cast<uint32_t>(reason));
+      } else if (timed_out_) {
+        why = std::format("not removed: the GPU did not finish within {} ms, fence {} of {}", std::max(FENCE_TIMEOUT, test_fence_wait_ms),
+                          stall_.completed, stall_.wanted);
+      }
+      *report = std::format("the device was lost at {} ({})", request.path.filename().string(), why);
       return false;
     }
     return true;

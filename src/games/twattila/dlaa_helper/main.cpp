@@ -397,6 +397,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             (initialized == NGFX_Result_Success ? "on" : "off"), static_cast<int>(initialized))
                     .c_str());
   }
+  // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): the player and the game's helper read it, the
+  // resident mode does not.
+  const auto read_fence_wait = [] {
+    if (std::array<wchar_t, 16> value = {};
+        GetEnvironmentVariableW(L"RENODX_TW_FENCE_WAIT_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      twattila::dlaa_helper::test_fence_wait_ms = std::wcstoul(value.data(), nullptr, 10);
+      LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
+                              twattila::dlaa_helper::test_fence_wait_ms)
+                      .c_str());
+    }
+  };
 #if defined(RENODX_RECORDER)
   // The player: a recording's requests on a scene of its own on the first adapter, no game (rt_d3d12.hpp PlayRecording; Nsight
   // Graphics' frame boundary before each trace); its dump <recording>\play by default, its log renodx-tw-play.log there.
@@ -414,6 +425,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::filesystem::create_directories(dump, made);
     _wfopen_s(&log_file, (dump / L"renodx-tw-play.log").c_str(), L"w");
     LogWithTime(std::format("[TW player] DRED details {} (--no-dred: off).", (dred ? "on" : "off")).c_str());
+    read_fence_wait();
     ComPtr<IDXGIFactory4> play_factory;
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
@@ -467,6 +479,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                  },
                                                  &report);
     if (!played && report.empty()) report = player->Status();
+    if (FAILED(player->RemovedReason())) {
+      ReShadeLogMessage(nullptr, 0, player->LostReport().c_str());
+    }
     player->Close();  // waits for its last requests: the debug layer's messages about them too
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
@@ -512,15 +527,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's): ray tracing's device removed at the n-th trace request (counted below).
   const uint32_t test_removal_trace = twattila::dlaa_helper::TestRemoval().trace;
   uint32_t test_traces = 0;
-  // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
-  // returned above (neither reads it).
-  if (std::array<wchar_t, 16> value = {};
-      GetEnvironmentVariableW(L"RENODX_TW_FENCE_WAIT_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
-    twattila::dlaa_helper::test_fence_wait_ms = std::wcstoul(value.data(), nullptr, 10);
-    LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
-                            twattila::dlaa_helper::test_fence_wait_ms)
-                    .c_str());
-  }
+  read_fence_wait();
 #if defined(RENODX_AFTERMATH)
   // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
   // dumps, its GFSDK_Aftermath_Lib.x64.dll next to the helper loaded only then, before this process's first device (its
