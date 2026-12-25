@@ -1305,7 +1305,10 @@ constexpr twattila::unreal_motion::Host LEAF_MOTION = {
 
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() == reshade::api::device_api::d3d11) {
-    twattila::unreal_motion::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
+    // The draws' own device: DrawMotion takes it from the unwrapped context.
+    auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    twattila::unreal_motion::Release(native);
     expeditionsrome::dlss::contact_shadows::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::sun_light::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));
     expeditionsrome::dlss::ue_effects::Release(reinterpret_cast<ID3D11Device*>(device->get_native()));

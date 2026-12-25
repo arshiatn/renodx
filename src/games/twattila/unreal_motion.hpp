@@ -337,10 +337,13 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     constexpr uint32_t PICTURE_ROWS = 0b1111;
     uint32_t rows_read = 0;
     bool reads_last_frame = false;
-    for (size_t at = 2; at < program.tokens.size(); at += dxbc::Length(program.tokens, at)) {
+    size_t token_count = 0;
+    for (size_t at = 2; at < program.tokens.size(); at += token_count) {
+      token_count = dxbc::Length(program.tokens, at);
+      if (token_count == 0) break;
       const uint32_t opcode = program.tokens[at] & 0x7FF;
       if (opcode == dxbc::OP_CUSTOMDATA || opcode == dxbc::OP_DCL_CONSTANT_BUFFER) continue;
-      const size_t end = at + dxbc::Length(program.tokens, at);
+      const size_t end = at + token_count;
       for (size_t next = dxbc::internal::FirstOperand(program.tokens, at); next < end;) {
         dxbc::Operand operand;
         const size_t length = dxbc::ParseOperand(program.tokens, next, end, &operand);

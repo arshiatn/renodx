@@ -2132,7 +2132,7 @@ constexpr uint32_t WIND_LAST_ROWS = 19;
 constexpr uint32_t WIND_ROWS = 2 * WIND_LAST_ROWS;
 
 // A vertex shader of Unreal 4 made one that draws where its surface was: its whole program twice, as written and with last frame's rows, all of the
-// game's outputs in temporaries. Its outputs: o0 (MOTION0) this frame's clip place and o1.xyw (MOTION1) last frame's, both without their jitter, and
+// game's outputs in temporaries. Its outputs: o0 (MOTION0) this frame's clip place and o1 (MOTION1) last frame's, both without their jitter, and
 // SV_Position (o2), the first run's as the game draws it [NV: Donut gbuffer_vs.hlsl:99-114, motion_vectors.hlsli:27-41; Epic's own velocity vertex
 // shaders in both games read the same rows]. Empty: not patched (AddPreviousPosition's reasons; no whole SV_Position; the View or the wind read
 // by an index).
@@ -2188,7 +2188,7 @@ inline std::vector<uint8_t> AddLastPlace(std::span<const uint8_t> code, const La
       if (outputs_declared) continue;
       outputs_declared = true;
       patched.insert(patched.end(), {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), NOW,
-                                     OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xB), LAST,
+                                     OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), LAST,
                                      OP_DCL_OUTPUT_SIV | (4u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), POSITION, internal::VALUE_POSITION});
       continue;
     }
@@ -2215,9 +2215,9 @@ inline std::vector<uint8_t> AddLastPlace(std::span<const uint8_t> code, const La
   constexpr uint32_t ZWZW = 0xEE;
   constexpr uint32_t NEGATED = 1u | (1u << 6);  // an extended operand's modifier
   const auto swizzled = [](uint32_t type, uint32_t swizzle, uint32_t indices) { return 2u | (1u << 2) | (swizzle << 4) | (type << 12) | (indices << 20); };
-  // mov to, from.xyzw; then mad to.xy, -jitter, from.wwww, from.xyzw.
-  const auto place_without_jitter = [&](uint32_t to, uint32_t mask, uint32_t from, uint32_t jitter_parts) {
-    patched.insert(patched.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, mask & 0xC), to,
+  // mov to.zw, from.xyzw; then mad to.xy, -jitter, from.wwww, from.xyzw.
+  const auto place_without_jitter = [&](uint32_t to, uint32_t from, uint32_t jitter_parts) {
+    patched.insert(patched.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xC), to,
                                    swizzled(internal::OPERAND_TEMP, XYZW, 1), from,
                                    OP_MAD | (11u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x3), to,
                                    swizzled(CONSTANTS, jitter_parts, 2) | 0x80000000u, NEGATED, place.view_slot, place.jitter_row,
@@ -2225,15 +2225,15 @@ inline std::vector<uint8_t> AddLastPlace(std::span<const uint8_t> code, const La
   };
   const uint32_t position_now = now_at + position->reg;
   const uint32_t position_last = last_at + position->reg;
-  place_without_jitter(NOW, 0xF, position_now, XYZW);
-  place_without_jitter(LAST, 0xB, position_last, ZWZW);
+  place_without_jitter(NOW, position_now, XYZW);
+  place_without_jitter(LAST, position_last, ZWZW);
   patched.insert(patched.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0xF), POSITION,
                                  swizzled(internal::OPERAND_TEMP, XYZW, 1), position_now, OP_RET | (1u << 24)});
   patched[1] = static_cast<uint32_t>(patched.size());
   program.tokens = std::move(patched);
   return internal::ReplaceChunks(code, program, program.offsets.size(), output_chunk, {},
                                  {{.name = "MOTION", .index = 0, .component_type = internal::TYPE_FLOAT, .reg = NOW, .mask = 0xF},
-                                  {.name = "MOTION", .index = 1, .component_type = internal::TYPE_FLOAT, .reg = LAST, .mask = 0xB, .rw_mask = 0x4},
+                                  {.name = "MOTION", .index = 1, .component_type = internal::TYPE_FLOAT, .reg = LAST, .mask = 0xF},
                                   {.name = "SV_Position", .system_value = internal::VALUE_POSITION, .component_type = internal::TYPE_FLOAT, .reg = POSITION, .mask = 0xF}});
 }
 
