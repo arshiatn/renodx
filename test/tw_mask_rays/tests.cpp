@@ -11,7 +11,7 @@
 //   rays    every ray that is not within the card's sampling error of the cut-off (8 bits of a texel [D3D11.3 7.18.7], one code
 //           of the format's) has the CPU's answer; under 2 % are left out. In every frame from the first whole mask on.
 //   bakes   once the helper baked its micromaps (cells gpu, cpu) the picture is the same bit for bit as before them, and the
-//           cards that can have any have one: all but the one with two address modes.
+//           cards that can have any have one: all but the two with two address modes.
 //   edges   (ramp) ten cut-offs on one 2048 x 512 BC3 sawtooth with mips: each edge within 1 texel of its place. Fault: DEFINE_KEEP_TOP left out.
 //   rewrite the game writes the third mask after its bake, other holes: from its next capture on (RT_MASK_REWRITTEN, rt_core.hpp KeepMasks)
 //           the card has them, its twin the old ones, and it is not baked again. Fault: the bit left out.
@@ -50,6 +50,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -132,7 +133,7 @@ constexpr std::array<Mask, CARDS> MASKS = {{
     {.name = "R8, mirrored, 0.2", .width = 512, .height = 256, .cutoff = 0.2f, .address_u = MIRROR, .address_v = MIRROR, .uv = {-1.f, 0.f, 2.f, 2.f}},
     {.name = "RGBA8, blue, border", .format = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 512, .height = 512, .channel = 2, .cutoff = 0.4f, .address_u = BORDER, .address_v = BORDER, .uv = {-0.25f, -0.25f, 1.25f, 1.25f}},
     {.name = "R8, clamped and wrapped", .width = 256, .height = 512, .address_u = CLAMP, .address_v = WRAP, .uv = {-0.5f, 0.f, 1.5f, 3.f}},
-    {.name = "R8, wrapped twice, 0.8", .width = 2048, .height = 2048, .cutoff = 0.8f, .uv = {0.f, 0.f, 2.f, 2.f}},
+    {.name = "R8, wrapped twice, border, 0.8", .width = 2048, .height = 2048, .cutoff = 0.8f, .address_v = BORDER, .uv = {0.f, 0.f, 2.f, 2.f}},
     {.name = "BC1 sRGB, its one bit", .format = DXGI_FORMAT_BC1_UNORM_SRGB, .width = 1024, .height = 1024, .channel = 3},
     {.name = "R8 at 0.5, the third's bytes", .width = 512, .height = 512},
 }};
@@ -565,8 +566,9 @@ int main(int argc, char** arguments) {
   std::array<uint32_t, 2> counted = {};
   std::array<std::array<double, 2>, 2> ambient_means = {};  // the same two parts: of the first picture that is used and of the last
   bool untold_cut = false;                                  // rt_core.hpp Trace: camera_cut::untold_cut
+  bool paused = false;
   for (uint32_t frame = 0; frame < frames; ++frame) {
-    if (start && frame == IDLE_AT) {
+    if (start && frame == IDLE_AT && !std::exchange(paused, true)) {
       Sleep(IDLE_MS);
       if (bridge_api::RayTracingDevice() == helper_device) End("the helper kept its scene through the pause");
       helper_device = bridge_api::RayTracingDevice();
@@ -675,6 +677,13 @@ int main(int argc, char** arguments) {
                                                                .di_flags = (untold_cut && !untold) ? bridge_api::RT_DI_RESET : 0u});
     if (bridge.failed) End(bridge.status.c_str());
     if (!traced) {
+      if (start && bridge_api::TraceStarting()) {
+        // rt_core.hpp Trace: the wait for the masks begins with the scene. Its programs take seconds on a busy PC: no frame of the cell's goes by.
+        if (!fault || cell == "start") {
+          writer.NewScene();
+        }
+        --frame;
+      }
       Sleep(20);
       continue;
     }
@@ -795,7 +804,7 @@ int main(int argc, char** arguments) {
       not_baked += failures;
     }
   }
-  bar(moving ? "no bakes" : "micromaps for all cards but the one with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 1)) && not_baked == 0);
+  bar(moving ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
   if (grass) {
     // Each tooth is kept from its cut-off on: texel i's middle (i + 0.5) holds 8 i / 255. Every row of pixels, every edge into the shadow.
     double worst = 0.;
