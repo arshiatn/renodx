@@ -26,13 +26,17 @@
 // B16 o3 with the sun less o3 without, eye 30 and 6 m up, the sun ahead 40, 25 and 10 degrees high, five shaders: of the pixels with less than .999 of the
 //    game's highlight 99.5 % within 1 / 100 of the form in double from the card's own words (WaveWorks' OceanSurfacePS.hlsl:427-448 with the game's
 //    highlights, whose light and widths are worked out here again from the shader's constants), or within 1 / 500 of the waves' brightest there. Why 99.5: by
-//    sums before any run the words' own rounding costs up to .07 %, P25 and P31 cost 2 % or more.
+//    sums before any run the words' own rounding costs up to .07 %, P25 and P31 cost 2 % or more. Of the bright ones (over 1 / 100 of the brightest) 98 %: the
+//    rounding costs up to 1.2 % of them, P32 7 % or more at 10 degrees. The sun's light of the waves is asked whether or not the game's one wave looks at it.
 // B17 close by (every wave spread at its floor), the sun mirrored by the level water: 99.9 % of the pixels within 1 / 1000 of the brightest highlight of the game's.
 // B18 the form against the exact integral over the game's highlights, the waves as the words say (no waves drawn), the game's share taken out of the card's light: sun 40,
 //    25, 15 and 8 degrees, eye 30 and 6 m: each band of distance (100, 200, 400 m on) with a mean share under .5 within 10 %.
+// B21 the same pixel by pixel, sun 15 and 8 degrees: the differences add up to at most 10 % of the light (by sums 2 to 5 %; round widths 21 to 43 %, P33): the
+//    path's width, which a band's mean can not show.
 // B19 no sun colour, the sun 5 degrees under the horizon, no HDR, or none of the light let through (no water over the bed: the factor the game's shadow stands in
 //    too): 99.9 % of the pixels the game's bits in all four targets; with the sun and HDR those of o0, o1 and o2. Five shaders.
 // B20 Flatter Waves, eye 300 m up, 40 degrees down, HDR and the sun ahead: where its wave is the game's (seen at .4 or steeper) 99.9 % the game's bits in all four targets.
+// B22 From Waves' build is made from the shaders as the game has them: the caustics' and the wave normal's patches in them. Five shaders.
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
 // Flatter Waves (PatchFlatWaves; F4 is tw_rt_open_sky's part 17, F8 tw_unified_paths'), the shaders with their wave's normal in them (PatchWaveNormal), as in the game:
 // F1 the two words, eye 60, 23, 10 and 3 degrees down, five shaders: the shader's own wave through NVIDIA's clampShadingNormal in double, x and z within .001 on
@@ -55,7 +59,8 @@
 // blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15) |
 // P25 the highlights' widths left out, P26 the sun's direction not turned round (wiring), P31 their light and widths by a natural logarithm (B16) | P27 the
 // game's share taken as 0 (B17) | P28 WaveWorks' own V.y (1 + Lambda V) for the seen area (B18; judged in double) | P29 HDR not asked (B19) | P30 From Waves'
-// build in Flatter Waves' place (B20) |
+// build in Flatter Waves' place (B20) | P32 the block only where the game's one wave looks at the sun (B16, 10 degrees) | P33 the highlights as wide across the
+// sun's direction as along it (B21) |
 // FF1 a threshold of .2, FF2 the game's own wave in the words (F1; the card's words judged by them) | FF3 the bed bent by the flatter wave (F2) | FF4 the choice not
 // handed to the frame (F3) | FF5 the lobe not handed over: the amount at the turned ray (F5) | FF6 a flat river blurred as near water (F6) | FF7 the half vector for
 // the normal (F7) | FF10 the bed's share by the game's own wave (F10).
@@ -560,8 +565,8 @@ void SetHdrSun(double elevation, double azimuth, double colour, bool hdr) {
 }
 Vec ToSun() { return {-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]}; }
 
-// The four targets of a river's draw, the game's or ours.
-std::array<std::vector<Half4>, 4> RiverTargets(uint32_t hash, bool ours) {
+// The four targets of a river's draw, the game's or ours; those before `first` are not read.
+std::array<std::vector<Half4>, 4> RiverTargets(uint32_t hash, bool ours, size_t first = 0) {
   NextFrame();
   ClearTargets(-1.f);
   if (ours) {
@@ -571,7 +576,7 @@ std::array<std::vector<Half4>, 4> RiverTargets(uint32_t hash, bool ours) {
     context->Draw(6, 0);
   }
   std::array<std::vector<Half4>, 4> read;
-  std::ranges::transform(scene.targets, read.begin(), [](const auto& target) { return Read<Half4>(target.Get()); });
+  for (size_t index = first; index < read.size(); ++index) read.at(index) = Read<Half4>(scene.targets[index].Get());
   return read;
 }
 
@@ -627,13 +632,23 @@ std::array<double, 2> SeenArea(const Vec& way, const Lobe& lobe) {
   return {seen, seen - level};
 }
 
-// The density of the slope `tilt`, `width` added to both variances.
-double SlopeDensity(const Slopes& tilt, const Lobe& lobe, double width) {
-  const auto [x_x, z_z, x_z] = Covariance(lobe);
-  const double determinant = ((x_x + width) * (z_z + width)) - (x_z * x_z);
+// The density of the slope `tilt`, the covariance `more` (x x, z z, x z) added to the waves'.
+double SlopeDensity(const Slopes& tilt, const Lobe& lobe, const Vec& more) {
+  Vec whole = Covariance(lobe);
+  for (size_t part = 0; part < whole.size(); ++part) whole[part] += more[part];
+  const auto [x_x, z_z, x_z] = whole;
+  const double determinant = (x_x * z_z) - (x_z * x_z);
   const double x = tilt[0] - lobe.mean[0];
   const double z = tilt[1] - lobe.mean[1];
-  return std::exp(-0.5 * ((x * x * (z_z + width)) + (z * z * (x_x + width)) - (2. * x * z * x_z)) / determinant) / (2. * std::numbers::pi * std::sqrt(determinant));
+  return std::exp(-0.5 * ((x * x * z_z) + (z * z * x_x) - (2. * x * z * x_z)) / determinant) / (2. * std::numbers::pi * std::sqrt(determinant));
+}
+
+// A highlight that is round about the mirrored ray, as a covariance of the slopes: `width` along the sun's direction, (2 / (V.y + L.y))^2 of it across, where
+// a wave turns the ray by only 2 V.H of its own angle (Xu and others, "Anisotropic Spherical Gaussians", 2013).
+Vec HighlightWidth(const Vec& view, const Vec& sun, double width) {
+  const double up = view[1] + sun[1];
+  const double across = width * ((4. / (up * up)) - 1.) / std::max((sun[0] * sun[0]) + (sun[2] * sun[2]), 1e-4);
+  return {width + (across * sun[2] * sun[2]), width + (across * sun[0] * sun[0]), -across * sun[0] * sun[2]};
 }
 
 double HighlightFresnel(const Vec& view, const Vec& sun, size_t index) { return 0.15 + (HIGHLIGHT_RISES[index] * std::pow(std::max(-Dot(view, sun), 0.), 10.)); }
@@ -649,27 +664,25 @@ double WavesLight(const Vec& view, const Vec& sun, const Lobe& lobe, const Highl
   double light = 0.;
   for (size_t index = 0; index < 2; ++index) {
     light += HIGHLIGHT_SHARES[index] * HighlightFresnel(view, sun, index) * (1. + ((Dot(half, sun) - 1.) * HIGHLIGHT_FACING[index])) * game.held[index]
-             * SlopeDensity({half[0] / half[1], half[2] / half[1]}, lobe, game.widths[index]) / under;
+             * SlopeDensity({half[0] / half[1], half[2] / half[1]}, lobe, HighlightWidth(view, sun, game.widths[index])) / under;
   }
   return light;
 }
 
 // The same without a form: the integral over the directions of the two highlights, each direction by the waves that mirror it to `view`, also over the level water
 // (the shaders turn a ray that goes down up again).
-double ExactLight(const Vec& view, const Vec& sun, const Lobe& lobe, const Highlights& game) {
+double ExactLight(const Vec& view, const Vec& sun, const Lobe& lobe, const Highlights& game, int rings = 9, int turns = 12) {
   const double level = std::hypot(sun[0], sun[2]);
   const Vec side = {-sun[2] / level, 0., sun[0] / level};
   const Vec up = {(sun[1] * side[2]) - (sun[2] * side[1]), (sun[2] * side[0]) - (sun[0] * side[2]), (sun[0] * side[1]) - (sun[1] * side[0])};
   const double seen = std::max(SeenArea(view, lobe)[0], 1e-6);
-  constexpr int RINGS = 9;
-  constexpr int TURNS = 12;
   double light = 0.;
   for (size_t index = 0; index < 2; ++index) {
     const double reach = 4.2 * game.sizes[index];
-    for (int at = 0; at < RINGS * TURNS; ++at) {
-      const double angle = ((at / TURNS) + 0.5) / RINGS * reach;
-      const double turn = ((at % TURNS) + 0.5) / TURNS * 2. * std::numbers::pi;
-      const double here = Covered(angle, game.sizes[index]) * std::sin(angle) * (reach / RINGS) * 2. * std::numbers::pi / TURNS;
+    for (int at = 0; at < rings * turns; ++at) {
+      const double angle = ((at / turns) + 0.5) / rings * reach;
+      const double turn = ((at % turns) + 0.5) / turns * 2. * std::numbers::pi;
+      const double here = Covered(angle, game.sizes[index]) * std::sin(angle) * (reach / rings) * 2. * std::numbers::pi / turns;
       Vec way;
       for (size_t axis = 0; axis < 3; ++axis) {
         way[axis] = (std::cos(angle) * sun[axis]) + (std::sin(angle) * ((std::cos(turn) * side[axis]) + (std::sin(turn) * up[axis])));
@@ -680,7 +693,7 @@ double ExactLight(const Vec& view, const Vec& sun, const Lobe& lobe, const Highl
         const double length = std::sqrt(Dot(half, half));
         const double facing = Dot(half, sun) / length;
         if (half[1] <= 1e-5 || facing <= 0.) continue;
-        light += HIGHLIGHT_SHARES[index] * here * SlopeDensity({half[0] / half[1], half[2] / half[1]}, lobe, 0.) / (4. * seen * std::pow(half[1] / length, 4.))
+        light += HIGHLIGHT_SHARES[index] * here * SlopeDensity({half[0] / half[1], half[2] / half[1]}, lobe, {}) / (4. * seen * std::pow(half[1] / length, 4.))
                  * HighlightFresnel(view, sun, index) * (1. + ((std::min(facing, 1.) - 1.) * HIGHLIGHT_FACING[index]));
       }
     }
@@ -695,28 +708,16 @@ double GameShare(const Lobe& lobe) {
   return at * at * (3. - (2. * at));
 }
 
-// B16 to B20 and their planted faults.
+// B16 to B22 and their planted faults.
 void GlitterTests() {
   const Highlights game_highlights = GameHighlights([](double value) { return std::log2(value); });
   const Highlights slipped = GameHighlights([](double value) { return std::log(value); });  // P31
   const auto percent = [](size_t part, size_t all) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(all, 1)); };
   const auto drawn = [](const auto& targets, size_t at) { return targets[3][at] != Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}; };
 
-  // The plane's or a river's own waves (the game's block asks each pixel's one wave whether it faces the sun).
-  const auto waves_of = [](uint32_t hash) {
-    ClearTargets();
-    Bind(hash);
-    ComPtr<ID3D11PixelShader> own;
-    const auto& code = water::wave_map_shaders[hash];
-    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
-    context->PSSetShader(own.Get(), nullptr, 0);
-    context->Draw(6, 0);
-    return Read<Half4>(scene.targets[0].Get());
-  };
-
   // What the sun adds to o3 at the view and the sun that are set: the game's and ours, and the words of ours.
   struct Sunlit {
-    std::vector<Half4> dark, game, ours, waves;
+    std::vector<Half4> dark, game, ours;
     std::vector<Words> words;
     [[nodiscard]] double Game(size_t at, size_t channel) const { return Half(game[at][channel]) - Half(dark[at][channel]); }
     [[nodiscard]] double Ours(size_t at, size_t channel) const { return Half(ours[at][channel]) - Half(dark[at][channel]); }
@@ -724,26 +725,18 @@ void GlitterTests() {
   const auto sunlit = [&](uint32_t hash, double elevation, double azimuth) {
     Sunlit here;
     SetHdrSun(elevation, azimuth, 0., true);
-    here.dark = RiverTargets(hash, false)[3];
+    here.dark = RiverTargets(hash, false, 3)[3];
     SetHdrSun(elevation, azimuth, 1., true);
-    here.game = RiverTargets(hash, false)[3];
-    here.ours = RiverTargets(hash, true)[3];
+    here.game = RiverTargets(hash, false, 3)[3];
+    here.ours = RiverTargets(hash, true, 3)[3];
     here.words = Read<Words>(lobe_view.Get());
-    here.waves = waves_of(hash);
     return here;
-  };
-  // Whether the pixel's one wave faces the sun; none: too close to tell.
-  const auto faces = [](const Half4& wave, const Vec& sun) -> std::optional<bool> {
-    const double x = Half(wave[0]);
-    const double z = Half(wave[2]);
-    const double facing = (x * sun[0]) + (std::sqrt(std::max(1. - (x * x) - (z * z), 0.)) * sun[1]) + (z * sun[2]);
-    if (std::abs(facing) < 0.002) return std::nullopt;
-    return facing > 0.;
   };
 
   struct Judged {
-    size_t far_pixels = 0, right = 0, bright = 0;
+    size_t far_pixels = 0, right = 0, bright = 0, bright_right = 0;
   };
+  const auto passes = [&](const Judged& sum) { return percent(sum.right, sum.far_pixels) >= 99.5 && percent(sum.bright_right, sum.bright) >= 98.; };
   // B16's pixels of a picture.
   const auto judge = [&](const Sunlit& picture) {
     const WaterPlaces places;
@@ -759,9 +752,8 @@ void GlitterTests() {
       if (picture.words[at][0] == 0 || !view) continue;
       const Lobe lobe = Unpack(picture.words[at]);
       const double share = GameShare(lobe);
-      const auto lit = faces(picture.waves[at], sun);
-      if (share >= 0.999 || !lit) continue;
-      pixels.push_back({at, share, *lit ? (1. - share) * WavesLight(*view, sun, lobe, game_highlights) : 0.});
+      if (share >= 0.999) continue;
+      pixels.push_back({at, share, (1. - share) * WavesLight(*view, sun, lobe, game_highlights)});
       brightest = std::max(brightest, pixels.back().waves);
     }
     Judged sum = {.far_pixels = pixels.size()};
@@ -772,7 +764,9 @@ void GlitterTests() {
         right = right && std::abs(picture.Ours(at, channel) - expected) <= std::max(expected / 100., brightest * SUN_COLOUR[channel] / 500.);
       }
       sum.right += right ? 1 : 0;
-      sum.bright += (waves > brightest / 100.) ? 1 : 0;
+      const bool bright = waves > brightest / 100.;
+      sum.bright += bright ? 1 : 0;
+      sum.bright_right += (bright && right) ? 1 : 0;
     }
     return sum;
   };
@@ -784,9 +778,9 @@ void GlitterTests() {
       look_ahead(eye, away);
       for (const double elevation : {40., 25., 10.}) {
         const Judged sum = judge(sunlit(hash, elevation, SUN_AHEAD));
-        Bar(sum.far_pixels >= 10000 && sum.bright >= 1000 && percent(sum.right, sum.far_pixels) >= 99.5,
-            std::format("B16 {:08X}, eye {:.0f} m, sun {:.0f} degrees: {:.3f} % of {} far pixels have the light of all their waves ({} of them bright)", hash, eye, elevation,
-                        percent(sum.right, sum.far_pixels), sum.far_pixels, sum.bright));
+        Bar(sum.far_pixels >= 10000 && sum.bright >= 1000 && passes(sum),
+            std::format("B16 {:08X}, eye {:.0f} m, sun {:.0f} degrees: {:.3f} % of {} far pixels have the light of all their waves, {:.2f} % of the {} bright ones", hash, eye, elevation,
+                        percent(sum.right, sum.far_pixels), sum.far_pixels, percent(sum.bright_right, sum.bright), sum.bright));
       }
     }
   }
@@ -819,6 +813,32 @@ void GlitterTests() {
                     sum.bright, sum.floor));
   }
 
+  // B21's pixels: the differences between the card's light of the waves and the exact one, over the light. The integral is finer here: 9 x 12 rays leave a single
+  // pixel's light uncertain.
+  const auto path_error = [&](const Sunlit& picture) {
+    const WaterPlaces places;
+    const Vec sun = ToSun();
+    double off = 0.;
+    double light = 0.;
+    for (size_t y = 0; y < H; y += 2) {
+      for (size_t x = 1240; x < 2600; x += 24) {
+        const size_t at = (y * W) + x;
+        const auto place = places.At(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5);
+        if (!place || picture.words[at][0] == 0) continue;
+        const double distance = std::sqrt(Dot(*place, *place));
+        if (distance < 100. || distance >= 2000.) continue;
+        const Vec view = {-(*place)[0] / distance, -(*place)[1] / distance, -(*place)[2] / distance};
+        const Lobe lobe = Unpack(picture.words[at]);
+        const double share = GameShare(lobe);
+        if (share >= 0.5) continue;
+        const double exact = (1. - share) * ExactLight(view, sun, lobe, game_highlights, 20, 36);
+        off += std::abs(((picture.Ours(at, 0) - (share * picture.Game(at, 0))) / SUN_COLOUR[0]) - exact);
+        light += exact;
+      }
+    }
+    return off / light;
+  };
+
   // B18.
   double hers_off = 0.;
   for (const auto& [eye, away] : EYES) {
@@ -836,7 +856,7 @@ void GlitterTests() {
         for (size_t x = 1240; x < 2600; x += 8) {
           const size_t at = (y * W) + x;
           const auto place = places.At(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5);
-          if (!place || picture.words[at][0] == 0 || !faces(picture.waves[at], sun).value_or(false)) continue;
+          if (!place || picture.words[at][0] == 0) continue;
           const double distance = std::sqrt(Dot(*place, *place));
           if (distance < 100. || distance >= 2000.) continue;
           const Vec view = {-(*place)[0] / distance, -(*place)[1] / distance, -(*place)[2] / distance};
@@ -859,6 +879,10 @@ void GlitterTests() {
         Bar(std::abs((band.card / band.exact) - 1.) <= 0.1,
             std::format("B18 eye {:.0f} m, sun {:.0f} degrees, from {} m on: {} pixels, the card's light {:.3f} of the exact (with her own seen area {:.2f})", eye, elevation, 100 << index,
                         band.pixels, band.card / band.exact, band.hers / band.exact));
+      }
+      if (elevation < 20.) {
+        const double off = path_error(picture);
+        Bar(off <= 0.1, std::format("B21 eye {:.0f} m, sun {:.0f} degrees: pixel by pixel {:.3f} of the light is in another place than the exact", eye, elevation, off));
       }
     }
   }
@@ -930,6 +954,17 @@ void GlitterTests() {
     Bar(percent(same[1], steep) < 99.9, std::format("B20 {:08X} planted fault P30 From Waves' build in its place, must be red: {:.3f} % have the game's bits", hash, percent(same[1], steep)));
   }
 
+  // B22.
+  for (const uint32_t hash : builds::SHADERS) {
+    const auto& shader = *std::ranges::find(WATERS, hash, &water::WaterShader::hash);
+    const auto light = water::PatchWaterLight(builds::internal::codes[hash], shader);
+    const auto as_in_game = (light.empty() ? light : water::PatchWaveNormal(light, shader.bend));
+    const auto code = (as_in_game.empty() ? as_in_game : water::PatchWaterWidths(as_in_game, shader, false));
+    ComPtr<ID3D11PixelShader> made;
+    Bar(!code.empty() && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, made.GetAddressOf())),
+        std::format("B22 {:08X}: From Waves' build on the shader with the caustics and the wave's normal in it", hash));
+  }
+
   // Faults in the shader itself, the plane's.
   const auto bits = [](double value) { return std::bit_cast<uint32_t>(static_cast<float>(value)); };
   const auto patched = water::PatchWaterWidths(builds::internal::codes[PLANE], *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash), false);
@@ -962,17 +997,28 @@ void GlitterTests() {
     build = kept;
   };
   using Tokens = std::vector<uint32_t>;
-  const auto far_fault = [&](const char* name) {
-    return [&, name] {
+  const auto far_fault = [&](const char* name, double elevation = 25.) {
+    return [&, name, elevation] {
       look_ahead(6., 120.);
-      const Judged sum = judge(sunlit(PLANE, 25., SUN_AHEAD));
-      Bar(percent(sum.right, sum.far_pixels) < 99.5, std::format("B16 planted fault {}, must be red: {:.3f} % of {} far pixels", name, percent(sum.right, sum.far_pixels), sum.far_pixels));
+      const Judged sum = judge(sunlit(PLANE, elevation, SUN_AHEAD));
+      Bar(!passes(sum), std::format("B16 planted fault {}, must be red: {:.3f} % of {} far pixels, {:.2f} % of the {} bright ones", name, percent(sum.right, sum.far_pixels),
+                                    sum.far_pixels, percent(sum.bright_right, sum.bright), sum.bright));
     };
   };
-  with_fault([](Tokens* tokens, size_t, size_t widths_at, size_t) {
-    for (size_t index = 0; index < 4; ++index) (*tokens)[widths_at + index] = 0;
-    return true;
-  }, far_fault("P25 the highlights' widths left out"));
+  // The two widths and, behind them, their negated pair.
+  const auto set_widths = [&](Tokens* tokens, size_t widths_at, const std::array<double, 2>& widths) {
+    size_t changed = 0;
+    for (size_t at = widths_at; at < std::min(widths_at + 32, tokens->size()); ++at) {
+      const float here = std::bit_cast<float>((*tokens)[at]);
+      for (size_t index = 0; index < 2; ++index) {
+        if (std::abs((std::abs(here) / game_highlights.widths[index]) - 1.) > 1e-3) continue;
+        (*tokens)[at] = bits(std::copysign(widths[index], here));
+        ++changed;
+      }
+    }
+    return changed == 6;
+  };
+  with_fault([&](Tokens* tokens, size_t, size_t widths_at, size_t) { return set_widths(tokens, widths_at, {0., 0.}); }, far_fault("P25 the highlights' widths left out"));
   with_fault([](Tokens* tokens, size_t held_at, size_t, size_t first) {
     // -c0 of lighting_VS_PS, wherever the block reads it: c0.
     const UINT slot = std::ranges::find(WATERS, PLANE, &water::WaterShader::hash)->lighting_slot;
@@ -985,12 +1031,31 @@ void GlitterTests() {
     return turned >= 4;
   }, far_fault("P26 the sun's direction not turned round"));
   with_fault([&](Tokens* tokens, size_t held_at, size_t widths_at, size_t) {
-    for (size_t index = 0; index < 2; ++index) {
-      (*tokens)[held_at + index] = bits(slipped.held[index]);
-      (*tokens)[widths_at + index] = (*tokens)[widths_at + index + 2] = bits(slipped.widths[index]);
-    }
-    return true;
+    for (size_t index = 0; index < 2; ++index) (*tokens)[held_at + index] = bits(slipped.held[index]);
+    return set_widths(tokens, widths_at, slipped.widths);
   }, far_fault("P31 the highlights by a natural logarithm"));
+  with_fault([](Tokens* tokens, size_t held_at, size_t, size_t) {
+    // and rS.x, rS.x, rQ.q / or rQ.q, rQ.q, rS.z: rQ.q in rS.z's place
+    for (size_t at = held_at; at + 13 < tokens->size(); ++at) {
+      if ((*tokens)[at] != (twattila::dxbc::OP_AND | (7u << 24)) || (*tokens)[at + 7] != (twattila::dxbc::OP_OR | (7u << 24)) || (*tokens)[at + 2] != (*tokens)[at + 13]) continue;
+      (*tokens)[at + 12] = (*tokens)[at + 10];
+      (*tokens)[at + 13] = (*tokens)[at + 11];
+      return true;
+    }
+    return false;
+  }, far_fault("P32 the block only where the game's one wave looks at the sun", 10.));
+  with_fault([&](Tokens* tokens, size_t held_at, size_t, size_t first) {
+    // 4 / (V.y + L.y)^2 - 1: both numbers to 0
+    const auto four = std::find(tokens->begin() + static_cast<ptrdiff_t>(first), tokens->begin() + static_cast<ptrdiff_t>(held_at), bits(4.));
+    const auto one = std::find(four, tokens->begin() + static_cast<ptrdiff_t>(held_at), bits(-1.));
+    if (one == tokens->begin() + static_cast<ptrdiff_t>(held_at)) return false;
+    *four = *one = 0;
+    return true;
+  }, [&] {
+    look_ahead(6., 120.);
+    const double off = path_error(sunlit(PLANE, 15., SUN_AHEAD));
+    Bar(off > 0.1, std::format("B21 planted fault P33 the highlights as wide across the sun's direction as along it, must be red: {:.3f}", off));
+  });
   with_fault([&](Tokens* tokens, size_t held_at, size_t, size_t) {
     const auto slope = std::find(tokens->begin() + static_cast<ptrdiff_t>(held_at), tokens->end(), bits(-50.));
     if (slope == tokens->end()) return false;

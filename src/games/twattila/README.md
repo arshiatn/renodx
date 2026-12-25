@@ -139,7 +139,7 @@
   about 24 degrees a river's waves are pressed flatter, the more the lower the view, down to a level mirror; ray, amount, sun and denoiser take
   the same waves, and nothing blurs the river's reflections behind the rays. The way NVIDIA's own path tracer for the Godot engine does it.
   Far rivers become calm mirrors of the far bank, so trees or a high bank behind them make them dark; near ones are sharper than the game's, and thin
-  dark rings can show on them. The sun's glitter stays the game's, on the same flatter waves, and so does the look of the river's bed.
+  dark rings can show on them. The sun's glitter stays the game's, on the same flatter waves: its path ends nearer to you. The river's bed looks as before.
 - Seas and lakes keep their waves. While the row is on, Ray Reconstruction, NRD or AMD's denoiser cleans all reflections alone:
   Steadier Water Reflections and our own smoothing rest too.
 - Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.

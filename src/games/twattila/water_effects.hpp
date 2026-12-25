@@ -441,13 +441,15 @@ constexpr uint32_t WATER_LOBE_TARGET = 4;
 //
 // The sun's highlight comes from all of those waves too, in WaveWorks' form (:427-448): the density of the slopes that mirror the sun to the eye, over
 // 4 (seen area + the waves in each other's shade) H.y^4. What stands in her numbers' places keeps the game's look:
-// - her smallest roughness: the widths of the game's two highlights as variances of the slope (added to the waves': Olano, Baker, "LEAN Mapping", 2010);
+// - her smallest roughness: the widths of the game's two highlights as variances of the slope (added to the waves': Olano, Baker, "LEAN Mapping", 2010).
+//   The game's highlights are round about the mirrored ray, not about the wave: across the sun's direction a ray turns by 2 V.H of the wave's angle, along
+//   it by 2 (Xu and others, "Anisotropic Spherical Gaussians", 2013), so across it the variance is (2 / (V.y + L.y))^2 times that along it;
 // - her sun's strength: the light the game's two highlights hold together, and the game's fresnel, colour and shadow, which come after this;
 // - her V.y (1 + Lambda V): the seen area of the waves about their mean, as WaterAmount has it (Heitz, "Understanding the Masking-Shadowing Function in
 //   Microfacet-Based BRDFs", 2014). Hers holds for waves that are level on the whole; a far pixel of a river is tilted.
 // Near water keeps the game's one wave a pixel, by the share the game's own blur has there (rt_reflection_blur.hlsli RtRiverLight, .98: the game's
-// g_min_normal_dot), and so do a sun at or under the horizon and a picture without HDR, whose highlight is another. Where a pixel's one wave looks away
-// from the sun the game's block is not run: neither light there.
+// g_min_normal_dot), and so do a sun at or under the horizon and a picture without HDR, whose highlight is another. The game asks whether the pixel's one
+// wave looks at the sun; hers does not ask: the waves' light is there either way, the game's only where it was.
 inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, const WaterShader& water, bool waves) {
   namespace parts = dxbc::internal;
   dxbc::Program program = dxbc::Read(code);
@@ -465,8 +467,15 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   std::array<int, 2> highlight_counts = {};
   std::array<uint32_t, 2> facing_temps = {};  // rN's register and lane while its mul is looked for
   std::array<int, 2> left = {};               // for so many instructions more
-  for (size_t at = 2; at < tokens.size(); at += dxbc::Length(tokens, at)) {
+  struct Question {
+    size_t at = 0, before = 0;  // an if, and the instruction before it
+  };
+  std::vector<Question> open;
+  std::array<Question, 2> questions;  // the innermost around each highlight
+  for (size_t at = 2, before = 0; at < tokens.size(); before = std::exchange(at, at + dxbc::Length(tokens, at))) {
     const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == dxbc::OP_IF) open.push_back({.at = at, .before = before});
+    if (opcode == dxbc::OP_ENDIF && !open.empty()) open.pop_back();
     if (opcode != dxbc::OP_MAD && opcode != dxbc::OP_MUL) {
       for (int& more : left) more = std::max(more - 1, 0);
       continue;
@@ -494,6 +503,7 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
         const auto is_highlight = [](const dxbc::Operand& operand) { return operand.type == parts::OPERAND_TEMP && operand.modified && !operand.negated; };
         if ((reads(one) && is_highlight(other)) || (reads(other) && is_highlight(one))) {
           highlights.at(index) = at;
+          questions.at(index) = open.empty() ? Question{} : open.back();
           ++highlight_counts.at(index);
           left.at(index) = 0;
           continue;
@@ -503,6 +513,18 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
     }
   }
   if (highlight_counts != std::array<int, 2>{1, 1} || highlights[0] < sum->behind || highlights[1] < highlights[0]) return {};
+  // Both stand under the same question, asked once right before the first: lt rQ.q, l(0), the one wave's N.L / if_nz rQ.q
+  const size_t asked = questions[0].at;
+  constexpr uint32_t IF_NOT_ZERO = dxbc::OP_IF | (1u << 18) | (3u << 24);
+  if (asked < sum->behind || questions[1].at <= highlights[0] || tokens[asked] != IF_NOT_ZERO || tokens[questions[1].at] != IF_NOT_ZERO) return {};
+  const uint32_t question = tokens[asked + 2];
+  const uint32_t question_lane = (tokens[asked + 1] >> 4) & 3u;
+  const size_t answer = parts::FirstOperand(tokens, questions[0].before);
+  if (tokens[asked + 1] != parts::ComponentOperand(parts::OPERAND_TEMP, question_lane) || tokens[questions[1].at + 1] != tokens[asked + 1]
+      || tokens[questions[1].at + 2] != question || (tokens[questions[0].before] & 0x7FF) != dxbc::OP_LT
+      || tokens[answer] != parts::MaskedOperand(parts::OPERAND_TEMP, 1u << question_lane) || tokens[answer + 1] != question) {
+    return {};
+  }
 
   const size_t input_chunk = parts::FindChunk(code, program, "ISGN");
   const size_t output_chunk = parts::FindChunk(code, program, "OSGN");
@@ -615,6 +637,13 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_RSQ, {into(scratch, W), temp(scratch, "wwww")});
   emit(dxbc::OP_MUL, {into(scratch, X | Y | Z), temp(scratch, "xyzx"), temp(scratch, "wwww")});
   emit(dxbc::OP_ADD, {into(second, X | Y | Z), temp(scratch, "xyzx"), to_sun("yzwy")});
+  // mean.w = k = ((2 / (V.y + L.y))^2 - 1) / |L.xz|^2: how much wider the highlights are across the sun's direction, (L.z, -L.x) in the level plane
+  emit(dxbc::OP_MUL, {into(mean, W), temp(second, "yyyy"), temp(second, "yyyy")});
+  emit(dxbc::OP_DIV, {into(mean, W), number(4.f), temp(mean, "wwww")});
+  emit(dxbc::OP_ADD, {into(mean, W), temp(mean, "wwww"), number(-1.f)});
+  emit(dxbc::OP_DP2, {into(spread, W), to_sun("ywyy"), to_sun("ywyy")});
+  emit(dxbc::OP_MAX, {into(spread, W), temp(spread, "wwww"), number(1e-4f)});
+  emit(dxbc::OP_DIV, {into(mean, W), temp(mean, "wwww"), temp(spread, "wwww")});
   emit(dxbc::OP_DP3, {into(second, W), temp(second, "xyzx"), temp(second, "xyzx")});
   emit(dxbc::OP_RSQ, {into(second, W), temp(second, "wwww")});
   emit(dxbc::OP_MUL, {into(second, X | Y | Z), temp(second, "xyzx"), temp(second, "wwww")});
@@ -661,16 +690,21 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_MUL, {into(scratch, W), temp(scratch, "wwww"), temp(scratch, "wwww")});
   emit(dxbc::OP_MUL, {into(scratch, Z), temp(scratch, "zzzz"), temp(scratch, "wwww")});
   emit(dxbc::OP_MUL, {into(scratch, Z), temp(scratch, "zzzz"), number(25.1327412f)});
-  // With each highlight's width: a = xx + w in sun.xy, b = zz + w in sun.zw, the determinant a b - xz xz in first.xy; then in sun.xy
-  // its light x exp(-(d.x d.x b + d.y d.y a - 2 d.x d.y xz) / (2 determinant)) / (sqrt(determinant) scratch.z) x the game's facing at H
-  emit(dxbc::OP_ADD, {into(sun, X | Y | Z | W), temp(first, "xxyy"), numbers(WIDTHS[0], WIDTHS[1], WIDTHS[0], WIDTHS[1])});
-  emit(dxbc::OP_MUL, {into(spread, W), temp(first, "zzzz"), temp(first, "zzzz")});
-  emit(dxbc::OP_MAD, {into(first, X | Y), temp(sun, "xyxx"), temp(sun, "zwzz"), temp(spread, "wwww", true)});
+  // With each highlight's width w and k = mean.w: a = xx + w (1 + k L.z L.z) in sun.xy, b = zz + w (1 + k L.x L.x) in sun.zw, c = xz - w k L.x L.z in
+  // first.zw, the determinant a b - c c in first.xy; then in sun.xy
+  // its light x exp(-(d.x d.x b + d.y d.y a - 2 d.x d.y c) / (2 determinant)) / (sqrt(determinant) scratch.z) x the game's facing at H
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | W), to_sun("wyyy"), to_sun("wyyw")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | W), temp(scratch, "xyxw"), temp(mean, "wwww")});
+  emit(dxbc::OP_ADD, {into(scratch, X | Y), temp(scratch, "xyxx"), number(1.f)});
+  emit(dxbc::OP_MAD, {into(sun, X | Y | Z | W), temp(scratch, "xxyy"), numbers(WIDTHS[0], WIDTHS[1], WIDTHS[0], WIDTHS[1]), temp(first, "xxyy")});
+  emit(dxbc::OP_MAD, {into(first, Z | W), temp(scratch, "wwww"), numbers(0.f, 0.f, -WIDTHS[0], -WIDTHS[1]), temp(first, "zzzz")});
+  emit(dxbc::OP_MUL, {into(first, X | Y), temp(first, "zwzz"), temp(first, "zwzz")});
+  emit(dxbc::OP_MAD, {into(first, X | Y), temp(sun, "xyxx"), temp(sun, "zwzz"), temp(first, "xyxx", true)});
   emit(dxbc::OP_MUL, {into(scratch, X | Y | W), temp(second, "xzxx"), temp(second, "xzzz")});
-  emit(dxbc::OP_MUL, {into(scratch, W), temp(scratch, "wwww"), temp(first, "zzzz")});
   emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), temp(scratch, "yyyy")});
   emit(dxbc::OP_MAD, {into(sun, X | Y), temp(sun, "zwzz"), temp(scratch, "xxxx"), temp(sun, "xyxx")});
-  emit(dxbc::OP_MAD, {into(sun, X | Y), temp(scratch, "wwww"), number(-2.f), temp(sun, "xyxx")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y), temp(scratch, "wwww"), temp(first, "zwzz")});
+  emit(dxbc::OP_MAD, {into(sun, X | Y), temp(scratch, "xyxx"), number(-2.f), temp(sun, "xyxx")});
   emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
   emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), number(HALF_IN_BITS)});
   emit(OP_EXP, {into(sun, X | Y), temp(sun, "xyxx")});
@@ -731,6 +765,13 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
                                            parts::ComponentOperand(parts::OPERAND_TEMP, 0), sun, parts::ComponentOperand(parts::OPERAND_TEMP, static_cast<uint32_t>(index) + 1), sun};
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(at + dxbc::Length(tokens, at)), mixed.begin(), mixed.end());
   }
+  // Before the question. Where the one wave looks away: none of the game's highlights; and the block runs there too when the waves have light (the wider
+  // highlight's is over 0 wherever the other's is): and rS.x, rS.x, rQ.q / or rQ.q, rQ.q, rS.z
+  const std::array<uint32_t, 14> either = {
+      dxbc::OP_AND | (7u << 24), parts::MaskedOperand(parts::OPERAND_TEMP, X), sun, parts::ComponentOperand(parts::OPERAND_TEMP, 0), sun, tokens[asked + 1], question,
+      dxbc::OP_OR | (7u << 24), parts::MaskedOperand(parts::OPERAND_TEMP, 1u << question_lane), question, tokens[asked + 1], question,
+      parts::ComponentOperand(parts::OPERAND_TEMP, 2), sun};
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(asked), either.begin(), either.end());
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->behind), added.begin(), added.end());
 
   // The samples, the last one first.
