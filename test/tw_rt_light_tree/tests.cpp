@@ -116,6 +116,12 @@ double PowerOf(const RtLight& light) {
 
 double HalfOf(uint32_t bits) { return DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(bits)); }
 double NodePower(const LightTreeNode& node) { return HalfOf(node.power_reach & 0xFFFF); }
+// The smallest half that is not below the 32-bit number `value` (rt_light_tree_refit.hlsl HalfUp).
+double HalfAbove(double value) {
+  const auto held = static_cast<float>(value);
+  const uint32_t nearest = DirectX::PackedVector::XMConvertFloatToHalf(held);
+  return HalfOf((HalfOf(nearest) < held) ? nearest + 1 : nearest);
+}
 
 struct Box {
   Vector low = {ENDLESS, ENDLESS, ENDLESS};
@@ -288,6 +294,7 @@ std::vector<uint32_t> Counting(size_t count) {
 struct TruthNode {
   Box box;  // of what has power
   double power = 0.;
+  double half_power = 0.;  // as the refit has to write it: the sum of its children's halves, rounded up to a half
   double reach = 0.;
   uint32_t torches = 0;  // with power, below it
   uint32_t height = 0;   // levels below it
@@ -308,6 +315,7 @@ std::vector<TruthNode> Truth(const Frame& frame, const Lights& places) {
       node.link = LIGHT_TREE_LEAF | number;
       node.box.Add(light, RADIUS);
       node.power = power;
+      node.half_power = HalfAbove(power);
       node.reach = ((light.kind & 8) != 0) ? ENDLESS : light.reach;
       node.torches = 1;
       return;
@@ -317,6 +325,7 @@ std::vector<TruthNode> Truth(const Frame& frame, const Lights& places) {
     const TruthNode& left = nodes[link];
     const TruthNode& right = nodes[link + 1];
     node.power = left.power + right.power;
+    node.half_power = HalfAbove(left.half_power + right.half_power);
     node.reach = std::max(left.reach, right.reach);
     node.torches = left.torches + right.torches;
     node.height = std::max(left.height, right.height) + 1;
@@ -330,7 +339,7 @@ std::vector<TruthNode> Truth(const Frame& frame, const Lights& places) {
   return nodes;
 }
 
-// The first thing that is wrong of each kind: "links", "boxes", "power", "reach", "order", "coverage".
+// The first thing that is wrong of each kind: "links", "boxes", "power", "half", "reach", "order", "coverage".
 using Wrongs = std::map<std::string, std::string>;
 std::string Said(const Wrongs& wrongs) {
   std::string said;
@@ -338,8 +347,8 @@ std::string Said(const Wrongs& wrongs) {
   return said;
 }
 
-// The nodes the card wrote. `most_power`: how far above the truth a node's power may be; none: one half's step for each level below
-// it (2^-10, each sum is rounded up once), for the lists the bar of 1 % was not written for.
+// The nodes the card wrote. Each power is the very half that rounding up gives. `most_power`: how far above the truth it may be; none:
+// one half's step for each level below it (2^-10, each sum is rounded up once), for the trees the bar of 1 % was not written for.
 void CheckNodes(std::span<const LightTreeNode> nodes, const Frame& frame, const Lights& places, std::optional<double> most_power, Wrongs* wrongs, double* farthest_power) {
   const std::vector<TruthNode> truth = Truth(frame, places);
   const auto wrong = [&](const std::string& kind, const std::string& what) { wrongs->try_emplace(kind, what); };
@@ -368,6 +377,7 @@ void CheckNodes(std::span<const LightTreeNode> nodes, const Frame& frame, const 
     if (power > 0.01) *farthest_power = std::max(*farthest_power, above);
     const double limit = right.power * (1. + most_power.value_or(std::pow(1. + (1. / 1024.), right.height + 1.) - 1.));
     if (power < right.power || power > limit + (6e-8 * right.torches)) wrong("power", std::format("node {}: {} for {}", index, power, right.power));
+    if (power != right.half_power) wrong("half", std::format("node {}: {} for {}", index, power, right.half_power));
     if (right.torches == 0) return;
     const uint32_t reach = node.power_reach >> 16;
     const auto exact = static_cast<uint32_t>(DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(std::min(right.reach, 65504.))));
@@ -624,12 +634,12 @@ Sequences MovingLists(const std::string& kept) {
   return sequences;
 }
 
-// What is wrong with the nodes of `play`'s tree over `lights`, "" for nothing.
-std::string NodesWrong(Play* play, const Lights& lights) {
+// What is wrong with the nodes of `play`'s tree over `lights`, "" for nothing. `most_power`: CheckNodes'.
+std::string NodesWrong(Play* play, const Lights& lights, std::optional<double> most_power = 0.01) {
   Wrongs wrongs;
   double farthest = 0.;
   const Lights places = FromEye(lights, EYE);
-  CheckNodes(play->Refit(places), play->Now(), places, 0.01, &wrongs, &farthest);
+  CheckNodes(play->Refit(places), play->Now(), places, most_power, &wrongs, &farthest);
   return Said(wrongs);
 }
 
@@ -806,8 +816,11 @@ void Trees(Card* card, const std::string& kept) {
     const bool first = play.Next(unlit(town));
     const bool dark = play.Next(unlit(town));
     const bool then = play.Next(town);
-    const std::string wrong = then ? NodesWrong(&play, town) : "";
-    Report(!first && !dark && then && wrong.empty(), std::format("A all dark when the tree was cut: {} {}, then lit: {} {}", first, dark, then, wrong));
+    // Its cut saw no light: every split costs nothing, and the first of equal ones is taken [NV: LightBVHBuilder.cpp:808-817], one bin of
+    // 16 a level. So this tree, in use until the next cut lands, is deeper than those the bar of 1 % was written for.
+    const std::string wrong = then ? NodesWrong(&play, town, std::nullopt) : "";
+    const uint32_t levels = then ? Truth(play.Now(), FromEye(town, EYE))[0].height : 0;
+    Report(!first && !dark && then && levels > 32 && wrong.empty(), std::format("A all dark when the tree was cut: {} {}, then lit: {}, {} levels {}", first, dark, then, levels, wrong));
   }
   {
     // Three torches with a number that is none, and one that ends at once: the others keep their light, these have none.
