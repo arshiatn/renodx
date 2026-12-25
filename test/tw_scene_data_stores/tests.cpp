@@ -1,6 +1,6 @@
 // The helper's scene data passes (dlaa_helper/rt_scene_data.cs_6_5.hlsl and rt_compact.cs_6_5.hlsl, compiled as build.ps1
 // compiles them) on the GPU against a CPU model of what they write (R-2363, R-2364): the position pool, normals, UVs,
-// records, cluster arguments, the vertices with the left-out triangles emptied, the garbage counts. Every output starts as
+// records, cluster arguments, the vertices (a capture's left-out triangles emptied), the garbage counts. Every output starts as
 // 0xCD bytes, so a store too many shows as much as one missing.
 // 1. The position pool is the model's byte for byte: a still capture's triangle's three vertices at 36 x its normal's slot (garbage's
 //    empty), none for what moves; behind them the place of its corners for each record of what moves (rt_corner_places.h): a
@@ -8,8 +8,10 @@
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
 //    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
-// 4. A left-out triangle sharing vertices with good ones: the same bytes in every run (its NaN marks come after the
-//    group's barrier).
+// 4. A cluster with a garbage triangle, some on vertices good ones use: its own list (the garbage one index three times), its own
+//    corners (one no good triangle uses holds a good one), the arguments of its build; past the room for such builds, or without one good
+//    triangle, a block of zeros. The two numbers they are given come in any order: each is read out of the cluster's own argument, and
+//    must be given once, from 0 on, below the room (ExpectedArguments). CONTROLS: PLANTED, each on part 8's scene.
 // 5. Captures whose structure is updated in place (CAPTURE_UPDATED, R-2511): what is left out of them is a point, no NaN: past the
 //    grass's range at its own first vertex, garbage and triangles that came empty at the camera; the counts as without the mark.
 //    CONTROLS: the marks taken off the table (today's NaN), the marks on every capture (points everywhere), garbage at its own
@@ -18,10 +20,8 @@
 //    row 3.
 // 7. A structure of 64 triangles updated 30 times while some become points and points become triangles: every ray's hit as a fresh
 //    build's (the first run of a changed test 7 alone, -Alone, with D3D12's debug layer).
-// 8. A unit's left-out triangle on its block's first vertex, its place for Units Ray Tracing Range (R-2525): every cluster
-//    of the instance keeps the instance's one answer, also those that read the vertex after it was emptied (the pass run
-//    twice, a barrier between: the second's marks are what the last group of the first could write), and an instance whose
-//    first vertex came as a NaN (its bones gone) stays out.
+// 8. A unit's garbage triangle on its block's first vertex, its place for Units Ray Tracing Range (R-2525): garbage is in range, so
+//    every cluster of the instance stays, also far off and in one that came as NaNs whole (its bones gone).
 // 9. A puff of smoke's square comes out as large as its opacity needs (rt_scene.hlsli SmokeReach) round its own middle, within PUFF_OFF.
 //    CONTROL: the middle of the wrong side of its two triangles.
 // Cases: captures of 1..200 triangles off the vertex texture's threes, slots adjacent and apart, unplaced and short ones, every
@@ -31,7 +31,7 @@
 // 1's skipped triangles too (exactly those), the kernel with a cluster's place at its set's first triangle (MUTANT_PLACE_OF_SET:
 // every cluster but the sets' first).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [another tree's dlaa_helper folder]
-// The third: its two kernels must write the same bytes (but part 1's skipped triangles, part 4's case and parts 5 and 8). Kernels
+// The third: its two kernels must write the same bytes (but part 1's skipped triangles and part 5). Kernels
 // that read a table of another layout are refused before a device is made (exit 2): with two rows a capture for three, 520,406
 // triangles of "captures past a row of groups" wrote outside the vertices, which have no bounds here (12-23: two GPU errors, the
 // device lost).
@@ -52,13 +52,17 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
 #include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../tw_device.hpp"
@@ -68,18 +72,22 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 namespace dlaa_bridge = twattila::dlaa_bridge;
+using twattila::dlaa_helper::ArgumentsLayout;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
 using twattila::dlaa_helper::CORNERS_IN_ORDER;
 using twattila::dlaa_helper::RT_DRAW_HEAD;
 using twattila::dlaa_helper::RT_DRAW_HEAD_ROWS;
 using twattila::dlaa_helper::RT_DRAW_ROWS;
+using twattila::dlaa_helper::RT_REPAIR_ARGS_BYTES;
+using twattila::dlaa_helper::RT_REPAIR_CORNERS_BYTES;
+using twattila::dlaa_helper::RT_REPAIR_LIST_BYTES;
+using twattila::dlaa_helper::RT_REPAIR_PLACE_BYTES;
 
 using Uint4 = std::array<uint32_t, 4>;
 
 constexpr uint32_t NONE = 0xFFFFFFFFu;
 constexpr uint32_t UNWRITTEN = 0xCDCDCDCDu;
 constexpr uint32_t EMPTY = 0x7FC00000u;       // a left-out vertex's coordinates
-constexpr uint32_t EMPTY_IN_RANGE = 0x7FC00001u;  // a unit's inside its range
 constexpr uint32_t ROW_GROUPS = 65535;        // D3D12's most along x
 constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 km
 constexpr double NORMAL_ANGLE = 1e-4;         // radians: two 16-bit octahedral halves
@@ -89,10 +97,26 @@ constexpr float RANGE = 500.f;                // the grass's, the units' and the
 constexpr uint32_t CAPTURE_UPDATED = 0x80000000u;  // rt_scene_data.cs_6_5.hlsl
 constexpr std::array<float, 3> CAMERA = {12.5f, 30.f, -7.f};
 constexpr float MAX_COORDINATE = 2.0e5f;
+// The left_out words of the counts: far off, stretched parts, stretched others, not finite, clusters with a garbage triangle.
+constexpr std::array<size_t, 5> COUNT_WORDS = {0, 1, 2, 16, 17};
+constexpr size_t LEFT_OUT_WORDS = 20;
+// The host's addresses, each near a carry into the high word.
+constexpr uint64_t ARGUMENTS_ADDRESS = 0x4FFFF0000ull;
+constexpr uint64_t CLAS_ADDRESS = 0x5FFFF8000ull;
+constexpr uint64_t ZEROS_ADDRESS = 0x6FFFFF000ull;
+constexpr uint32_t REPAIR_STRIDE = 9088;
 
 bool IsNaN(uint32_t bits) {
   return (bits & 0x7FFFFFFFu) > 0x7F800000u;
 }
+
+// A cluster with some garbage triangles, not all: what it is built from this frame.
+struct Repair {
+  uint32_t cluster = 0;
+  std::array<uint32_t, RT_REPAIR_LIST_BYTES / 4> list = {};
+  std::vector<Uint4> corners;
+  std::array<uint32_t, RT_REPAIR_ARGS_BYTES / 4> arguments = {};  // one from templates: its build's, but for the list's and corners' places
+};
 
 // What a run reads and what it must write.
 struct Scene {
@@ -114,17 +138,18 @@ struct Scene {
   std::vector<std::array<double, 3>> normals;  // by slot; all 0: none
   std::vector<uint32_t> uvs;
   std::vector<Uint4> records;
-  std::vector<uint32_t> arguments;
+  std::vector<uint32_t> arguments;      // but for the repairs' (ExpectedArguments)
+  ArgumentsLayout layout;
+  uint32_t templated = 0;               // the first of the clusters: from templates
+  std::vector<Repair> repairs;
   std::vector<Uint4> vertices_after;
-  std::array<uint32_t, 3> left_out = {};
+  std::array<uint32_t, COUNT_WORDS.size()> left_out = {};
   std::vector<std::array<uint32_t, 13>> left_out_triangles;  // source, 3 x 4 words
-  bool shared_garbage = false;          // part 4: another tree's kernels may race there
   std::vector<uint32_t> updated_vertices;  // part 5: the marked captures' vertices
   // Part 9: the puffs' vertices in the made square, three a triangle, and what they are with the middle of the triangle's other side.
   std::vector<uint32_t> puff_vertices;
   std::vector<std::array<double, 3>> puff_places;
   std::vector<std::array<double, 3>> puff_places_wrong;
-  bool first_garbage = false;           // part 8: the same, on the units' first vertices
 };
 
 struct Output {
@@ -157,7 +182,8 @@ Uint4 Vertex(float x, float y, float z) {
   return {std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), PackedUv()};
 }
 
-enum class Garbage { NO, FAR_OFF, STRETCHED };
+enum class Garbage { NO, FAR_OFF, STRETCHED, NOT_FINITE };
+constexpr std::array<uint32_t, 4> NOT_FINITE_WORDS = {EMPTY, 0xFFC00001u, 0x7F800000u, 0xFF800000u};
 
 // rt_scene.hlsli SmokeReach. `word`: a puff's corner, its low half +-(1 + opacity).
 double SmokeReach(uint32_t word) {
@@ -173,7 +199,9 @@ std::array<Uint4, 3> Triangle(float x, float depth, bool part, Garbage garbage) 
       Vertex(x + Between(0.5f, 4.f), y + Between(-1.f, 1.f), depth + Between(-1.f, 1.f)),
       Vertex(x + Between(-1.f, 1.f), y + Between(0.5f, 4.f), depth + Between(-1.f, 1.f)),
   };
-  if (garbage != Garbage::NO) {
+  if (garbage == Garbage::NOT_FINITE) {
+    corners[Pick(0, 2)][Pick(0, 2)] = NOT_FINITE_WORDS[Pick(0, 3)];
+  } else if (garbage != Garbage::NO) {
     corners[Pick(0, 2)][Pick(0, 1)] = std::bit_cast<uint32_t>((garbage == Garbage::FAR_OFF) ? 3.0e6f : (part ? 1500.f : 9000.f));
   }
   return corners;
@@ -190,15 +218,23 @@ void Reserve(Scene* scene, uint32_t slots, uint32_t uvs, uint32_t records, uint3
   scene->vertices_after = scene->vertices;
 }
 
-// rt_scene_data.hlsli's triangle in the model, every triangle from the vertices as they came.
-void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool part, uint32_t source, uint32_t slot, uint32_t uv, bool positions,
-                   uint32_t empty = EMPTY) {
+// rt_scene.hlsli GarbageCorner.
+bool GarbageCorner(const Uint4& corner) {
+  return !std::ranges::all_of(std::span(corner).first(3), [](uint32_t axis) { return std::abs(std::bit_cast<float>(axis)) <= MAX_COORDINATE; });
+}
+
+// rt_scene_data.hlsli's triangle in the model, every triangle from the vertices as they came; true: garbage.
+bool ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool part, uint32_t source, uint32_t slot, uint32_t uv, bool positions) {
   std::array<std::array<double, 3>, 3> at = {};
   bool far_off = false;
+  bool not_finite = false;
+  bool infinite = false;
   for (size_t corner = 0; corner < 3; ++corner) {
     for (size_t axis = 0; axis < 3; ++axis) {
       at[corner][axis] = std::bit_cast<float>(scene->vertices[vertex[corner]][axis]);
-      far_off = far_off || std::abs(at[corner][axis]) > 2.0e5;
+      far_off = far_off || std::abs(at[corner][axis]) > MAX_COORDINATE;
+      not_finite = not_finite || !std::isfinite(at[corner][axis]);
+      infinite = infinite || std::isinf(at[corner][axis]);
     }
   }
   double longest = 0.0;
@@ -207,14 +243,13 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
     const auto& to = at[(corner + 1) % 3];
     longest = std::max(longest, std::hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]));
   }
-  const bool garbage = far_off || longest > (part ? 200.0 : 5000.0);
-  if (garbage) {
-    ++scene->left_out[far_off ? 0 : (part ? 1 : 2)];
+  const bool garbage = not_finite || far_off || longest > (part ? 200.0 : 5000.0);
+  // One that came empty, every x a NaN, is left out without a word.
+  if (garbage && !std::ranges::all_of(at, [](const auto& corner) { return std::isnan(corner[0]); })) {
+    const size_t stretched = part ? 1 : 2;
+    ++scene->left_out[not_finite ? 3 : (far_off ? 0 : stretched)];
     std::array<uint32_t, 13> example = {source};
-    for (size_t corner = 0; corner < 3; ++corner) {
-      std::copy_n(scene->vertices[vertex[corner]].begin(), 4, example.begin() + 1 + (corner * 4));
-      std::fill_n(scene->vertices_after[vertex[corner]].begin(), 3, empty);
-    }
+    for (size_t corner = 0; corner < 3; ++corner) std::copy_n(scene->vertices[vertex[corner]].begin(), 4, example.begin() + 1 + (corner * 4));
     scene->left_out_triangles.push_back(example);
   }
   const std::array<double, 3> u = {at[1][0] - at[0][0], at[1][1] - at[0][1], at[1][2] - at[0][2]};
@@ -223,6 +258,7 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
   const double length = std::hypot(normal[0], normal[1], normal[2]);
   for (double& axis : normal) axis /= length;
   scene->normals[slot] = (length > 0.0) ? normal : std::array{0.0, 1.0, 0.0};  // one with a NaN: the kernel's for no area
+  if (infinite) scene->normals[slot].fill(NAN);  // any: nothing reads it
   const auto placed = scene->positions_of_all.begin() + (size_t{slot} * 9);
   for (size_t corner = 0; corner < 3; ++corner) {
     if (garbage) {
@@ -240,6 +276,7 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
   if (uv != NONE) {
     for (size_t corner = 0; corner < 3; ++corner) scene->uvs[uv + corner] = scene->vertices[vertex[corner]][3];
   }
+  return garbage;
 }
 
 // What the captures are: their bridge and record flags, whether only the sun's rays meet them (rt_d3d12.hpp: the instance
@@ -312,7 +349,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
       for (uint32_t triangle = 0; triangle < capture.triangles; ++triangle) {
         const uint32_t garbage = Pick(0, 39);
         for (const Uint4& corner : Triangle(Between(-900.f, 900.f), Between(-900.f, 900.f), part,
-                                            (garbage == 0) ? Garbage::FAR_OFF : ((garbage == 1) ? Garbage::STRETCHED : Garbage::NO))) {
+                                            (garbage < 3) ? std::array{Garbage::FAR_OFF, Garbage::STRETCHED, Garbage::NOT_FINITE}[garbage] : Garbage::NO)) {
           scene.vertices.push_back(corner);
           if ((capture.kind.record_flags & RECORD_SMOKE) != 0) scene.vertices.back()[3] |= 0xBC00u;  // -(1 + opacity), 0 to 1
         }
@@ -323,7 +360,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
             for (Uint4& corner : corners) std::fill_n(corner.begin(), 3, EMPTY);
           } else if (special == 1) {
             corners[Pick(0, 2)][Pick(0, 2)] = 0xFFC00001u;
-          } else if (special == 2 && garbage > 1) {  // two far corners' normal is past a float's
+          } else if (special == 2 && garbage > 2) {  // two far corners' normal is past a float's
             corners[0][2] = std::bit_cast<uint32_t>(-3.0e6f);
           }
         }
@@ -370,24 +407,16 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         scene.updated_vertices.insert(scene.updated_vertices.end(), {first, first + 1, first + 2});
       }
       bool left_out = false;
-      // InViewRange, its row 3 (0, 0, 1, 0): one NaN of the three is past the range.
+      // InViewRange, its row 3 (0, 0, 1, 0): one of the three not finite is past the range (0 x infinity is a NaN).
       const bool in_range = std::abs(std::bit_cast<float>(scene.vertices[first][2])) <= RANGE
-                            && std::ranges::none_of(std::span(scene.vertices[first]).first(3), IsNaN);
+                            && std::ranges::all_of(std::span(scene.vertices[first]).first(3), [](uint32_t axis) { return std::isfinite(std::bit_cast<float>(axis)); });
       if (drawn_grass && !in_range) {
         left_out = true;
-        const std::span own = std::span(scene.vertices[first]).first(3);
-        if (marked && std::ranges::all_of(own, [](uint32_t axis) { return std::abs(std::bit_cast<float>(axis)) <= MAX_COORDINATE; })) {
-          std::ranges::copy(own, at.begin());
-        }
+        if (marked && !GarbageCorner(scene.vertices[first])) std::copy_n(scene.vertices[first].begin(), 3, at.begin());
       } else {
-        const size_t garbage = scene.left_out_triangles.size();
-        ModelTriangle(&scene, {first, first + 1, first + 2},
-                      (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
-                      capture.slot + triangle, masked ? capture.uv + (triangle * 3) : NONE, (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
-        left_out = scene.left_out_triangles.size() != garbage;
-        for (uint32_t corner = 0; corner < 3 && marked; ++corner) {
-          left_out = left_out || std::ranges::any_of(std::span(scene.vertices[first + corner]).first(3), IsNaN);
-        }
+        left_out = ModelTriangle(&scene, {first, first + 1, first + 2},
+                                 (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
+                                 capture.slot + triangle, masked ? capture.uv + (triangle * 3) : NONE, (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
       }
       if (left_out) {
         for (uint32_t corner = 0; corner < 3; ++corner) std::ranges::copy(at, scene.vertices_after[first + corner].begin());
@@ -415,10 +444,28 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
   return scene;
 }
 
+template <typename Words>
+void StoreAddress(Words* words, uint64_t byte, uint64_t address) {
+  (*words)[byte / 4] = static_cast<uint32_t>(address);
+  (*words)[(byte / 4) + 1] = static_cast<uint32_t>(address >> 32);
+}
+
+// A cluster without triangles: its corners all zeros, one built from triangles its list too.
+void EmptyCluster(std::vector<uint32_t>* arguments, const Scene& scene, uint32_t cluster) {
+  if (cluster < scene.templated) {
+    StoreAddress(arguments, (cluster * 32ull) + 16, ZEROS_ADDRESS);
+  } else {
+    const uint64_t own = scene.layout.Built() + ((cluster - scene.templated) * 64ull);
+    StoreAddress(arguments, own + 24, ZEROS_ADDRESS);
+    StoreAddress(arguments, own + 32, ZEROS_ADDRESS);
+  }
+}
+
 // Compact draws: `draw_count` of every kind and cluster size, or one of a triangle's clusters past a row of groups
-// (`instances`); `shared_garbage`: left-out triangles on vertices good ones use (part 4); `first_garbage`: units' on their
-// blocks' first vertices, and units without a place (part 8).
-Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool shared_garbage, bool first_garbage = false) {
+// (`instances`); `repaired_quarters`: the room for the clusters with a garbage triangle, in quarters of those there are;
+// `shared_garbage`: such triangles on vertices good ones use (part 4); `first_garbage`: units' on their blocks' first vertices, and
+// units all NaN (part 8).
+Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t repaired_quarters, bool shared_garbage, bool first_garbage = false) {
   random_bits.seed(seed);
   struct Draw {
     uint32_t flags = 0;
@@ -441,6 +488,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   constexpr uint64_t SETS_ADDRESS = 0x2FFFFFF00ull;
   constexpr uint64_t TEMPLATES_ADDRESS = 0x3FFFFF000ull;
   constexpr uint64_t PLACES_ADDRESS = 0x2FFFFF000ull;  // crosses 4 GB after 4 KB
+  constexpr uint64_t MICROMAPS_ADDRESS = 0x7FFFFFF80ull;
+  constexpr uint64_t MICROMAP_INDICES_ADDRESS = 0x8FFFFFFF0ull;
   constexpr uint32_t TEMPLATE_BYTES = 4096;
   struct Cluster {
     Uint4 desc = {};
@@ -462,7 +511,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     uint32_t template_first = 0;
     std::vector<bool> left_out;  // by instance
   };
-  Scene scene = {.compact = true, .shared_garbage = shared_garbage, .first_garbage = first_garbage};
+  Scene scene = {.compact = true};
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;
@@ -490,28 +539,29 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
       made.triangles += size;
       made.clusters.push_back(entry);
     }
-    // Its block: a run of vertices an instance (left-out triangles never on the first, a unit's place), its rows after.
+    // Its block: a run of vertices an instance (garbage never on the first, a unit's place, but in part 8), its rows after.
     made.first_vertex = static_cast<uint32_t>(scene.vertices.size());
     const bool part = (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0;
     const bool unit = (made.kind.flags & dlaa_bridge::RT_UNIT) != 0;
     for (uint32_t instance = 0; instance < made.instances; ++instance) {
       const size_t block = scene.vertices.size();
       const float depth = (instances != 0) ? 100.f : (((Pick(0, 2) == 0) ? 700.f : 100.f) * ((Pick(0, 1) == 0) ? 1.f : -1.f));
-      made.left_out.push_back(std::abs(depth) > RANGE && (made.kind.rows || (made.kind.flags & dlaa_bridge::RT_UNIT) != 0));
       for (size_t cluster = 0; cluster < made.clusters.size(); ++cluster) {
         const float x = Between(-900.f, 900.f);
         for (uint32_t corners = 0; corners < made.clusters[cluster].desc[1]; corners += 3) {
           const bool first = first_garbage && unit && cluster == 0 && corners == 0;
           const bool garbage = (first ? Pick(0, 1) == 0 : (instances == 0 && corners != 0 && corners < 36 && Pick(0, 11) == 0));
-          const std::array<Uint4, 3> triangle = Triangle(x + Between(-30.f, 30.f), depth, part, garbage ? ((Pick(0, 1) == 0) ? Garbage::FAR_OFF : Garbage::STRETCHED) : Garbage::NO);
+          std::array<Uint4, 3> triangle = Triangle(x + Between(-30.f, 30.f), depth, part,
+                                                   (garbage && !first) ? std::array{Garbage::FAR_OFF, Garbage::STRETCHED, Garbage::NOT_FINITE}[Pick(0, 2)] : Garbage::NO);
+          // The place itself garbage: along the view's z too far off, or one of the three no number.
+          if (first && garbage) triangle[0][std::array{2, 1, 0}[Pick(0, 2)]] = std::array{std::bit_cast<uint32_t>(3.0e6f), EMPTY, 0x7F800000u}[Pick(0, 2)];
           for (uint32_t corner = 0; corner < std::min(3u, made.clusters[cluster].desc[1] - corners); ++corner) scene.vertices.push_back(triangle[corner]);
         }
       }
-      // The first instance's triangles are written wherever it stands: only a later one is without a place.
-      if (first_garbage && unit && instance != 0 && Pick(0, 3) == 0) {
+      if (first_garbage && unit && Pick(0, 3) == 0) {
         for (size_t vertex = block; vertex < scene.vertices.size(); ++vertex) std::fill_n(scene.vertices[vertex].begin(), 3, EMPTY);
-        made.left_out.back() = true;
       }
+      made.left_out.push_back(std::abs(depth) > RANGE && (made.kind.rows || (unit && !GarbageCorner(scene.vertices[block]))));
     }
     if (made.kind.rows) {
       made.rows = static_cast<uint32_t>(scene.vertices.size());
@@ -549,12 +599,12 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     clusters += static_cast<uint32_t>(draws[index].clusters.size()) * draws[index].instances;
     if (index == draws.size() / 2) templated = clusters;
   }
-  const uint32_t templated_room = templated + 2;
-  const uint32_t built_arguments = templated_room * 40;
+  scene.templated = templated;
+  scene.layout.room = std::max(templated, clusters - templated) + 2;
+  const auto built_arguments = static_cast<uint32_t>(scene.layout.Built());
   scene.table.resize(size_t{RT_DRAW_HEAD} + RT_DRAW_HEAD_ROWS);
-  scene.table[RT_DRAW_HEAD] = {templated_room, 0, 0, 0};
   uint64_t next_place = PLACES_ADDRESS;
-  Reserve(&scene, slots + 3, uvs, FIRST_RECORD + clusters, built_arguments + ((clusters - templated) * 64));
+  Reserve(&scene, slots + 3, uvs, FIRST_RECORD + clusters, static_cast<uint32_t>(scene.layout.Bytes()));
   scene.groups = clusters;
   scene.dispatch = {draw_count, clusters, FIRST_RECORD, 0u, static_cast<uint32_t>(VERTICES_ADDRESS),
                     static_cast<uint32_t>(VERTICES_ADDRESS >> 32), static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
@@ -569,12 +619,19 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
     const uint32_t mask = made.slice | (made.kind.record_flags << 16);
     const uint64_t draw_place = next_place;
     const auto instance_blocks = static_cast<uint32_t>((made.clusters.size() * 9) + 5);
+    // Its templates' micromaps: an alpha-tested set's, but not every one's (baked later).
+    const bool micromaps = masked && cluster_index < templated && index % 3 != 0;
+    const uint64_t micromap_array = MICROMAPS_ADDRESS + (index * 128ull);
+    const uint64_t micromap_indices = MICROMAP_INDICES_ADDRESS + (index * 4ull);
     const std::array<Uint4, RT_DRAW_ROWS> rows = {{
         {cluster_index, made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())},
         {made.vertices, made.triangles, made.slot, made.uv},
         {mask, 1000 + index, made.kind.flags, made.template_first},
         {made.rows, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0},
         {static_cast<uint32_t>(draw_place), static_cast<uint32_t>(draw_place >> 32), instance_blocks, 0},
+        micromaps ? Uint4{static_cast<uint32_t>(micromap_array), static_cast<uint32_t>(micromap_array >> 32), static_cast<uint32_t>(micromap_indices),
+                          static_cast<uint32_t>(micromap_indices >> 32)}
+                  : Uint4{},
     }};
     std::ranges::copy(rows, scene.table.begin() + (size_t{index} * RT_DRAW_ROWS));
     if (cluster_index < templated) {
@@ -590,16 +647,17 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
         const uint64_t vertices_at = VERTICES_ADDRESS + (uint64_t{first_vertex} * 16);
         const uint64_t corners_at = SETS_ADDRESS + made.set_bytes + (made.clusters.size() * 16) + (cluster.desc[2] * 3);
         const uint32_t mark = made.left_out[instance] ? 1 : 0;
+        const uint32_t counts = cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24);
+        const uint32_t id_flags = cluster_index | (masked ? 1u << 30 : 1u << 31);
         if (cluster_index < templated) {
           const uint64_t template_at = TEMPLATES_ADDRESS + (uint64_t{made.template_first + local} * TEMPLATE_BYTES);
           const std::array<uint32_t, 8> arguments = {cluster_index, cluster_index, static_cast<uint32_t>(template_at), static_cast<uint32_t>(template_at >> 32),
                                                      static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 16, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (cluster_index * 8));
           const uint64_t place = draw_place + (((uint64_t{instance} * instance_blocks) + scene.template_offsets[made.template_first + local]) * 128);
-          scene.arguments[(size_t{templated_room} * 8) + (size_t{cluster_index} * 2)] = static_cast<uint32_t>(place);
-          scene.arguments[(size_t{templated_room} * 8) + (size_t{cluster_index} * 2) + 1] = static_cast<uint32_t>(place >> 32);
+          StoreAddress(&scene.arguments, scene.layout.Places() + (uint64_t{cluster_index} * 8), place);
         } else {
-          const std::array<uint32_t, 16> arguments = {cluster_index, 0, cluster.desc[3] | (cluster.desc[1] << 9) | (1u << 24), cluster_index | (masked ? 1u << 30 : 1u << 31),
+          const std::array<uint32_t, 16> arguments = {cluster_index, 0, counts, id_flags,
                                                       1u | (16u << 16), 0, static_cast<uint32_t>(corners_at), static_cast<uint32_t>(corners_at >> 32),
                                                       static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 0, 0, 0, 0, 0, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (built_arguments / 4) + ((cluster_index - templated) * 16));
@@ -610,16 +668,94 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
         scene.places[FIRST_RECORD + cluster_index] = {first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
         scene.later_clusters += (cluster.desc[2] != 0) ? 1 : 0;
         if (made.left_out[instance] && instance != 0) continue;
+        std::vector<uint8_t> list;
+        std::vector<uint8_t> used(cluster.desc[1]);  // by good triangles
+        uint32_t garbage = 0;
         for (uint32_t triangle = 0; triangle < cluster.triangles.size(); ++triangle) {
-          const auto& corners = cluster.triangles[triangle];
-          ModelTriangle(&scene, {first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]}, (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0,
-                        1000 + index, made.slot + first_triangle + triangle, masked ? made.uv + ((first_triangle + triangle) * 3) : NONE, false,
-                        ((made.kind.flags & dlaa_bridge::RT_UNIT) != 0 && !made.left_out[instance]) ? EMPTY_IN_RANGE : EMPTY);
+          std::array<uint32_t, 3> corners = cluster.triangles[triangle];
+          if (ModelTriangle(&scene, {first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]}, (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0,
+                            1000 + index, made.slot + first_triangle + triangle, masked ? made.uv + ((first_triangle + triangle) * 3) : NONE, false)) {
+            ++garbage;
+            corners.fill(corners[0]);
+          } else {
+            for (const uint32_t corner : corners) used[corner] = 1;
+          }
+          for (const uint32_t corner : corners) list.push_back(static_cast<uint8_t>(corner));
+        }
+        if (garbage == cluster.triangles.size()) {
+          EmptyCluster(&scene.arguments, scene, cluster_index);
+        } else if (garbage != 0) {
+          Repair& repair = scene.repairs.emplace_back(Repair{.cluster = cluster_index});
+          std::memcpy(repair.list.data(), list.data(), list.size());
+          const auto first_used = static_cast<uint32_t>(std::ranges::find(used, uint8_t{1}) - used.begin());
+          for (uint32_t corner = 0; corner < cluster.desc[1]; ++corner) repair.corners.push_back(scene.vertices[first_vertex + (used[corner] != 0 ? corner : first_used)]);
+          repair.arguments = {cluster_index, 0, counts | (micromaps ? 4u << 28 : 0u), id_flags, 1u | (16u << 16), micromaps ? 4u << 16 : 0u};
+          if (micromaps) {
+            StoreAddress(&repair.arguments, 48, micromap_array);
+            StoreAddress(&repair.arguments, 56, micromap_indices + (uint64_t{cluster.desc[2]} * 4));
+          }
         }
       }
     }
   }
+  // The room for the repairs: known now.
+  scene.left_out[4] = static_cast<uint32_t>(scene.repairs.size());
+  if (repaired_quarters != 0) scene.layout.repairs = std::max(static_cast<uint32_t>(scene.repairs.size()) * repaired_quarters / 4, 1u);
+  scene.arguments.resize(scene.layout.Bytes() / 4, UNWRITTEN);
+  if (scene.layout.repairs != 0) std::fill_n(scene.arguments.begin() + static_cast<ptrdiff_t>(scene.layout.Repairs() / 4), 4, 0u);
+  scene.table[RT_DRAW_HEAD] = {scene.layout.room, scene.layout.repairs, REPAIR_STRIDE, 0};
+  StoreAddress(&scene.table[RT_DRAW_HEAD + 1], 0, ARGUMENTS_ADDRESS);
+  StoreAddress(&scene.table[RT_DRAW_HEAD + 1], 8, CLAS_ADDRESS);
+  StoreAddress(&scene.table[RT_DRAW_HEAD + 2], 0, ZEROS_ADDRESS);
   return scene;
+}
+
+// What `arguments` must be, by the numbers they themselves give the clusters with a garbage triangle: one among the lists, and one from
+// templates another among the builds; none when a number is given twice, not below the room or not from 0 on.
+std::optional<std::vector<uint32_t>> ExpectedArguments(const Scene& scene, const std::vector<uint32_t>& arguments) {
+  const ArgumentsLayout& layout = scene.layout;
+  const auto address = [&](uint64_t byte) { return arguments[byte / 4] | (uint64_t{arguments[(byte / 4) + 1]} << 32); };
+  std::vector<uint32_t> expected = scene.arguments;
+  std::vector<uint8_t> lists(layout.repairs);
+  std::vector<uint8_t> builds(layout.repairs);
+  for (const Repair& repair : scene.repairs) {
+    const bool from_template = repair.cluster < scene.templated;
+    const uint64_t own_place = layout.Places() + (uint64_t{repair.cluster} * 8);
+    const uint64_t own_arguments = from_template ? repair.cluster * 32ull : layout.Built() + ((repair.cluster - scene.templated) * 64ull);
+    const bool empty = from_template ? std::equal(expected.begin() + static_cast<ptrdiff_t>(own_place / 4), expected.begin() + static_cast<ptrdiff_t>(own_place / 4) + 2,
+                                                  arguments.begin() + static_cast<ptrdiff_t>(own_place / 4))
+                                     : address(own_arguments + 24) == ZEROS_ADDRESS;
+    if (empty) {
+      EmptyCluster(&expected, scene, repair.cluster);
+      continue;
+    }
+    const uint64_t build = from_template ? (address(own_place) - CLAS_ADDRESS) / REPAIR_STRIDE : 0;
+    if (from_template && (build >= layout.repairs || std::exchange(builds[build], uint8_t{1}) != 0)) return std::nullopt;
+    const uint64_t build_arguments = layout.RepairArguments() + (build * RT_REPAIR_ARGS_BYTES);
+    const uint64_t list = (address((from_template ? build_arguments : own_arguments) + 24) - ARGUMENTS_ADDRESS - layout.RepairLists()) / RT_REPAIR_LIST_BYTES;
+    if (list >= layout.repairs || std::exchange(lists[list], uint8_t{1}) != 0) return std::nullopt;
+    const uint64_t list_at = layout.RepairLists() + (list * RT_REPAIR_LIST_BYTES);
+    const uint64_t corners_at = layout.RepairCorners() + (list * RT_REPAIR_CORNERS_BYTES);
+    std::ranges::copy(repair.list, expected.begin() + static_cast<ptrdiff_t>(list_at / 4));
+    std::memcpy(expected.data() + (corners_at / 4), repair.corners.data(), repair.corners.size() * 16);
+    if (from_template) {
+      EmptyCluster(&expected, scene, repair.cluster);
+      std::ranges::copy(repair.arguments, expected.begin() + static_cast<ptrdiff_t>(build_arguments / 4));
+      for (const uint64_t place : {own_place, layout.RepairPlaces() + (build * RT_REPAIR_PLACE_BYTES)}) StoreAddress(&expected, place, CLAS_ADDRESS + (build * REPAIR_STRIDE));
+    }
+    StoreAddress(&expected, (from_template ? build_arguments : own_arguments) + 24, ARGUMENTS_ADDRESS + list_at);
+    StoreAddress(&expected, (from_template ? build_arguments : own_arguments) + 32, ARGUMENTS_ADDRESS + corners_at);
+  }
+  const auto given = [](uint8_t taken) { return taken != 0; };
+  if (!std::ranges::is_partitioned(lists, given) || !std::ranges::is_partitioned(builds, given)
+      || std::ranges::count_if(lists, given) != std::min(std::ssize(scene.repairs), std::ssize(lists))) return std::nullopt;
+  if (layout.repairs != 0) expected[layout.Repairs() / 4] = static_cast<uint32_t>(std::ranges::count_if(builds, given));
+  return expected;
+}
+
+bool ArgumentsRight(const Scene& scene, const std::vector<uint32_t>& arguments) {
+  const auto expected = ExpectedArguments(scene, arguments);
+  return expected && *expected == arguments;
 }
 
 // rt_scene.hlsli OctahedralDecode.
@@ -635,6 +771,63 @@ std::array<double, 3> Decode(uint32_t packed) {
   for (double& axis : normal) axis /= length;
   return normal;
 }
+
+// A fault in one of the kernels' files: `from`, which stands there once, replaced.
+struct Planted {
+  const char* name = nullptr;
+  std::wstring_view file;
+  std::string_view from;
+  std::string_view to;
+};
+// The bytes alone are judged and nothing is built from them, so faults that would cost the card in a frame are safe here.
+constexpr std::wstring_view COMPACT_FILE = L"rt_compact.cs_6_5.hlsl";
+constexpr std::array PLANTED = {
+    Planted{"a garbage triangle's indices as they are, its corner on a good one", COMPACT_FILE, "staged_list[thread.x] = own.x * 0x010101u;",
+            "staged_list[thread.x] = packed & 0xFFFFFFu;"},
+    Planted{"no test for what is no number", L"rt_scene.hlsli", "return NotFinite(corner) || any(abs(corner) > MAX_COORDINATE);", "return any(abs(corner) > MAX_COORDINATE);"},
+    Planted{"an unused corner copied as it is", COMPACT_FILE, "if ((corners_used[from / 32u] & (1u << (from % 32u))) == 0u) {", "if (false) {"},
+    Planted{"the template given the corners as they are", COMPACT_FILE, "cluster_args.Store2(arguments + 16u, draws[RT_DRAW_HEAD + 2u].xy);", ""},
+    Planted{"a cluster past the room keeps its corners", COMPACT_FILE, "cluster_args.Store2(arguments + 16u, zeros);", ""},
+    Planted{"the micromap's indices left out", COMPACT_FILE, "Address(micromaps.zw, desc.z * 4u)", "uint2(0u, 0u)"},
+    Planted{"the micromap's indices one entry on", COMPACT_FILE, "Address(micromaps.zw, desc.z * 4u)", "Address(micromaps.zw, desc.z * 4u + 4u)"},
+    Planted{"a build's number given past the room for lists", COMPACT_FILE, "if (place < room.y && from_template) {", "if (from_template) {"},
+    Planted{"one number for lists and builds", COMPACT_FILE, "const uint repair = repair_arguments + repair_argument * RT_REPAIR_ARGS_BYTES;",
+            "const uint repair = repair_arguments + place * RT_REPAIR_ARGS_BYTES;"},
+    Planted{"a cluster without a good triangle repaired", COMPACT_FILE, "if (thread.x == 0u && garbage < desc.w) {",
+            "if (thread.x == 0u) {\n    if (garbage == desc.w) corners_used[0] = 1u;"},
+    Planted{"a unit's far first corner out of range", COMPACT_FILE, "left_out = !GarbageCorner(asfloat(place))", "left_out = !NotFinite(asfloat(place))"},
+};
+
+// The kernels' files and what they include, `planted` in one of them (null: as they are).
+class Sources final : public IDxcIncludeHandler {
+ public:
+  Sources(IDxcUtils* utils, const Planted* planted) : utils_(utils), planted_(planted) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlobEncoding> file;
+    if (FAILED(utils_->LoadFile(name, nullptr, &file))) return E_FAIL;
+    std::string text(static_cast<const char*>(file->GetBufferPointer()), file->GetBufferSize());
+    if (planted_ != nullptr && std::wstring_view(name).ends_with(planted_->file)) {
+      const size_t at = text.find(planted_->from);
+      if (at == std::string::npos || text.find(planted_->from, at + 1) != std::string::npos) return E_FAIL;
+      text.replace(at, planted_->from.size(), planted_->to);
+    }
+    ComPtr<IDxcBlobEncoding> made;
+    const HRESULT status = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &made);
+    *source = made.Detach();
+    return status;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  // On the caller's stack, outliving the compile.
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+ private:
+  IDxcUtils* utils_;
+  const Planted* planted_;
+};
 
 // The triangles of the pool whose 36 bytes differ.
 std::vector<uint32_t> SlotsOff(const std::vector<uint32_t>& pool, const std::vector<uint32_t>& expected) {
@@ -667,7 +860,7 @@ int main(int argc, char** argv) {
   // The tables' layout: how the scenes above write them, in the words of the kernels that read them.
   for (const std::string& folder : {helper, other_helper}) {
     if (folder.empty()) continue;
-    for (const auto& [file, reads] : {std::pair{"rt_scene_data.cs_6_5.hlsl", "capture_table[low * 3u + 2u].x"}, std::pair{"rt_compact.cs_6_5.hlsl", "draws[draw_row + 3u].xy"}}) {
+    for (const auto& [file, reads] : {std::pair{"rt_scene_data.cs_6_5.hlsl", "capture_table[low * 3u + 2u].x"}, std::pair{"rt_compact.cs_6_5.hlsl", "draws[draw_row + RT_DRAW_MICROMAPS]"}}) {
       std::ifstream source(folder + "\\" + file, std::ios::binary);
       if (std::string(std::istreambuf_iterator<char>(source), {}).find(reads) != std::string::npos) continue;
       std::printf("REFUSED, nothing run: %s\\%s does not read this test's table (%s)\n", folder.c_str(), file, reads);
@@ -683,7 +876,7 @@ int main(int argc, char** argv) {
   CHECK(dxc_create != nullptr);
   ComPtr<IDxcUtils> utils;
   ComPtr<IDxcCompiler3> compiler;
-  ComPtr<IDxcIncludeHandler> includes;
+  ComPtr<IDxcIncludeHandler> includes;  // part 7's
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))));
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
@@ -738,21 +931,22 @@ int main(int argc, char** argv) {
   }
 
   using Kernels = std::array<ComPtr<ID3D12PipelineState>, 2>;  // rt_scene_data, rt_compact
-  const auto compile = [&](const std::string& folder, const std::vector<LPCWSTR>& defines, Kernels* kernels) {
+  const auto compile = [&](const std::string& folder, const std::vector<LPCWSTR>& defines, Kernels* kernels, const Planted* planted = nullptr) {
+    Sources sources(utils.Get(), planted);
     for (size_t index = 0; index < kernels->size(); ++index) {
       const std::string file = folder + ((index == 0) ? "\\rt_scene_data.cs_6_5.hlsl" : "\\rt_compact.cs_6_5.hlsl");
       const std::wstring path(file.begin(), file.end());
-      ComPtr<IDxcBlobEncoding> source;
-      if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) {
+      ComPtr<IDxcBlob> source;
+      if (FAILED(sources.LoadSource(path.c_str(), &source))) {
         std::printf("%s did not load\n", file.c_str());
         return false;
       }
       std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
       for (const LPCWSTR define : defines) arguments.insert(arguments.end(), {L"-D", define});
-      const DxcBuffer text = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+      const DxcBuffer text = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_UTF8};
       ComPtr<IDxcResult> result;
       HRESULT status = E_FAIL;
-      if (FAILED(compiler->Compile(&text, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result)))
+      if (FAILED(compiler->Compile(&text, arguments.data(), static_cast<UINT32>(arguments.size()), &sources, IID_PPV_ARGS(&result)))
           || FAILED(result->GetStatus(&status)) || FAILED(status)) {
         ComPtr<IDxcBlobUtf8> errors;
         if (result) result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
@@ -784,12 +978,12 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12DescriptorHeap> descriptors;
   CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&descriptors))));
 
-  // One dispatch of the scene's pass, as the host sends it (rows of 65535 groups); `twice`: part 8's second one.
-  const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output, bool twice = false) {
+  // One dispatch of the scene's pass, as the host sends it (rows of 65535 groups).
+  const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output) {
     enum : size_t { POSITIONS, NORMALS, UVS, RECORDS, ARGUMENTS, VERTICES, LEFT_OUT, PLACES, OUTPUTS };  // PLACES: in POSITIONS' buffer
     const std::array<uint64_t, OUTPUTS> sizes = {scene.positions.size() * 4, scene.normals.size() * 4, scene.uvs.size() * 4, scene.records.size() * 16,
-                                                 scene.arguments.size() * 4, scene.vertices.size() * 16, 64, scene.places.size() * 8};
-    std::array<uint32_t, 16> left_out_start = {};
+                                                 scene.arguments.size() * 4, scene.vertices.size() * 16, LEFT_OUT_WORDS * 4, scene.places.size() * 8};
+    std::array<uint32_t, LEFT_OUT_WORDS> left_out_start = {};
     left_out_start[3] = NONE;
     std::array<ComPtr<ID3D12Resource>, OUTPUTS> written;
     std::array<ComPtr<ID3D12Resource>, OUTPUTS> staging;
@@ -808,6 +1002,8 @@ int main(int argc, char** argv) {
         std::memcpy(mapped, left_out_start.data(), sizes[index]);
       } else {
         std::memset(mapped, 0xCD, sizes[index]);
+        // The repairs' count at 0, as the host copies it there.
+        if (index == ARGUMENTS && scene.layout.repairs != 0) std::memset(static_cast<uint8_t*>(mapped) + scene.layout.Repairs(), 0, 16);
       }
       staging[index]->Unmap(0, nullptr);
       list->CopyBufferRegion(written[index].Get(), (index == PLACES) ? CORNER_PLACES_OFFSET : 0, staging[index].Get(), 0, sizes[index]);
@@ -854,11 +1050,6 @@ int main(int argc, char** argv) {
     list->SetComputeRootUnorderedAccessView(7, written[POSITIONS]->GetGPUVirtualAddress());
     list->SetComputeRootDescriptorTable(8, descriptors->GetGPUDescriptorHandleForHeapStart());
     list->Dispatch(std::min(scene.groups, ROW_GROUPS), (scene.groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
-    if (twice) {
-      const D3D12_RESOURCE_BARRIER written_before = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-      list->ResourceBarrier(1, &written_before);
-      list->Dispatch(std::min(scene.groups, ROW_GROUPS), (scene.groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
-    }
     barriers(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     for (size_t index = 0; index < OUTPUTS; ++index) {
       list->CopyBufferRegion(readback[index].Get(), 0, written[index].Get(), (index == PLACES) ? CORNER_PLACES_OFFSET : 0, sizes[index]);
@@ -885,9 +1076,12 @@ int main(int argc, char** argv) {
     if (!holds) ++failures;
     std::printf("  %s %s: %s\n", holds ? "ok  " : "FAIL", name.c_str(), what.c_str());
   };
+  const auto counts_equal = [](const std::vector<uint32_t>& left_out, const std::vector<uint32_t>& reference) {
+    return std::ranges::all_of(COUNT_WORDS, [&](size_t word) { return left_out[word] == reference[word]; });
+  };
   // The buffers of `output` that differ from `reference`'s, left_out's example (whichever triangle came first) apart; the
-  // positions only at the slots of `written` and no places (another tree's kernels may have none).
-  const auto differing = [](const Output& output, const Output& reference, const std::vector<uint32_t>* written) {
+  // positions only at the slots of `written` and no places (another tree's kernels may have none); the arguments against the model.
+  const auto differing = [&](const Scene& scene, const Output& output, const Output& reference, const std::vector<uint32_t>* written) {
     std::string names;
     if (written == nullptr) {
       if (output.positions != reference.positions) names += " positions";
@@ -900,9 +1094,9 @@ int main(int argc, char** argv) {
     if (output.normals != reference.normals) names += " normals";
     if (output.uvs != reference.uvs) names += " uvs";
     if (output.records != reference.records) names += " records";
-    if (output.arguments != reference.arguments) names += " arguments";
+    if (!ArgumentsRight(scene, output.arguments)) names += " arguments";
     if (output.vertices != reference.vertices) names += " vertices";
-    if (!std::equal(output.left_out.begin(), output.left_out.begin() + 3, reference.left_out.begin())) names += " left_out";
+    if (!counts_equal(output.left_out, reference.left_out)) names += " left_out";
     return names;
   };
 
@@ -919,6 +1113,7 @@ int main(int argc, char** argv) {
     std::string name;
     Scene scene;
     uint32_t runs = 1;
+    std::span<const Planted> planted;
   };
   const auto judge = [&](const Case& test) {
     const Scene& scene = test.scene;
@@ -953,9 +1148,15 @@ int main(int argc, char** argv) {
              std::to_string(places_off(misplaced)) + " of " + std::to_string(scene.later_clusters) + " fail");
     }
     // Part 2.
-    expect(std::equal(scene.left_out.begin(), scene.left_out.end(), output.left_out.begin()), "left out",
-           std::to_string(output.left_out[0]) + " / " + std::to_string(output.left_out[1]) + " / " + std::to_string(output.left_out[2]) + ", the model "
-               + std::to_string(scene.left_out[0]) + " / " + std::to_string(scene.left_out[1]) + " / " + std::to_string(scene.left_out[2]));
+    std::string counted;
+    std::string modelled;
+    std::vector<uint32_t> model_counts(LEFT_OUT_WORDS);
+    for (size_t count = 0; count < COUNT_WORDS.size(); ++count) {
+      model_counts[COUNT_WORDS[count]] = scene.left_out[count];
+      counted += (count == 0 ? "" : " / ") + std::to_string(output.left_out[COUNT_WORDS[count]]);
+      modelled += (count == 0 ? "" : " / ") + std::to_string(scene.left_out[count]);
+    }
+    expect(counts_equal(output.left_out, model_counts), "left out", counted + ", the model " + modelled);
     const bool example = scene.left_out_triangles.empty()
                              ? output.left_out[3] == NONE
                              : std::ranges::any_of(scene.left_out_triangles, [&](const auto& triangle) { return std::equal(triangle.begin(), triangle.end(), output.left_out.begin() + 3); });
@@ -968,6 +1169,7 @@ int main(int argc, char** argv) {
         if (output.normals[slot] != UNWRITTEN) ++normals_off;
         continue;
       }
+      if (std::isnan(expected[0])) continue;
       const std::array<double, 3> decoded = Decode(output.normals[slot]);
       const double chord = std::hypot(decoded[0] - expected[0], decoded[1] - expected[1], decoded[2] - expected[2]);
       widest = std::max(widest, chord);
@@ -976,7 +1178,8 @@ int main(int argc, char** argv) {
     expect(normals_off == 0, "normals", std::to_string(normals_off) + " off, the widest " + std::to_string(widest * 1e6) + " urad");
     expect(output.uvs == scene.uvs, "uvs", std::to_string(scene.uvs.size()) + " words");
     expect(std::memcmp(output.records.data(), scene.records.data(), scene.records.size() * 16) == 0, "records", std::to_string(scene.records.size()));
-    expect(output.arguments == scene.arguments, "cluster arguments", std::to_string(scene.arguments.size()) + " words");
+    expect(ArgumentsRight(scene, output.arguments), "cluster arguments",
+           std::to_string(scene.arguments.size()) + " words, " + std::to_string(scene.repairs.size()) + " clusters with a garbage triangle, room for " + std::to_string(scene.layout.repairs));
     // Part 9, its places then as written: the rest byte for byte.
     std::vector<Uint4> vertices_after = scene.vertices_after;
     size_t puffs_off = 0;
@@ -1003,13 +1206,13 @@ int main(int argc, char** argv) {
     // Part 3.
     Output lanes;
     if (!run(lane_stores, scene, &lanes)) return false;
-    const std::string lanes_off = differing(output, lanes, nullptr);
+    const std::string lanes_off = differing(scene, lanes, output, nullptr);
     expect(lanes_off.empty(), "a thread's own stores", lanes_off.empty() ? "the same bytes" : "differ:" + lanes_off);
     // Part 4.
     for (uint32_t again = 1; again < test.runs; ++again) {
       Output repeated;
       if (!run(shipped, scene, &repeated)) return false;
-      if (const std::string off_again = differing(repeated, output, nullptr); !off_again.empty()) expect(false, "run " + std::to_string(again), "differ:" + off_again);
+      if (const std::string off_again = differing(scene, repeated, output, nullptr); !off_again.empty()) expect(false, "run " + std::to_string(again), "differ:" + off_again);
     }
     // Part 5.
     if (!scene.updated_vertices.empty()) {
@@ -1042,8 +1245,7 @@ int main(int argc, char** argv) {
       Output everywhere;
       if (!run(shipped, unmarked, &today) || !run(shipped, marked, &everywhere)) return false;
       expect(worst(today.vertices).first > 0, "CONTROL today's NaN", std::to_string(worst(today.vertices).first) + " NaN");
-      expect(std::equal(today.left_out.begin(), today.left_out.begin() + 3, output.left_out.begin()), "the counts as without the mark",
-             std::to_string(today.left_out[0]) + " / " + std::to_string(today.left_out[1]) + " / " + std::to_string(today.left_out[2]));
+      expect(counts_equal(today.left_out, output.left_out), "the counts as without the mark", counted);
       expect(!std::ranges::equal(everywhere.vertices, model), "CONTROL points in every capture", "differ from the model");
       std::vector<uint32_t> own_first(model.begin(), model.end());
       const std::array<uint32_t, 3> camera = {scene.templates[0], scene.templates[1], scene.templates[2]};
@@ -1055,47 +1257,31 @@ int main(int argc, char** argv) {
       }
       expect(worst(own_first).second > MAX_COORDINATE, "CONTROL garbage at its own first vertex", "the farthest " + std::to_string(worst(own_first).second) + " m");
     }
-    // Part 8.
-    const auto marks_off = [&](const std::vector<uint32_t>& arguments) {
-      size_t off = 0;
-      for (size_t word = 0; word < arguments.size(); ++word) off += (arguments[word] != scene.arguments[word]) ? 1 : 0;
-      return std::to_string(off) + " marks off the model";
-    };
-    if (scene.first_garbage) {
-      Output second;
-      if (!run(shipped, scene, &second, true)) return false;
-      expect(second.arguments == scene.arguments, "marks after the first vertices were emptied", marks_off(second.arguments));
-    }
     if (!other_helper.empty() && scene.updated_vertices.empty()) {
       Output others;
       if (!run(other, scene, &others)) return false;
-      // An older kernel's empty units have one NaN.
-      std::ranges::replace(output.vertices, EMPTY_IN_RANGE, EMPTY);
-      std::ranges::replace(others.vertices, EMPTY_IN_RANGE, EMPTY);
-      const std::string others_off = differing(output, others, &scene.written);
-      if (scene.first_garbage) {
-        Output second;
-        if (!run(other, scene, &second, true)) return false;
-        std::printf("  info the other tree's kernels: %s, %s in the second pass\n", others_off.empty() ? "the same bytes" : ("differ (its race):" + others_off).c_str(),
-                    marks_off(second.arguments).c_str());
-      } else if (scene.shared_garbage) {
-        std::printf("  info the other tree's kernels: %s\n", others_off.empty() ? "the same bytes" : ("differ (its race):" + others_off).c_str());
-      } else {
-        expect(others_off.empty(), "the other tree's kernels", others_off.empty() ? "the same bytes" : "differ:" + others_off);
-      }
+      const std::string others_off = differing(scene, others, output, &scene.written);
+      expect(others_off.empty(), "the other tree's kernels", others_off.empty() ? "the same bytes" : "differ:" + others_off);
+    }
+    // Part 4's controls.
+    for (const Planted& planted : test.planted) {
+      Kernels faulty;
+      Output wrong;
+      if (!compile(helper, {}, &faulty, &planted) || !run(faulty, scene, &wrong)) return false;
+      expect(!ArgumentsRight(scene, wrong.arguments), std::string("CONTROL ") + planted.name, "the arguments off the model");
     }
     return true;
   };
 
   for (const uint32_t seed : {1u, 2u, 3u}) {
     CHECK(judge({.name = "captures, seed " + std::to_string(seed), .scene = Captures(seed, 20000, false)}));
-    CHECK(judge({.name = "compact draws, seed " + std::to_string(seed), .scene = Compact(seed, 160, 0, false)}));
+    CHECK(judge({.name = "compact draws, seed " + std::to_string(seed), .scene = Compact(seed, 160, 0, std::array{0u, 3u, 5u}[seed - 1], false)}));
   }
   CHECK(judge({.name = "one capture's few triangles", .scene = Captures(4, 1, false)}));
   CHECK(judge({.name = "captures past a row of groups", .scene = Captures(5, (ROW_GROUPS * 64) + 1000, true)}));
-  CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000, false)}));
-  CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, true), .runs = 16}));
-  CHECK(judge({.name = "left-out triangles on units' first vertices", .scene = Compact(8, 160, 0, false, true), .runs = 16}));
+  CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000, 4, false)}));
+  CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, 3, true), .runs = 16}));
+  CHECK(judge({.name = "left-out triangles on units' first vertices", .scene = Compact(8, 160, 0, 3, false, true), .runs = 16, .planted = PLANTED}));
   CHECK(judge({.name = "captures updated in place", .scene = Captures(8, 20000, false, true)}));
 
   // Part 6.

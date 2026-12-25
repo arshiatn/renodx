@@ -9,9 +9,10 @@
 // of the structures and counted with the first capture or draw that had one: a corner that is no number or past MAX_COORDINATE, or an
 // edge past a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
 // bounds until every ray met every instance (traces of a second, GPU resets, ATN 2026-10-28).
-// A pass defines SCENE_GROUP, its group's threads, before this file; each thread with a triangle calls WriteTriangle, then the group's
-// barrier and StoreEmpty. One that also writes still meshes' corners defines SCENE_POSITIONS: every thread of a group that writes stages
-// its slot first (NO_SLOT without a triangle) and ends with StorePositions.
+// A pass defines SCENE_GROUP, its group's threads, before this file; each thread with a triangle calls WriteTriangle. The captures' then
+// empties a garbage triangle's vertices behind the group's barrier (NaN: StoreEmpty), the compact draws' leaves them and gives the
+// cluster a list without it. One that also writes still meshes' corners defines SCENE_POSITIONS: every thread of a group that writes
+// stages its slot first (NO_SLOT without a triangle) and ends with StorePositions.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_DATA_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_DATA_HLSLI_
 
@@ -51,7 +52,7 @@ groupshared uint staged_slots[SCENE_GROUP];
 
 static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: out of the structure (NaN)
 
-// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); its normal
+// The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: it is to be left out); its normal
 // at `normal` and, with `positions`, its three vertices staged for 36 x `normal` (garbage's INACTIVE, as its first
 // structure gets it: a static leaf mesh's may be built again from here, rt_d3d12.hpp MicromapRead), a leaf's UVs from `uv`
 // (NO_UVS: none). `positions` is for still meshes alone: what moves has its corners read from the vertices (TriangleCorners).

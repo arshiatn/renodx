@@ -2,7 +2,7 @@
 // The helper's own numbers (dlaa_helper/rt_cluster_places.hpp) drive a model of its request, whose every write, wait and read
 // goes through a state machine of byte ranges (Machine). The good model must have no fault; each planted fault (Fault) must be
 // caught first by the rule named for it. M1 to M16: design section 6 (not here: M3 to M5, in the shaders; M9); R1 on: the
-// review's.
+// review's; G1 on: the clusters with a garbage triangle.
 //   tests.exe                   all of it
 //   tests.exe <log> [--spoil]   the same rules on a helper's step log of one request; --spoil: on the log made wrong at each of
 //                               its reads, writes, maps and CLAS writes, all of which must be caught
@@ -54,7 +54,7 @@ constexpr std::array<const char*, 17> RULE_NAMES = {
     "FREED (a template's place is written again once the card is past the requests that read it)",
     "MAPPED (a card address lies in mapped memory)",
     "ALIGNED (a CLAS begins at a 128-byte block)",
-    "OVERLAP (two results do not overlap)",
+    "OVERLAP (two results do not overlap, but a repaired cluster its own empty one)",
     "NUMBER (a size was asked for the largest number it is built with)",
     "COMPARE (the check switch's own compare of the places)",
     "COUNTED (a request places no more than it counted, each run)",
@@ -200,7 +200,7 @@ struct Machine {
     while (span != spans.end() && span->first < step.end) {
       const uint64_t first = span->first;
       const Span old = span->second;
-      if (step.buffer == STEP_CLAS) {
+      if (step.buffer == STEP_CLAS && (step.writer != STEP_REPAIRED || old.writer != STEP_EMPTIED)) {
         findings.push_back({Rule::OVERLAP, std::format("{} meets {} to {}", StepLine(step), first, old.end)});
       } else if (!old.waited) {
         findings.push_back({Rule::OVERWRITE, std::format("{} over {} to {} of {}", StepLine(step), first, old.end, old.writer)});
@@ -273,6 +273,14 @@ enum class Fault : uint8_t {
   PLANTS_IN_FRAME,       // it grows inside the request for plants with a still copy too
   ROOM_FOR_PLANTS_TOO,   // the room grows inside the request for all that is wanted
   ROOM_ASKED_ONCE,       // refused with a third to spare, it isn't asked for what is needed alone
+  // The clusters with a garbage triangle, built once more from their triangles.
+  REPAIRS_NOT_IN_USED,       // their room in clas_ left out of the bytes used before a draw
+  BUILT_SHARE_OF_ALL,        // and out of what the run from triangles may take
+  NO_WAIT_BEFORE_REPAIR,     // between the templates' call and theirs, but for the scratch
+  REPAIRED_FIRST,            // their call before the templates'
+  NO_REPAIR_START,           // their count not put back to 0
+  REPAIR_BEHIND_CAPTURES,    // their call in a request without a compact pass
+  REPAIR_OF_LAST_ROOM,       // their part of the arguments looked for where the last request's room had it
 };
 
 // What the CLASes' room is: the budget, or the check switch's (an implicit build in a room of counts, the places and the budget
@@ -283,6 +291,7 @@ enum class Mode : uint8_t { BUDGET,
 constexpr uint64_t MOST_BYTES = 8960;     // the driver's answer for one template instance (design 3.1)
 constexpr uint64_t BUILT_MOST = 9088;     // for one cluster built from triangles, a set's among them (3.3)
 constexpr uint64_t CAPTURES_MOST = 6272;  // the captures alone
+constexpr uint64_t REPAIR_STRIDE = 9088;  // for a repaired one, built alone (EXPLICIT)
 constexpr uint64_t TEMPLATE_BYTES = 3968;
 constexpr uint64_t TEMPLATES_ADDRESS = 0x2'FFFF'0000;  // crosses 4 GB
 constexpr uint64_t SCRATCH_BYTES = 1ull << 20;
@@ -321,6 +330,7 @@ struct Frame {
   bool refuse_templates = false;
   bool refuse_sizes = false;
   bool refuse_built = false;         // the query for the run built from triangles
+  uint32_t bad_clusters = 0;         // the first of those from templates have a garbage triangle
   uint64_t card_steps = UINT64_MAX;  // the growth steps the card has memory for
   uint32_t gpu_behind = 0;           // requests the card has not finished before the last one
 };
@@ -346,6 +356,7 @@ struct Coverage {
   uint64_t refused_built = 0;
   uint64_t pool_cuts = 0;
   uint64_t rooms_asked_again = 0;  // refused with a third to spare, asked for what is needed alone
+  uint64_t repaired = 0;
 };
 
 // The helper's request, reduced to what decides a CLAS's place: Record's order, the header's numbers.
@@ -375,7 +386,6 @@ class Model {
     Map("template_offsets", TEMPLATE_PLACES * 4);
     Map("template_sizes", TEMPLATE_BUILDS * 4);
     for (size_t slot = 0; slot < SLOTS; ++slot) Map(std::format("sizes_readback{}", slot), TEMPLATE_BUILDS * 4);
-    Map("clas_addresses", CLUSTER_LIMIT * 8);
     Map("check_places", CLUSTER_LIMIT * 8);
     Map("cluster_scratch", SCRATCH_BYTES);
     MapRooms();
@@ -619,9 +629,10 @@ class Model {
     const auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, rooms.room - soldiers.clusters));
     const bool built_refused = built_asked != 0 && built_batch(built_asked) == UINT64_MAX;  // it isn't built, so it needs nothing
     const uint64_t built_need = (built_asked != 0 && !built_refused) ? built_batch(built_asked) : 0;
+    const uint64_t repair_bytes = (count.templated != 0) ? rooms.repairs * REPAIR_STRIDE : 0;
     coverage.refused_built += built_refused ? 1 : 0;
     const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
-    const ClusterMemory memory = MemoryFor(count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked, built_need,
+    const ClusterMemory memory = MemoryFor(count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked, repair_bytes + built_need,
                                            (fault_ == Fault::BYTES_PAST_LIMIT) ? UINT32_MAX : limit,
                                            (fault_ == Fault::BYTES_PAST_LIMIT)     ? UINT32_MAX
                                            : (fault_ == Fault::BYTES_PAST_REFUSAL) ? limit
@@ -634,7 +645,7 @@ class Model {
     // The order of one memory: the known template draws, the run from triangles, then the sets without sizes.
     if (fault_ == Fault::ALL_KEPT_FOR_BUILT) known_blocks = 0;
     if (fault_ == Fault::SOLDIERS_PAST_ROOM) known_blocks = count.placed.known;
-    const uint64_t placed_need = known_blocks * CLUSTER_BLOCK_BYTES;
+    const uint64_t placed_need = (known_blocks * CLUSTER_BLOCK_BYTES) + ((fault_ == Fault::BUILT_SHARE_OF_ALL) ? 0 : repair_bytes);
     const uint64_t built_share = std::min(built_need, budget.mapped - std::min(placed_need, budget.mapped));
     const uint32_t built_fit = budget.BuiltThatFit(budget.mapped - built_share, 0, built_asked, built_batch);
     const uint64_t built_bytes = (built_fit != 0) ? built_batch(built_fit) : 0;
@@ -713,7 +724,7 @@ class Model {
         }
         const uint64_t run_clusters = templated_run ? templated_clusters : built_compact;
         const uint64_t run_room = templated_run ? rooms.room - built_fit : built_fit;
-        const uint64_t bytes_used = StartsOf(0, built_bytes, other_blocks, unit_blocks).end;
+        const uint64_t bytes_used = StartsOf((fault_ == Fault::REPAIRS_NOT_IN_USED) ? 0 : repair_bytes, built_bytes, other_blocks, unit_blocks).end;
         uint32_t instances = 0;
         if (draw.still_copy) {
           Mesh& mesh = meshes.at(draw.set);
@@ -817,7 +828,7 @@ class Model {
     }
 
     // Every run's length is known: the starts.
-    ClusterStarts starts = StartsOf(0, (fault_ == Fault::INSTANCES_AT_LAST_START) ? last_built_bytes_ : built_bytes, other_blocks, unit_blocks);
+    ClusterStarts starts = StartsOf(repair_bytes, (fault_ == Fault::INSTANCES_AT_LAST_START) ? last_built_bytes_ : built_bytes, other_blocks, unit_blocks);
     if (fault_ == Fault::UNITS_START_EARLY && others_at_first_unit) starts.units = starts.others + (*others_at_first_unit * CLUSTER_BLOCK_BYTES);
     if (fault_ == Fault::INSTANCES_ONE_BLOCK_EARLY) {
       starts.others -= std::min(starts.others, CLUSTER_BLOCK_BYTES);
@@ -851,13 +862,28 @@ class Model {
     std::vector<uint32_t> real_sizes;
     std::vector<uint32_t> asked_sizes;
     uint32_t cluster_number = 0;
+    // As many as have room are repaired; the others stay empty where they are. All of them the first of the clusters.
+    const uint32_t repaired = std::min({frame.bad_clusters, (repair_bytes != 0) ? rooms.repairs : 0, templated.empty() ? 0 : templated_clusters});
+    coverage.repaired += repaired;
+    size_t emptied = 0;  // of `places`, those the templates' call puts an empty cluster at
     if (fault_ != Fault::NO_WAIT_BEFORE_COMPACT) Wait("cluster_args");
+    if (rooms.repairs != 0 && templated_clusters + built_compact != 0 && fault_ != Fault::NO_REPAIR_START) {
+      Take(StepKind::COPY, "cluster_args", rooms.Repairs(), RT_REPAIR_COUNT_BYTES, Named("repair_start", request_));
+      Wait("cluster_args");
+    }
     for (const Drawn& draw : templated) {
       const Set& set = *draw.set;
       Take(StepKind::READ, "template_offsets", set.template_first * 4, set.clusters * 4, Named(set.places.asked ? "sized" : "worst", set.template_request));
       for (uint32_t instance = 0; instance < draw.instances; ++instance) {
         for (uint32_t cluster = 0; cluster < set.clusters; ++cluster, ++cluster_number) {
           if (frame.sway && cluster_number % 3 == 1) continue;  // cut away: no result, its place stays empty
+          if (cluster_number < repaired) {
+            places.push_back(cluster_number * REPAIR_STRIDE);
+            asked_sizes.push_back(REPAIR_STRIDE);
+            real_sizes.push_back(REPAIR_STRIDE);
+            ++emptied;
+            continue;
+          }
           if (set.places.asked && cluster_number > set.asked_number) {
             machine.findings.push_back({Rule::NUMBER, std::format("cluster {}'s size was asked for {}", cluster_number, set.asked_number)});
           }
@@ -874,12 +900,34 @@ class Model {
     Take(StepKind::WRITE, "cluster_args", 0, templated_clusters * 32ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Places(), templated_clusters * 8ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Built(), built_compact * 64ull, Named("compact", request_));
+    if (rooms.repairs != 0 && templated_clusters + built_compact != 0) {
+      Take(StepKind::WRITE, "cluster_args", rooms.RepairPlaces(), rooms.Bytes() - rooms.RepairPlaces(), Named("compact", request_));
+    }
     if (fault_ != Fault::NO_WAIT_AFTER_COMPACT) Wait("cluster_args");
 
     // The captures' arguments, copied behind the compact pass's.
     Take(StepKind::COPY, "cluster_args", rooms.Built() + (built_compact * 64ull), captured * 64ull, Named("captures", request_));
     Wait("cluster_args");
 
+    // The repaired clusters' places, then behind the templates' call their build over the empty ones it left there.
+    const uint64_t repair_places = uint64_t{rooms.room} * 16;
+    const auto repair = [&] {
+      const ArgumentsLayout& layout = (fault_ == Fault::REPAIR_OF_LAST_ROOM) ? last_rooms_ : rooms;
+      Take(StepKind::READ, "cluster_args", layout.Repairs(), RT_REPAIR_COUNT_BYTES, Named("repair_start", request_));
+      Take(StepKind::READ, "cluster_args", layout.RepairArguments(), layout.Bytes() - layout.RepairArguments(), Named("compact", request_));
+      Take(StepKind::READ, "clas_addresses", repair_places, uint64_t{rooms.repairs} * 8, Named("repair_places", request_));
+      Take(StepKind::WRITE, "cluster_scratch", 0, SCRATCH_BYTES, "repairs");
+      for (uint32_t cluster = 0; cluster < repaired; ++cluster) Take(StepKind::WRITE, STEP_CLAS, cluster * REPAIR_STRIDE, REPAIR_STRIDE, std::string(STEP_REPAIRED));
+      Wait(STEP_ALL);
+    };
+    const bool repairs = rooms.repairs != 0 && (!templated.empty() || fault_ == Fault::REPAIR_BEHIND_CAPTURES);
+    if (repairs) {
+      Take(StepKind::READ, "cluster_args", rooms.RepairPlaces(), uint64_t{rooms.repairs} * 8, Named("compact", request_));
+      Wait("clas_addresses");
+      Take(StepKind::COPY, "clas_addresses", repair_places, uint64_t{rooms.repairs} * 8, Named("repair_places", request_));
+      Wait("clas_addresses");
+    }
+    if (repairs && fault_ == Fault::REPAIRED_FIRST) repair();
     // The template instances (a check: the driver places them itself, in a room as large as its whole answer).
     if (!places.empty()) {
       const std::string_view given_places = (mode_ == Mode::CHECK) ? "check_places" : "clas_addresses";
@@ -897,10 +945,13 @@ class Model {
       if (mode_ == Mode::CHECK) {
         Take(StepKind::WRITE, STEP_CLAS, 0, BatchBytes(rooms.room, MOST_BYTES), "instances");
       } else {
-        for (size_t index = 0; index < places.size(); ++index) Take(StepKind::WRITE, STEP_CLAS, places[index], real_sizes[index], "instances");
+        for (size_t index = 0; index < places.size(); ++index) {
+          Take(StepKind::WRITE, STEP_CLAS, places[index], real_sizes[index], std::string((index < emptied) ? STEP_EMPTIED : "instances"));
+        }
       }
-      if (fault_ != Fault::NO_WAIT_FOR_SCRATCH) Wait(STEP_ALL);
+      if (fault_ != Fault::NO_WAIT_FOR_SCRATCH) Wait((fault_ == Fault::NO_WAIT_BEFORE_REPAIR) ? "cluster_scratch" : STEP_ALL);
     }
+    if (repairs && fault_ != Fault::REPAIRED_FIRST) repair();
     // The run built from triangles, in front of them.
     const uint64_t built = (skip_builds ? 0 : built_compact + captured);
     if (built != 0) {
@@ -925,6 +976,7 @@ class Model {
     }
 
     last_built_bytes_ = built_bytes;
+    last_rooms_ = rooms;
   }
 
   // What a request finds, as the step log says it.
@@ -976,6 +1028,7 @@ class Model {
   void MapRooms() {
     counts_grew_ = true;
     Map("cluster_args", rooms.Bytes());
+    Map("clas_addresses", (uint64_t{rooms.room} * 16) + (uint64_t{rooms.repairs} * 8));
     if (mode_ == Mode::CHECK) {
       Map(STEP_CLAS, (fault_ == Fault::CHECK_IN_REDUCED_ROOM) ? budget.mapped : TemplatedRoom() + BatchBytes(rooms.room, BUILT_MOST));
     }
@@ -1040,6 +1093,7 @@ class Model {
   uint64_t worker_steps_ = 0;                // asked of the worker
   uint64_t free_steps_ = 0;                  // made, not mapped yet
   uint64_t last_built_bytes_ = 0;
+  ArgumentsLayout last_rooms_ = rooms;
   uint64_t card_steps_ = 0;
   bool counts_grew_ = false;
   bool templates_off_ = false;
@@ -1055,11 +1109,54 @@ void Check(bool passed, std::string_view name) {
 
 // ---- The header's numbers ----
 
+// `requests` with `bad` clusters each, their counts back three requests later, a wanted room there a request later: how many are repaired
+// at last, by `grown` (GrownRepairs' arguments).
+template <typename Grown>
+uint32_t RepairsAfter(uint32_t requests, uint32_t bad, const Grown& grown) {
+  uint32_t live = REPAIR_STEP;
+  uint32_t wanted = REPAIR_STEP;
+  std::vector<uint32_t> had;  // by request
+  for (uint32_t request = 0; request < requests; ++request) {
+    if (request >= SLOTS) wanted = grown(wanted, live, had[request - SLOTS], bad);
+    had.push_back(live);
+    live = wanted;
+  }
+  return live;
+}
+
+void TestRepairs() {
+  Check(RepairsAfter(100, 192, GrownRepairs) == 256, "repairs: three quarters used is enough");
+  Check(RepairsAfter(100, 193, GrownRepairs) == 512, "repairs: a step more past three quarters");
+  Check(RepairsAfter(100, 257, GrownRepairs) == 512, "repairs: one step for one too many");
+  Check(RepairsAfter(100, 1000, GrownRepairs) == 1536 && RepairsAfter(100, 1u << 20, GrownRepairs) == REPAIRS_MOST, "repairs: until they fit, up to the most");
+  // Planted: every late answer counts, and they never grow.
+  const auto late_too = [](uint32_t wanted, uint32_t live, uint32_t had, uint32_t asked) {
+    return (uint64_t{asked} * 4 <= uint64_t{had} * 3) ? wanted : std::min(live + REPAIR_STEP, REPAIRS_MOST);
+  };
+  Check(RepairsAfter(100, 257, late_too) > 512, "repairs: a rule that takes late answers is NOT caught");
+  Check(RepairsAfter(100, 257, [](uint32_t wanted, uint32_t, uint32_t, uint32_t) { return wanted; }) < 257, "repairs: a room that never grows is NOT caught");
+}
+
 void TestNumbers() {
   constexpr uint64_t MB = 1ull << 20;
   const ArgumentsLayout layout = {.room = 32768};
   Check(layout.Places() == 1048576 && layout.Built() == 1310720 && layout.Bytes() == 3407872, "layout: 32 + 8 bytes a template instance, 64 a built one, each for the whole room");
   Check(ArgumentsLayout{.room = 3}.Places() % 8 == 0 && ArgumentsLayout{.room = 3}.Built() % 8 == 0, "layout: 8-byte starts");
+  // (Its parts one by one: the pass finds them from the room and the repairs alone.)
+  const ArgumentsLayout repaired = {.room = 32768, .repairs = 512};
+  Check(repaired.Places() == layout.Places() && repaired.Built() == layout.Built() && repaired.Repairs() == layout.Bytes(), "layout: the repairs behind all else");
+  Check(repaired.RepairPlaces() == 3407888 && repaired.RepairArguments() == 3411984 && repaired.RepairLists() == 3444752 && repaired.RepairCorners() == 3641360
+            && repaired.Bytes() == 5738512,
+        "layout: the repairs' count, places, arguments, lists and corners");
+  for (const uint32_t room : {1u, 3u, 32768u}) {
+    const ArgumentsLayout part = {.room = room, .repairs = 256};
+    Check(part.Repairs() % 4 == 0 && part.RepairPlaces() % 8 == 0 && part.RepairArguments() % 8 == 0 && part.RepairCorners() % 4 == 0, "layout: the repairs' starts");
+  }
+  Check(RoomIsMore({.room = 2, .repairs = 1}, {.room = 1, .repairs = 1}) && RoomIsMore({.room = 1, .repairs = 2}, {.room = 1, .repairs = 1}), "room: either part more");
+  Check(!RoomIsMore({.room = 2, .repairs = 1}, {.room = 1, .repairs = 2}) && !RoomIsMore({.room = 1, .repairs = 2}, {.room = 2, .repairs = 1})
+            && !RoomIsMore({.room = 1, .repairs = 1}, {.room = 1, .repairs = 1}),
+        "room: neither part less, nor both the same");
+  TestRepairs();
   Check(RoomBytes(8960, 8192) == 8960ull * 8192 && RoomBytes(8961, 2) == 9088 * 2, "room: one answer x the count, in blocks");
   Check(RoomBytes(8960, 1u << 20) == 8960ull << 20, "room: past 4 GB");
 
@@ -1944,6 +2041,85 @@ const std::vector<Planted> PLANTED = {
           return good.coverage.draws_left_out == 0 && good.coverage.captures_left_out == 0 && good.coverage.rooms_asked_again == 1 && good.rooms.room == 172032;
         },
     },
+    // Clusters with a garbage triangle, 256 of them repaired at most.
+    {
+        .name = "G1 the repaired clusters' room not among the bytes used: one soldier more than fits",
+        .fault = Fault::REPAIRS_NOT_IN_USED,
+        .rule = Rule::MAPPED,
+        .limit = ClusterBudget::STEP_BYTES,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 6, {.draws = {{1, 1000}}, .bad_clusters = 3});
+        },
+        .met = [](const Model& good) { return good.coverage.repaired == 18 && good.coverage.draws_left_out == 6; },
+    },
+    {
+        .name = "G2 the run from triangles given the whole budget",
+        .fault = Fault::BUILT_SHARE_OF_ALL,
+        .rule = Rule::MAPPED,
+        .limit = ClusterBudget::STEP_BYTES,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 6, {.draws = {{1, 4}}, .captures = 40000, .bad_clusters = 3});
+        },
+        .met = [](const Model& good) { return good.coverage.repaired != 0 && good.coverage.captures_left_out != 0; },
+    },
+    {
+        .name = "G3 no wait between the templates' call and the repaired clusters'",
+        .fault = Fault::NO_WAIT_BEFORE_REPAIR,
+        .rule = Rule::OVERWRITE,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 2, {.draws = {{1, 4}}, .captures = 100, .bad_clusters = 300});
+        },
+        .met = [](const Model& good) { return good.coverage.repaired == 512; },
+    },
+    {
+        .name = "G4 the repaired clusters' call before the templates'",
+        .fault = Fault::REPAIRED_FIRST,
+        .rule = Rule::OVERLAP,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 2, {.draws = {{1, 4}}, .bad_clusters = 3});
+        },
+    },
+    {
+        .name = "G5 their count not put back to 0",
+        .fault = Fault::NO_REPAIR_START,
+        .rule = Rule::WRITER,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          Repeat(model, 2, {.draws = {{1, 4}}, .bad_clusters = 3});
+        },
+    },
+    {
+        .name = "G6 their call in a request of captures only",
+        .fault = Fault::REPAIR_BEHIND_CAPTURES,
+        .rule = Rule::WRITER,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          model->Request({.draws = {{1, 4}}, .bad_clusters = 3});
+          model->Request({.captures = 100});
+        },
+    },
+    {
+        .name = "G7 their arguments where the last request's room had them",
+        .fault = Fault::REPAIR_OF_LAST_ROOM,
+        .rule = Rule::WRITER,
+        .rooms = {.room = 16384, .repairs = REPAIR_STEP},
+        .scene = [](Model* model) {
+          model->Send(1, 300);
+          model->Request({.draws = {{1, 4}}, .bad_clusters = 3});
+          model->Request({.draws = {{1, 100}}, .bad_clusters = 3});
+        },
+        .met = [](const Model& good) { return good.rooms.room >= 30000 && good.rooms.repairs == REPAIR_STEP; },
+    },
 };
 
 void TestPlanted() {
@@ -2229,7 +2405,9 @@ void TestRandom() {
   // Ten scenes with the arm (one step a request in the opening too), ten without. A scene is 50 requests; a request that can't
   // be recorded ends one in the helper too (its list dropped with it).
   for (uint32_t scene = 0; scene < 20; ++scene) {
-    Model model(MODES[scene % MODES.size()], Fault::NONE, (2 + below(12)) * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
+    // (Half of the scenes with a budget repair clusters; the check switch leaves them all empty.)
+    const bool repairs = scene % MODES.size() == 1 || scene % MODES.size() == 2;
+    Model model(MODES[scene % MODES.size()], Fault::NONE, (2 + below(12)) * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP, .repairs = repairs ? REPAIR_STEP : 0});
     model.all_steps_in_opening = scene >= 10;
     if (scene % 5 == 0) model.cluster_limit = 65536;
     uint64_t next_key = 1;
@@ -2260,6 +2438,7 @@ void TestRandom() {
           .refuse_templates = request > 30 && below(100) == 0,
           .refuse_sizes = below(8) == 0,
           .refuse_built = below(40) == 0,
+          .bad_clusters = (request % 3) * 150,
           .card_steps = (below(8) == 0) ? below(3) : UINT64_MAX,
           .gpu_behind = below(3),
       };
@@ -2296,19 +2475,20 @@ void TestRandom() {
     all.refused_templates += met.refused_templates;
     all.refused_built += met.refused_built;
     all.pool_cuts += met.pool_cuts;
+    all.repaired += met.repaired;
   }
   std::printf(
       "random %llu requests, 0 faults: %llu clusters placed (%llu at their real size), %llu growths, %llu refused, %llu after a refusal,\n"
       "       %llu draws and %llu captures left out, %llu plants still, %llu swaying, %llu unit draws, %llu answers waited for, %llu late, %llu too old,\n"
-      "       refused: %llu questions, %llu template builds, %llu built runs; %llu pool cuts, %u re-bakes, %u drops\n",
+      "       refused: %llu questions, %llu template builds, %llu built runs; %llu pool cuts, %u re-bakes, %u drops; %llu clusters repaired\n",
       all.requests, all.placed, all.placed_at_real_size, all.growths, all.refused_growths, all.growths_after_refusal, all.draws_left_out,
       all.captures_left_out, all.standing_still, all.swaying, all.unit_draws, all.answers_waited_for, all.answers_late, all.answers_dropped, all.refused_questions, all.refused_templates,
-      all.refused_built, all.pool_cuts, rebakes, drops);
+      all.refused_built, all.pool_cuts, rebakes, drops, all.repaired);
   Check(all.requests == 1000 && all.placed_at_real_size != 0 && all.placed_at_real_size != all.placed && all.growths != 0 && all.refused_growths != 0
             && all.growths_after_refusal != 0 && all.draws_left_out != 0 && all.captures_left_out != 0 && all.standing_still != 0
             && all.swaying != 0 && all.unit_draws != 0 && all.answers_waited_for != 0
             && all.answers_late != 0 && all.answers_dropped != 0 && all.refused_questions != 0 && all.refused_templates != 0
-            && all.refused_built != 0 && all.pool_cuts != 0,
+            && all.refused_built != 0 && all.pool_cuts != 0 && all.repaired != 0,
         "random: not every case was met");
 }
 
@@ -2387,6 +2567,10 @@ void SpoilLog(const std::vector<Step>& steps) {
       std::erase_if(spoiled, [&](const Step& other) { return other.kind == StepKind::MAP && other.buffer == step.buffer; });
       spoil("map out", at, Rule::MAPPED, spoiled);
     } else if (step.kind == StepKind::WRITE && step.buffer == STEP_CLAS) {
+      if (step.writer == STEP_REPAIRED) {
+        const size_t under = last_use(at, [&](const Step& earlier) { return earlier.writer == STEP_EMPTIED && earlier.first < step.end && earlier.end > step.first; });
+        if (under != at) spoil("wait before a repair out", at, Rule::OVERWRITE, without_waits(under, at, true), false);
+      }
       if (last_clas) {
         std::vector<Step> spoiled = steps;
         spoiled[at].first = steps[*last_clas].first;
@@ -2426,7 +2610,8 @@ void SpoilLog(const std::vector<Step>& steps) {
     }
   }
   for (const auto& [kind, counts] : tried) std::printf("spoiled %-29s %u of %u caught\n", kind.c_str(), counts[1], counts[0]);
-  for (const char* kind : {"map out", "write out", "write and read swapped", "write moved", "wait out", "wait before a write out", "transition before a write out"}) {
+  for (const char* kind : {"map out", "write out", "write and read swapped", "write moved", "wait out", "wait before a write out", "transition before a write out",
+                           "wait before a repair out"}) {
     Check(tried.contains(kind), std::format("spoiled log: no {}", kind));
   }
 }
@@ -2434,13 +2619,13 @@ void SpoilLog(const std::vector<Step>& steps) {
 // The model's fourth request as a log: written, read back, run, spoiled. As it is after the opening, and in it (C3b's own list).
 void TestLog() {
   for (const bool own_list : {false, true}) {
-    Model model(Mode::BUDGET, Fault::NONE, 64 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
+    Model model(Mode::BUDGET, Fault::NONE, 64 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP, .repairs = REPAIR_STEP});
     model.Send(1, 12);
     model.Send(2, 7);
-    Repeat(&model, 3, {.draws = {{1, 3}}, .captures = 50, .ask_and_wait = own_list});
+    Repeat(&model, 3, {.draws = {{1, 3}}, .captures = 50, .ask_and_wait = own_list, .bad_clusters = 2});
     std::vector<Step> steps = model.Found();
     model.machine.record = &steps;
-    model.Request({.draws = {{1, 3}, {2, 2}}, .captures = 50, .ask_and_wait = own_list, .sway = !own_list});
+    model.Request({.draws = {{1, 3}, {2, 2}}, .captures = 50, .ask_and_wait = own_list, .sway = !own_list, .bad_clusters = 3});
     std::stringstream text("another line of the log\n", std::ios::in | std::ios::out | std::ios::ate);
     for (const Step& step : steps) text << "[TW ray tracing] " << StepLine(step) << '\n';
     const auto read = ReadLog(&text);

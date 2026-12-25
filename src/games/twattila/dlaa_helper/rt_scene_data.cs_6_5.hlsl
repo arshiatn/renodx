@@ -105,14 +105,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }
-        // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.
-        if (updated) {
-          const uint staged = thread.x * 9u;
-          left_out_triangle = left_out_triangle
-                              || AnyNaN(uint3(staged_positions[staged], staged_positions[staged + 1u], staged_positions[staged + 2u]))
-                              || AnyNaN(uint3(staged_positions[staged + 3u], staged_positions[staged + 4u], staged_positions[staged + 5u]))
-                              || AnyNaN(uint3(staged_positions[staged + 6u], staged_positions[staged + 7u], staged_positions[staged + 8u]));
-        }
       }
       if (local == 0u) {
         records_written[placement.x] = uint4(capture.w, capture.z, placement.y, masked ? capture_table[low * 3u + 2u].x : 0u);

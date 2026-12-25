@@ -3136,6 +3136,9 @@ class RtScene12 {
       if (need_.why[reason].draws + need_.why[reason].triangles == 0) continue;
       why += std::format("{}{}: {}", why.empty() ? " (" : "; ", NEED_REASONS[reason], need_.why[reason].Text());
     }
+    if (bad_clusters_out_ != 0) {
+      why += std::format("{}{} clusters with a garbage triangle, {} repaired", why.empty() ? " (" : "; ", bad_clusters_out_, cluster_repairs_);
+    }
     if (!why.empty()) {
       why += ")";
     }
@@ -7049,6 +7052,17 @@ class RtScene12 {
       TakeTemplateSizes(&slot);
       ReadClusterSizes(&slot);
     }
+    // The clusters with a garbage triangle that wanted a repair, whatever Log Details is.
+    if (const uint32_t repairs = std::exchange(slot.repairs, 0); repairs != 0 && !timed_out_) {
+      const uint32_t asked = slot.left_out_data[BAD_CLUSTERS_WORD];
+      cluster_repairs_wanted_ = GrownRepairs(cluster_repairs_wanted_, cluster_repairs_, repairs, asked);
+      bad_clusters_out_ = asked - std::min(asked, repairs);
+      if (bad_clusters_out_ != 0 && (cluster_refusals_said_ & 256) == 0) {
+        cluster_refusals_said_ |= 256;
+        slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} clusters with a garbage triangle left out: {} in a frame, {} can be repaired so far.",
+                                    slow_report_.empty() ? "" : "\n", bad_clusters_out_, asked, repairs);
+      }
+    }
 #endif
 #if defined(RENODX_RECORDER)
     if (const std::vector<ToldPose> told = std::exchange(slot.told_poses, {}); !told.empty() && !timed_out_) {
@@ -7172,6 +7186,7 @@ class RtScene12 {
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) {
+      slot.repairs = 0;
       slot.capture_keys.clear();
       hit_textures_.NotRun(own_value_ + 1);
     }
@@ -11163,6 +11178,7 @@ class RtScene12 {
   // The scene data passes' garbage count (rt_scene_data.hlsli `left_out`): three counts, the example's capture, its vertices, the
   // triangles with a corner that is no number, the clusters with a garbage triangle.
   static constexpr UINT LEFT_OUT_BYTES = 80;
+  static constexpr size_t BAD_CLUSTERS_WORD = 17;
   // A request slower than this on the GPU is reported (ms), at most this many times.
   static constexpr double SLOW_MS = 100.0;
   static constexpr uint32_t SLOW_REPORTS = 50;
@@ -12044,6 +12060,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> tiles_readback;
     std::array<uint32_t, 3> tiles_copied = {};
     std::vector<uint64_t> capture_keys;
+    uint32_t repairs = 0;  // the clusters its request could repair (cluster_repairs_), 0: it drew none, so left_out has no count of them
     std::vector<uint32_t> capture_flags;
     std::string status;  // its request's (a slow one's report)
     std::string profile;  // its request's profile line but its GPU times (WriteProfile); empty: none
@@ -13504,6 +13521,49 @@ class RtScene12 {
     return requests;
   }
 
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_BAD_CORNER=<kind>:<draw>:<cluster>:<corner>[:<request>] (plays), each number also <first>-<last>: spoils these corners
+  // of these clusters of the request's compact draws (a draw's clusters counted over all its instances), as if the game had sent them.
+  struct BadCornerTest {
+    std::wstring_view kind;
+    uint32_t word = 0;  // the first of the corner's it writes
+    uint32_t words = 0;  // none: off
+    uint32_t value = 0;
+    std::array<std::array<uint32_t, 2>, 4> ranges = {};  // draws, clusters, corners, requests
+  };
+  static const BadCornerTest& TestBadCorner() {
+    static const BadCornerTest test = [] {
+      static constexpr std::array KINDS = {
+          BadCornerTest{.kind = L"inf", .word = 0, .words = 1, .value = 0x7F800000u},
+          BadCornerTest{.kind = L"inf_z", .word = 2, .words = 1, .value = 0xFF800000u},
+          BadCornerTest{.kind = L"nan", .word = 0, .words = 3, .value = 0x7FC00000u},
+          BadCornerTest{.kind = L"nan_y", .word = 1, .words = 1, .value = 0x7FC00000u},
+          BadCornerTest{.kind = L"far", .word = 0, .words = 1, .value = std::bit_cast<uint32_t>(1.0e6f)},
+          BadCornerTest{.kind = L"stretch", .word = 0, .words = 1, .value = std::bit_cast<uint32_t>(1.9e5f)},
+      };
+      std::array<wchar_t, 96> text = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_CORNER", text.data(), static_cast<DWORD>(text.size()));
+      if (length == 0 || length >= text.size()) return BadCornerTest{};
+      const std::wstring_view value = text.data();
+      const auto kind = std::ranges::find(KINDS, value.substr(0, value.find(L':')), &BadCornerTest::kind);
+      if (kind == KINDS.end()) return BadCornerTest{};
+      BadCornerTest made = *kind;
+      made.ranges[3] = {0, UINT32_MAX};
+      const wchar_t* at = text.data() + made.kind.size();
+      for (auto& [first, last] : made.ranges) {
+        if (*at != L':') break;
+        wchar_t* rest = nullptr;
+        first = static_cast<uint32_t>(std::wcstoul(at + 1, &rest, 10));
+        last = first;
+        if (*rest == L'-') last = static_cast<uint32_t>(std::wcstoul(rest + 1, &rest, 10));
+        at = rest;
+      }
+      return made;
+    }();
+    return test;
+  }
+#endif
+
   // How long a request of the set's opening waits for its new templates' sizes [NV: RTX Remix a437ee8 rtx_dlfg.cpp:1096, :1299, 1 s "instead
   // of hanging forever", then on without the answer]. A late answer still counts when the slot comes round, and the opening's later
   // requests don't wait (opening_waits_). A play waits as long as for any request: the same places every time.
@@ -13652,7 +13712,8 @@ class RtScene12 {
   // RENODX_TW_TEST_CLAS_PLACES (GPU harness and plays): check leaves the places to the driver (IMPLICIT), has the shaders write theirs
   // beside (check_places_, as if clas_ began at CHECK_PLACES_BASE) and holds them and every instantiated cluster's real size against
   // the asked ones, a log line a request, with one request's steps (TellStep); halved the same with the asked sizes halved, which must
-  // fail. A build with RENODX_TW_PLACES_ONLY (planted faults: a cluster at a wrong place can hang the card) has nothing but this.
+  // fail; steps tells the steps of the player's own path. A build with RENODX_TW_PLACES_ONLY (planted faults: a cluster at a wrong place
+  // can hang the card) has nothing but this.
   enum class ClasPlacesTest { OFF, CHECK, HALVED };
   static ClasPlacesTest TestClasPlaces() {
     static const ClasPlacesTest test = [] {
@@ -13670,6 +13731,16 @@ class RtScene12 {
   }
 #elif defined(RENODX_TW_PLACES_ONLY)
 #error RENODX_TW_PLACES_ONLY needs a recorder build
+#endif
+#if defined(RENODX_RECORDER)
+  static bool TellsSteps() {
+    static const bool on = [] {
+      std::array<wchar_t, 8> text = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_CLAS_PLACES", text.data(), static_cast<DWORD>(text.size()));
+      return TestClasPlaces() == ClasPlacesTest::CHECK || std::wstring_view(text.data()) == L"steps";
+    }();
+    return on;
+  }
 #endif
   static constexpr uint64_t CHECK_PLACES_BASE = 0x2'FFFF'F000;  // the first instance's place: 4 KB behind it lie 4 GB
   // The check switch: the places are only compared, so clas_ keeps the driver's own room.
@@ -17839,7 +17910,7 @@ class RtScene12 {
                                         .cutoff = cutoff, .gpu = gpu_bakes});
         }
 #if defined(RENODX_RECORDER) && defined(RENODX_NVAPI_CLUSTERS)
-        if (templated_run && TestClasPlaces() != ClasPlacesTest::OFF) {
+        if (templated_run && (TestClasPlaces() != ClasPlacesTest::OFF || TellsSteps())) {
           slot->sized_draws.push_back({.first_cluster = compact_clusters, .instances = instances, .places = set.places, .sizes = set.asked_sizes,
                                        .template_first = set.template_first, .template_request = set.template_request});
         }
@@ -17897,7 +17968,7 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER)
     // The step log: the fourth request with template instances, from what it finds.
-    telling_steps_ = TestClasPlaces() == ClasPlacesTest::CHECK && templated_clusters != 0 && ++placed_requests_ == 4;
+    telling_steps_ = TellsSteps() && templated_clusters != 0 && ++placed_requests_ == 4;
     if (telling_steps_) {
       TellStep(StepKind::MAP, STEP_CLAS, 0, check_places_ ? cluster_room_bytes_[0] : clas_budget_.mapped);
       TellStep(StepKind::MAP, "cluster_scratch", 0, cluster_room_bytes_[1]);
@@ -17964,6 +18035,40 @@ class RtScene12 {
       };
       list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
       list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+#if defined(RENODX_RECORDER)
+      if (const BadCornerTest& test = TestBadCorner();
+          test.words != 0 && compact_drawn != 0 && own_value_ + 1 >= test.ranges[3][0] && own_value_ + 1 <= test.ranges[3][1]) {
+        const ComPtr<ID3D12Resource> spoilt = Buffer(16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* mapped = nullptr;
+        if (spoilt && SUCCEEDED(spoilt->Map(0, nullptr, &mapped))) {
+          std::ranges::fill(std::span(static_cast<uint32_t*>(mapped), 4), test.value);
+          spoilt->Unmap(0, nullptr);
+          uint32_t corners = 0;
+          std::string draws;  // what there is to name: draw, kind, clusters of a set x instances
+          for (uint32_t index = 0; index < compact_drawn; ++index) {
+            const auto& entry = entries[index];
+            const ClusterSet& set = sets_.at(compact_keys[index]);
+            const uint32_t clusters = ((index + 1 < compact_drawn) ? entries[index + 1][0] : compact_clusters) - entry[0];
+            draws += std::format(" {}{}{}{}:{}x{}", index, (entry[10] & dlaa_bridge::RT_UNIT) != 0 ? "u" : "", entry[0] < templated_clusters ? "t" : "",
+                                 (entry[20] | entry[21]) != 0 ? "m" : "", set.clusters, clusters / set.clusters);
+            if (index < test.ranges[0][0] || index > test.ranges[0][1]) continue;
+            for (uint32_t cluster = test.ranges[1][0]; cluster < clusters && cluster <= test.ranges[1][1]; ++cluster) {
+              const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster % set.clusters];
+              for (uint32_t corner = test.ranges[2][0]; corner < desc_vertices && corner <= test.ranges[2][1]; ++corner) {
+                const uint64_t vertex = uint64_t{entry[1]} + (uint64_t{cluster / set.clusters} * set.vertices) + desc_vertex + corner;
+                list->CopyBufferRegion(vertex_buffer_.Get(), (vertex * 16) + (test.word * 4), spoilt.Get(), 0, uint64_t{test.words} * 4);
+                ++corners;
+              }
+            }
+          }
+          releases_.push_back({.value = own_value_ + 1, .resource = spoilt});
+          if (!std::exchange(test_bad_corner_said_, true)) {
+            slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_TEST_BAD_CORNER: {} corners spoilt at request {}; its draws (u unit, t templates, m micromaps):{}.",
+                                        (slow_report_.empty() ? "" : "\n"), corners, own_value_ + 1, draws);
+          }
+        }
+      }
+#endif
       const std::array<D3D12_RESOURCE_BARRIER, 2> copied = {
           Transition(vertices_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
           Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -18190,7 +18295,18 @@ class RtScene12 {
             static_cast<uint32_t>(vertices_address),
             static_cast<uint32_t>(vertices_address >> 32), static_cast<uint32_t>(sets_address), static_cast<uint32_t>(sets_address >> 32),
         };
-        const auto to_arguments = Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        auto to_arguments = Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (arguments_layout.repairs != 0) {
+          // The repairs' count at 0. The build that reads it runs in this request alone (NVIDIA's: arguments and call in one list
+          // [NV: vk_animated_clusters 497b6d0 renderer_raytrace_clusters.cpp:1021-1050, :1086-1142]).
+          to_arguments.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+          list->ResourceBarrier(1, &to_arguments);
+          list->CopyBufferRegion(cluster_args_.Get(), arguments_layout.Repairs(), slot->compact.Get(), (uint64_t{RT_DRAW_HEAD} + 3) * 16, RT_REPAIR_COUNT_BYTES);
+          to_arguments = Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          slot->repairs = arguments_layout.repairs;
+          TellStep(StepKind::WAIT, "cluster_args");
+          TellStep(StepKind::COPY, "cluster_args", arguments_layout.Repairs(), RT_REPAIR_COUNT_BYTES, "repair_start", own_value_ + 1);
+        }
         list->ResourceBarrier(1, &to_arguments);
         Mark(list, L"compact");
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -18233,6 +18349,9 @@ class RtScene12 {
         TellStep(StepKind::WRITE, "cluster_args", 0, uint64_t{templated_clusters} * 32, "compact", own_value_ + 1);
         TellStep(StepKind::WRITE, "cluster_args", arguments_layout.Places(), uint64_t{templated_clusters} * 8, "compact", own_value_ + 1);
         TellStep(StepKind::WRITE, "cluster_args", arguments_layout.Built(), uint64_t{compact_clusters - templated_clusters} * 64, "compact", own_value_ + 1);
+        if (arguments_layout.repairs != 0) {
+          TellStep(StepKind::WRITE, "cluster_args", arguments_layout.RepairPlaces(), arguments_layout.Bytes() - arguments_layout.RepairPlaces(), "compact", own_value_ + 1);
+        }
         TellStep(StepKind::WAIT, "cluster_args");
 #endif
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
@@ -18979,6 +19098,23 @@ class RtScene12 {
           TellStep(StepKind::READ, buffer, arguments_layout.Built(), built_compact * 64, swayed ? "sway" : "compact", own_value_ + 1);
           TellStep(StepKind::READ, buffer, arguments_layout.Built() + (built_compact * 64), captured * 64, swayed ? "sway" : "captures", own_value_ + 1);
         };
+        // The repaired clusters' places, behind both runs' addresses: an array of places lies in UNORDERED_ACCESS, arguments and their count
+        // in NON_PIXEL_SHADER_RESOURCE (nvapi.h), so one buffer can't hold them all. All of the room's: the call reads as many as were counted.
+        const bool repairs = compact_drawn != 0 && templated_clusters != 0 && arguments_layout.repairs != 0;
+        const uint64_t repair_places = uint64_t{arguments_layout.room} * 16;
+        if (repairs) {
+          std::array<D3D12_RESOURCE_BARRIER, 2> to_places = {
+              Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+              Transition(clas_addresses_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST)};
+          list->ResourceBarrier(static_cast<UINT>(to_places.size()), to_places.data());
+          list->CopyBufferRegion(clas_addresses_.Get(), repair_places, cluster_args_.Get(), arguments_layout.RepairPlaces(), uint64_t{arguments_layout.repairs} * 8);
+          for (auto& barrier : to_places) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+          list->ResourceBarrier(static_cast<UINT>(to_places.size()), to_places.data());
+          TellStep(StepKind::READ, "cluster_args", arguments_layout.RepairPlaces(), uint64_t{arguments_layout.repairs} * 8, "compact", own_value_ + 1);
+          TellStep(StepKind::WAIT, "clas_addresses");
+          TellStep(StepKind::COPY, "clas_addresses", repair_places, uint64_t{arguments_layout.repairs} * 8, "repair_places", own_value_ + 1);
+          TellStep(StepKind::WAIT, "clas_addresses");
+        }
         // The sway's kept clusters: their arguments packed into sway_arguments_ and counted (its counts from 0, the cluster
         // BLASes' list addresses: the upload's), the template instances' places beside them.
         if (sway) {
@@ -19066,6 +19202,20 @@ class RtScene12 {
                                  .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_CLUSTER_ARGS)},
             .indirectArgCount = upload + CLUSTER_BLAS_COUNT_OFFSET,
         };
+        // Never sway_arguments_: rt_sway packs the two runs alone. A cluster it left out is built and in no list.
+        const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC repair_desc = {
+            .inputs = repair_inputs_,
+            .addressResolutionFlags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_ADDRESS_RESOLUTION_FLAG_NONE,
+            .batchResultData = 0,
+            .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
+            .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress() + repair_places, .StrideInBytes = RT_REPAIR_PLACE_BYTES},
+            .resultSizeArray = {},
+            .indirectArgArray = {.StartAddress = cluster_args_->GetGPUVirtualAddress() + arguments_layout.RepairArguments(), .StrideInBytes = RT_REPAIR_ARGS_BYTES},
+            .indirectArgCount = cluster_args_->GetGPUVirtualAddress() + arguments_layout.Repairs(),
+        };
+        static_assert(sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == RT_REPAIR_ARGS_BYTES);
+        const NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS repair_params = {
+            .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &repair_desc};
         const NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS instantiate_params = {
             .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &instantiate_desc};
         const NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS clas_params = {
@@ -19073,6 +19223,11 @@ class RtScene12 {
         // Their build timed apart (a trace's slot leaves the paths' two stamps free).
         Mark(list, L"clusters");
         Stamp(list, slot_index * STAMPS + 4);
+        // The step log's runs in clas_ {first byte, bytes}: the check's driver places both itself.
+        const std::array<uint64_t, 2> instances_run = (check_places_ ? std::array{uint64_t{0}, instantiated_bytes_}
+                                                                     : std::array{clas_starts.others, clas_starts.end - clas_starts.others});
+        const std::array<uint64_t, 2> built_run = (check_places_ ? std::array{instantiated_bytes_, cluster_room_bytes_[0] - instantiated_bytes_}
+                                                                 : std::array{clas_starts.built, clas_starts.others - clas_starts.built});
         bool clas_built = !templates_refused;
         if (clas_built && templated_clusters != 0) {
           const bool refused_by_test = test_refuses();
@@ -19088,8 +19243,9 @@ class RtScene12 {
             TellStep(StepKind::READ, STEP_TEMPLATES, uint64_t{draw.template_first} * template_bytes_, draw.places.first_blocks.size() * template_bytes_, "templates", draw.template_request);
           }
           TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "instances");
-          TellStep(StepKind::WRITE, STEP_CLAS, 0, instantiated_bytes_, "instances");
-          TellStep(StepKind::WRITE, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "instances", own_value_ + 1);
+          TellStep(StepKind::WRITE, STEP_CLAS, 0, (repairs ? repair_bytes : 0), STEP_EMPTIED);
+          TellStep(StepKind::WRITE, STEP_CLAS, instances_run[0], instances_run[1], "instances");
+          if (check_places_) TellStep(StepKind::WRITE, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "places", own_value_ + 1);
           TellStep(StepKind::WAIT, STEP_ALL);
 #endif
           clas_built = (instantiated == NVAPI_OK);
@@ -19100,16 +19256,33 @@ class RtScene12 {
                                        static_cast<int>(instantiated), (refused_by_test ? " (test)" : ""), cluster_count, templated_clusters));
           }
         }
+        // The clusters with a garbage triangle, from their triangles over the empty ones the templates' call left at their places. The count
+        // may be 0 (DirectX-Specs Raytracing2.md:1324-1325); only an address of 0 would mean all (nvapi.h).
+        if (clas_built && repairs) {
+          const NvAPI_Status repaired = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &repair_params);
+          list->ResourceBarrier(1, &uav_barrier);
+          TellStep(StepKind::READ, "cluster_args", arguments_layout.Repairs(), RT_REPAIR_COUNT_BYTES, "repair_start", own_value_ + 1);
+          TellStep(StepKind::READ, "cluster_args", arguments_layout.RepairArguments(), arguments_layout.Bytes() - arguments_layout.RepairArguments(), "compact", own_value_ + 1);
+          TellStep(StepKind::READ, "clas_addresses", repair_places, uint64_t{arguments_layout.repairs} * 8, "repair_places", own_value_ + 1);
+          TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "repairs");
+          TellStep(StepKind::WRITE, STEP_CLAS, 0, repair_bytes, STEP_REPAIRED);
+          TellStep(StepKind::WAIT, STEP_ALL);
+          clas_built = (repaired == NVAPI_OK);
+          if (!clas_built) {
+            say_refused(512, std::format("the build of clusters with a garbage triangle was refused (NvAPI {}; room for {}): units and grass not traced this frame.",
+                                         static_cast<int>(repaired), arguments_layout.repairs));
+          }
+        }
         if (clas_built && cluster_count != templated_clusters) {
           const NvAPI_Status clas_status = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &clas_params);
           list->ResourceBarrier(1, &uav_barrier);
           const uint64_t built_addresses = uint64_t{sway ? arguments_layout.room : templated_clusters} * 8;
           tell_built_read(sway ? "sway_args" : "cluster_args", sway);
           TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "built");
-          TellStep(StepKind::WRITE, STEP_CLAS, instantiated_bytes_, cluster_room_bytes_[0] - instantiated_bytes_, "built");
+          TellStep(StepKind::WRITE, STEP_CLAS, built_run[0], built_run[1], "built");
           TellStep(StepKind::WRITE, "clas_addresses", built_addresses, (built_compact + captured) * 8, "built", own_value_ + 1);
           TellStep(StepKind::WAIT, STEP_ALL);
-          TellStep(StepKind::READ, STEP_CLAS, instantiated_bytes_, cluster_room_bytes_[0] - instantiated_bytes_, "built");
+          TellStep(StepKind::READ, STEP_CLAS, built_run[0], built_run[1], "built");
           TellStep(StepKind::READ, "clas_addresses", built_addresses, (built_compact + captured) * 8, "built", own_value_ + 1);
           clas_built = (clas_status == NVAPI_OK);
           if (!clas_built) {
@@ -19150,8 +19323,9 @@ class RtScene12 {
           return NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &run_params);
         };
         if (clas_built && templated_clusters != 0) {
-          TellStep(StepKind::READ, STEP_CLAS, 0, instantiated_bytes_, "instances");
-          TellStep(StepKind::READ, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "instances", own_value_ + 1);
+          TellStep(StepKind::READ, STEP_CLAS, instances_run[0], instances_run[1], "instances");
+          TellStep(StepKind::READ, STEP_CLAS, 0, (repairs ? repair_bytes : 0), STEP_REPAIRED);
+          TellStep(StepKind::READ, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "places", own_value_ + 1);
         }
         if (clas_built && cluster_count != 0 && !cluster_blases_apart_) {
           if (const NvAPI_Status batched = build_blases(0, blas_arg_count); batched == NVAPI_OK) {
@@ -25396,6 +25570,9 @@ class RtScene12 {
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
   bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (Trace): its Close refused
+#if defined(RENODX_RECORDER)
+  bool test_bad_corner_said_ = false;
+#endif
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
@@ -25463,13 +25640,14 @@ class RtScene12 {
   // Of them, the clusters with a garbage triangle it can repair, what it is to have (GrownRepairs), one's bytes in clas_.
   uint32_t cluster_repairs_ = 0;
   uint32_t cluster_repairs_wanted_ = REPAIR_STEP;
+  uint32_t bad_clusters_out_ = 0;  // left out whole in the last request that answered
   uint64_t cluster_repair_stride_ = 0;
   bool clusters_crowded_ = false;          // the last request asked for more than 3/4 of it
   // The driver refused the cluster BLASes' batched build: one call each (RENODX_TW_TEST_CLUSTER_BLASES_APART: from the
   // start, the GPU harness's check of that path).
   bool cluster_blases_apart_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_BLASES_APART", nullptr, 0) != 0;
-  // Record's refused Mega Geometry calls already in the log: templates 1, CLAS instantiate 2, CLAS build 4, a BLAS 8; plants
-  // standing still for want of room 16.
+  // Record's refused Mega Geometry calls already in the log: templates 1, CLAS instantiate 2, CLAS build 4, a BLAS 8, the repaired
+  // clusters' build 512; plants standing still for want of room 16, clusters with a garbage triangle past the repairs 256.
   uint32_t cluster_refusals_said_ = 0;
   uint64_t clusters_wanted_ = 0;  // the clusters the last request asked for, both runs' (fitting or not: RequestCount)
   ClusterBudget clas_budget_;  // clas_'s bytes, at most what it has reserved

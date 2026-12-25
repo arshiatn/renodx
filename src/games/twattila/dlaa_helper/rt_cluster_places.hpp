@@ -433,6 +433,9 @@ inline constexpr std::array<std::string_view, 6> STEP_NAMES = {"map", "write", "
 inline constexpr std::string_view STEP_MARK = "RT step ";
 inline constexpr std::string_view STEP_ALL = "all";    // a WAIT on every buffer (a UAV barrier without a resource)
 inline constexpr std::string_view STEP_CLAS = "clas";  // clas_: no write in a request may meet an earlier one of it
+// But the repaired clusters', over the empty ones the templates' call wrote there, behind a wait [OURS OP-326].
+inline constexpr std::string_view STEP_EMPTIED = "emptied";
+inline constexpr std::string_view STEP_REPAIRED = "repaired";
 inline constexpr std::string_view STEP_TEMPLATES = "templates";
 // They rest in NON_PIXEL_SHADER_RESOURCE: a transition lies between a read and a write of them, not only at a copy.
 inline constexpr std::array<std::string_view, 3> STEP_SHADER_RESOURCES = {"cluster_args", "sway_args", "template_offsets"};
