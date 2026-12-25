@@ -129,7 +129,8 @@
   waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
   All ray-traced reflections then see the sky along their own rays too, as in NVIDIA's RTXPT, and Reflection Reuse rests meanwhile.
   About 87 MB of video memory at 4K while it is on.
-- Seas and lakes keep their look.
+- Seas and lakes keep their waves. While the row is on, Ray Reconstruction, NRD or AMD's denoiser cleans all reflections alone:
+  Steadier Water Reflections and our own smoothing rest too.
 - Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
 
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game, off)
