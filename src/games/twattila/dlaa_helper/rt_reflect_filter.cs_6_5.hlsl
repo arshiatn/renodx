@@ -5,8 +5,8 @@
 
 // The helper's reflections and specular occlusion after their samples (rt_path.hlsli ReflectPixel; Tales of Arise's
 // 0x7A1E0D1E in metres): the accumulation kept for the next frame, then filtered across the surface as far as the lobe
-// is wide (none for mirrors, up to 5 x 5 for the roughest traced; 5 x 5 at every roughness where no ray draws the reflection,
-// for the occlusion's rays round the normal; weighted by how near each neighbour lies to this pixel's plane and how alike the
+// is wide (none for mirrors, up to 5 x 5 for the roughest traced; 5 x 5 at every roughness for the occlusion's
+// rays round the normal; weighted by how near each neighbour lies to this pixel's plane and how alike the
 // normals are) into the shared outputs: the reflection (rgb, the share of samples that
 // met a surface) and the specular occlusion. Steadier Water Reflections (PATH_REFLECT_STEADY): a mirror's (one ray, no
 // history: calm water) within the range of its 5 x 5 neighbours on its surface that met one too, a little past it (what it
@@ -77,11 +77,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   }
   const float3 normal = tile_normal[center_texel];
   const float roughness = GuideRoughness(saturate(guide_roughness[id.xy]));
-  // ReflectPixel's `traced`. Where no ray draws the reflection only the occlusion is filtered, as wide at every roughness [NV: RTXPT
-  // v1.9.0 AOSpatialPass.hlsl, one kernel for all].
+  // ReflectPixel's `traced`. Where no ray draws the reflection and the occlusion's go round the normal, as wide at every roughness
+  // [NV: RTXPT v1.9.0 AOSpatialPass.hlsl, one kernel for all]. MUTANT_REFLECT_OCCLUSION_SHORT (tests): as the lobe's.
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u
                       && ((REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) || roughness <= ROUGH_LIMIT);
-  const int radius = (traced ? (int)round(saturate(sqrt(ReflectAlpha(roughness)) * 3.f) * 2.f) : 2);
+#if defined(MUTANT_REFLECT_OCCLUSION_SHORT)
+  const bool one_width = false;
+#else
+  const bool one_width = !traced && (lights_in_bounce & LIGHTS_OCCLUSION_NORMAL) != 0u;
+#endif
+  const int radius = (one_width ? 2 : (int)round(saturate(sqrt(ReflectAlpha(roughness)) * 3.f) * 2.f));
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;
   float share = 0.f;

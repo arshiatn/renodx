@@ -435,15 +435,15 @@ void main(uint3 id : SV_DispatchThreadID) {
                       1.f);
       }
 #else
-      // The occlusion: cosine-weighted rays round the pixel's normal, weight 1 (rt_path.hlsli ReflectPixel).
+      // The occlusion's rays round the normal (LIGHTS_OCCLUSION_NORMAL, rt_path.hlsli ReflectPixel): cosine-weighted, weight 1.
       // The lobe's weight w = D G2 / (4 n.v) over Heitz's visible-normal density G1 D / (4 n.v): G2 / G1 (0 below the
-      // horizon). Sums: x the weight where the ray meets a surface (traced) or is open within reflection_range (occlusion),
+      // horizon). Sums: x the weight where the lobe meets a surface (traced) or is open within reflection_range (occlusion),
       // y the weight, z the same unweighted (the estimator's own share), w the samples; the aux's w the samples above the
       // horizon. REF_REFLECT_LIGHT (rt_reference.hlsli): xyz the weight x the light met (traced pixels only: the game
       // composes no light elsewhere), w the weight.
       float3 direction;
       float weight;
-      if (!traced && !light) {
+      if (!traced && !light && (lights_in_bounce & LIGHTS_OCCLUSION_NORMAL) != 0u) {
         direction = RefCosineDirection(normal, u);
         weight = 1.f;
       } else if (mirror) {
