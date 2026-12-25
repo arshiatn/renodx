@@ -1987,7 +1987,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                         coloured ? objects.low.tint.srv.Get() : nullptr},
                        {objects.occlusion_uav.Get(), soft ? objects.penumbra.uav.Get() : nullptr, coloured ? objects.tint.uav.Get() : nullptr},
                        {camera, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
-    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
     // The Debug View's Screen Edge reads the light's point in render pixels.
     if (runtime.settings.debug_view >= 2) {
       list_dispatches(objects.settings.Get());
@@ -2003,7 +2003,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                        {objects.soft_uav.Get()},
                        {(soft && SOFT_READS_SUN) ? camera : nullptr, (soft && SOFT_READS_SUN) ? lighting : nullptr, objects.settings.Get(), nullptr,
                         objects.extended_settings.Get()});
-    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
     runtime.soft_frame = runtime.frame;
   }
   runtime.tint_frame = (coloured ? runtime.frame : UINT64_MAX);
