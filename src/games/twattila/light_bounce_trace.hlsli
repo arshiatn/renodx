@@ -115,7 +115,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   if (LB.checkerboard > 0.f && ((uint(v0.x) / 16u + uint(v0.y) / 16u + uint(LB.frame)) & 1u) != 0u) {
     float4 history_sh;
     float history_zonal;
+#if defined(BOUNCE_OWN_MOTION)
+    const int2 texel = int2(v0.xy);
+    const BounceTaps taps = BounceTapsAt(texel * (int)LB.scale, asfloat(t_receiver_geometry.Load(int3(texel, 0)).x), center.position,
+                                         center.normal, BOUNCE_MEAN_NORMAL(ReceiverNormal, texel));
+    const float4 history = BounceHistory(taps, directional, history_sh, history_zonal);
+#else
     const float4 history = BounceHistory(center.position, directional, history_sh, history_zonal);
+#endif
     [branch]
     if (history.a > 0.5f) {
       o0 = float4(history.rgb, -distance);

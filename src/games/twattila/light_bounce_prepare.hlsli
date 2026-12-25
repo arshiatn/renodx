@@ -34,6 +34,9 @@
 #include "./light_bounce_history.hlsli"
 
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
+#if defined(BOUNCE_OWN_MOTION)
+#define PREPARED_NORMAL(texel) BounceViewNormal((texel) * scale)
+#endif
 
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {
   const int scale = (int)LB.scale;
@@ -78,7 +81,16 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   const float3 position = BounceViewPositionAt(texel, depth);
   [branch]
   if (LB.bounces > 0.f) {
+#if defined(BOUNCE_OWN_MOTION)
+    const int2 trace_texel = int2(v0.xy);
+    float4 history_sh;
+    float history_zonal;
+    const float4 history = BounceHistory(BounceTapsAt(texel, depth, position, BounceViewNormal(texel),
+                                                      BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel)),
+                                         false, history_sh, history_zonal);
+#else
     const float4 history = BounceHistory(position);
+#endif
     [flatten]
     if (history.a > 0.010001455f) light += BounceDiffuseAlbedo(texel) * history.rgb * (LB.bounces * saturate(2.f * history.a));
   }

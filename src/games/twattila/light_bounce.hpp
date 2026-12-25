@@ -206,15 +206,28 @@ constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
 constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
 #endif
 #endif
-constexpr Passes PASSES = {
-#if defined(RENODX_TW_TRACED_GI_FORM)
-    .prepare = __light_bounce_prepare_models,
+// The prepare and the resolve: where the add-on holds them, Attila's 64-bit build, those whose history follows what moves on its own
+// (light_bounce_history.hlsli BOUNCE_OWN_MOTION; its trace above does too).
+#if defined(_WIN64) && __has_include(<embed/light_bounce_resolve_motion.h>)
+constexpr bool OWN_MOTION_BUILT = true;
+constexpr std::span<const uint8_t> PREPARE = __light_bounce_prepare_motion;
+constexpr std::span<const uint8_t> PREPARE_DIRECTIONAL = __light_bounce_prepare_motion_sh;
+constexpr std::span<const uint8_t> RESOLVE = __light_bounce_resolve_motion;
+constexpr std::span<const uint8_t> RESOLVE_DIRECTIONAL = __light_bounce_resolve_motion_sh;
 #else
-    .prepare = __light_bounce_prepare,
+constexpr bool OWN_MOTION_BUILT = false;
+constexpr std::span<const uint8_t> PREPARE = __light_bounce_prepare;
+constexpr std::span<const uint8_t> RESOLVE = __light_bounce_resolve;
+#if __has_include(<embed/light_bounce_apply_sh.h>)
+constexpr std::span<const uint8_t> PREPARE_DIRECTIONAL = __light_bounce_prepare_sh;
+constexpr std::span<const uint8_t> RESOLVE_DIRECTIONAL = __light_bounce_resolve_sh;
 #endif
+#endif
+constexpr Passes PASSES = {
+    .prepare = PREPARE,
     .prepare_msaa = __light_bounce_prepare_ms,
     .trace = TRACE,
-    .resolve = __light_bounce_resolve,
+    .resolve = RESOLVE,
     .denoise = __light_bounce_denoise,
 #if defined(RENODX_TW_TRACED_GI_FORM)
     .apply = __light_bounce_apply_models,
@@ -232,10 +245,10 @@ constexpr Passes PASSES = {
 #if __has_include(<embed/light_bounce_apply_sh.h>)
 constexpr bool DIRECTIONAL_BUILT = true;
 constexpr Passes DIRECTIONAL_PASSES = {
-    .prepare = __light_bounce_prepare_sh,
+    .prepare = PREPARE_DIRECTIONAL,
     .prepare_msaa = __light_bounce_prepare_ms_sh,
     .trace = TRACE_DIRECTIONAL,
-    .resolve = __light_bounce_resolve_sh,
+    .resolve = RESOLVE_DIRECTIONAL,
     .denoise = __light_bounce_denoise_sh,
     .apply = __light_bounce_apply_sh,
     .apply_msaa = __light_bounce_apply_ms_sh,
@@ -273,6 +286,10 @@ constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1
 // resolve).
 constexpr UINT SH_VIEWS_SLOT = 56;
 constexpr UINT SH_VIEW_COUNT = 4;
+// OWN_MOTION_BUILT's views at t60-t64, for the prepare, the trace and the resolve (light_bounce_history.hlsli): the last history's
+// normals, OwnMotion's three, the game's stencil.
+constexpr UINT OWN_MOTION_SLOT = 60;
+constexpr UINT OWN_MOTION_VIEW_COUNT = 5;
 // The denoiser's and the apply's half transport (light_bounce_denoise.hlsli, light_bounce_apply.hlsli): 0, as no value
 // kept the quarter trace's mean light within 1% of the full trace's in test/tw_bounce_sh's item 4 (0 the closest).
 constexpr float DIRECTIONAL_TRANSPORT = 0.f;
@@ -413,6 +430,7 @@ struct DeviceObjects {
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
   std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel
+  std::array<frame_history::Target, 2> history_normals;  // OWN_MOTION_BUILT's: each history's world normals (nothing where its alpha is 0)
   size_t history_index = 0;  // the one the last resolve wrote
   frame_history::Target denoised;
   // Directional Light Bounce's (none while it is off).
@@ -506,6 +524,9 @@ static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
 using HistoryCamerasOf = frame_history::HistoryNow (*)(ID3D11Buffer* bound);
 static std::atomic<HistoryCamerasOf> history_cameras = nullptr;
 #endif
+// What moves on its own this frame (anti_aliasing.hpp OwnMotionNow; `camera`: the sun draw's camera constants); null: nothing.
+using OwnMotionNow = frame_history::OwnMotion (*)(ID3D11DeviceContext* context, ID3D11Buffer* camera);
+static std::atomic<OwnMotionNow> own_motion_now = nullptr;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // FORM_*: InstallRunEnds makes it the composite, or what RENODX_TW_COMPOSITE says (test only).
 static std::atomic<int> composite_form = FORM_PER_DRAW;
@@ -605,6 +626,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
+  objects.history_normals = {};
   objects.denoised = {};
   objects.traced_sh = {};
   objects.history_sh = {};
@@ -730,6 +752,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
+               && (!OWN_MOTION_BUILT
+                   || (frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16_UNORM, &objects.history_normals[0])
+                       && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16_UNORM, &objects.history_normals[1])))
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)))
       || (directional
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
@@ -1239,6 +1264,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     EndRunFirst left_out = {native};
 #endif
     if (!(runtime.settings.strength > 0.f)) return {};
+    const auto& sun_draw = command.template GetCallbackData<T>();
     std::array<uint32_t, 2> nrd_view = {};
 #if defined(RENODX_NRD_D3D11)
     // NRD's cameras and the frame's object motion before anything of this draw's is kept: the call for the motion puts the game's own
@@ -1246,8 +1272,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     frame_history::HistoryNow history = {};
     object_motion::Targets motion = {};
     if (runtime.nrd && !runtime.rays) {
-      const auto& nrd_draw = command.template GetCallbackData<T>();
-      if (!nrd_draw.standard || runtime.objects.traced_frame == runtime.frame) {
+      if (!sun_draw.standard || runtime.objects.traced_frame == runtime.frame) {
         // The draw the trace follows says for which view NRD is. The frame's others keep what is there, whatever they draw into: another
         // size would be another object, its memory and its history anew.
         nrd_view = runtime.objects.nrd_view;
@@ -1263,13 +1288,23 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (const internal::HistoryCamerasOf cameras_of = internal::history_cameras.load(std::memory_order_relaxed);
             nrd_view[0] != 0 && cameras_of != nullptr) {
           ComPtr<ID3D11Buffer> camera;
-          native->PSGetConstantBuffers(nrd_draw.camera_slot, 1, camera.GetAddressOf());
+          native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
           history = cameras_of(camera.Get());
           motion = object_motion::Target(native, history.frame);
         }
       }
     }
 #endif
+    // What moves on its own, before the game's targets are read: it takes its own off them (object_motion::Target). Only beside a history
+    // of the last frame, whose places its motion gives (NRD keeps its own; Multi-Bounce reads the last frame's all the same).
+    frame_history::OwnMotion own_motion;
+    if (const internal::OwnMotionNow own_motion_now = internal::own_motion_now.load(std::memory_order_relaxed);
+        own_motion_now != nullptr && sun_draw.standard && runtime.objects.traced_frame + 1 == runtime.frame
+        && ((runtime.settings.history > 0.f && nrd_view[0] == 0) || runtime.settings.bounces > 0.f)) {
+      ComPtr<ID3D11Buffer> camera;
+      native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+      own_motion = own_motion_now(native, camera.Get());
+    }
 
     std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_target_pointers = {};
@@ -1304,7 +1339,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.settings.checkerboard = 0.f;
       runtime.settings.frame = static_cast<float>(runtime.frame & 0xFFFFFFu);
     }
-    const auto& sun_draw = command.template GetCallbackData<T>();
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
     runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
     bool shows_held = (objects.held_frame == runtime.frame);
@@ -1499,6 +1533,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.history_1", objects.history[1].texture.Get());
       pass_dump::Resource(native, "bounce.history_frames_0", objects.history_frames[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_frames_1", objects.history_frames[1].texture.Get());
+      if (internal::OWN_MOTION_BUILT) {
+        pass_dump::Resource(native, "bounce.history_normals_0", objects.history_normals[0].texture.Get());
+        pass_dump::Resource(native, "bounce.history_normals_1", objects.history_normals[1].texture.Get());
+        constexpr std::array<const char*, 3> OWN_MOTION_NAMES = {"bounce.redrawn_motion", "bounce.drawn_motion", "bounce.drawn_motion_depth"};
+        for (size_t index = 0; index < own_motion.views.size(); ++index) {
+          if (!own_motion.views[index]) continue;
+          ComPtr<ID3D11Resource> texture;
+          own_motion.views[index]->GetResource(texture.GetAddressOf());
+          pass_dump::Resource(native, OWN_MOTION_NAMES[index], texture.Get());
+        }
+      }
       pass_dump::Resource(native, "bounce.denoised", objects.denoised.texture.Get());
       pass_dump::Resource(native, "bounce.traced_sh_direction", objects.traced_sh.direction.texture.Get());
       pass_dump::Resource(native, "bounce.traced_sh_zonal", objects.traced_sh.zonal.texture.Get());
@@ -1591,6 +1636,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.settings.region_width = trace_viewport.Width;
       runtime.settings.region_height = trace_viewport.Height;
       runtime.settings.level0_width = static_cast<float>(prepared_desc.Width);
+      // From clip space (y up) to render pixels (y down), as the view is drawn.
+      runtime.settings.jitter_change_x = own_motion.jitter_change[0] * 0.5f * game_viewport.Width;
+      runtime.settings.jitter_change_y = own_motion.jitter_change[1] * -0.5f * game_viewport.Height;
+      runtime.settings.jitter_delta =
+          std::max(std::abs(runtime.settings.jitter_change_x), std::abs(runtime.settings.jitter_change_y)) / static_cast<float>(scale);
       // Directional Light Bounce's block normal only for the screen-space trace: predicted by the last trace, as this one's
       // is known only after the prepare. Not by the rays' hook: it stays installed with the rays off. The frame of a change
       // has the other normal once.
@@ -1618,6 +1668,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
 #endif
       native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+      BoundSlots<ID3D11ShaderResourceView, internal::OWN_MOTION_VIEW_COUNT> game_own_motion_views;
+      if (internal::OWN_MOTION_BUILT) {
+        native->PSGetShaderResources(internal::OWN_MOTION_SLOT, internal::OWN_MOTION_VIEW_COUNT, game_own_motion_views.data());
+        const std::array<ID3D11ShaderResourceView*, internal::OWN_MOTION_VIEW_COUNT> views = {
+            objects.history_normals[objects.history_index].srv.Get(), own_motion.views[0].Get(), own_motion.views[1].Get(),
+            own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};
+        native->PSSetShaderResources(internal::OWN_MOTION_SLOT, internal::OWN_MOTION_VIEW_COUNT, views.data());
+      }
       inputs[internal::FRAMES_VIEW] = nullptr;
       ID3D11RenderTargetView* prepared[] = {objects.prepared_light.level_rtvs[0].Get(),
                                             objects.prepared_geometry.level_rtvs[0].Get()};
@@ -1776,7 +1834,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         // Each pass a Time Each Pass line (`name`: its shader's).
         const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
           const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-          std::array<ID3D11RenderTargetView*, 4> rtvs = {};
+          std::array<ID3D11RenderTargetView*, 5> rtvs = {};
           UINT count = 0;
           for (const frame_history::Target* target : targets) {
             rtvs[count++] = target->rtv.Get();
@@ -1815,7 +1873,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         sh_inputs[0] = objects.traced_sh.direction.srv.Get();
         sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
         pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
-             {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
+             {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal,
+              &objects.history_normals[objects.history_index]},
              objects.resolve.Get());
         inputs[internal::FRAMES_VIEW] = nullptr;
         // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
@@ -1840,6 +1899,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                   std::addressof(objects.previous_camera));
       }
 
+      // Before the game's depth-stencil buffer is a target again: the stencil among them.
+      if (internal::OWN_MOTION_BUILT) {
+        native->PSSetShaderResources(internal::OWN_MOTION_SLOT, internal::OWN_MOTION_VIEW_COUNT, game_own_motion_views.data());
+      }
       native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
       native->IASetInputLayout(game_layout.Get());
       native->IASetPrimitiveTopology(game_topology);
@@ -2203,6 +2266,9 @@ inline void SetRayTracedTrace(internal::RayTracedTrace trace, internal::Resolved
   internal::resolved_bounce.store(resolved);
   internal::ray_traced_trace.store(trace);
 }
+
+// What moves on its own, for its history (OWN_MOTION_BUILT; null: the camera's motion alone).
+inline void SetOwnMotion(internal::OwnMotionNow now) { internal::own_motion_now.store(now); }
 
 // Every present after Update, while ray tracing traces the Light Bounce (`on`): the rays at their own resolution (1 /
 // 2^`resolution`, not the screen-space search's) and every texel each frame (no Checkerboard; ATN 2026-10-30: the

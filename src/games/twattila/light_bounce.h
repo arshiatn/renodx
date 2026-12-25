@@ -46,6 +46,14 @@ struct LightBounceConstants {
   float units_per_metre;
   // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
   float padding1;
+#if defined(__cplusplus) || defined(BOUNCE_OWN_MOTION)
+  // The drawn pictures' jitter, the last frame's less this one's, in render pixels (x right, y down): what a motion without it lacks to
+  // the place in the last frame's picture; and the longer of the two in texels [NV: NRD InstanceImpl.cpp:468 m_JitterDelta].
+  float jitter_change_x;
+  float jitter_change_y;
+  float jitter_delta;
+  float padding2;
+#endif
 };
 
 #ifdef __cplusplus

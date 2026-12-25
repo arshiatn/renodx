@@ -128,3 +128,28 @@ float3 BouncePrevious(float3 view_position) {
   const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
   return float3(uv * g_viewport_dimensions.xy - g_vpos_texel_offset, length(world - previous_camera_position));
 }
+
+#if defined(BOUNCE_OWN_MOTION)
+#include "./motion.hlsli"
+// What moves on its own (light_bounce.hpp SetOwnMotion binds object_motion.hpp's three targets; none: nothing does).
+Texture2D<uint2> bounce_redrawn : register(t61);
+Texture2D<float2> bounce_drawn_motion : register(t62);
+Texture2D<float> bounce_drawn_depth : register(t63);
+Texture2D<uint2> bounce_stencil : register(t64);  // the game's stencil in g (none, as under its MSAA: no plants)
+
+// Whether `pixel`, whose depth buffer value is `depth`, moves on its own by a motion that is known: in render pixels to where it was,
+// without the jitter. False: the camera's motion is all there is (motion.hlsli MOTION_NONE, MOTION_NOT_KNOWN).
+bool BounceOwnMotion(int2 pixel, float depth, out float2 motion) {
+  return ObjectMotionAt(bounce_redrawn, bounce_drawn_motion, bounce_drawn_depth, pixel, depth, motion) == MOTION_KNOWN;
+}
+
+// Grass, leaves and far trees, by the mark their draws left (material_id.hpp MARK_STRAND).
+bool BouncePlant(int2 pixel) {
+  return (bounce_stencil.Load(int3(pixel, 0)).g & 0x30u) == 0x10u;
+}
+
+// A view-space direction in world space.
+float3 BounceWorldDirection(float3 direction) {
+  return mul(float4(direction, 0.f), inv_view).xyz;
+}
+#endif

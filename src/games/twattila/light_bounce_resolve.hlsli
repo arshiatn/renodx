@@ -28,8 +28,14 @@ Texture2D<float4> t_traced : register(t40);  // the trace's output (alpha: its d
 Texture2D<float> t_history_frames : register(t48);  // the last history's frame count per texel
 Texture2D<float4> t_traced_sh : register(t56);      // the trace's (g, w)
 Texture2D<float> t_traced_zonal : register(t57);    // the trace's zonal amplitude
+#if defined(BOUNCE_OWN_MOTION)
+#define RESOLVE_NORMAL(texel) LoadGeometry(texel, 0u, 0u).normal
+#endif
 
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : SV_Target1
+#if defined(BOUNCE_OWN_MOTION)
+          , out float2 o4 : SV_Target4  // the next frame's t_history_normal
+#endif
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
           , out float4 o2 : SV_Target2, out float o3 : SV_Target3) {
 #else
@@ -41,6 +47,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   const float4 traced = t_traced.Load(int3(texel, 0));
   o0 = traced;
   o1 = 1.f;
+#if defined(BOUNCE_OWN_MOTION)
+  o4 = 0.f;
+#endif
   o2 = 0.f;
   o3 = 0.f;
   const bool directional = BOUNCE_DIRECTIONAL;
@@ -49,12 +58,29 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     o2 = t_traced_sh.Load(int3(texel, 0));
     o3 = t_traced_zonal.Load(int3(texel, 0));
   }
+#if defined(BOUNCE_OWN_MOTION)
+  // Kept also where this frame keeps no history: the next one's may start here.
+  const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
+  o4 = BouncePackedNormal(BounceWorldDirection(geometry.normal));
+#endif
   if (!(abs(traced.a) > 0.f) || !(LB.history > 0.f)) return;
+#if defined(BOUNCE_OWN_MOTION)
+  // Where this texel was, and the count there, of the same texels as the light [NV: NRD REBLUR_TemporalAccumulation.cs.hlsl:309].
+  const BounceTaps taps = BounceTapsAt(texel * (int)LB.scale, asfloat(t_prepared_geometry.Load(int3(texel, 0)).x), geometry.position,
+                                       geometry.normal, BOUNCE_MEAN_NORMAL(RESOLVE_NORMAL, texel));
+  float frames = 0.f;
+  [unroll]
+  for (uint index = 0u; index < 4u; ++index) {
+    frames += t_history_frames.Load(int3(taps.base + int2(index & 1u, index >> 1), 0)) * taps.weights[index];
+  }
+  frames = (taps.sum > 0.f) ? (frames / taps.sum) : 0.f;
+#else
   // Where this texel was: the count there (the nearest texel's).
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
   const float3 position = geometry.position;
   const float3 previous = BouncePrevious(position);
   const float frames = t_history_frames.Load(int3(int2(floor(previous.xy / LB.scale)), 0));
+#endif
   // Checkerboard: the trace kept the history (no new frame).
   if (traced.a < 0.f) {
     o0 = float4(traced.rgb, -traced.a);
@@ -94,7 +120,11 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   const float3 spread = sqrt(max(squares / count - mean * mean, 0.f));
   float4 history_sh;
   float history_zonal;
+#if defined(BOUNCE_OWN_MOTION)
+  const float4 history = BounceHistory(taps, directional, history_sh, history_zonal);
+#else
   const float4 history = BounceHistory(position, directional, history_sh, history_zonal);
+#endif
   [flatten]
   if (history.a > 0.009999861f) {
     // Fewer than 5 of the same surface (thin things, edges): their spread says nothing (one alone has none, which would
