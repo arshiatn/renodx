@@ -1819,6 +1819,7 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
+  uint64_t opening_frame = UINT64_MAX;    // the frame whose draws were not captured, for the opening helper may still read the pieces
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
   bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
   uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
@@ -4427,6 +4428,11 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   ID3D11Device* const device = runtime.objects.device.Get();
   if (PiecesUntold()) return;
+  // Its late request may still read the pieces.
+  if (in_pieces && dlaa_bridge::Opening()) {
+    runtime.opening_frame = runtime.frame;
+    return;
+  }
   // The helper does not read them: the buffer that the shared texture is written from is made only now.
   if (!in_pieces && !runtime.objects.captured && FAILED(MakeCaptured())) {
     renodx::utils::log::w("[Total War] Ray tracing: the captured vertices could not be made: no rays.");
@@ -6100,7 +6106,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // While the helper opens, its late request has yet to read the vertices and positions of its own frame: nothing goes over them, and
   // after its answer the game's GPU waits for those reads first (dlaa_bridge.hpp PollOpening).
-  if (!dlaa_bridge::PollOpening()) {
+  if (!dlaa_bridge::PollOpening() || runtime.opening_frame == runtime.frame) {
     NotTraced("the helper is still opening");
     runtime.refused_frame = runtime.frame;
     return false;
