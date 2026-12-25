@@ -32,6 +32,10 @@
 
 // utils/settings.hpp (through ray_tracing.hpp) names the add-on.
 extern "C" __declspec(dllexport) const char* const NAME = "Tales guides_before_trace test";
+// Reflections logs once when the G-buffer's textures changed after the trace; the log's functions are looked for in this exe.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return false; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::cout << "  log: " << message << "\n"; }
 
 namespace {
 
