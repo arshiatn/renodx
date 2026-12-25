@@ -464,6 +464,10 @@ int main(int argc, char** argv) {
            "host: the fog's cube at t34, in every table");
     Report(times("gi_haze_ = (constants.flags & PATH_REFLECT_FOG) != 0;") == 1 && times("((gi_frame_ == frame && gi_haze_) ? PATH_REUSE_HAZE : 0u)") == 1,
            "host: Reflection Reuse hears whether this frame's reservoirs were chosen through the haze");
+    // The shader's side of it: a black hit gives its share away only where those reservoirs could keep one (no picture has the older reuse under haze).
+    const std::string path = TextOf(std::filesystem::path(helper) / "rt_path.hlsli");
+    Report(path.find("(Luminance(sample_light) > 0.f || (path_flags & PATH_REUSE_HAZE) != 0u)") != std::string::npos && path.find("static const uint PATH_REUSE_HAZE = 1024u;") != std::string::npos,
+           "Reflection Reuse: a black hit keeps its haze where the reservoirs hold no black sample");
     // Each part of a ReSTIR PT path starts where its ray left (PT_LEAVING_PLACE): the surface's place itself in the shipped builds, so no picture shows it.
     const std::string bridge = TextOf(std::filesystem::path(helper) / "rt_rtxdi_pt_bridge.hlsli");
     const auto once = [&](const std::string& text) { return bridge.find(text) != std::string::npos && bridge.find(text) == bridge.rfind(text); };
