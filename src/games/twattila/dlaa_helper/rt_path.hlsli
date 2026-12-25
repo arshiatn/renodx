@@ -60,7 +60,7 @@ RWTexture2D<float4> nrd_direction : register(u119);
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
-TextureCube<float3> environment : register(t19);
+TextureCube<float4> environment : register(t19);  // a: how much of the bare sky (fog_sky) is seen past the clouds (SkyThroughFog)
 TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog reads (Attila; null: none sent)
 #if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
 Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
@@ -4444,10 +4444,21 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 
 // What a ray that meets nothing brings: the game's environment along it, read as its own pass reads it (ssr00_0x66006BEA /
 // ssr01_0x47D75349 t4: LOD 0, no scale, y at least 0) [NV: RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-101: a
-// miss brings the environment along the ray's own direction]. Kept as a function: it names the game's read, which a shipped
-// build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take.
-float3 EnvironmentLight(float3 direction) {
-  return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
+// miss brings the environment along the ray's own direction]. In a battle of Attila as the screen shows it: the bare sky through the
+// game's fog, out to the far plane, and the clouds over it, which the game draws after its fog: sky x (1 - cover) + cloud, the fog on
+// the sky alone [NV: dx12_forest_ray_tracing cloud_density.h:657, haze behind the cloud alone, by the cloud's cover: there on the first
+// view's part, her missed ray has none, dxvk-remix resolve.slangh:300-305 dims it; the game's screen does both;
+// fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
+// 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
+// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
+// for bit. Warhammer III's form: the cube too. Never on the matte sky light, the game's own ambient.
+static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
+float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
+  const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
+  const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
+  if (sky.a == 0.f || (path_flags & PATH_REFLECT_FOG) == 0u || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;
+  const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
+  return max(sky.rgb + sky.a * (fog.light - fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f) * (1.f - fog.left)), 0.f);
 }
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
@@ -4840,14 +4851,14 @@ void ReflectPixel(uint2 id) {
         ++met;
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
-        // No fog on it: the game adds none. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
+        // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
         gathered += weight * float3((direction.y < 0.f) ? 1.f : 0.f, (direction.y > 0.f) ? 1.f : 0.f, 0.f);
 #elif defined(MUTANT_REFLECT_MIRROR_ENVIRONMENT)
-        gathered += weight * EnvironmentLight(reflect(-view, normal));
+        gathered += weight * SkyThroughFog(origin, reflect(-view, normal), true);
 #else
-        gathered += weight * EnvironmentLight(direction);
+        gathered += weight * SkyThroughFog(origin, direction, true);
 #endif
       }
     } else if (nrd_occlusion) {

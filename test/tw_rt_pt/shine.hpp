@@ -18,6 +18,9 @@
 // from everywhere, a mirror's 1.6484375. Paths of one surface with a light of 1 under MISTY: the test's own sums of the curve over the
 // directions, its places from the map's origin and from the camera. Planted faults: the haze's own light or its dimming left out, a part
 // past the kept point dimmed with the path's weight, a reuse that forgets the way's haze, the first part taken for a later one.
+// And open ground whose sky the paths bring through the haze (R-2417): under FAR_SKY the shine's 2 comes as 2.5, under MISTY by the test's
+// own sums, which know what the game's fog draw takes from the eye to the ground; the matte sky, the game's ambient, stays 1. Planted
+// faults: the bare cube, the haze's own light left out, the way's start not seen by the camera, that light brought a second time.
 //
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
 // reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
@@ -108,12 +111,32 @@ class ShineTest {
     faulty(bent, "FAULT_HAZE_NOT_IN_TARGET", {target});
     faulty(bent, "FAULT_HAZE_FIRST_PART_LATER", {{target.file, target.from, "left = FogBetween(PT_LEAVING_PLACE(surface), position, false).left;"},
                                                 {bridge, "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary)", "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, false)"}});
+    const Case sky = {.name = "the sky through haze", .haze = tw_haze::FAR_SKY};
+    const Case misty_sky = {.name = "the sky through haze that bends with the way", .haze = tw_haze::MISTY};
+    Judge(sky);
+    Case sky_look = sky;
+    sky_look.name += ", Game's Look";
+    sky_look.whole = false;
+    Judge(sky_look);
+    Judge(misty_sky);
+    const std::string through = "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface))";
+    faulty(sky, "FAULT_SKY_BARE", {{bridge, through, "environment.SampleLevel(alpha_sampler, direction, 0.f).rgb"}});
+    faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "sky.a * (fog.light - ", "sky.a * (0.f - "}});
+    faulty(misty_sky, "FAULT_SKY_HAZE_NOT_SEEN", {{bridge, through, "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, false)"}});
+    faulty(sky, "FAULT_SKY_HAZE_TWICE", {{bridge, "        PtSkies(from, ray.Direction, matte_sky, sky);", R"(        PtSkies(from, ray.Direction, matte_sky, sky);
+#if !defined(PT_MATTE)
+        if (initial) {
+          PtHazeShares(from, ray.Direction, mirrored, haze_matte_share, haze_shine_share);
+          user_data.haze_shine += ctx.GetPathThroughput() * haze_shine_share * FogBetween(PT_LEAVING_PLACE(from), PT_LEAVING_PLACE(from) + ray.Direction * SKY_FOG_DISTANCE, primary).light;
+        }
+#endif)"}});
     MatteKernels(tw_haze::MISTY);
   }
 
  private:
   using Vector = std::array<double, 3>;
-  // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
+  static constexpr double SKY = 2.;
+  // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), and the lobes' mean weight.
   bool Tables() {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
@@ -151,7 +174,9 @@ class ShineTest {
     std::vector<TextChange> changes = {};             // `mutant`'s
 
     // The haze's light changes with the direction: summed, but for a mirror, whose path goes on.
-    bool Bent() const { return haze && *haze != tw_haze::HALF; }
+    bool Bent() const { return haze && *haze != tw_haze::HALF && *haze != tw_haze::FAR_SKY; }
+    // What a ray that meets nothing brings, the same from every direction.
+    double Sky() const { return haze ? tw_haze::Arriving(*haze, {}, {}, {tw_haze::SKY_WAY, 0., 0.}, SKY) : SKY; }
     double Colour() const { return (surfaces > 1) ? 0.5 : 1.; }
     // What arrives from every wall of the room, by a path of `count` surfaces.
     double Light(uint32_t count) const {
@@ -277,6 +302,7 @@ class ShineTest {
       picture->probe_mode = 19u | (static_cast<uint32_t>(200. * at.Colour()) << 16);  // rt_path.hlsli PROBE_FURNACE, a light and a colour
     }
     picture->haze = at.haze;
+    picture->bare_sky = static_cast<float>(SKY);
     picture->changes = at.changes;
     if (at.from_eye) {
       picture->scene_eye = CameraAt(FRAMES - 1).eye;
@@ -357,15 +383,15 @@ class ShineTest {
           for (double& part : view) part /= length;
           return view;
         };
-        // Of the light of 1 a wall of the room sends to a pixel's surface, what arrives through haze.
+        // Of the light of 1 a wall of the room sends to a pixel's surface, or of the open sky's, what arrives through haze.
         const auto through_haze = [&](size_t pixel) {
           const Vector from = {positions[pixel][0], positions[pixel][1], positions[pixel][2]};
           return [&at, &last, from](const Vector& way) {
-            double leg = 1e9;
+            double leg = at.room ? 1e9 : tw_haze::SKY_WAY;
             for (size_t axis = 0; axis < 3; ++axis) {
-              if (std::abs(way[axis]) > 1e-9) leg = std::min(leg, ((way[axis] > 0. ? ROOM_HIGH : ROOM_LOW)[axis] - from[axis]) / way[axis]);
+              if (at.room && std::abs(way[axis]) > 1e-9) leg = std::min(leg, ((way[axis] > 0. ? ROOM_HIGH : ROOM_LOW)[axis] - from[axis]) / way[axis]);
             }
-            return tw_haze::Arriving(*at.haze, {last.eye[0], last.eye[1], last.eye[2]}, from, {from[0] + (leg * way[0]), from[1] + (leg * way[1]), from[2] + (leg * way[2])}, 1.);
+            return tw_haze::Arriving(*at.haze, {last.eye[0], last.eye[1], last.eye[2]}, from, {from[0] + (leg * way[0]), from[1] + (leg * way[1]), from[2] + (leg * way[2])}, at.room ? 1. : SKY);
           };
         };
         constexpr uint32_t HAZE_STEPS = 50;  // the curve is smooth: as good as 200 (SumsAgree's room)
@@ -374,7 +400,7 @@ class ShineTest {
           if (region == REGIONS) continue;
           const Vector view = view_from(pixel);
           Sent sent = {.matte = 1.};
-          if (region == GROUND && at.Bent()) {
+          if (region == GROUND && at.room && at.Bent()) {
             sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, through_haze(pixel));
             sent.shine = 0.;
           } else if (region == GROUND) {
@@ -392,6 +418,9 @@ class ShineTest {
             };
             if (at.Bent()) {
               sent = sum(HAZE_STEPS, through_haze(summed));
+              if (!at.room) {
+                sent.matte = sum(HAZE_STEPS, [](const Vector&) { return 1.; }).matte;  // the game's ambient, which no haze touches
+              }
             } else {
               const auto [known, fresh] = sums_.try_emplace({summed, region});
               if (fresh) {
@@ -401,7 +430,7 @@ class ShineTest {
               sent.matte *= at.room ? at.Light(at.surfaces) : 1.;
             }
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
-            const double light = !at.room ? 2. : at.Bent() ? 1. : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0));
+            const double light = at.Bent() ? 1. : !at.room ? at.Sky() : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0));
             sent.shine = light * (at.whole ? sent.shine : sent.look);
           }
           of[pixel].push_back(region);
@@ -494,7 +523,7 @@ class ShineTest {
         } else if (at.mutant == "MUTANT_SHINE_PRESET_CUT" && region == DARK) {
           ++looked_at;
           caught += (share < 0.5) ? 1 : 0;
-        } else if (!at.changes.empty() && region == GROUND) {
+        } else if (!at.changes.empty() && (at.room ? (region == GROUND) : (shine && region == MIRROR + 1))) {
           ++looked_at;
           caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
         }

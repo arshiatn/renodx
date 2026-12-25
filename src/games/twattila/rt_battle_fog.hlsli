@@ -51,7 +51,7 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
 #if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
 // The game's fog on a ray's way from `hit` to `origin`: rgb the fog's own light, w what is left of the light beyond it (the ray
 // brings light x w + rgb), both without the fog's shadows. `camera`: the eye, where it sees `origin`; else `origin` itself, the way
-// alone (a path's later parts). A ray that meets nothing takes none (the caller's) [NV: dx12_forest_ray_tracing
+// alone (a path's later parts). A ray that meets nothing: `hit` at the far plane (rt_path.hlsli SkyThroughFog) [NV: dx12_forest_ray_tracing
 // raytrace_beauty_gi.rgen.hlsl:1190-1206; haze_guide.h:186-205].
 // NVIDIA's haze is an exponential, the game's no: what is left on the ray is what the game leaves over the whole way over
 // what it takes from the camera to `origin` anyway (its own fog draw, after the reflections) [OURS: forced by the game's

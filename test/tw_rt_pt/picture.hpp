@@ -229,6 +229,7 @@ class Picture {
   std::vector<std::string> module_defines;
   std::vector<TextChange> changes;    // and with these planted faults
   std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
+  float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
@@ -657,9 +658,10 @@ class Picture {
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    fog_sky_ = gpu_->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube, black; without one there is no haze
-    constexpr std::array<uint16_t, 4> BLACK = {};
-    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(fog_sky_.Get(), side, BLACK.data(), 8);
+    fog_sky_ = gpu_->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube; without one there is no haze
+    const uint16_t bare = DirectX::PackedVector::XMConvertFloatToHalf(bare_sky);
+    const std::array<uint16_t, 4> bare_texel = {bare, bare, bare, 0};
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(fog_sky_.Get(), side, bare_texel.data(), 8);
     slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
     reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);

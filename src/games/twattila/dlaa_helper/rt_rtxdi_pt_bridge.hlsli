@@ -433,13 +433,13 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 }
 
 // The sky a shiny primary's first ray brings along `direction`: `matte` the game's ambient, as every matte surface's (only where the
-// paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, without fog, as theirs.
+// paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, through the game's fog (SkyThroughFog).
 // Until R-2383's environment map. [REF: OpenUSD UsdLux LightAPI inputs:diffuse, inputs:specular (schema.usda): a light has its own strength
 // for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the same two]. The game's ambient is a dome with 1 and 0, its
 // cube one with 0 and 1. RTXDI FullSample has one sky for both (RAB_PathTracer.hlsli:542-547).
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
   matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration(surface.normal) : 0.f;
-  shine = PT_DIRECT_SKY ? 0.f : EnvironmentLight(direction);
+  shine = PT_DIRECT_SKY ? 0.f : SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
 #endif
@@ -628,7 +628,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   if (distance(position, surface.origin) > PT_REACH && vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
 #endif
   // What the game's haze leaves on the way to the vertex, this surface's own, never the stored one's [NV: Lin et al. 2021, Volumetric
-  // ReSTIR; ReSTIR course 2023, 6.7]. The sky's vertex has none. The lights' samples never come here (their way: TorchFogLeft).
+  // ReSTIR; ReSTIR course 2023, 6.7]. The sky's vertex: in PtSkies. The lights' samples never come here (their way: TorchFogLeft).
   float3 left = 1.f;
   if (vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) left = FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left;
 #if defined(MUTANT_TARGET_WHITE)
@@ -1058,7 +1058,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         float3 matte_sky;
         PtSkies(from, ray.Direction, matte_sky, sky);
         if (mirrored) {
-          if (PT_DIRECT_SKY) sky = EnvironmentLight(ray.Direction);
+          if (PT_DIRECT_SKY) sky = SkyThroughFog(PT_LEAVING_PLACE(from), ray.Direction, primary);
         } else {
           const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
           const float3 both = shares.matte + shares.shine;

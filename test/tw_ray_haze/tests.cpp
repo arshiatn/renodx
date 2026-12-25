@@ -473,6 +473,12 @@ int main(int argc, char** argv) {
     const auto once = [&](const std::string& text) { return bridge.find(text) != std::string::npos && bridge.find(text) == bridge.rfind(text); };
     Report(once("FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left") && once("FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary)"),
            "ReSTIR PT: the haze's parts start where their rays left");
+    // The mirrored sky's haze asks the cube's a for the bare sky's share (SkyThroughFog). An add-on that sends the fog's cube (its slices 6 to
+    // 11) must write that share: a constant 1 there lays the haze over the clouds, and over the campaign map's photograph.
+    const std::filesystem::path game = std::filesystem::path(helper).parent_path();
+    const std::string copy = TextOf(game / "rt_environment_copy.cs_5_0.hlsl");
+    Report(!copy.empty() && (copy.find("first_slice") == std::string::npos || copy.find("(seen_kind == 2u) ? seen.Load(int4(id, 0)) : float(seen_kind)") != std::string::npos),
+           "the reflections' cube brings how much of the bare sky is seen, or nobody sends the fog's");
   }
   std::printf("[%.1f s]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
 

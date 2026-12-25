@@ -476,7 +476,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 met_light = counted ? RefIncoming(origin, direction, normal, RefFarRange(), variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
-        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = EnvironmentLight(direction);
+        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = SkyThroughFog(origin, direction, true);
         sum += float4(weight * met_light, weight);
       } else {
         sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);

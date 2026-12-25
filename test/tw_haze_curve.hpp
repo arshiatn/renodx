@@ -4,7 +4,7 @@
  */
 
 // The game's battle fog on a light path, written again in doubles for the tests of the haze (src/games/twattila/rt_battle_fog.hlsli has the
-// helper's), and four sets of its numbers.
+// helper's), and five sets of its numbers.
 #pragma once
 
 #include <algorithm>
@@ -26,6 +26,10 @@ inline constexpr Fog MISTY = {{{3.f, 3.f, 3.f, 8.f}, {0.3f, 1.f / 12.f, 0.f, 0.7
 inline constexpr Fog MISTY_LEVEL = {{{3.f, 3.f, 3.f, 8.f}, {0.f, 1.f / 12.f, 0.f, 0.7f}, {0.5f, 0.f, 1.f, FOG_MARK}}};
 // The same without an upper end of the fog: from high above, too, the way behind the surface takes light.
 inline constexpr Fog MISTY_HIGH = {{{3.f, 3.f, 3.f, 1e30f}, {0.3f, 1.f / 12.f, 0.f, 0.7f}, {0.5f, 0.f, 1.f, FOG_MARK}}};
+
+// Nothing within 4 km; at the far plane, where the game's fog finds the sky, half of the light is left and 1.5 comes on top.
+inline constexpr Fog FAR_SKY = {{{3.f, 3.f, 3.f, 1e30f}, {0.f, 0.001f, -4.f, 0.5f}, {1.f, 0.f, 1.f, FOG_MARK}}};
+inline constexpr double SKY_WAY = 13000.;  // metres to it (rt_path.hlsli SKY_FOG_DISTANCE)
 
 // battlefog00's opacity at Fog Strength 1.
 inline double Opacity(const Fog& fog, double way, double across, double end_height) {
