@@ -18,7 +18,7 @@
 //    pulled back to the view (ShadingData.hlsli:225-229). Bars, written before the first run: each channel within 0.1 % (+ 1e-6 of
 //    the light); F0 0 gives 0; the matte part n.l alone (skin: the game's own, bit for bit); the whole is matte x its colour +
 //    shine; a lamp that is not real, and a real one without DI_NVIDIA_SHINE, shines as the game's does.
-//    The gloss from 0 to 0.5 and the bytes 3, 13, 32, 51, 115: what the G-buffer holds; above it 0.1 % is past a float's last bits.
+//    The gloss from 0 to 0.5 and the bytes 3, 13, 32, 51, 115: 99.8 % of what the G-buffer holds; above it 0.1 % is past a float's last bits.
 //    Every 16th lamp stands 0.002 to 0.004 rad beside the mirror's direction of a surface of gloss byte 233 and up, where alpha is
 //    the least one, 0.0016: 25 % there, also written before the first run (the lobe's base is about 1e-5, a float's rounding of it
 //    gives up to 17 %; without the least alpha four of five are off by more).

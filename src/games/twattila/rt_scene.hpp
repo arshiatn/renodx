@@ -3057,6 +3057,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Torch and Fire Shadow Softness",
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"
+#if defined(RT_LIGHT_LIST)
+                     "With Torch Light at Real their highlights on smooth things grow with it.\n"
+#endif
                      "Needs DLSS Ray Reconstruction (NVIDIA only).",
           .min = 0.f,
           .max = 1.f,

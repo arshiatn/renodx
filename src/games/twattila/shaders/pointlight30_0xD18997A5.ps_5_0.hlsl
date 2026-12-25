@@ -837,11 +837,19 @@ void main(
   r1.w = 1;
   o0.xyzw = r1.xyzw * RtLocalLightOcclusion(r0.w);
 #if defined(RT_LIGHT_REAL_FORM)
+  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
-    const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SLM};
-    o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, true, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow * RtLocalLightOcclusion(r0.w);
+    o0.xyz = 0;
+    // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
+    // the reach [NV: Donut lighting.hlsli:106-107].
+    if (real_visibility != 0 && real_shadow != 0 && real_distance < v3.w) {
+      const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SLM};
+      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, true, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow * RtLocalLightOcclusion(r0.w);
+    }
   }
-#endif
+  o0.xyz *= real_visibility;
+#else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
+#endif
   return;
 }

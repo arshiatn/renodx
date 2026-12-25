@@ -48,8 +48,8 @@
 //            also above 1 in the lowdef ones, past each lobe's limit of 1000, without the ambient occlusion in a frame of
 //            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
 //            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
-//            With b9's bit 16 too (R-2787) their shine is RTXPT's lobe, the probe's own writing of it, the gloss from 0 to 0.5 (what the
-//            G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe;
+//            With b9's bit 16 too (R-2787) their shine is RTXPT's lobe, the probe's own writing of it, the gloss from 0 to 0.5 (99.8 % of
+//            what the G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe;
 //            for the lamp's size: none, in metres, the whole lobe at the turned direction, not made smaller; the talk's step left out (1 m alone).
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real: that part alone]; exit 0
 // when every gate passes and every control fails.
