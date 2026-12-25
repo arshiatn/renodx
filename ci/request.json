@@ -4,22 +4,46 @@
  "asked": 1798162177,
  "jobs": [
   {
-   "target": "expeditionsrome",
+   "target": "tests",
    "arch": "x64"
-  },
-  {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer3",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x86"
   }
  ],
- "rows": [],
+ "rows": [
+  "bridge_bits",
+  "bridge_layout",
+  "bridge_old_block",
+  "dlss_rows",
+  "hooks_caps",
+  "draw_dispatch",
+  "hook_lifetime",
+  "dxbc_tokens",
+  "addon_rows",
+  "divinity_pages",
+  "mt_defaults",
+  "pipeline_list",
+  "camera_cut",
+  "cluster_places",
+  "draw_recording",
+  "fake_fullscreen",
+  "fault_watch",
+  "fg_camera",
+  "fg_vsync",
+  "history_cut",
+  "nvapi_path",
+  "output_encoding",
+  "path_frames",
+  "pipeline_cache",
+  "playback_blocks",
+  "preset_writer",
+  "resident_moments",
+  "rt_light_list",
+  "scene_lifetimes",
+  "sharc_depth",
+  "sharc_depth_row",
+  "soldier_moves",
+  "startup_worker",
+  "test_hooks",
+  "view_filter"
+ ],
  "plants": []
 }
