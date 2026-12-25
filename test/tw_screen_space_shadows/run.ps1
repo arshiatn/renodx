@@ -454,6 +454,20 @@ New-Item -ItemType Directory -Force -Path $rowBefore | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $rowBefore
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+# Its penumbra and colour filter by the names tests.cpp reads (TextureViews since): the same views, nothing else.
+$rowHeader = Join-Path $rowBefore 'src\games\twattila\screen_space_shadows.hpp'
+Write-ChangedText $rowHeader $rowHeader @'
+  ComPtr<ID3D11UnorderedAccessView> penumbra_uav;
+  ComPtr<ID3D11ShaderResourceView> penumbra_srv;
+  ComPtr<ID3D11UnorderedAccessView> tint_uav;
+  ComPtr<ID3D11ShaderResourceView> tint_srv;
+'@ @'
+  struct {
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ComPtr<ID3D11ShaderResourceView> srv;
+  } penumbra, tint;
+'@
+[IO.File]::WriteAllText($rowHeader, ([IO.File]::ReadAllText($rowHeader) -replace '\bobjects\.(penumbra|tint)_(uav|srv)\b', 'objects.$1.$2'))
 
 if ($LightForms -or $LightFormsTime) {
   # Case 18's builds (with $built): own_ the shipped light forms, np_ without the cull with the
