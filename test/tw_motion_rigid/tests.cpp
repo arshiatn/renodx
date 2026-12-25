@@ -28,6 +28,11 @@
 //           objects in reach of a cell than its 8 slots, its known limit; printed.) CONTROL: the same searches when a record
 //           whose object still stands there may be taken, at every spacing (the first of up to 8 frame phases that fails: the
 //           records follow the frame number); the first pass left out (run.ps1 stands_unasked).
+//           Two at one place, half a turn apart, 40 times, beside one of the mesh that moves (so that each frame has its
+//           table): each finds a record of its own in each of the last 20 of 80 frames (motion_rigid.cs's flags alone; the
+//           draw knows no turn and takes either of the two). CONTROL: the key with the signs left in its top bits.
+//           One of a row 1 m apart starts at frame 40 with 0.1 m a frame: its own motion within 1e-2 px in each of the last 20
+//           of 120 frames, nothing else wrong. CONTROL: every record without a velocity taken for one whose object stands.
 //   T-SCALE a thing of 2 m a frame on the campaign maps (0.1 units a metre: Pharaoh, Troy; 0.04: Attila, Rome II, Thrones,
 //           Warhammer I + II), by place and through today's searches: its own motion within 1e-2 px in each of the last 20 of
 //           80 frames. CONTROLS at 0.1: a twentieth for every game (the search ends at 1.25 m), the scale sent as a yes.
@@ -674,6 +679,7 @@ struct Result {
   size_t over_hundredth = 0;
   size_t flagged = 0;       // draws' flags that say "moved" while nothing moved
   size_t lost = 0;          // objects whose record went to another
+  std::vector<char> matches;  // with `standing`, by frame, motion_rigid.cs: 'F' all found, 'N' one not, '-' no records or no table of last frame's
   size_t meshes_moving = 0; // meshes MovingMesh answers for
   size_t off_screen = 0;    // with `screen_only`: drawn off the screen now or last frame (their error in none of the above)
   double off_screen_k = 0.0; // of them, the largest error / (2^-24 x |screen position|), every word
@@ -791,6 +797,12 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
       const auto flags = ReadWords(objects.past.flags.srv.Get(), objects.past.flags.count);
       result.lost += flags[objects.past.draw_capacity];
       if (standing) result.flagged += (flags[0] & 1u);
+    } else if (standing && objects.rigid_record_count != 0 && objects.previous_placements) {
+      ComPtr<ID3D11Resource> flags;
+      objects.rigid_flags_uav->GetResource(flags.GetAddressOf());
+      result.matches.push_back((ReadBuffer(flags.Get(), 4)[0] & 4u) != 0 ? 'N' : 'F');
+    } else if (standing) {
+      result.matches.push_back('-');
     }
     last = std::move(now);
   }
@@ -1123,6 +1135,41 @@ static void TestStanding() {
       Report(fails(before), std::format("CONTROL T-RIG0 {} ({}, frame phase +{}) must fail", (control_header.empty() ? "what stands taken" : control_header), test.name, phase), before);
     }
     twattila::frame_history::campaign_frames.store(0);
+  }
+  if (!control_header.empty()) return;
+  World pairs;
+  for (int frame = 0; frame < 80; ++frame) {
+    Frame made = {.objects = {{.number = 80, .rows = At(-4.0 + (0.1 * frame), 0.0, 9.0)}}};
+    for (int index = 0; index < 40; ++index) {
+      const Rows rows = At((2.0 * index) - 39.0, 0.0, 5.2, 0.1 + (0.07 * index));
+      Rows turned = rows;
+      for (const size_t number : {0, 2, 4, 6, 8, 10}) turned[number] = -turned[number];  // round y
+      made.objects.push_back({.number = 2 * index, .rows = rows});
+      made.objects.push_back({.number = (2 * index) + 1, .rows = turned});
+    }
+    pairs.push_back(std::move(made));
+  }
+  World starter;
+  for (int frame = 0; frame < 120; ++frame) {
+    Frame made;
+    for (int index = 0; index < 60; ++index) made.objects.push_back({.number = index, .rows = At(index - 30.0, 0.0, 5.2 + (index == 30 ? 0.1 * std::max(frame - 39, 0) : 0.0))});
+    starter.push_back(std::move(made));
+  }
+  const auto camera = [](int) { return Camera(0.f, 1.5f, -25.f); };
+  Host signs = MakeHost(RIGID_SM3, false, true, {{" ^ (asuint(rows[row]) >> 16u)", ""}});
+  Host standing = MakeHost(RIGID_SM3, false, true, {{"if (motion_keys[now] == standing_key) still_there = true;", "still_there = true;"}});
+  for (const auto& [host_asked, control] : std::to_array<std::pair<Host*, std::string>>({{&searches, ""}, {&signs, "the signs left in the key's top bits"}})) {
+    const Result result = Run(host_asked, RIGID_SM3, pairs, 1e-2f, camera, true);
+    const bool good = std::ranges::all_of(result.matches | std::views::drop(result.matches.size() - 20), [](char match) { return match == 'F'; });
+    std::printf("     %s\n", std::string(result.matches.begin(), result.matches.end()).c_str());
+    Report(good == control.empty(), (control.empty() ? "T-RIG0 the two searches, two at one place, half a turn apart" : "CONTROL T-RIG0 " + control + " must fail"), result);
+  }
+  for (const auto& [host_asked, control] : std::to_array<std::pair<Host*, std::string>>({{&searches, ""}, {&standing, "every record without a velocity a standing one's"}})) {
+    const Result result = Run(host_asked, RIGID_SM3, starter, 1e-2f, camera);
+    const auto& words = result.words.at(30);
+    const bool good = result.wrong == 0 && result.unknown_value == 0 && std::ranges::all_of(words | std::views::drop(words.size() - 20), [](char word) { return word == 'K'; });
+    Report(good == control.empty(), (control.empty() ? "T-RIG0 the two searches, one of a row starts to move" : "CONTROL T-RIG0 " + control + " must fail"), result);
+    std::printf("     %s\n", std::string(words.begin(), words.end()).c_str());
   }
 }
 

@@ -12,8 +12,12 @@
 // Two passes: first what stands (its rows and its last frame's equal to the bit) finds itself, then the rest, which takes
 // nothing of what stands: an equal neighbour of an object new in view kept its place, and its record is its own [NV: RTX
 // Remix, dxvk-remix a437ee8 rtx_draw_call_tracker.cpp: the exact transform before the nearest (:284-315), each last frame's
-// instance to one taker (frameLastSeen, :267-268). Hers in the order of the draws; ours for all of a frame at once, so what
-// stands is known before anything else asks. Known limit: more than PLACEMENT_SLOTS equal objects in reach of one cell].
+// instance to one taker (frameLastSeen, :267-268); for all of a frame at once, whatever the draws' order: her repairCluster
+// (:651-801) gives the closest pair of all its record first, and what stands is the pair at distance 0. Hers runs only with
+// rtx.maxInstanceHistoryRepairClusterSize above its 1 (rtx_options.h:532)].
+// Known limits: more than PLACEMENT_SLOTS equal objects in reach of one cell; and while one object of a mesh really moves, all
+// of the mesh are drawn with MotionPreviousRigidPlacement (motion.hlsli), which does not know who stands: one new in view
+// within PLACEMENT_REACH of an equal one takes that one's record there.
 #include "./motion.hlsli"
 
 Buffer<uint4> motion_records : register(t0);  // four per record: rows 0-2, (mesh key, draw slot, 0, 0)
@@ -36,7 +40,8 @@ uint StandingKey(uint mesh, float4 rows[3])
   uint key = mesh * 2654435761u;
   [unroll]
   for (uint row = 0u; row < 3u; ++row) {
-    const uint4 bits = asuint(rows[row]);
+    // Each number's sign brought down first: a product alone keeps it in the top bit, where those of a half turn cancel.
+    const uint4 bits = asuint(rows[row]) ^ (asuint(rows[row]) >> 16u);
     key = ((key ^ bits.x) * 2246822519u) ^ (bits.y * 3266489917u) ^ (bits.z * 668265263u) ^ (bits.w * 374761393u);
     key ^= key >> 15u;
   }
