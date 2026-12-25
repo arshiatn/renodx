@@ -115,8 +115,11 @@
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
 // 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) at two pixels a bounce texel: of a texel of its own
-//    surface where every second column of texels shows another one, of this frame's texel untested where all of them do.
-//    CONTROLS: the reprojected texel alone (the open sky), no depth test (the other surface's), the untested one the reprojected texel.
+//    surface where every second column of texels shows another one, of this frame's texel untested where all of them do. A surface last
+//    frame's picture did not show at its place is searched for too (its own texel's, this frame's, past the picture's edge the inner one's,
+//    behind last frame's camera this frame's); without a history the open sky.
+//    CONTROLS: the reprojected texel alone (the open sky), no depth test (the other surface's), the untested one the reprojected texel,
+//    SeenLastFrame before the search (the open sky), the history's flag not asked.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -4039,13 +4042,18 @@ int main(int argc, char** argv) {
     }
 
     // 23. 21's picture, a pixel to the right since last frame: every pixel of the even rows showed the same ground then. The bounce texels'
-    // middle pixels (odd both ways) showed it too, or, in every second column of texels or in all, a surface 10 m under it.
+    // middle pixels (odd both ways) showed it too, or, in every second column of texels or in all, a surface 10 m under it; or that surface
+    // stood at every other pixel, or at every one.
     {
       staging.clear();
-      const std::array<Change, 3> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
+      const std::string ASKED = "  if ((path_flags & (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) == (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) {\n";
+      const std::array<Change, 5> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
                                               {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}},
-                                              {"rt_path.hlsli", {{"fallback ? int2(pixel / bounce_scale) :", "fallback ? reprojected :"}}}}};
-      std::array<Pass, 4> passes;  // the helper's, the reprojected texel alone, no depth test, the untested place the reprojected texel
+                                              {"rt_path.hlsli", {{"fallback ? int2(pixel / bounce_scale) :", "fallback ? reprojected :"}}},
+                                              {"rt_path.hlsli", {{ASKED, "  uint2 seen_at;\n  if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, seen_at)) {\n"}}},
+                                              {"rt_path.hlsli", {{ASKED, "  if ((path_flags & PATH_SKY_HISTORY) != 0u) {\n"}}}}};
+      // The helper's, the reprojected texel alone, no depth test, the untested place the reprojected texel, SeenLastFrame first, any history.
+      std::array<Pass, 6> passes;
       for (size_t index = 0; index < passes.size(); ++index) {
         changes->change = (index == 0) ? nullptr : &changed[index - 1];
         CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl", {}, &passes[index]));
@@ -4053,6 +4061,10 @@ int main(int argc, char** argv) {
       changes->change = nullptr;
       Matrix moved = down;
       for (size_t component = 0; component < 4; ++component) moved[0][component] += 2.f / WIDTH * moved[3][component];
+      Matrix turned = down;  // straight up from the same place
+      for (const size_t row : {1u, 3u}) {
+        for (float& component : turned[row]) component = -component;
+      }
       constexpr uint32_t TEXELS_ACROSS = WIDTH / 2;
       constexpr uint32_t TEXELS_DOWN = HEIGHT / 2;
       // The even columns' sky, the odd ones'.
@@ -4066,7 +4078,8 @@ int main(int argc, char** argv) {
       fill(sun_texture.Get(), sun.data(), 16);
       fill(own_sky.Get(), kept_sky.data(), 16);
       CHECK(execute());
-      enum class Lower { NONE, ODD_COLUMNS, ALL };
+      enum class Lower { NONE, ODD_COLUMNS, ALL, BUT_MIDDLES, EVERY_PIXEL };
+      enum class History { MOVED, TURNED, NONE };
       struct Count {
         size_t all = 0;
         size_t own_texel = 0;   // the reprojected texel's sky
@@ -4074,14 +4087,17 @@ int main(int argc, char** argv) {
         size_t apart = 0;       // the two hold different ones
         std::array<size_t, 2> kept = {};
         size_t open = 0;
+        size_t rows = 0;
+        size_t past_edge = 0;  // rows whose last pixel, outside last frame's picture, has the last column's sky
       };
-      const auto skies = [&](Pass* pass, Lower lower) -> std::optional<Count> {
+      const auto skies = [&](Pass* pass, Lower lower, History history = History::MOVED) -> std::optional<Count> {
         Texels last = places;
         for (size_t index = 0; index < last.size(); ++index) {
           const size_t x = index % WIDTH;
           if (x > 0) last[index] = places[index - 1];
           const bool middle = x % 2 == 1 && index / WIDTH % 2 == 1;
-          if (middle && (lower == Lower::ALL || (lower == Lower::ODD_COLUMNS && x / 2 % 2 == 1))) {
+          if (lower == Lower::EVERY_PIXEL || (lower == Lower::BUT_MIDDLES && !middle)
+              || (middle && (lower == Lower::ALL || (lower == Lower::ODD_COLUMNS && x / 2 % 2 == 1)))) {
             last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
           }
         }
@@ -4094,8 +4110,9 @@ int main(int argc, char** argv) {
         set_uint(pass, "Paths", "bounce_width", TEXELS_ACROSS);
         set_uint(pass, "Paths", "bounce_height", TEXELS_DOWN);
         set_uint(pass, "Paths", "bounce_scale", 2);
-        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_HISTORY_VALID | PATH_SKY_HISTORY);
-        set_constant(pass, "Paths", "previous_view_projection", moved.data(), sizeof(moved));
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_SKY_HISTORY | ((history == History::NONE) ? 0u : PATH_HISTORY_VALID));
+        const Matrix& last_camera = (history == History::TURNED ? turned : moved);
+        set_constant(pass, "Paths", "previous_view_projection", last_camera.data(), sizeof(last_camera));
         if (!dispatch(pass, WIDTH, HEIGHT)) return std::nullopt;
         const std::vector<uint8_t> bytes = read(sky.Get(), 16);
         Texels texels(places.size());
@@ -4116,6 +4133,9 @@ int main(int argc, char** argv) {
             count.kept[1] += (texel == KEPT[1]) ? 1 : 0;
             count.open += open ? 1 : 0;
           }
+          if (y / 2 < 2 || y / 2 + 2 >= TEXELS_DOWN) continue;
+          ++count.rows;
+          count.past_edge += (texels[size_t{y} * WIDTH + WIDTH - 1] == KEPT[(TEXELS_ACROSS - 1) % 2]) ? 1 : 0;
         }
         return count;
       };
@@ -4126,6 +4146,16 @@ int main(int argc, char** argv) {
       const std::optional<Count> no_test = skies(&passes[2], Lower::ODD_COLUMNS);
       const std::optional<Count> not_here = skies(&passes[3], Lower::ALL);
       CHECK(ground && edges && other && one_place && no_test && not_here);
+      // Last frame's picture showed the other surface at each of these pixels' own places.
+      const std::optional<Count> hidden = skies(&passes[0], Lower::BUT_MIDDLES);
+      const std::optional<Count> nowhere = skies(&passes[0], Lower::EVERY_PIXEL);
+      const std::optional<Count> behind = skies(&passes[0], Lower::NONE, History::TURNED);
+      const std::optional<Count> no_history = skies(&passes[0], Lower::NONE, History::NONE);
+      const std::optional<Count> hidden_gate = skies(&passes[4], Lower::BUT_MIDDLES);
+      const std::optional<Count> nowhere_gate = skies(&passes[4], Lower::EVERY_PIXEL);
+      const std::optional<Count> behind_gate = skies(&passes[4], Lower::NONE, History::TURNED);
+      const std::optional<Count> any_history = skies(&passes[5], Lower::NONE, History::NONE);
+      CHECK(hidden && nowhere && behind && no_history && hidden_gate && nowhere_gate && behind_gate && any_history);
       // Bars: every pixel. The controls: at the pixels whose own texel is an odd one, half of them; the last one's where the two texels differ.
       const size_t half = ground->kept[1];
       const bool holds = ground->own_texel == ground->all && half * 2 > ground->all * 9 / 10 && edges->kept[0] == edges->all && other->this_texel == other->all
@@ -4137,6 +4167,16 @@ int main(int argc, char** argv) {
                   holds ? "PASS" : "FAIL", ground->all, ground->own_texel, edges->kept[0], edges->kept[1], edges->open, other->this_texel, other->open, one_place->open, no_test->kept[1],
                   not_here->this_texel);
       if (!holds) ++failures;
+      const bool searched = hidden->own_texel == hidden->all && hidden->past_edge == hidden->rows && hidden->rows > 0 && nowhere->this_texel == nowhere->all
+                            && behind->this_texel == behind->all && no_history->open == no_history->all && hidden_gate->open == hidden_gate->all
+                            && hidden_gate->past_edge == 0 && nowhere_gate->open == nowhere_gate->all && behind_gate->open == behind_gate->all
+                            && any_history->open == 0;
+      std::printf("%s 23 not seen at its place last frame, %zu pixels: their own texel's at %zu, past the picture's edge the last column's in %zu of %zu rows; no texel of its "
+                  "own: this frame's at %zu; behind last frame's camera: this frame's at %zu; without a history: the open one at %zu; CONTROL SeenLastFrame first: open at "
+                  "%zu, %zu, %zu, past the edge %zu rows; CONTROL any history: open at %zu\n",
+                  searched ? "PASS" : "FAIL", hidden->all, hidden->own_texel, hidden->past_edge, hidden->rows, nowhere->this_texel, behind->this_texel, no_history->open,
+                  hidden_gate->open, nowhere_gate->open, behind_gate->open, hidden_gate->past_edge, any_history->open);
+      if (!searched) ++failures;
     }
   }
 

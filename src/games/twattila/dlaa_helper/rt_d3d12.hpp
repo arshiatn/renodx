@@ -7945,7 +7945,7 @@ class RtScene12 {
         // and this frame's are kept for the next: two copies at the render size (about 0.15 ms each at 4K). Without history
         // (PATH_REFLECT_WHOLE) only Own ReSTIR's reservoirs, the met light from last frame's colour (no light buffer) or
         // Path-Traced Ambient's sky history (PATH_SKY_HISTORY below: the met surfaces' light reads it through ScreenSky's
-        // SeenLastFrame, R-2322 Y16, d7hb S1) read last frame's positions: else neither made nor copied.
+        // search, R-2322 Y16, d7hb S1) read last frame's positions: else neither made nor copied.
         const bool final_light = reflections && light_ && (requested & dlaa_bridge::RT_REFLECTIONS_LIGHT) != 0;
         const bool render_pixels = final_light && light_frame_ != frame;
         // Path-Traced Ambient's own sky at the bounce texels: last paths' set read where it was made at this size (a

@@ -1543,18 +1543,21 @@ static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 
                                              int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
 
 // Path-Traced Ambient's sky arriving at a surface the screen shows at `pixel` (`world`, facing `normal`): the last paths' own there
-// (own_sky where last frame saw it), else the open sky as the game's ambient (or the learned shade without the game's cube).
-// Which texel: RTXDI's search [NV: RTXDI-Library GI/TemporalResampling.hlsli:59-133]: the reprojected one, then four around it from a
+// (own_sky), else the open sky as the game's ambient (or the learned shade without the game's cube).
+// Which texel: RTXDI's search [NV: RTXDI-Library GI/TemporalResampling.hlsli:57-133], for every surface, also one last frame's picture
+// did not show there (SeenLastFrame is not asked: the places' own tests decide): the reprojected one, then four around it from a
 // random start, the first that kept a sky and whose own surface (its middle pixel's, TexelSurface) is at this depth; none: this
 // frame's `pixel`'s untested (its fallback, zero motion, :70, :76-80, :105-107). With a checkerboard twice as far, and from a pixel
 // last frame did not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33).
 float3 ScreenSky(uint2 pixel, float3 world, float3 normal) {
-  uint2 previous_pixel;
-  if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, previous_pixel)) {
+  if ((path_flags & (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) == (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) {
     const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
-    const int2 reprojected = int2(previous_pixel / bounce_scale);
+    // Behind last frame's camera: the untested place alone.
+    const float4 clip = ClipOf(world, previous_view_projection);
+    const float2 last_place = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + LastPictureShift(clip.w)) * float2(width, height);
+    const int2 reprojected = (clip.w > 0.f) ? int2(floor(clamp(floor(last_place), -64.f, 65536.f) / (float)bounce_scale)) : int2(-64, -64);
     const int radius = (bounce_field == 0u) ? 1 : 2;
-    const uint search_start = uint(Random(uint4(previous_pixel, frame, DIM_KEPT_SKY_SEARCH)) * 8.f);
+    const uint search_start = uint(Random(uint4(pixel, frame, DIM_KEPT_SKY_SEARCH)) * 8.f);
     float4 kept = 0.f;
     [loop]
     for (uint tap = 0u; tap < 6u && kept.w <= 0.f; ++tap) {
@@ -2825,8 +2828,8 @@ void PathTraceTexel(uint2 id) {
   // sub-sampling off with ReSTIR DI or GI: SampleUI.h:165. deviation: no compaction (a skipped thread returns here); the
   // bounce reaches RR through the game's lighting, so the holes are multiplied by its albedo (A5.3's note). Without reuse
   // only (arm R0, as RTXPT pairs it): with PATH_REUSE every texel traces, as without the define. A skipped texel keeps its
-  // guide (w) as a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky to
-  // its open-sky fallback, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its
+  // guide (w) as a traced one and its kept-sky mark (own_sky w 1, light 0: w 0 would send the next frame's ScreenSky on
+  // to its next place, a bias). Not REBLUR-correct: its NRD hit distance is a miss (FirstRange), a traced texel's its
   // rays' mean. Three more deviations, so a "not worth it" Q2 verdict covers this arm only (R-1799 S1 / S2):
   // (a) the white-noise pattern alone: RTXPT's default is Sobol per 8 x 8 block, exactly 3 of 4 a block
   // (SampleUI.h:232-233); (b) RTXPT sub-samples at 1 spp only (SubSampling.h:28), this arm skips a texel's whole
@@ -2845,7 +2848,7 @@ void PathTraceTexel(uint2 id) {
 #else
     if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = FirstRange();
 #endif
-    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky's open-sky fallback)
+    if (sky_kept) own_sky[sky_set][id] = float4(0.f, 0.f, 0.f, 1.f);  // kept, no light (w 0: ScreenSky goes to the next place)
     return;
   }
 #else
