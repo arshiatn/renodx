@@ -240,9 +240,12 @@ struct LightRead {
 };
 
 static LightRead light_read;
-// Each said once (OnOwnBlurDraw): the blurs changed between blur_x and blur_y; the lights keep the game's blurred AO.
+// Said once (OnOwnBlurDraw): the blurs changed between blur_x and blur_y.
 static std::atomic_bool blurs_changed_said = false;
-static std::atomic_bool game_blur_said = false;
+// The frames in a row whose blur_y's target had no view of ours (OnOwnBlurDraw). The first of a start have none yet: its views come
+// with the lights that read it. Said at GAME_BLUR_FRAMES, once.
+static std::atomic_uint32_t game_blur_frames = 0;
+constexpr uint32_t GAME_BLUR_FRAMES = 600;
 
 // A shader resource view of blur_y's target gets a view of `result` as its clone, read while the lights' read is on; one
 // with another clone makes the chain unusable. Outside utils::resource's locks: the learning's walk over blur_y's
@@ -954,7 +957,9 @@ constexpr auto OnOwnBlurDraw = []<typename T, typename Context>(
     for (const uint64_t blur_view : blur_views) internal::CloneLightView({blur_view});
     const std::unique_lock light_lock(light.mutex);
     light.known = !light.unusable && !light.clones.empty();
-    if (!light.known && !internal::game_blur_said.exchange(true)) {
+    if (light.known) {
+      if (internal::game_blur_frames.load(std::memory_order_relaxed) < internal::GAME_BLUR_FRAMES) internal::game_blur_frames = 0;
+    } else if (++internal::game_blur_frames == internal::GAME_BLUR_FRAMES) {
       std::string why = "no view known";
       if (FAILED(light.failure)) {
         why = std::format("ours could not be made: 0x{:08X}", static_cast<uint32_t>(light.failure));
