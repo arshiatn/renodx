@@ -1,15 +1,13 @@
 {
- "commit": "c1e8e0b7bffe497c8c3c5ab0886f77a421605e21",
- "epoch": 1798154833,
- "asked": 1798157932,
+ "commit": "47764570ca76c152ab1e48eac6f0bb35a65d1598",
+ "epoch": 1798157316,
+ "asked": 1798157988,
  "jobs": [
   {
    "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [
-  "bridge_layout"
- ],
+ "rows": [],
  "plants": []
 }
