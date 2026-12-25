@@ -1271,9 +1271,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const uint32_t kinds = (version >= 72) ? 5u : ((version >= 35) ? 4u : 3u);
     return std::min(version >= 7 ? from.rt_request : 1u, kinds) - 1;
   };
+  // (v81) What the scene had no room for. Entries first, then the word that counts them, then the frame all of it goes up to: never past an
+  // entry that still waits here, the add-on takes "answered, and no entry" for "it is there".
+  std::deque<twattila::dlaa_bridge::RtRefused> refused_waiting;
+  uint32_t refused_written = 0;
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.
-  const auto publish = [&] {
+  const auto publish = [&](const twattila::dlaa_bridge::Shared& from) {
     strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
     if (const std::string reports = scene->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
     if (version >= 15) {
@@ -1303,6 +1307,34 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       while (!word.compare_exchange_weak(before, answer | (before & twattila::dlaa_bridge::RT_DI_OK_RAY_REGENERATION_INSIDE))) {
       }
     }
+    auto room = scene->TakeRoomAnswer();  // whatever the version: with an older add-on nothing may pile up
+    if (version >= twattila::dlaa_bridge::ROOM_VERSION) {
+      std::ranges::move(room.refused, std::back_inserter(refused_waiting));
+      const uint32_t read = std::atomic_ref(shared->rt_refused_read).load(std::memory_order_acquire);
+      while (!refused_waiting.empty() && ((refused_written - read) & twattila::dlaa_bridge::RT_ROOM_COUNT) < twattila::dlaa_bridge::RT_REFUSED) {
+        shared->rt_refused[refused_written % twattila::dlaa_bridge::RT_REFUSED] = refused_waiting.front();
+        refused_written = (refused_written + 1) & twattila::dlaa_bridge::RT_ROOM_COUNT;
+        refused_waiting.pop_front();
+      }
+      if (room.traced) {
+        const auto tell = [](uint32_t* word, uint32_t value) { std::atomic_ref(*word).store(value, std::memory_order_relaxed); };
+        tell(&shared->rt_room_back, room.back);
+        for (size_t kind = 0; kind < room.left.size(); ++kind) tell(&shared->rt_room_left[kind], room.left[kind]);
+        for (size_t kind = 0; kind < room.run.size(); ++kind) tell(&shared->rt_room_run[kind], room.run[kind]);
+        for (size_t kind = 0; kind < room.coming.size(); ++kind) tell(&shared->rt_room_coming[kind], room.coming[kind]);
+      }
+      std::atomic_ref(shared->rt_room)
+          .store((refused_written << twattila::dlaa_bridge::RT_ROOM_REFUSED_SHIFT) | (room.no_structures ? twattila::dlaa_bridge::RT_ROOM_NO_STRUCTURES : 0u),
+                 std::memory_order_release);
+      if (room.traced) {
+        std::atomic_ref(shared->rt_room_frame)
+            .store((refused_waiting.empty() ? room.frame : refused_waiting.front().frame - 1), std::memory_order_release);
+      }
+      // The last of all, also for a trace that failed or did not run.
+      if (from.rt_request == 1) {
+        std::atomic_ref(shared->rt_trace_frame).store(from.rt_frame, std::memory_order_release);
+      }
+    }
   };
   std::thread rt_worker([&] {
     std::unique_lock lock(rt_work.mutex);
@@ -1314,7 +1346,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.busy = true;
       lock.unlock();
       const bool ran = run(*work.shared, work.sets, work.lights, work.materials);
-      publish();
+      publish(*work.shared);
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
       rt_work.busy = false;
@@ -2824,7 +2856,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           context4->Signal(fence.Get(), shared->value + 1);
           context->Flush();
         }
-        publish();
+        publish(*shared);
       }
     } else if (fence && other_upscaler()) {
       // FSR or XeSS (D3D12): its queue waits for the addon's value and signals the next.

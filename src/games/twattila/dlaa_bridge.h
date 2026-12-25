@@ -46,9 +46,11 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
-constexpr uint32_t VERSION = 77;
+// v81 (R-3017; the merger gives the number): what the helper has no room for among the still meshes, at the block's end (rt_room).
+constexpr uint32_t VERSION = 81;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t ROOM_VERSION = 81;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -451,6 +453,22 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
+// A still mesh's (v81): it does not stand under its key yet. What does (its buffers went, their address came back) is another mesh: a
+// refused capture takes that one out, too [OURS OP-352: one bit of Dawn's {id, generation} (src/dawn/wire/server/ObjectStorage.h:247-252);
+// a capture that finds room replaces the old mesh anyway].
+constexpr uint32_t RT_NEW_MESH = 8388608;
+// A still capture the helper found no room for (v81).
+struct RtRefused {
+  uint64_t key = 0;
+  uint32_t frame = 0;   // the rt_frame that brought it
+  uint32_t stands = 0;  // 1: a mesh stands under this key all the same (the one before it, or this one from an earlier capture)
+};
+constexpr uint32_t RT_REFUSED = 256;  // a power of two; the helper holds more until these are read
+// Shared::rt_room, above them how many entries of rt_refused are written.
+constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;   // not set yet (R-2988)
+constexpr uint32_t RT_ROOM_NO_STRUCTURES = 2;  // no video memory for a still mesh's structure
+constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
+constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -1244,6 +1262,18 @@ struct Shared {
   // As rt_captures: a new placed mesh's own draw as RtPlacement::surface, and its first corner in the vertex values (RT_NO_CORNERS).
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};
+  // v81. The helper's answer after each trace [NV: RTXMG rtxmg/cluster_lod/streaming.cpp:20-37: the memory's owner decides, a refusal is
+  // counted, never fatal, and told a few frames later]. rt_room: RT_ROOM_*, above them how many entries it has written into rt_refused.
+  uint32_t rt_room = 0;
+  uint32_t rt_refused_read = 0;     // the addon's: how many it has read
+  uint32_t rt_room_frame = 0;       // the rt_frame all entries go up to; written behind them
+  uint32_t rt_trace_frame = 0;      // the rt_frame of the last trace request the helper is done with, traced or not
+  uint32_t rt_room_back = 0;        // what the traces up to this rt_frame let go of still meshes is back, their structures too
+  uint32_t rt_room_left[3] = {};    // free: still meshes' records, triangles, alpha-tested corners
+  uint32_t rt_room_run[2] = {};     // the longest free run of the last two: a mesh above it finds no place
+  uint32_t rt_room_coming[3] = {};  // the three of rt_room_left on their way back
+  uint32_t rt_room_unused = 0;
+  RtRefused rt_refused[RT_REFUSED] = {};
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1256,7 +1286,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 77) return sizeof(Shared);
+  if (version >= 81) return sizeof(Shared);
+  if (version >= 77) return offsetof(Shared, rt_room);  // v78 to v80: no bytes here
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
@@ -1342,7 +1373,11 @@ static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint3
               "v76 starts right after v75's block in both builds");
 static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
               "v77 starts right after v76's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
+static_assert(SharedBytes(80) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
+              "v81 starts right after v77's block in both builds");
+static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_unused) + sizeof(uint32_t),
+              "no padding before v81's entries in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

@@ -3351,6 +3351,23 @@ class RtScene12 {
     return reports;
   }
 
+  // What this scene had no room for among the still meshes (v81; rt_room and the fields behind it).
+  struct RoomAnswer {
+    uint32_t frame = 0;    // of the last trace that went through its captures
+    bool traced = false;   // there was one in this scene
+    bool no_structures = false;
+    uint32_t back = 0;
+    std::array<uint32_t, 3> left = {};
+    std::array<uint32_t, 2> run = {};
+    std::array<uint32_t, 3> coming = {};
+    std::vector<dlaa_bridge::RtRefused> refused;  // since the last call
+  };
+  [[nodiscard]] RoomAnswer TakeRoomAnswer() {
+    RoomAnswer answer = room_answer_;
+    room_answer_.refused.clear();
+    return answer;
+  }
+
   // Whether it takes compact draws (v16, rt_compact_ok): 0 not, else one more each time the full set pool dropped sets
   // (the addon sends its sets again).
   [[nodiscard]] uint32_t CompactState() const { return clusters_ ? 1u + set_drops_ : 0u; }
@@ -7220,7 +7237,20 @@ class RtScene12 {
     // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
     // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
-    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
+#if defined(RENODX_RECORDER)
+    const std::unique_ptr<dlaa_bridge::Shared> sent_again = TestStillRoom(shared, version);
+    const dlaa_bridge::Shared& sent = (sent_again ? *sent_again : shared);
+#else
+    const dlaa_bridge::Shared& sent = shared;
+#endif
+    const bool recorded = reset && Record(sent, version, cluster_data, slot_index, &slot);
+#if defined(RENODX_RECORDER)
+    if (still_room_.door != 0) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: still room, door {}, frame {}: {} refused, {} told, {} wrong; {} taken out, {} stayed.",
+                                  (slow_report_.empty() ? "" : "\n"), still_room_.door, shared.rt_frame, still_room_.refused, room_answer_.refused.size(),
+                                  still_room_.wrong, still_room_.taken_out, still_room_.stayed);
+    }
+#endif
     if (!recorded) {
       slot.capture_keys.clear();
       hit_textures_.NotRun(own_value_ + 1);
@@ -7263,6 +7293,40 @@ class RtScene12 {
     }
     slot.value = own_value_;
     trace_value_ = own_value_;
+    if (recorded) {
+      room_answer_.frame = shared.rt_frame;
+      room_answer_.traced = true;
+      // From the scene's first refusal on; until then nobody asks.
+      if (room_refused_) {
+        const auto measure = [](const Ranges& pool, uint32_t* left, uint32_t* run) {
+          *left = 0;
+          *run = 0;
+          for (const uint32_t count : std::views::values(pool.free)) {
+            *left += count;
+            *run = std::max(*run, count);
+          }
+        };
+        room_answer_.left[0] = static_cast<uint32_t>(free_records_.size());
+        measure(free_triangles_, &room_answer_.left[1], &room_answer_.run[0]);
+        measure(free_uvs_, &room_answer_.left[2], &room_answer_.run[1]);
+        room_answer_.coming = {};
+        for (const PendingFree& pending : pending_frees_) {
+          ++room_answer_.coming[0];
+          room_answer_.coming[1] += pending.triangles;
+          room_answer_.coming[2] += ((pending.uv_offset != UINT32_MAX) ? pending.triangles * 3 : 0u);
+        }
+        // A structure comes back later than its mesh's places (SCENES_KEPT).
+        uint32_t oldest = UINT32_MAX;
+        const auto see = [&](const Release& release) {
+          if (release.still_frame != 0) {
+            oldest = std::min(oldest, release.still_frame);
+          }
+        };
+        for (const SceneHold& hold : held_by_scene_) see(hold.release);
+        for (const Release& release : releases_) see(release);
+        room_answer_.back = ((oldest != UINT32_MAX) ? oldest - 1 : shared.rt_frame);
+      }
+    }
     // The late record is of a list that runs, as the DI record below.
     if (recorded) {
       late_trace_.slot_value = own_value_;
@@ -12835,6 +12899,7 @@ class RtScene12 {
     uint32_t chunk = 0;
     uint32_t offset = 0;
     uint32_t units = 0;
+    uint32_t still_frame = 0;  // the rt_frame that let its still mesh go (ReleaseMesh; 0: something else)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     uint64_t life = 0;  // the place's (BlasPlace)
 #endif
@@ -13243,6 +13308,10 @@ class RtScene12 {
     }();
     return mutants;
   }
+  // Whether the test switch refuses the still capture `index` at `door` (StillRoom).
+  [[nodiscard]] bool TestStillNoRoom(uint32_t door, uint32_t index) const {
+    return still_room_.door == door && (index >= still_room_.first_again || index % std::max(still_room_.asked[3], 1u) == 0);
+  }
   // RENODX_TW_TEST_BAKE_NO_ROOM=<1 or 2>:<times> (tests): that often no scratch memory for the bakes' arrays (1) or no room
   // for a BLAS with its micromaps (2). True: this time.
   static bool TestBakeNoRoom(uint32_t place) {
@@ -13260,6 +13329,7 @@ class RtScene12 {
   }
 #else
   static constexpr bool TestBakeNoRoom(uint32_t) { return false; }
+  static constexpr bool TestStillNoRoom(uint32_t, uint32_t) { return false; }
 #endif
 
   bool Fail(std::string status) {
@@ -17600,6 +17670,9 @@ class RtScene12 {
         need_.asked[need_kind(capture.flags)] += need;
         if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) {
           need_missing(capture.flags, NEED_VERTICES, need);
+          if (triangles != 0 && !dynamic) {
+            RefuseStill(capture, frame);
+          }
           continue;
         }
 #if defined(RENODX_RECORDER)
@@ -17637,15 +17710,17 @@ class RtScene12 {
           dynamic_triangles_used += triangles;
           continue;
         }
-        if (free_records_.empty() || !free_triangles_.Take(triangles, &placement.normal_offset)) {
+        if (free_records_.empty() || TestStillNoRoom(2, index) || !free_triangles_.Take(triangles, &placement.normal_offset)) {
           placement = {};
           need_missing(capture.flags, NEED_STILL_POOLS, need);
+          RefuseStill(capture, frame);
           continue;
         }
-        if (placement.masked && !free_uvs_.Take(triangles * 3, &placement.uv_offset)) {
+        if (placement.masked && (TestStillNoRoom(3, index) || !free_uvs_.Take(triangles * 3, &placement.uv_offset))) {
           free_triangles_.Give(placement.normal_offset, triangles);
           placement = {};
           need_missing(capture.flags, NEED_STILL_POOLS, need);
+          RefuseStill(capture, frame);
           continue;
         }
         placement.record = free_records_.back();
@@ -18028,6 +18103,8 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
+      bool structure_refused = false;
+      bool structure_made = false;
       for (const uint32_t index : capture_order) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
@@ -18068,16 +18145,24 @@ class RtScene12 {
           continue;
         }
         uint64_t bytes = 0;
-        BlasPlace blas = build_static(&geometries[index], &bytes);
+        BlasPlace blas;
+        if (!TestStillNoRoom(4, index)) {
+          blas = build_static(&geometries[index], &bytes);
+        }
         if (blas.address == 0) {
           // No room: its place goes back now (nothing references it).
+          const uint32_t triangles = capture.vertex_count / 3;
           free_records_.push_back(placement.record);
-          free_triangles_.Give(placement.normal_offset, capture.vertex_count / 3);
-          if (placement.uv_offset != UINT32_MAX) free_uvs_.Give(placement.uv_offset, capture.vertex_count / 3 * 3);
+          free_triangles_.Give(placement.normal_offset, triangles);
+          if (placement.uv_offset != UINT32_MAX) free_uvs_.Give(placement.uv_offset, triangles * 3);
+          need_missing(capture.flags, NEED_STILL_POOLS, {.draws = 1, .triangles = triangles, .corners = uint64_t{triangles} * 3});
+          structure_refused = true;
+          RefuseStill(capture, frame);
           continue;
         }
+        structure_made = true;
         Mesh& mesh = meshes_[capture.key];
-        if (mesh.blas.address != 0) ReleaseMesh(&mesh);
+        if (mesh.blas.address != 0) ReleaseMesh(&mesh, frame);
         mesh = {.blas = std::move(blas), .build = ++builds_, .bytes = bytes, .drawn_frame = scene_frame,
                 .triangles = capture.vertex_count / 3, .record = placement.record, .normal_offset = placement.normal_offset,
                 .uv_offset = placement.uv_offset, .terrain = (capture.flags & dlaa_bridge::RT_TERRAIN) != 0, .foliage = placement.masked,
@@ -18113,6 +18198,10 @@ class RtScene12 {
         if (journal_on_) journal_copies.push_back({.key = capture.key, .build = mesh.build, .offset = capture.first_vertex, .vertices = mesh.triangles * 3});
 #endif
         ++built;
+      }
+      // A request without still captures says nothing of the memory: all that wait would be let in at once and refused at once.
+      if (structure_refused || structure_made) {
+        room_answer_.no_structures = structure_refused;
       }
       // The leaves whose micromaps were baked: their BLAS built again with them from their kept positions (a new build,
       // compacted in turn); the old one released once the GPU is past this request.
@@ -21150,7 +21239,7 @@ class RtScene12 {
       const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
       const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
-      ReleaseMesh(&entry.second);
+      ReleaseMesh(&entry.second, frame);
       return true;
     });
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
@@ -21410,13 +21499,78 @@ class RtScene12 {
 #endif
   }
 
-  // A mesh's BLAS and micromaps let go by scene; its record and pool ranges given back once the GPU is past this request.
-  void ReleaseMesh(Mesh* mesh) {
-    ReleaseBlas(&mesh->blas);
-    if (mesh->micromaps) HoldByScene("micromaps", {.resource = std::move(mesh->micromaps)});
+#if defined(RENODX_RECORDER)
+  // The trace begins: its part in the test switch (StillRoom), and the request with the captures sent once more (null: as it came).
+  std::unique_ptr<dlaa_bridge::Shared> TestStillRoom(const dlaa_bridge::Shared& shared, uint32_t version) {
+    static const std::array<uint32_t, 4> asked = [] {
+      std::array<uint32_t, 4> numbers = {};
+      std::array<char, 64> text = {};
+      GetEnvironmentVariableA("RENODX_TW_TEST_STILL_ROOM", text.data(), static_cast<DWORD>(text.size()));
+      std::istringstream stream(text.data());
+      for (uint32_t& number : numbers) {
+        stream >> number;
+        stream.ignore(1);
+      }
+      return numbers;
+    }();
+    if (asked[0] == 0) return nullptr;
+    const uint32_t trace = ++still_room_.traces;
+    still_room_ = {.asked = asked, .traces = trace, .door = ((trace >= asked[1] && trace <= asked[2]) ? asked[0] : 0u)};
+    if (still_room_.door == 0) return nullptr;
+    auto sent = std::make_unique<dlaa_bridge::Shared>();
+    std::memcpy(sent.get(), &shared, dlaa_bridge::SharedBytes(version));
+    std::unordered_set<uint64_t> own;
+    for (uint32_t index = 0; index < std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES); ++index) own.insert(shared.rt_captures[index].key);
+    still_room_.first_again = std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES);
+    uint32_t again = 0;
+    for (const uint64_t key : std::views::keys(meshes_)) {
+      if (again == STILL_ROOM_AGAIN || sent->rt_capture_count >= dlaa_bridge::RT_CAPTURES) break;
+      if (own.contains(key)) continue;
+      const uint32_t index = sent->rt_capture_count++;
+      // Its corners are never read: no door lets it in. Alpha-tested, so that the door of the corners is asked.
+      sent->rt_captures[index] = {.key = key, .vertex_count = 3, .flags = dlaa_bridge::RT_FOLIAGE | ((again++ % 2 == 0) ? dlaa_bridge::RT_NEW_MESH : 0u)};
+      sent->rt_capture_slices[index] = 0;
+      sent->rt_capture_cutoffs[index] = 0.5f;
+      sent->rt_capture_surfaces[index] = 0;
+      sent->rt_capture_values[index] = dlaa_bridge::RT_NO_CORNERS;
+    }
+    return sent;
+  }
+#endif
+  // A mesh's BLAS and micromaps let go by scene; its record and pool ranges given back once the GPU is past this request. `frame`: this
+  // trace's rt_frame.
+  void ReleaseMesh(Mesh* mesh, uint32_t frame) {
+    ReleaseBlas(&mesh->blas, frame);
+    if (mesh->micromaps) HoldByScene("micromaps", {.resource = std::move(mesh->micromaps), .still_frame = frame});
     pending_frees_.push_back({.value = own_value_ + 1, .record = mesh->record, .normal_offset = mesh->normal_offset,
                               .triangles = mesh->triangles, .uv_offset = mesh->uv_offset, .first_instance = mesh->first_instance,
                               .instances = static_cast<uint32_t>(mesh->transforms.size())});
+  }
+
+  // A still mesh found no room. The add-on hears of it, else it would place what is not here [NV: RTXMG streaming.cpp:20-34: a refusal is
+  // counted, never fatal, and asked for again]. The mesh of its key stays as it stands [NV: dxvk-remix rtx_scene_manager.cpp:589-601],
+  // but for another one's [OURS OP-352: the capture says that it is a new mesh].
+  void RefuseStill(const dlaa_bridge::RtCapture& capture, uint32_t frame) {
+    auto mesh = meshes_.find(capture.key);
+#if defined(RENODX_RECORDER)
+    const bool stood = mesh != meshes_.end();
+#endif
+    if (mesh != meshes_.end() && (capture.flags & dlaa_bridge::RT_NEW_MESH) != 0) {
+      ReleaseMesh(&mesh->second, frame);
+      meshes_.erase(mesh);
+      mesh = meshes_.end();
+    }
+    room_refused_ = true;
+    room_answer_.refused.push_back({.key = capture.key, .frame = frame, .stands = (mesh != meshes_.end() ? 1u : 0u)});
+#if defined(RENODX_RECORDER)
+    if (still_room_.door != 0) {
+      const bool is_new = (capture.flags & dlaa_bridge::RT_NEW_MESH) != 0;
+      ++still_room_.refused;
+      still_room_.wrong += ((meshes_.contains(capture.key) != (stood && !is_new) || (room_answer_.refused.back().stands != 0) != (stood && !is_new)) ? 1u : 0u);
+      still_room_.taken_out += ((stood && is_new) ? 1u : 0u);
+      still_room_.stayed += ((stood && !is_new) ? 1u : 0u);
+    }
+#endif
   }
 
   // A place of `bytes` for a static BLAS in `pool` (BUILD_POOL, KEPT_POOL): the first chunk with room, else a new chunk;
@@ -21454,10 +21608,11 @@ class RtScene12 {
     return place;
   }
 
-  // A static BLAS's place given back once no request can ask a scene that holds it.
-  void ReleaseBlas(BlasPlace* place) {
+  // A static BLAS's place given back once no request can ask a scene that holds it. `still_frame`: Release's.
+  void ReleaseBlas(BlasPlace* place, uint32_t still_frame = 0) {
     if (place->own || place->units != 0) {
-      Release release = {.resource = std::move(place->own), .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units};
+      Release release = {.resource = std::move(place->own), .pool = place->pool, .chunk = place->chunk, .offset = place->offset, .units = place->units,
+                         .still_frame = still_frame};
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       release.life = place->life;
 #endif
@@ -26060,6 +26215,25 @@ class RtScene12 {
   uint64_t builds_ = 0;
   std::vector<Release> releases_;
   uint64_t scene_ = 0;  // the newest top level's number: the n-th trace builds scene n
+  RoomAnswer room_answer_;
+  bool room_refused_ = false;  // a still mesh found no room in this scene
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_STILL_ROOM=<door 2, 3 or 4>,<first trace>,<last trace>,<every n-th> (tests): in those traces every n-th still capture
+  // finds no room there, and STILL_ROOM_AGAIN captures of meshes that stand are sent beside the request's own, every other one with
+  // RT_NEW_MESH: none of them finds room.
+  static constexpr uint32_t STILL_ROOM_AGAIN = 8;
+  struct StillRoom {
+    std::array<uint32_t, 4> asked = {};  // the switch's four numbers
+    uint32_t traces = 0;
+    uint32_t door = 0;         // this trace's (0: none)
+    uint32_t first_again = 0;  // this trace's first capture sent once more
+    uint32_t refused = 0;      // since the trace began: refused, wrongly answered; of the meshes that stood, taken out and left
+    uint32_t wrong = 0;
+    uint32_t taken_out = 0;
+    uint32_t stayed = 0;
+  };
+  StillRoom still_room_;
+#endif
   std::vector<SceneHold> held_by_scene_;  // by scene
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   std::shared_ptr<LifeLog> life_;  // null: not asked
