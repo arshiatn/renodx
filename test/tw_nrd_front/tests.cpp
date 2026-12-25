@@ -592,8 +592,11 @@ int main(int argc, char** argv) {
     const float gloss = 1.f - roughness;
     return std::sqrt(0.0064f / std::max(gloss * gloss, 0.0625f));
   };
-  // A row's texels that are wrong, `wrong(index)`; every texel is asked.
+  // A row's texels that are wrong, `wrong(index)`; every texel is asked. With argv[6] (a planted fault's run) that row alone is asked,
+  // and the run ends with it: the other rows' comparisons were 20 s of all processors beside 1 % of the card.
+  const std::string only_row = (argc > 6 && !translate_alone) ? argv[6] : "";
   const auto expect = [&](const std::string& row, const auto& wrong) {
+    if (!only_row.empty() && row != only_row) return 0u;
     std::atomic_uint32_t all_wrong = 0;
     tw_test::InParallel(HEIGHT, [&](size_t y) {
       uint32_t row_wrong = 0;
@@ -603,6 +606,10 @@ int main(int argc, char** argv) {
     const uint32_t count = all_wrong;
     std::printf("%s %s: wrong at %u of %u texels\n", (count == 0) ? "ok  " : "FAIL", row.c_str(), count, WIDTH * HEIGHT);
     failures += (count == 0) ? 0 : 1;
+    if (!only_row.empty()) {
+      std::printf(count == 0 ? "PASS\n" : "FAILED (1)\n");
+      std::exit((count == 0) ? 0 : 1);
+    }
     return count;
   };
   // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
