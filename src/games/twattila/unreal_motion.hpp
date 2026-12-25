@@ -341,14 +341,15 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const uint32_t opcode = program.tokens[at] & 0x7FF;
       if (opcode == dxbc::OP_CUSTOMDATA || opcode == dxbc::OP_DCL_CONSTANT_BUFFER) continue;
       const size_t end = at + dxbc::Length(program.tokens, at);
-      dxbc::Operand operand;
-      for (size_t next = dxbc::internal::FirstOperand(program.tokens, at); next < end && dxbc::ParseOperand(program.tokens, next, end, &operand) != 0; next += operand.length) {
-        constexpr uint32_t OPERAND_CONSTANTS = 8;
-        if (operand.type == OPERAND_CONSTANTS && operand.index[0] == layout.view_slot && !operand.relative) {
+      for (size_t next = dxbc::internal::FirstOperand(program.tokens, at); next < end;) {
+        dxbc::Operand operand;
+        const size_t length = dxbc::ParseOperand(program.tokens, next, end, &operand);
+        if (length == 0) break;
+        next += length;
+        if (operand.type == unreal_meshes::internal::OPERAND_CONSTANT_BUFFER && operand.index[0] == layout.view_slot && !operand.relative) {
           rows_read |= (operand.index[1] < 4 ? 1u << operand.index[1] : 0u);
           reads_last_frame = reads_last_frame || operand.index[1] == state.host->view_rows.front().last;
         }
-        operand = {};
       }
     }
     if (rows_read != PICTURE_ROWS || reads_last_frame) continue;
