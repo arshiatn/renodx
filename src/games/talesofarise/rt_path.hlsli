@@ -27,7 +27,7 @@ Texture2D<float4> material : register(t13);   // G-buffer B: metallic, specular,
 Texture2D<float4> base_color : register(t14); // G-buffer C
 RWTexture2D<float4> accumulated : register(u2);           // bounce light: rgb, frames
 RWTexture2D<float4> history : register(u3);               // last frame's (0x7A1E0D14 writes it)
-RWTexture2D<float4> specular_accumulated : register(u16);  // reflection: rgb, the share of samples that met a surface
+RWTexture2D<float4> specular_accumulated : register(u16);  // reflection: rgb of the samples that met a surface, their share
 RWTexture2D<float4> specular_history : register(u17);      // last frame's (0x7A1E0D1E writes it)
 RWTexture2D<float2> specular_meta : register(u23);         // specular occlusion, frames
 RWTexture2D<float2> specular_meta_history : register(u24);
@@ -241,7 +241,11 @@ void PathTracePixel(uint2 id) {
     previous_meta = specular_meta_history[previous_pixel];
   }
   const float frames = min(previous_meta.y + 1.f, mirror ? 1.f : lerp(2.f, MAX_SPECULAR_FRAMES, saturate(roughness * 3.f)));
-  specular_accumulated[id] = StoredHalf(lerp(previous, current, 1.f / frames));
+  // rgb: the light of what met something (the share-weighted mean over the frames, as fast as the share itself); a: the
+  // share that met (twattila/dlaa_helper/rt_path.hlsli's form).
+  const float share = lerp(previous.a, current.a, 1.f / frames);
+  const float light_share = saturate(current.a / (frames * max(share, 1.0e-4f)));
+  specular_accumulated[id] = StoredHalf(float4(lerp(previous.rgb, current.rgb, light_share), share));
   specular_meta[id] = StoredHalf(float4(lerp(previous_meta.x, current_open, 1.f / frames), frames, 0.f, 0.f)).xy;
 }
 

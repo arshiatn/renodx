@@ -49,11 +49,14 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float plane_distance = abs(dot(neighbour_position.xyz - position.xyz, normal));
       const float weight = (radius + 1.f - abs(x)) * (radius + 1.f - abs(y)) * saturate(1.f - plane_distance / plane_tolerance)
                            * pow(saturate(dot(normal, normalize(neighbour_encoded * 2.f - 1.f))), 8.f);
-      sum += specular_accumulated[pixel] * weight;
+      const float4 neighbour = specular_accumulated[pixel];
+      // The light counts by the share that met.
+      sum += float4(neighbour.rgb * neighbour.a, neighbour.a) * weight;
       open += specular_meta[pixel].x * weight;
       weights += weight;
     }
   }
-  reflection[id.xy] = (weights > 0.f) ? sum / weights : center;
+  const float3 light = (sum.a > 0.f) ? sum.rgb / sum.a : 0.f;
+  reflection[id.xy] = (weights > 0.f) ? float4(light, sum.a / weights) : center;
   specular_occlusion[id.xy] = (weights > 0.f) ? open / weights : center_meta.x;
 }
