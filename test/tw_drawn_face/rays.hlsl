@@ -56,6 +56,7 @@ float4 PlaceAt(int2 pixel) {
   return float4(beside[(pixel.x != 1) ? across : down], 1.f);
 }
 
+static const uint smooth_edges = 0u;
 #include "THE_FUNCTIONS"
 
 struct Ask {

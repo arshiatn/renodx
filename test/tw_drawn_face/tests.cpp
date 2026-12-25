@@ -14,7 +14,13 @@
 //        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle.
 //   P3b  the share of the torch rays that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not
 //        aimed again from where the ray leaves.
-// Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
+// Smooth Shadow Edges (R-2638; lift.hlsl):
+//   T1   TerminatorLift is RTX Remix's calcShadowTerminatorOffset (its own file, the size limit at 1e30) laid along the blended normal: a million
+//        triangles of 5 cm to 10 m, normals of any length, some of none or no number: within 1e-5 of the triangle's size, never no number.
+//        PLANTED: the corners' normals not normalized.
+//   T2   LiftShare is Blender Cycles' rule (kernel/light/sample.h shadow_ray_offset, its default cut-off 0.1) where the light is before the painted side,
+//        a million directions, within 1e-6; 0 behind it; all with the row at NVIDIA. PLANTED: a cut-off of 0.2.
+// Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl> <dxvk-remix's surface_interaction.slangh>
 #include <windows.h>
 
 #include <d3d11.h>
@@ -94,9 +100,11 @@ std::string Changed(std::string text, std::string_view from, std::string_view to
 
 struct Functions : ID3DInclude {
   std::string text;
-  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR, LPCVOID, LPCVOID* data, UINT* bytes) override {
-    *data = text.data();
-    *bytes = static_cast<UINT>(text.size());
+  std::string hers;
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
+    const std::string& file = (std::string_view(name) == "HER_FUNCTION") ? hers : text;
+    *data = file.data();
+    *bytes = static_cast<UINT>(file.size());
     return S_OK;
   }
   HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
@@ -120,9 +128,9 @@ struct Answer {
 std::array<float, 3> Single(const Vector& a) { return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])}; }
 Vector Double(const std::array<float, 3>& a) { return {a[0], a[1], a[2]}; }
 
-std::vector<Answer> Run(const std::string& source, const std::string& functions, const std::vector<Ask>& asks, bool conservative = false) {
-  Functions includes;
-  includes.text = functions;
+template <typename Answer, typename Ask>
+std::vector<Answer> RunAsks(const std::string& source, const Functions& functions, const std::vector<Ask>& asks, bool conservative = false) {
+  Functions includes = functions;
   const std::array<D3D_SHADER_MACRO, 2> macros = {{{conservative ? "DI_CONSERVATIVE" : "DI_EXACT", "1"}, {nullptr, nullptr}}};
   ComPtr<ID3DBlob> code, messages;
   const HRESULT compiled = D3DCompile(source.data(), source.size(), "rays.hlsl", macros.data(), &includes, "main", "cs_5_0",
@@ -157,6 +165,12 @@ std::vector<Answer> Run(const std::string& source, const std::string& functions,
   std::vector<Answer> result(answers.begin(), answers.end());
   context->Unmap(read.Get(), 0);
   return result;
+}
+
+std::vector<Answer> Run(const std::string& source, const std::string& functions, const std::vector<Ask>& asks, bool conservative = false) {
+  Functions includes;
+  includes.text = functions;
+  return RunAsks<Answer>(source, includes, asks, conservative);
 }
 
 constexpr size_t COUNT = size_t{1} << 20;
@@ -356,11 +370,86 @@ void TestTarget(const std::string& source, const std::string& functions) {
     Bar(found, std::format("P3b PLANTED {} not aimed again is found{}", row.name, planted));
   }
 }
+
+struct LiftAsk {
+  std::array<std::array<float, 3>, 3> corners;
+  std::array<std::array<float, 3>, 3> normals;
+  std::array<float, 3> weights;
+  std::array<float, 3> face;
+  std::array<float, 3> toward;
+  uint32_t value;
+};
+struct LiftAnswer {
+  std::array<float, 3> lift;
+  float share;
+  std::array<float, 3> hers;
+  float her_share;
+};
+
+void TestLift(const std::string& source, const std::string& functions, const std::string& hers) {
+  std::vector<LiftAsk> asks(COUNT);
+  std::vector<double> sizes(COUNT);
+  for (size_t index = 0; index < COUNT; ++index) {
+    LiftAsk& ask = asks[index];
+    const Vector face = AnyWay();
+    const Vector across = Round(face, 0.0);
+    const Vector along = {(face[1] * across[2]) - (face[2] * across[1]), (face[2] * across[0]) - (face[0] * across[2]), (face[0] * across[1]) - (face[1] * across[0])};
+    const double size = 0.05 * std::pow(200.0, Uniform(0.0, 1.0));
+    sizes[index] = size;
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const double angle = (static_cast<double>(corner) + Uniform(0.0, 0.7)) * 2.0 * std::numbers::pi / 3.0;
+      ask.corners[corner] = Single(Along(Scaled(across, 0.5 * size * std::cos(angle)), 0.5 * size * std::sin(angle), along));
+      // Up to 60 degrees off the face, some seen from behind.
+      ask.normals[corner] = Single(Scaled(Round(face, Uniform(0.5, 1.0)), std::pow(10.0, Uniform(-1.0, 0.5)) * (Uniform(0.0, 1.0) < 0.1 ? -1.0 : 1.0)));
+    }
+    if (index % 64 == 1) ask.normals[index / 64 % 3] = {0.f, 0.f, 0.f};
+    if (index % 64 == 2) ask.normals[index / 64 % 3] = {std::nanf(""), 0.f, 1.f};
+    std::array<double, 3> weights = {-std::log(Uniform(1e-12, 1.0)), -std::log(Uniform(1e-12, 1.0)), -std::log(Uniform(1e-12, 1.0))};
+    const double sum = weights[0] + weights[1] + weights[2];
+    ask.weights = Single(Scaled(weights, 1.0 / sum));
+    ask.face = Single(face);
+    ask.toward = Single((index % 2 == 0) ? AnyWay() : Round(face, Uniform(-0.15, 0.25)));
+    ask.value = (index % 8 == 7) ? 2u : 1u;
+  }
+  const auto judged = [&](const std::string& text) {
+    Functions includes;
+    includes.text = text;
+    includes.hers = hers;
+    struct {
+      double lift = 0.0;
+      double lifted = 0.0;
+      double share = 0.0;
+      size_t no_number = 0;
+      size_t shares = 0;
+    } worst;
+    const std::vector<LiftAnswer> answers = RunAsks<LiftAnswer>(source, includes, asks);
+    for (size_t index = 0; index < COUNT; ++index) {
+      const LiftAnswer& answer = answers[index];
+      const Vector apart = Along(Double(answer.lift), -1.0, Double(answer.hers));
+      const double off = std::sqrt(Dot(apart, apart)) / sizes[index];
+      worst.no_number += (std::isfinite(off) ? 0u : 1u);
+      worst.lift = std::max(worst.lift, std::isfinite(off) ? off : 0.0);
+      worst.lifted = std::max(worst.lifted, std::sqrt(Dot(Double(answer.hers), Double(answer.hers))) / sizes[index]);
+      if (index % 64 == 1 || index % 64 == 2) continue;  // the share's painted side is the first corner's normal
+      worst.shares += (answer.her_share > 0.f && answer.her_share < 1.f) ? 1u : 0u;
+      worst.share = std::max(worst.share, std::abs(static_cast<double>(answer.share) - answer.her_share));
+    }
+    return worst;
+  };
+  const auto ours = judged(functions);
+  Bar(ours.no_number == 0 && ours.lift <= 1e-5 && ours.lifted > 0.05,
+      std::format("T1  the lift is RTX Remix's: {:.2g} of the triangle's size apart at most, {} no number, the highest lift {:.2f} of the size", ours.lift, ours.no_number, ours.lifted));
+  Bar(ours.share <= 1e-6 && ours.shares > COUNT / 100, std::format("T2  the share is Cycles' rule: {:.2g} apart at most, {} of them between 0 and 1", ours.share, ours.shares));
+  const auto lengths = judged(Changed(functions, "(normals[corner] * rsqrt(size))", "normals[corner]"));
+  Bar(lengths.lift > 1e-3, std::format("T1  PLANTED the normals' lengths left in are found: {:.2g} of the size", lengths.lift));
+  const auto cut_off = judged(Changed(functions, "EDGE = 0.1f", "EDGE = 0.2f"));
+  Bar(cut_off.share > 0.1, std::format("T2  PLANTED a cut-off of 0.2 is found: {:.2g} apart", cut_off.share));
+}
 }  // namespace
 
 int main(int count, char** arguments) {
   try {
-    Require(count == 4, "drawn_face.exe <this folder> <src\\games\\twattila> <vk_lod_clusters\\shaders\\render_shading.glsl>");
+    Require(count == 5, "drawn_face.exe <this folder> <src\\games\\twattila> <vk_lod_clusters\\shaders\\render_shading.glsl> <dxvk-remix's surface_interaction.slangh>");
     const std::filesystem::path twattila = arguments[2];
     const std::string scene = ReadText(twattila / "dlaa_helper" / "rt_scene.hlsli");
     std::string spot = Between(scene, "float3 PixelSpot(", "\n}\n");  // its places by a function: they are no texture here
@@ -369,7 +458,7 @@ int main(int count, char** arguments) {
     }
     const std::string functions =
         Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
-        + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
+        + Between(scene, "struct DrawnFace {", "!(LiftShare(face.lift, face.normal, toward) > 0.f);\n}\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_lights.hlsli"), "bool LightRayReaches(", "\n}\n") + "uint Marked(uint face, bool plant) {\n"
         + Between(ReadText(twattila / "rt_positions.cs_5_0.hlsl"), "  if (face != 0u && face < 0xFFFF0000u) {", "\n  }\n") + "  return face;\n}\n"
@@ -382,6 +471,13 @@ int main(int count, char** arguments) {
     TestMark(source, functions);
     TestOwnTriangle(source, functions);
     TestTarget(source, functions);
+    std::string hers = Between(ReadText(arguments[4]), "vec3 calcShadowTerminatorOffset(", "\n}\n");
+    for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{"cb.shadowTerminatorArgs.maxLength", "1e30f"}, {"sanitize(terminatorOffset, vec3(0))", "terminatorOffset"}}) {
+      for (size_t at = hers.find(from); at != std::string::npos; at = hers.find(from)) hers.replace(at, from.size(), to);
+    }
+    // The two formulas alone: the rest of the functions stands behind lights and queries.
+    TestLift(ReadText(std::filesystem::path(arguments[1]) / "lift.hlsl"),
+             Between(scene, "struct DrawnFace {", "\n};\n") + Between(scene, "float3 TerminatorLift(", "\n}\n") + Between(scene, "static const uint SMOOTH_EDGES_RULE", "(1.f - flat_side / EDGE));\n}\n"), hers);
   } catch (const std::exception& error) {
     std::printf("  FAIL %s\n", error.what());
     ++failures;
