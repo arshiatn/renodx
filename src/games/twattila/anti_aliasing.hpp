@@ -410,8 +410,9 @@ struct DeviceObjects {
   // Settings::color_before_transparency: `source` (the lit scene) as it was after `frame`'s fog, in its own format, with
   // InstallColorBefore's shaders drawn in again: no see-through layer over the first solid surface, the sky and the fog in it
   // [REF: dxvk-remix a437ee8 composite.comp.slang, its form of the guide's input].
-  // [OURS: a texture of its own in the scene's format: the clouds, the sun and the overlay are blended, and a blend rounds
-  // differently in RGBA16F: Ray Reconstruction would take every cloud for a see-through thing.]
+  // For Ray Reconstruction `texture` is the picture shared with the helper itself, for FSR's masks a copy of its own.
+  // In the scene's format: the clouds, the sun and the overlay are blended, and where a blend rounds differently Ray Reconstruction
+  // takes every cloud for a see-through thing [NV: DLSS-RR Integration Guide 310.9.16 3.4.11, "the same image format"].
   struct ColorBefore {
     uint64_t frame = UINT64_MAX;
     ComPtr<ID3D11Texture2D> source;
@@ -557,6 +558,7 @@ struct Runtime {
   // The set has the texture for ColorBefore (Update: the settings and the upscaler's place alone, not what the helper answers,
   // or a refused Ray Reconstruction would make the set again and again).
   bool color_before_asked = false;
+  uint64_t narrow_scene_frames = 0;  // frames in a row whose lit scene was R11G11B10F (PrepareBridge; at most UPLOAD_FRAMES)
   bool logged_color_before = false;  // no copy for an evaluation (until there is one again)
   bool logged_masks = false;         // FSR's masks: made from now on
   // What a particle draw with the cover beside the scene replaced (OnMaskedParticleDraw).
@@ -1951,10 +1953,25 @@ inline MotionFormats MotionFormatsFor(const Settings& settings) {
   return {.drawn = drawn, .upscaler = settings.motion_format};
 }
 
+// How long what the game showed counts: a buffer that has not held the main view's camera for so many frames is let go (Update)
+// [OURS: the game uploads its camera each frame], and a lit scene that has kept its format for so many has settled (PrepareBridge)
+// [OURS OP-405: NVIDIA's programs know the format from their settings, the game changes it by itself].
+constexpr uint64_t UPLOAD_FRAMES = 120;
+
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
   const MotionFormats formats = MotionFormatsFor(settings);
+  // Ray Reconstruction's colour and its picture before what is see-through in one format, the lit scene's own where three channels
+  // hold it [NV: DLSS-RR Integration Guide 310.9.16 3.4.5 "any standard 3-channel format", 3.4.11 "the same image format"]. The narrow
+  // one only once the scene stays it: every new light buffer is R11G11B10F until the next present makes its twin (light_bounce.hpp
+  // SwitchTwin), and another format makes the whole set again (ray tracing and Ray Reconstruction opened again, the game waiting).
+  D3D11_TEXTURE2D_DESC scene_desc = {};
+  if (ComPtr<ID3D11Texture2D> scene; runtime.color_before_asked && runtime.scene && SUCCEEDED(runtime.scene.As(&scene))) {
+    scene->GetDesc(&scene_desc);
+  }
+  runtime.narrow_scene_frames =
+      (scene_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? std::min(runtime.narrow_scene_frames + 1u, UPLOAD_FRAMES) : uint64_t{0});
   const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
@@ -1963,6 +1980,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
       settings.ray_reconstruction && settings.reflection_distance_hint,
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
+       .color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
        .torch_di = settings.torch_di,
@@ -1979,7 +1997,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
 }
 
 // The Debug View's Warp Error: the frame's input for the next frame's, in a copy made and kept while that view is on (its
-// first frame compares with nothing). `source`: RGBA16, the display's size.
+// first frame compares with nothing). `source`: the display's size.
 inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source) {
   auto& objects = runtime.objects;
   if (runtime.settings.debug_view != 4u) {
@@ -1987,13 +2005,19 @@ inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source
     objects.warp_history_srv.Reset();
     return;
   }
-  if (!objects.warp_history) {
-    D3D11_TEXTURE2D_DESC history_desc = {};
+  D3D11_TEXTURE2D_DESC source_desc = {};
+  source->GetDesc(&source_desc);
+  D3D11_TEXTURE2D_DESC history_desc = {};
+  if (objects.warp_history) {
+    objects.warp_history->GetDesc(&history_desc);
+  }
+  if (history_desc.Format != source_desc.Format) {
     objects.color->GetDesc(&history_desc);
+    history_desc.Format = source_desc.Format;
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
-    if (FAILED(device->CreateTexture2D(&history_desc, nullptr, objects.warp_history.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(objects.warp_history.Get(), nullptr, objects.warp_history_srv.GetAddressOf()))) {
+    if (FAILED(device->CreateTexture2D(&history_desc, nullptr, objects.warp_history.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(objects.warp_history.Get(), nullptr, objects.warp_history_srv.ReleaseAndGetAddressOf()))) {
       objects.warp_history.Reset();
       objects.warp_history_srv.Reset();
       return;
@@ -2026,6 +2050,25 @@ inline ID3D11RenderTargetView* FrameCover(ID3D11DeviceContext* native) {
     native->ClearRenderTargetView(cover.rtv.Get(), NOTHING_DRAWN.data());
   }
   return cover.rtv.Get();
+}
+
+// `texture` read in its own format, the view kept for as long as it stays the same one; null: it can not be read.
+inline ID3D11ShaderResourceView* FrameView(ID3D11Device* device, ID3D11Texture2D* texture) {
+  auto& objects = runtime.objects;
+  if (objects.frame_texture.Get() != texture) {
+    objects.frame_texture = texture;
+    objects.frame_srv.Reset();
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {
+        .Format = (desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ? DXGI_FORMAT_R16G16B16A16_FLOAT : desc.Format),
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+    if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+      device->CreateShaderResourceView(texture, &view_desc, objects.frame_srv.GetAddressOf());
+    }
+  }
+  return objects.frame_srv.Get();
 }
 
 // SMAA, CMAA2, SMAA T2x, TAA or an upscaler on `target` (`scaled`: below 100%, its top-left render size holds the frame),
@@ -2146,25 +2189,11 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   ComPtr<ID3D11DepthStencilView> game_depth_target;
   bool targets_off = false;
   if (Upscales(method)) {
-    if (objects.frame_texture.Get() != target) {
-      objects.frame_texture = target;
-      objects.frame_srv.Reset();
-      D3D11_TEXTURE2D_DESC target_desc = {};
-      target->GetDesc(&target_desc);
-      const D3D11_SHADER_RESOURCE_VIEW_DESC frame_desc = {
-          .Format = (target_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ? DXGI_FORMAT_R16G16B16A16_FLOAT
-                                                                           : target_desc.Format),
-          .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-          .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
-      if ((target_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
-        device->CreateShaderResourceView(target, &frame_desc, objects.frame_srv.GetAddressOf());
-      }
-    }
-    if (objects.frame_srv) {
+    if (auto* target_view = FrameView(device.Get(), target); target_view != nullptr) {
       native->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.GetAddressOf());
       native->OMSetRenderTargets(0, nullptr, nullptr);
       targets_off = true;
-      frame_view = objects.frame_srv.Get();
+      frame_view = target_view;
     }
   }
   if (!targets_off) {
@@ -2259,25 +2288,31 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
-    // The picture before what is see-through, made by the colour's own shader: the same bits where nothing was drawn over it, as
-    // Ray Reconstruction takes every difference for a see-through thing [NV: DLSS-RR Integration Guide 310.9.16 3.4.11].
-    // [OURS: in a dispatch of its own. NVIDIA names what the input holds and its format, not how it is made. No plain copy: the
-    // scene is R11G11B10F, the shared texture RGBA16F as the colour is (D3D11 copies within one format group), and the shader's
-    // max() turns the scene's NaN into 0 in both.]
+    // The picture before what is see-through (OnFogDrawn). The fog drew into the last frame's set: a new one since holds nothing.
     const auto& before = objects.color_before;
     const bool color_before = reconstruct && color_before_wanted.load(std::memory_order_relaxed) && before.frame == runtime.frame
-                              && before.source.Get() == target;
+                              && before.source.Get() == target
+                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;
     if (color_before) {
-      bind(objects.dlaa_prepare.Get(),
-           {before.srv.Get(), depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
-            object_motion_views.drawn_depth.Get()},
-           {dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].uav.Get()});
-      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
-      bind(nullptr, {}, {});
+      if (settings.reconstruction[0] != 0.f) {
+        // Its limit last, as the colour's: over the clouds and the sun too, which were drawn into it after the fog. As it is into the
+        // result (the upscaler has not answered yet: nothing in it is read any more), from there back with the colour's own settings.
+        const ShaderSettings limited = objects.uploaded;
+        ShaderSettings whole = limited;
+        whole.reconstruction = {};
+        UploadSettings(native, whole);
+        bind(objects.dlaa_prepare.Get(), {before.srv.Get()}, {objects.result_uav.Get()});
+        native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+        UploadSettings(native, limited);
+        bind(objects.dlaa_prepare.Get(), {objects.result_srv.Get()}, {dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].uav.Get()});
+        native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+        bind(nullptr, {}, {});
+      }
       frame_trace::Mark("picture before particles: given to Ray Reconstruction");
       runtime.logged_color_before = false;
     } else if (reconstruct && color_before_wanted.load(std::memory_order_relaxed) && !std::exchange(runtime.logged_color_before, true)) {
-      renodx::utils::log::i("[Total War] Anti-aliasing: no fog was drawn into this scene: Ray Reconstruction gets no picture before particles.");
+      renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction gets no picture before particles in this frame (no fog, or the "
+                            "shared picture has another format or size).");
     }
     // The tone mapper's scale (exposure.cs_5_0.hlsl) into `output`, 1x1.
     const auto write_exposure = [&](ID3D11UnorderedAccessView* output) {
@@ -2936,7 +2971,7 @@ inline ComPtr<ID3D11Texture2D> BoundLitScene(ID3D11DeviceContext* native, ComPtr
 }
 
 // The fog drew over the lit scene (its shader's own registration: rt_scene.hpp OnFogDraw has no post callback without fog
-// shadows): the main view's rectangle copied for ColorBefore. What the game draws after it is see-through, but for what
+// shadows): the main view's rectangle kept for ColorBefore. What the game draws after it is see-through, but for what
 // OnDrawnBeforeTransparency adds.
 constexpr auto OnFogDrawn = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!color_before_wanted.load(std::memory_order_relaxed)) return {};
@@ -2955,9 +2990,50 @@ constexpr auto OnFogDrawn = []<typename Context>(Context&) -> renodx::utils::com
     auto& copy = runtime.objects.color_before;
     D3D11_TEXTURE2D_DESC desc = {};
     scene->GetDesc(&desc);
+    const DXGI_FORMAT format = (IsRgba16(desc.Format) ? DXGI_FORMAT_R16G16B16A16_FLOAT : desc.Format);
+    if (runtime.color_before_asked) {
+      // Ray Reconstruction's, by the colour's own shader straight into the shared picture: the same bits where nothing is drawn over
+      // it, as every difference counts as a see-through thing [NV: DLSS-RR Integration Guide 310.9.16 3.4.11, a "snapshot of noisy color
+      // buffer before any transparencies are rendered on top"]. No plain copy: the shader's max() turns the scene's NaN into 0 in both.
+      // Where the clouds are drawn over such a texel this picture is the cloud over 0, the colour 0.
+      const auto& shared = dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE];
+      D3D11_TEXTURE2D_DESC shared_desc = {};
+      if (shared.texture) {
+        shared.texture->GetDesc(&shared_desc);
+      }
+      // Not in a set of another format or size (PrepareBridge's wait, a frame before the first set): none this frame.
+      if (shared_desc.Width != desc.Width || shared_desc.Height != desc.Height || shared_desc.Format != format) return;
+      if (copy.texture != shared.texture) {
+        copy = {.texture = shared.texture, .srv = shared.srv};
+        if (FAILED(device->CreateRenderTargetView(shared.texture.Get(), nullptr, copy.rtv.GetAddressOf()))) {
+          copy = {};
+          return;
+        }
+      }
+      ID3D11ShaderResourceView* scene_view = FrameView(device.Get(), scene.Get());
+      if (scene_view == nullptr) return;
+      ShaderSettings settings = runtime.objects.uploaded;
+      settings.metrics = Metrics(runtime.render_width, runtime.render_height);
+      settings.dlaa_debug[3] = DLAA_FEED_SCENE_LIGHT;
+      settings.reconstruction = {};  // its limit comes last, with the frame's own grey (Apply)
+      UploadSettings(native, settings);
+      dlaa_bridge::BeforeSharedWrites(native);
+      // The scene is the bound target: off while it is read.
+      native->OMSetRenderTargets(0, nullptr, nullptr);
+      {
+        const ComputeScope compute(native);
+        compute.Bind(runtime.objects.dlaa_prepare.Get(), {scene_view}, {shared.uav.Get()});
+        native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);
+        compute.Bind(nullptr, {}, {});
+      }
+      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
+      copy.source = scene;
+      copy.frame = runtime.frame;
+      frame_trace::Mark("picture before particles: drawn after the fog");
+      return;
+    }
     D3D11_TEXTURE2D_DESC made = {};
     if (copy.texture) copy.texture->GetDesc(&made);
-    const DXGI_FORMAT format = (IsRgba16(desc.Format) ? DXGI_FORMAT_R16G16B16A16_FLOAT : desc.Format);
     if (made.Width != desc.Width || made.Height != desc.Height || made.Format != format) {
       copy = {};
       desc = {.Width = desc.Width, .Height = desc.Height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
@@ -2967,8 +3043,8 @@ constexpr auto OnFogDrawn = []<typename Context>(Context&) -> renodx::utils::com
           || FAILED(device->CreateShaderResourceView(copy.texture.Get(), nullptr, copy.srv.GetAddressOf()))) {
         copy = {};
         if (!std::exchange(runtime.logged_color_before, true)) {
-          renodx::utils::log::w("[Total War] Anti-aliasing: the picture before particles could not be made (video memory?): ",
-                                (runtime.color_before_asked ? "Ray Reconstruction gets none." : "FSR's masks take the particles' cover alone."));
+          renodx::utils::log::w("[Total War] Anti-aliasing: the picture before particles could not be made (video memory?): FSR's masks take "
+                                "the particles' cover alone.");
         }
         return;
       }
@@ -3487,9 +3563,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     runtime.uploads.clear();
     runtime.focal_projection = 0.f;
   }
-  // A buffer that has not held the main view's camera for so long is let go [OURS: the game uploads its camera each frame].
-  constexpr uint64_t UPLOAD_FRAMES = 120;
-  std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + UPLOAD_FRAMES < runtime.frame; });
+  std::erase_if(runtime.uploads, [&runtime](const internal::Upload& upload) { return upload.frame + internal::UPLOAD_FRAMES < runtime.frame; });
 }
 
 // A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the

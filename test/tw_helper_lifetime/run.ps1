@@ -16,6 +16,10 @@ param(
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
   [string]$ControlWholeHelper = '',
+  # R-2783: a folder with a helper whose view of last frame's colour is RGBA16F whatever the texture is: `--real narrow` there must
+  # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
+  [string]$ControlViewHelper = '',
+  [switch]$Narrow,
   # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
   # half (a build slot is not held while the run waits for its ticket).
   [switch]$NoLock,
@@ -59,25 +63,33 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
-    if (-not $DelayedWarm) {
+    if (-not $DelayedWarm -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
       if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
     }
-    Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 15
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+    if (-not $Narrow) {
+      Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 15
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+    }
     # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
     # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
-    Invoke-LifetimeTest $realRoot @('--real', 'old') 15
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    if (-not $Narrow) {
+      Invoke-LifetimeTest $realRoot @('--real', 'old') 15
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    }
+    # R-2783: an R11G11B10F colour, on D3D12's debug layer.
+    Invoke-LifetimeTest $realRoot @('--real', 'narrow') 10
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper R11G11B10F regression failed' }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
-                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
+                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
+                  @{ Folder = $ControlViewHelper; Define = 'RGBA16F view'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour'; Run = 'narrow' })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 15)
+      $output = @(Invoke-LifetimeTest $controlRoot @('--real', $(if ($control.Run) { $control.Run } else { 'old' })) 15)
       $output
       if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
       if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {

@@ -371,7 +371,8 @@
 
 - New: **Picture Before Particles (Experimental)**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
   gets the picture without smoke, fire and the other see-through things (NVIDIA's input for it), for less ghosting behind
-  them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes about 100 MB of video memory at 4K.
+  them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes up to about 66 MB of video memory at
+  4K (133 MB before).
 
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 

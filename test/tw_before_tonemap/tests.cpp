@@ -70,7 +70,8 @@
 // (the order, blends and depth states of 469 frame traces), Ray Reconstruction on, the upscaler before the tone mapper:
 // W1  the row or Ray Reconstruction off: not asked for, not written, no hook runs, nothing made; every other input as with it.
 // W2  the picture before = the upscaler's colour, bit for bit, where no border, arc or particle was drawn (clouds, sun and
-//     overlay included), in both of the scene's formats. Mutants: those not drawn again, twice, a square root.
+//     overlay included), in both of the scene's formats: both have the scene's own (R-2783), and the colour is the scene, bit for bit.
+//     Mutants: those not drawn again, twice, a square root.
 // W3  under the border, the arcs and the particles: the colour of the same frame drawn without them.
 // W4  nothing see-through: equal everywhere and written, also after a frame that looked different.
 // W5  no fog, the fog into another texture or into a multisampled one: not written, said once.
@@ -84,6 +85,14 @@
 // W11 the engine's 3D UI layer drawn after the first reader: from the next frame on not asked for.
 // W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
 // W13 another display size and back, and another device: as W2.
+// W15 (R-2783, W15 to W17 set 12-25 before their data) the narrow format waits: one R11G11B10F frame and 100 RGBA16F ones: one set,
+//     RGBA16F. 119 R11G11B10F frames: that set still; the 120th: a new one, R11G11B10F, with no picture before in that frame and one
+//     in the next; an RGBA16F scene again: a third set at once, the same way.
+// W16 a new set between the fog and the scene's first reader, and the first set after a cold start: no picture before in that frame
+//     (its set is not the one that is asked), the next frame has one.
+// W17 a texel that is not a number and a negative one (RGBA16F): with nothing over them the picture before = the colour; under a
+//     cloud both are finite and the picture before is the cloud over 0, blended by the card itself, within one step of the format;
+//     that it differs from the colour there is reported.
 // `before_tonemap.exe W` runs these alone.
 // S1-S8: what the other Total War games need of the same header (12-24, bars set before any run); no game has it switched on:
 // S1  a tone mapper that writes R11G11B10 (Rome II's), SceneReaders::tone_mapper_format set: it reads the result, the frame is tone
@@ -1653,6 +1662,8 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       Fog fog = Fog::SCENE;
       bool sky = true;           // the overlay, the clouds and the sun
       bool see_through = true;   // the border, the arcs and the particles
+      bool broken = false;       // W17's two texels in the solid things' light
+      const aa::Settings* switched = nullptr;  // the settings from the fog on
       bool other_targets = false;
       bool late = false;
       uint32_t seed = 0;
@@ -1661,6 +1672,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       std::span<const Quad> cards = {};  // more particles: over, or added light where the colour's alpha is below 0
     };
     constexpr std::array<std::array<float, 4>, 3> SEE_THROUGH = {{{0.1f, 0.55f, 0.9f, 0.6f}, {0.2f, 0.2f, 0.3f, 0.8f}, {0.4f, 0.3f, 0.8f, 0.7f}}};
+    constexpr std::array<UINT, 2> BROKEN = {1000, 40};  // in the sky, under the fog and the cloud alone at 50 %
     const auto draw_battle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers) {
       const D3D11_VIEWPORT whole = {.Width = float(display->size[0]), .Height = float(display->size[1]), .MaxDepth = 1.f};
       present(settings);
@@ -1679,6 +1691,14 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         // B7F72E2D: the frame's first particle draw, into an 8-bit picture.
         draw(Hook::PARTICLES, {.colour = {1.f, 1.f, 1.f, 0.5f}, .seed = seed + 2}, eight_bit.rtv.Get(), nullptr, over.Get(), no_depth.Get());
       }
+      if (layers.broken) {
+        const D3D11_BOX box = {.left = BROKEN[0], .top = BROKEN[1], .right = BROKEN[0] + 2, .bottom = BROKEN[1] + 1, .back = 1};
+        constexpr HALF NOT_A_NUMBER = 0x7E00;
+        const HALF negative = XMConvertFloatToHalf(-1000.f);
+        const std::array<HALF, 8> texels = {NOT_A_NUMBER, NOT_A_NUMBER, NOT_A_NUMBER, 0x3C00, negative, negative, negative, 0x3C00};
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->UpdateSubresource(lit.texture.Get(), 0, &box, texels.data(), sizeof(texels), 0);
+      }
       const Quad fog = {.colour = {0.8f, 0.9f, 1.f, 0.35f}, .seed = seed + 3};
       switch (layers.fog) {
         case Fog::SCENE:        draw(Hook::FOG, fog, target, nullptr, over.Get(), no_depth.Get()); break;
@@ -1686,6 +1706,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         case Fog::OTHER:        draw(Hook::FOG, fog, other.rtv.Get(), nullptr, over.Get(), no_depth.Get()); break;
         case Fog::MULTISAMPLED: draw(Hook::FOG, fog, multisampled.Get(), nullptr, over.Get(), no_depth.Get()); break;
       }
+      if (layers.switched != nullptr) runtime.settings = *layers.switched;
       const Quad cloud = {.rect = {0.f, 0.f, 1.f, 0.7f}, .colour = {4.f, 4.f, 4.f, 0.4f}, .depth = 1.f, .seed = seed + 4};
       if (layers.other_targets) {
         // A unit's portrait with a fog of its own, and drawn-again shaders into other targets.
@@ -1734,11 +1755,30 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       return tone;
     };
 
+    const auto format_of = [](ID3D11Texture2D* texture) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      if (texture != nullptr) texture->GetDesc(&desc);
+      return desc.Format;
+    };
+    // A picture's texels as RGBA16F: R11G11B10F's exactly (a half float has its exponents and more digits), its alpha 1.
+    const auto half_plane = [&](ID3D11Texture2D* texture) {
+      if (format_of(texture) != DXGI_FORMAT_R11G11B10_FLOAT) return Read(texture, 8);
+      const std::vector<uint8_t> packed = Read(texture, 4);
+      std::vector<uint8_t> texels(packed.size() * 2);
+      for (size_t at = 0; at < packed.size(); at += 4) {
+        uint32_t word = 0;
+        std::memcpy(&word, packed.data() + at, 4);
+        const std::array<HALF, 4> halves = {static_cast<HALF>((word & 0x7FFu) << 4), static_cast<HALF>(((word >> 11) & 0x7FFu) << 4),
+                                            static_cast<HALF>((word >> 22) << 5), HALF{0x3C00}};
+        std::memcpy(texels.data() + (at * 2), halves.data(), 8);
+      }
+      return texels;
+    };
     // The upscaler's colour, and the picture before (empty: the set has none).
-    const auto colour_plane = [&] { return Read(bridge.color.texture.Get(), 8); };
+    const auto colour_plane = [&] { return half_plane(bridge.color.texture.Get()); };
     const auto before_plane = [&] {
       const auto& texture = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture;
-      return texture ? Read(texture.Get(), 8) : std::vector<uint8_t>{};
+      return texture ? half_plane(texture.Get()) : std::vector<uint8_t>{};
     };
     // How many of the drawn corner's pixels differ in any bit, those in one of `left_out` (0-1) not counted.
     const auto differing = [&](const std::vector<uint8_t>& first, const std::vector<uint8_t>& second, std::span<const std::array<float, 4>> left_out = {}) {
@@ -1758,15 +1798,12 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     };
     // Every texel right of and below the drawn corner is `value`.
     const auto outside_is = [&](ID3D11Texture2D* texture, float value) {
-      const DXGI_FORMAT format = [&] { D3D11_TEXTURE2D_DESC desc = {}; texture->GetDesc(&desc); return desc.Format; }();
-      const UINT bytes = (format == DXGI_FORMAT_R11G11B10_FLOAT ? 4 : 8);
-      const std::vector<uint8_t> texels = Read(texture, bytes);
+      constexpr UINT bytes = 8;
+      const std::vector<uint8_t> texels = half_plane(texture);
       const std::vector<uint8_t> expected(texels.end() - bytes, texels.end());  // the last texel is outside; its value below
-      if (bytes == 8) {
-        HALF last = 0;
-        std::memcpy(&last, expected.data(), 2);
-        if (XMConvertHalfToFloat(last) != value) return false;
-      }
+      std::array<HALF, 3> last = {};
+      std::memcpy(last.data(), expected.data(), sizeof(last));
+      if (std::ranges::any_of(last, [&](HALF channel) { return XMConvertHalfToFloat(channel) != value; })) return false;
       for (UINT y = 0; y < display->size[1]; ++y) {
         for (UINT x = (y < runtime.render_height ? runtime.render_width : 0); x < display->size[0]; ++x) {
           if (std::memcmp(texels.data() + (((size_t{y} * display->size[0]) + x) * bytes), expected.data(), bytes) != 0) return false;
@@ -1788,6 +1825,8 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     performance.dlss_mode = bridge_ns::RENDER_SIZES_PERFORMANCE;
     const auto settle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers = {}) {
       cold();
+      // An R11G11B10F scene has been one for long: the set takes its format from the first frame on (W15 has the wait itself).
+      runtime.narrow_scene_frames = (format_of(lit.texture.Get()) == DXGI_FORMAT_R11G11B10_FLOAT ? aa::internal::UPLOAD_FRAMES : 0u);
       for (uint32_t index = 0; index < 6; ++index) draw_battle(settings, lit, layers);
     };
     // The particles' camera: one that sees, 1 + 3 x the depth in front of the eye at the drawn size (c17-c20, c29: light_bounce.hlsli's
@@ -2256,6 +2295,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       layer::half_resolution_row = 0.f;
     }
     if (!masks_alone) {
+    constexpr std::array<float, 4> PLANE_MARK = {5.f, 5.f, 5.f, 5.f};  // both formats hold it
     // W2, W3, W7 at the three scales, W4, both of the scene's formats; F as Default.
     for (const auto& [name, settings, lit] : {std::tuple{"100 %", with_before, &scene}, std::tuple{"67 %", two_thirds, &scene},
                                               std::tuple{"50 %", performance, &scene}, std::tuple{"50 %, RGBA16F, preset F", performance, &wide_scene}}) {
@@ -2263,24 +2303,19 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       used.ray_reconstruction_preset = (lit == &wide_scene) ? 6u : 0u;
       settle(used, *lit);
       const bool scaled = runtime.render_width != W;
-      const auto& copy = runtime.objects.color_before;
-      constexpr std::array<float, 4> COPY_MARK = {3.5f, 3.5f, 3.5f, 3.5f};
-      constexpr std::array<float, 4> PLANE_MARK = {-7.f, -7.f, -7.f, -7.f};
-      CHECK("W7", scaled == (used.render_scale != 1.f) && copy.rtv);
-      if (copy.rtv) context->ClearRenderTargetView(copy.rtv.Get(), COPY_MARK.data());
       const auto& plane = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE];
-      CHECK("W2", plane.uav);
+      // The shared picture itself is drawn into: no copy of the add-on's own.
+      CHECK("W7", scaled == (used.render_scale != 1.f) && runtime.objects.color_before.texture == plane.texture);
+      CHECK("W2", plane.uav && format_of(plane.texture.Get()) == format_of(lit->texture.Get())
+                      && format_of(bridge.color.texture.Get()) == format_of(lit->texture.Get()));
       if (plane.uav) context->ClearUnorderedAccessViewFloat(plane.uav.Get(), PLANE_MARK.data());
       draw_battle(used, *lit, {.seed = 7});
       const std::vector<uint8_t> colour = colour_plane();
       const std::vector<uint8_t> before = before_plane();
       const size_t rest = differing(colour, before, SEE_THROUGH);
       const size_t inside = differing(colour, before);
-      CHECK("W2", asked() && written() && rest == 0);
-      if (scaled && copy.texture && plane.texture) {
-        CHECK("W7", outside_is(copy.texture.Get(), 3.5f));
-        CHECK("W7", outside_is(plane.texture.Get(), -7.f));
-      }
+      CHECK("W2", asked() && written() && rest == 0 && differing(colour, half_plane(lit->texture.Get())) == 0);
+      if (scaled && plane.texture) CHECK("W7", outside_is(plane.texture.Get(), PLANE_MARK[0]));
       draw_battle(used, *lit, {.see_through = false, .seed = 7});
       const std::vector<uint8_t> without = colour_plane();
       const size_t under = differing(before, without);
@@ -2453,14 +2488,19 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       CHECK("W13", exact(scene));
     }
 
+    const uint64_t first_frame = runtime.frame;
     // W14: points so close that the limit cuts the battle's light.
-    {
-      const uint64_t first_frame = runtime.frame;
+    for (const Target* lit : {&scene, &wide_scene}) {
       constexpr std::array<float, 2> POINTS = {0.f, 0.005f};
       constexpr float LIMIT = 4096.f * (POINTS[0] + (0.18f * (POINTS[1] - POINTS[0])));  // 3.686
+      const float step = (lit == &scene ? 0.0625f : HalfStep(LIMIT));  // R11G11B10F's coarsest there: blue's
       context->UpdateSubresource(points[1].texture.Get(), 0, nullptr, POINTS.data(), 8, 0);
-      settle(performance, scene, {.points = true});
-      draw_battle(performance, scene, {.seed = 7, .points = true});
+      settle(performance, *lit, {.points = true});
+      const auto& plane = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE];
+      CHECK("W14", plane.uav);
+      if (plane.uav) context->ClearUnorderedAccessViewFloat(plane.uav.Get(), PLANE_MARK.data());
+      draw_battle(performance, *lit, {.seed = 7, .points = true});
+      if (plane.texture) CHECK("W7", outside_is(plane.texture.Get(), PLANE_MARK[0]));
       const Picture colour = {colour_plane()};
       const size_t rest = differing(colour.texels, before_plane(), SEE_THROUGH);
       size_t over = 0;
@@ -2469,14 +2509,94 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         for (UINT x = 0; x < runtime.render_width; ++x) {
           const float brightest = std::max({colour.At(x, y, 0), colour.At(x, y, 1), colour.At(x, y, 2)});
           over += (brightest > LIMIT * 1.001f) ? 1 : 0;
-          at_limit += (std::abs(brightest - LIMIT) <= HalfStep(LIMIT)) ? 1 : 0;
+          at_limit += (std::abs(brightest - LIMIT) <= step) ? 1 : 0;
         }
       }
-      std::printf("  W14: %zu pixels cut to %.3f, %zu over it; beside the see-through layers %zu pixels differ\n", at_limit, LIMIT, over, rest);
+      std::printf("  W14 %s: %zu pixels cut to %.3f, %zu over it; beside the see-through layers %zu pixels differ\n",
+                  (lit == &scene ? "R11G11B10F" : "RGBA16F"), at_limit, LIMIT, over, rest);
       CHECK("W14", written() && rest == 0 && over == 0 && at_limit > 1000);
-      // Whole turns of every jitter (8, 18 and 32 phases), so the bars below keep theirs (B18).
-      while ((runtime.frame - first_frame) % 288 != 0) present(native);
     }
+
+    // W15: how long the scene's format is waited for. A new set shows as another texture, held here so that no address comes twice.
+    {
+      std::vector<ComPtr<ID3D11Texture2D>> sets;
+      const auto drawn = [&](const Target& lit) {
+        draw_battle(with_before, lit, {});
+        if (bridge.color.texture && (sets.empty() || sets.back() != bridge.color.texture)) sets.push_back(bridge.color.texture);
+      };
+      const auto narrow = [&](size_t set) { return format_of(sets[set].Get()) == DXGI_FORMAT_R11G11B10_FLOAT; };
+      cold();
+      runtime.narrow_scene_frames = 0;
+      drawn(scene);
+      for (uint32_t index = 0; index < 100; ++index) drawn(wide_scene);
+      CHECK("W15", sets.size() == 1 && !narrow(0) && written());
+      for (uint32_t index = 0; index < 119; ++index) drawn(scene);
+      CHECK("W15", sets.size() == 1 && asked() && !written());
+      size_t evaluated = evaluations.size();
+      drawn(scene);
+      CHECK("W15", sets.size() == 2 && narrow(sets.size() - 1) && evaluations.size() == evaluated + 1 && asked() && !written());
+      drawn(scene);
+      CHECK("W15", sets.size() == 2 && written());
+      evaluated = evaluations.size();
+      drawn(wide_scene);
+      CHECK("W15", sets.size() == 3 && !narrow(sets.size() - 1) && evaluations.size() == evaluated + 1 && !written());
+      drawn(wide_scene);
+      CHECK("W15", sets.size() == 3 && written());
+      std::printf("  W15: %zu sets in 223 frames\n", sets.size());
+    }
+
+    // W16: a set that the fog did not draw into.
+    {
+      cold();
+      uint32_t without_set = 0;
+      for (uint32_t index = 0; index < 6; ++index) {
+        const bool had_set = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture != nullptr;
+        const size_t evaluated = evaluations.size();
+        draw_battle(with_before, wide_scene, {.seed = index});
+        without_set += (had_set ? 0 : 1);
+        if (evaluations.size() != evaluated) CHECK("W16", written() == had_set);
+      }
+      CHECK("W16", without_set != 0 && written());
+      aa::Settings precise = with_before;
+      precise.motion_format = DXGI_FORMAT_R32G32_FLOAT;
+      const ComPtr<ID3D11Texture2D> set = bridge.color.texture;
+      const size_t evaluated = evaluations.size();
+      draw_battle(with_before, wide_scene, {.switched = &precise, .seed = 1});
+      CHECK("W16", bridge.color.texture != set && evaluations.size() == evaluated + 1 && asked() && !written());
+      draw_battle(precise, wide_scene, {.seed = 2});
+      CHECK("W16", written() && differing(colour_plane(), before_plane(), SEE_THROUGH) == 0);
+    }
+
+    // W17: what is not a number, and what is below 0.
+    {
+      settle(performance, wide_scene);
+      draw_battle(performance, wide_scene, {.sky = false, .see_through = false, .broken = true, .seed = 4});
+      const size_t bare = differing(colour_plane(), before_plane());
+      CHECK("W17", written() && bare == 0);
+      draw_battle(performance, wide_scene, {.see_through = false, .broken = true, .seed = 4});
+      const Picture colour = {colour_plane()};
+      const Picture before = {before_plane()};
+      CHECK("W17", written());
+      // That frame's cloud over 0.
+      const Target black = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      context->ClearRenderTargetView(black.rtv.Get(), std::array<float, 4>{}.data());
+      const D3D11_VIEWPORT drawn_size = {.Width = float(runtime.render_width), .Height = float(runtime.render_height), .MaxDepth = 1.f};
+      context->RSSetViewports(1, &drawn_size);
+      draw(Hook::NONE, {.rect = {0.f, 0.f, 1.f, 0.7f}, .colour = {4.f, 4.f, 4.f, 0.4f}, .depth = 1.f, .seed = (4 * 16) + 4}, black.rtv.Get(), nullptr, over.Get(), no_depth.Get());
+      const Picture alone = {Read(black.texture.Get(), 8)};
+      for (UINT index = 0; index < 2; ++index) {
+        for (UINT channel = 0; channel < 3; ++channel) {
+          const float shown = colour.At(BROKEN[0] + index, BROKEN[1], channel);
+          const float kept = before.At(BROKEN[0] + index, BROKEN[1], channel);
+          const float cloud = alone.At(BROKEN[0] + index, BROKEN[1], channel);
+          CHECK("W17", std::isfinite(shown) && std::isfinite(kept) && cloud > 0.f && std::abs(kept - cloud) <= HalfStep(cloud));
+          std::printf("  W17 %s, channel %u: the colour %.4f, the picture before %.4f, the cloud over 0 %.4f\n",
+                      (index == 0 ? "not a number" : "negative"), channel, shown, kept, cloud);
+        }
+      }
+    }
+    // Whole turns of every jitter (8, 18 and 32 phases), so the bars below keep theirs (B18).
+    while ((runtime.frame - first_frame) % 288 != 0) present(native);
 
     }  // !masks_alone
 

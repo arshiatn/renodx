@@ -46,7 +46,9 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
-constexpr uint32_t VERSION = 77;
+// v81 (no bytes, R-2783): the colour, and the picture before what is see-through with it, may be R11G11B10F. An older helper would read
+// them as RGBA16F: refused.
+constexpr uint32_t VERSION = 81;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older

@@ -606,7 +606,9 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags); then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
-int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
+// `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
+// R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them.
+int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -662,6 +664,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // requests with RT_REFLECTION_WHOLE and RT_REFLECTIONS_RAW, no cube: kept, the bit would run the whole form (Ray
     // Reconstruction the one denoiser), so the form that ran tells a refusal from its log line alone.
     bool r8_whole = false;
+    // R-2783: PrepareOptions::color_format R11G11B10F with RR_EXTRA_COLOR_BEFORE; two frames of a trace, a path-traced Light Bounce (it
+    // reads last frame's colour) and Ray Reconstruction with that picture.
+    bool narrow = false;
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -685,6 +690,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                             (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION",
                             (start.bridge_version != 0) ? std::to_wstring(start.bridge_version).c_str() : nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", start.narrow ? L"1" : nullptr);
     bridge_api::first_answer_ms = start.first_answer_ms;
     // A harness's wait shorter than the late warm-ahead: the first request unanswered, the helper off.
     const bool off = start.first_answer_ms != 0 && start.warm_delay_ms > start.first_answer_ms;
@@ -696,7 +702,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // the cube's v37 fields (rt_d3d12.hpp `environment_sent`), needs it since Y19 (`whole_open`), so a helper that read
     // those fields at v36 says so (the refusal check below). On R8_UNORM such a read would pass unseen.
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
-                              bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
+                              bridge_api::FG_BACKEND_DLSS, (start.narrow ? 1u << bridge_api::RR_EXTRA_COLOR_BEFORE : 0u), false,
+                              {.color_format = (start.narrow ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
+                               .environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
     // An add-on older than the cut-outs' own masks (MASKS_VERSION) gets no rays: the helper says so, and answers the rest.
     const bool too_old_for_rays = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
@@ -869,6 +877,21 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the cube's requests");
       }
+      if (start.narrow) {
+        Check(traced_until_opened(""), "the rays opened once made");
+        for (uint32_t frame = 1; frame <= 2; ++frame) {
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = frame, .width = width, .height = height});
+          get_past();
+          bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
+                                                       .bounce_height = height / 2, .scale = 2, .path_flags = bridge_api::RT_PATH_TRACING, .guides = true});
+          get_past();
+          Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, false, 0, &reconstruction, nullptr,
+                                     {.extra_written = 1u << bridge_api::RR_EXTRA_COLOR_BEFORE}),
+                "Ray Reconstruction evaluated on the narrow set");
+          get_past();
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the narrow set's requests");
+      }
       if (start.r8_whole) {
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
         get_past();
@@ -890,6 +913,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION", nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr);
     if (off) {
       // Its helper was ended unanswered: its log's lines are the control's, not checked.
       std::printf("PASS: real helper, %s: first request unanswered after %ld ms, the helper off\n", start.name,
@@ -925,6 +949,15 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       const bool refused = has("[TW ray tracing] Reflections: the game's environment stays out of their rays (");
       std::printf("  %s: %s\n", start.name, refused ? "the cube's fields READ (a refusal line)" : "the cube's fields not read (no refusal line)");
       Check(!refused, "an older addon's block: the cube's v37 fields not read");
+    }
+    if (start.narrow) {
+      size_t messages = 0;
+      for (size_t found = log.find("[TW ray tracing] D3D12: "); found != std::string::npos; found = log.find("[TW ray tracing] D3D12: ", found + 1)) {
+        if (++messages <= 5) std::printf("  %s: %s\n", start.name, log.substr(found, log.find('\n', found) - found).c_str());
+      }
+      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages);
+      Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
+      Check(messages == 0, "the debug layer silent on an R11G11B10F colour");
     }
     if (start.cube) {
       // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
@@ -1070,6 +1103,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "the answers' own 20 s wait, the warm-ahead 25 s late", .first_answer_ms = 20000,
          .warm_delay_ms = 25000});
     std::puts("PASS: real helper, the warm-ahead late: the game goes on, then answered; a harness waits");
+    return 0;
+  }
+  if (narrow) {
+    run({.name = "an R11G11B10F colour on the debug layer", .narrow = true});
+    std::puts("PASS: real helper, an R11G11B10F colour and picture before particles: rays, paths and Ray Reconstruction, the debug layer silent");
     return 0;
   }
   if (old_hosts) {
@@ -1334,9 +1372,11 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
   // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone), or --real
-  // old (the older addons' blocks, then this one's with and without the environment): the real helper next to this exe.
+  // old (the older addons' blocks, then this one's with and without the environment), or --real narrow (an R11G11B10F colour on
+  // the debug layer): the real helper next to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
     if (argc == 3 && std::strcmp(argv[2], "old") == 0) return RealHelper(0, 0, 0, false, true);
+    if (argc == 3 && std::strcmp(argv[2], "narrow") == 0) return RealHelper(0, 0, 0, false, false, true);
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
     const int counts = argc - (delayed ? 3 : 2);
     if (counts == 0) return RealHelper(2, 2, 1, false, false);
@@ -1353,7 +1393,7 @@ int main(int argc, char** argv) {
       const unsigned remakes = (counts == 3) ? numbers[2] : (numbers[0] + numbers[1]) / 20;
       return RealHelper(numbers[0], numbers[1], std::max(1u, remakes), delayed, false);
     }
-    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old\n", stderr);
+    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old | --real narrow\n", stderr);
     return 2;
   }
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);

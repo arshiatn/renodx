@@ -1,4 +1,4 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B22; W1-W14: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B22; W1-W17: the picture before particles, R-203, R-2783; F1-F6: FSR's masks, R-2671).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -243,16 +243,16 @@ $mutantList = @(
   # The dump without the upscaler's motion.
   @{ Name = 'M54'; Kills = 'B21'; Old = '      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());'; New = '      ;' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' },
-  # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
+  # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; made where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
   # other targets, or into a part of the view; every preset; after the tone mapper; after a late draw; Ray Reconstruction refused.
   @{ Name = 'M45'; Arguments = 'W'; Kills = 'W1'; Old = '      (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),'; New = '      (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE),' },
   @{ Name = 'M46'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      ;' },
   @{ Name = 'M47'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      frame_history::DrawAgain(native, drawn.arguments);frame_history::DrawAgain(native, drawn.arguments);' },
-  @{ Name = 'M33'; Arguments = 'W'; Kills = 'W3 W6'; Old = "    if (color_before) {`n      bind("; New = "    if (color_before) {`n      native->CopyResource(before.texture.Get(), target);`n      bind(" },
-  @{ Name = 'M34'; Arguments = 'W'; Kills = 'W4'; Old = '    native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);'; New = '    static bool copied = false; if (!std::exchange(copied, true)) native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);' },
-  @{ Name = 'M35'; Arguments = 'W'; Kills = 'W5'; Old = "&& before.frame == runtime.frame`n                              && before.source.Get() == target;"; New = "&& before.srv;`n" },
-  @{ Name = 'M36'; Arguments = 'W'; Kills = 'W7'; Old = "box = {.right = runtime.render_width, .bottom = runtime.render_height, .back = 1};`n    native->CopySubresourceRegion(copy."; New = "box = {.right = desc.Width, .bottom = desc.Height, .back = 1};`n    native->CopySubresourceRegion(copy." },
+  @{ Name = 'M33'; Arguments = 'W'; Kills = 'W3 W6'; Old = "    if (color_before) {`n      if ("; New = "    if (color_before) {`n      bind(objects.dlaa_prepare.Get(), {frame_view}, {dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].uav.Get()});`n      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);`n      bind(nullptr, {}, {});`n      if (" },
+  @{ Name = 'M34'; Arguments = 'W'; Kills = 'W4'; Old = '        native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);'; New = '        static bool drawn_once = false; if (!std::exchange(drawn_once, true)) native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);' },
+  @{ Name = 'M35'; Arguments = 'W'; Kills = 'W5'; Old = "&& before.frame == runtime.frame`n                              && before.source.Get() == target`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = "&& before.texture;`n" },
+  @{ Name = 'M36'; Arguments = 'W'; Kills = 'W7'; Old = '        native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);'; New = '        settings.metrics = Metrics(desc.Width, desc.Height); UploadSettings(native, settings); native->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);' },
   @{ Name = 'M37'; Arguments = 'W'; Kills = 'W8'; Old = "      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());`n    }};"; New = "    }};`n" },
   @{ Name = 'M38'; Arguments = 'W'; Kills = 'W9'; Old = '      if (BoundLitScene(native, &target, &depth) != copy.source) return;'; New = '      BoundLitScene(native, &target, &depth);' },
   @{ Name = 'M39'; Arguments = 'W'; Kills = 'W9'; Old = "  if (!alone || count == 0 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f`n      || viewport.Width != static_cast<float>(runtime.render_width) || viewport.Height != static_cast<float>(runtime.render_height)) {"; New = "  if (!alone) {`n" },
@@ -285,7 +285,16 @@ $mutantList = @(
   @{ Name = 'M55'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((true)' },
   @{ Name = 'M56'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((reconstruct)' },
   @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.torch_di;' },
-  @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = "    if (color_before) {`n      bind("; New = "    if (color_before) {`n      ShaderSettings uncut = settings;`n      uncut.metrics = Metrics(input_width, input_height);`n      uncut.reconstruction = {};`n      UploadSettings(native, uncut);`n      bind(" }
+  @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = '      if (settings.reconstruction[0] != 0.f) {'; New = '      if (false) {' },
+  # The picture before in the shared texture (R-2783). Wiring: its limit at the fog already, under the clouds and the sun; the settings
+  # not written there (last frame's: its limit); a set that the fog did not draw into; the narrow format without a wait. Formula: the
+  # narrow format for the RGBA16F scene too; for the colour alone.
+  @{ Name = 'M80'; Arguments = 'W'; Kills = 'W14'; Old = '      settings.reconstruction = {};  // its limit comes last, with the frame''s own grey (Apply)'; New = '      ;' },
+  @{ Name = 'M81'; Arguments = 'W'; Kills = 'W14'; Old = "      UploadSettings(native, settings);`n      dlaa_bridge::BeforeSharedWrites(native);"; New = "      dlaa_bridge::BeforeSharedWrites(native);" },
+  @{ Name = 'M82'; Arguments = 'W'; Kills = 'W16 W15'; Old = "`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = ';' },
+  @{ Name = 'M83'; Arguments = 'W'; Kills = 'W15'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (runtime.narrow_scene_frames != 0 ? ' },
+  @{ Name = 'M84'; Arguments = 'W'; Kills = 'W2'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (true ? ' },
+  @{ Name = 'M85'; Arguments = 'W'; Kills = 'W2'; File = 'dlaa_bridge.hpp'; Old = '{DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT}'; New = '{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT}' }
 )
 # The shaders' own faults (tests.cpp FAULTS): FSR's masks, the reactive one at factor 1, the pictures not cut at white; Ray
 # Reconstruction's limit by the luminance, and without the clamp that an infinite channel needs.
