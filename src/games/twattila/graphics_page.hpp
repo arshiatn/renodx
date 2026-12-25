@@ -222,6 +222,7 @@ struct Bindings {
   bool water_caustics_tested = true;  // false: Water Caustics left out of RT/PT (its default the game's to set)
   float water_caustics_preset = 0.5f;  // Water Caustics in RT/PT
   bool banner_light_tested = true;  // false: Light Through All Banners left out of RT/PT (its default the game's to set)
+  bool unit_banners_in_rays = true;  // false: Light Through All Banners acts on the screen-space shadows alone, shown with them
   // RT/PT as Attila's whatever the *_tested flags above say (ATN 2026-11-14): the rows they leave out in it, Light Through
   // Foliage and the smoke's shadows without rays at Attila's defaults (both rest under the rays' sun shadows), Shadow
   // Casters Out of View on (as Warhammer III's). Their defaults and labels stay the game's.
@@ -1327,7 +1328,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "Every unit banner lets some sunlight through, as thin cloth.",
           // The screen-space shadows' banners too (screen_space_shadows::InstallThin's unit banners).
-          .is_visible = [more_rays, more_screen, b] { return more_rays() || (more_screen() && b.sss->banner_light > 0.f); },
+          .is_visible = [more_rays, more_screen, b] { return (b.unit_banners_in_rays && more_rays()) || (more_screen() && b.sss->banner_light > 0.f); },
       });
     }
     if (b.rays_sheets_unselfed != nullptr) {

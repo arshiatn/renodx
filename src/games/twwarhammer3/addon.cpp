@@ -2819,8 +2819,8 @@ constexpr std::array<twattila::light_bounce::SunDraw, 7> LIGHT_BOUNCE_DRAWS = {{
 // surface: fx_rigidterrain's VS 5767F87C draws boxes (a unit cube between an instance's two corners) in which its PS 568F3F05,
 // E6CD215D, 7070E23D, 9A818169 read the depth, discard outside and paint the terrain's materials. In the scene their tops
 // lay over the ground: black patches in every ray. The ground is 709BC4D7.
-// Nor the banners (fx_rigidtextureblend: C0ED2883 the units', 03298FD5 an army's on the campaign map), as in Warhammer II's battles, Troy and
-// Pharaoh: the game gives them no shadow (their meshes are in the shadow maps of none of the 80 traces that draw them). In the scene each cast
+// Nor the banners (fx_rigidtextureblend: C0ED2883 the units', 03298FD5 an army's on the campaign map), the units' as in Warhammer II's battles,
+// Troy and Pharaoh: the game gives them no shadow (their meshes are in the shadow maps of none of the 80 traces that draw them). In the scene each cast
 // one as a whole plate: their pixel shaders' cut (1405BFB4) is the product of eight pictures, each with a rectangle of its own, and a row of
 // CUT_OUT_MASKS holds one.
 // The grass's vertex shader serves three families: by their pixel shaders' clip, the opacity is t_xml_base_colour at t2 or
@@ -3912,15 +3912,11 @@ void ConfigureAddon() {
                                              .has_dlss_input = true,
                                              .has_object_motion = true,
                                              .has_foliage_light = true,
+                                             .unit_banners_in_rays = false,
                                              .lights_own_row = true});
   // The page names Reflection Quality "Quality"; here it is untested in game.
   for (auto* setting : settings) {
     if (setting->key == "ssr_quality") setting->label = "Quality (Experimental)";
-    // The rays have no unit banners here (SCENE_SHADERS).
-    if (setting->key == "RayTracedBannerLight") {
-      setting->tooltip = "Unit banners let some sunlight through in Screen-Space Shadows, as thin cloth.\n"
-                         "In ray-traced shadows they cast nothing, as in the game.";
-    }
     if (setting->key == "AntiAliasingDlssInput") setting->tooltip += "\nBelow 100% only: at 100% it always runs before.";
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
