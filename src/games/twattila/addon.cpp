@@ -5557,6 +5557,7 @@ bool AttachAddon() {
   }
   host.scene_release = true;
   host.keep_placed = ATTILA64;
+  host.corner_pieces = ATTILA64;
   host.drawn_surface = [](ID3D11DeviceContext* native) {
     const auto drawn = twattila::object_motion::Target(native, twattila::camera_cut::frame_number.load(std::memory_order_relaxed));
     return std::array{drawn.drawn_depth, drawn.drawn_face};

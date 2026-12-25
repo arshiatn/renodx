@@ -65,6 +65,7 @@
 #include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
 #include "./rt_hit_material_data.hpp"
+#include "./rt_scene_pieces.hpp"
 #include "./rt_hit_textures.hpp"
 #include "./rt_light_list.hpp"
 #include "./rt_micromap_texels.hpp"
@@ -1794,6 +1795,8 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HitMaterialData::VIEWS_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + HitMaterialData::VIEWS_READ},
+        // The corners' pieces (rt_scene.hlsli scene_pieces): t53 to t85.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = ScenePieces::VIEWS, .BaseShaderRegister = 53, .OffsetInDescriptorsFromTableStart = SCENE_PIECES},
 #if defined(RENODX_PT_REUSE_TESTS)
         // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
@@ -3091,6 +3094,7 @@ class RtScene12 {
     rrg_trace_runs_ = false;
 #endif
     di_ok_ = 0;
+    pieces_.Reset();
     vertices_.Reset();
     positions_.Reset();
     geo_normals_.Reset();
@@ -3516,6 +3520,8 @@ class RtScene12 {
   // The alpha-tested dynamic corners an add-on may stream a request (rt_dynamic_uvs). Nothing here is cut by it, their UVs are its own
   // vertices'; but past the clusters this card may hold (CLUSTER_TIERS) more of them would be streamed for plants that stand still.
   [[nodiscard]] uint32_t DynamicUvs() const { return leaf_corners_; }
+  // Shared::rt_piece_answer.
+  [[nodiscard]] uint32_t PieceAnswer() const { return piece_answer_; }
 
   // A part it can not run without could not be made (its status says which): it stays off, but holds what was made before it.
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -7448,7 +7454,8 @@ class RtScene12 {
     // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
     // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
-    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
+    const bool pieces_open = !reset || version < dlaa_bridge::RT_PIECES_VERSION || OpenPieces(shared);
+    const bool recorded = reset && pieces_open && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) {
       slot.repairs = 0;
       slot.capture_keys.clear();
@@ -11834,15 +11841,16 @@ class RtScene12 {
     GUIDE_NORMALS_WRITTEN,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
     HIT_MATERIALS,
+    SCENE_PIECES = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
 #if defined(RENODX_PT_REUSE_TESTS)
     // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
-    PT_PAIR_SLOTS = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
+    PT_PAIR_SLOTS = SCENE_PIECES + ScenePieces::VIEWS,
     PT_PAIR_WORDS,
     PT_PAIR_STEPS,
     PT_TRUTH,
     DESCRIPTOR_COUNT = PT_TRUTH + 3,
 #else
-    DESCRIPTOR_COUNT = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
+    DESCRIPTOR_COUNT = SCENE_PIECES + ScenePieces::VIEWS,
 #endif
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
@@ -11888,9 +11896,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 36;
+  static constexpr size_t TABLE_RANGES = 37;
 #else
-  static constexpr size_t TABLE_RANGES = 34;
+  static constexpr size_t TABLE_RANGES = 35;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -15017,6 +15025,32 @@ class RtScene12 {
   }
   // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
   // EnsureCache makes it).
+  // Raw, as RTXPT's [NV: DonutGeometryHelpers.hlsli:149-150]; without a buffer null, in every table.
+  void WritePieceView(uint32_t view, ID3D12Resource* buffer, uint32_t corners) {
+    const D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                  .Buffer = {.NumElements = std::max(corners, 1u) * 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+    for (UINT table = 0; table < TABLES; ++table) device_->CreateShaderResourceView(buffer, &desc, Descriptor((table * DESCRIPTOR_COUNT) + SCENE_PIECES + view));
+  }
+  // The add-on's buffers as this request names them, and its test of a new device's. False: a wait failed.
+  bool OpenPieces(const dlaa_bridge::Shared& shared) {
+    if (const uint32_t test = shared.rt_piece_test[0].number; test != 0 && piece_answer_ >> dlaa_bridge::RT_PIECE_ANSWER_SHIFT != test) {
+      if (fence_) queue_->Wait(fence_.Get(), shared.value);
+      piece_answer_ = ScenePieces::Test(device_.Get(), queue_.Get(), shared);
+      slow_report_ += std::format("{}[TW ray tracing] Shared buffers' test {}: {}, the smoke's kind {}.", slow_report_.empty() ? "" : "\n", test,
+                                  ((piece_answer_ & dlaa_bridge::RT_PIECE_READS) != 0) ? "read right" : "NOT read right",
+                                  ((piece_answer_ & dlaa_bridge::RT_PIECE_READS_SMOKE) != 0) ? "too" : "not");
+    }
+    const uint32_t refused = pieces_.Refused();
+    const bool opened = pieces_.Open(
+        device_.Get(), shared, [this] { return WaitFor(own_value_); }, [this](uint32_t view, ID3D12Resource* buffer, uint32_t corners) { WritePieceView(view, buffer, corners); },
+        [this](ComPtr<ID3D12Resource> gone) { releases_.push_back({.value = own_value_ + 1, .resource = std::move(gone)}); });
+    if (pieces_.Refused() != refused) {
+      slow_report_ += std::format("{}[TW ray tracing] {} of the add-on's shared buffers could not be opened: what lies in them is left out.", slow_report_.empty() ? "" : "\n",
+                                  pieces_.Refused() - refused);
+    }
+    return opened;
+  }
   void WriteNullPathDescriptors() {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -15056,6 +15090,7 @@ class RtScene12 {
 #endif
     device_->CreateShaderResourceView(nullptr, &ENVIRONMENT_VIEW, Descriptor(ENVIRONMENT));
     device_->CreateShaderResourceView(nullptr, &LOBE_WEIGHT_VIEW, Descriptor(LOBE_WEIGHT));
+    for (uint32_t view = 0; view < ScenePieces::VIEWS; ++view) WritePieceView(view, nullptr, 0);
     device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(LightPdfWritten(mip)));
@@ -15790,7 +15825,8 @@ class RtScene12 {
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
                                   || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
                                   || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN)
-                                      && (slot < HIT_MATERIALS || slot >= HIT_MATERIALS + HitMaterialData::VIEWS_READ));
+                                      && (slot < HIT_MATERIALS || slot >= HIT_MATERIALS + HitMaterialData::VIEWS_READ)
+                                      && (slot < SCENE_PIECES || slot >= SCENE_PIECES + ScenePieces::VIEWS));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -27108,6 +27144,8 @@ class RtScene12 {
   bool torch_grid_refused_ = false;  // said once
   MaterialTables material_tables_;  // UseMaterials
   HitMaterialData hit_materials_;
+  ScenePieces pieces_;
+  uint32_t piece_answer_ = 0;
   bool hit_materials_refused_ = false;
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;

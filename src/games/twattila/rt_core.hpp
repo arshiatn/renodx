@@ -776,6 +776,9 @@ struct Host {
   // host after its own run (Attila; R.U.S.E. keeps its scene alive between its replays). A bench's RENODX_TW_SCENE_RELEASE=0
   // takes it out.
   bool scene_release = false;
+  // The corners and rows are streamed into shared buffers that the helper reads where they lie (rt_pieces.hpp), world positions alone. False: into one
+  // buffer, then through rt_vertices into the shared texture.
+  bool corner_pieces = false;
   // Path-Traced Torch Light's ask for this frame (the host's light-draw state, torch_di.hpp AskRefusal: a passing light
   // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
   // no such row (the host does not pack the light surface).
@@ -7356,6 +7359,7 @@ inline std::string GameMemory() {
     buffer->GetDesc(&desc);
     captured_bytes += desc.ByteWidth;
   }
+  captured_bytes += dlaa_bridge::bridge.pieces.Bytes();
   uint64_t shared_bytes = 0;
   const auto& bridge = dlaa_bridge::bridge;
   for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
@@ -8441,6 +8445,13 @@ inline void Update(const Settings& settings) {
   runtime.captured_vertices = 0;
   runtime.world_vertices = internal::WORLD_BASE;
   runtime.tessellated_draws = 0;
+  if (internal::host.corner_pieces) {
+    auto& pieces = dlaa_bridge::bridge.pieces;
+    pieces.Rewind();
+    pieces.Sweep(dlaa_bridge::Opening(), dlaa_bridge::bridge.watchdog.freed.load());
+    if (internal::Enabled() && runtime.objects.device && dlaa_bridge::bridge.ray_tracing) pieces.Begin(runtime.objects.device.Get());
+    if (const std::string said = pieces.TakeSaid(); !said.empty()) renodx::utils::log::i("[Total War] Ray tracing: ", said);
+  }
   runtime.unit_room.reset();
   if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
     runtime.unit_room = {

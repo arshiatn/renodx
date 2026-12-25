@@ -1,0 +1,316 @@
+// The shared pieces of the soldiers' corners (src/games/twattila/rt_pieces.hpp PieceTable) without Direct3D: a game and a helper that only write
+// down what they do, and the two rules read from that log alone:
+//   A. nothing is written into a buffer before the game's queue has waited for the end of every request that reads it;
+//   I. nothing is released before the helper has worked through every request that names it (or has ended).
+// Every planted fault must break its rule.
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "src/games/twattila/rt_pieces.hpp"
+
+namespace {
+
+using twattila::rt_pieces::NO_PLACE;
+namespace dlaa_bridge = twattila::dlaa_bridge;
+
+constexpr uint32_t PIECE = 1000;
+
+struct Fence {
+  uint64_t completed = 0;
+  [[nodiscard]] uint64_t GetCompletedValue() const { return completed; }
+};
+using FenceRef = std::shared_ptr<Fence>;
+using BufferRef = std::shared_ptr<uint64_t>;
+using Table = twattila::rt_pieces::PieceTable<BufferRef, FenceRef>;
+
+struct Event {
+  enum class Kind : uint8_t { WRITE, WAIT, REQUEST, READ_LIST, RELEASE, HELPER_ENDED };
+  Kind kind = Kind::WRITE;
+  uint64_t buffer = 0;             // WRITE, RELEASE: its handle
+  const Fence* fence = nullptr;    // WAIT, REQUEST
+  uint64_t value = 0;              // WAIT: waited for; REQUEST: its end
+  size_t request = 0;              // REQUEST, READ_LIST
+  std::vector<uint64_t> named;     // REQUEST: its list
+  std::vector<uint64_t> read;      // REQUEST: what its hits read (the scene it built or the one kept)
+};
+
+// The first broken rule; empty: none.
+std::string Broken(const std::vector<Event>& log) {
+  struct Request {
+    const Event* told = nullptr;
+    bool list_read = false;
+    bool waited = false;
+  };
+  std::vector<Request> requests;
+  bool ended = false;
+  for (const Event& event : log) {
+    switch (event.kind) {
+      case Event::Kind::REQUEST: requests.push_back({.told = &event}); break;
+      case Event::Kind::READ_LIST: requests[event.request].list_read = true; break;
+      case Event::Kind::HELPER_ENDED: ended = true; break;
+      case Event::Kind::WAIT:
+        for (Request& request : requests) request.waited = request.waited || (request.told->fence == event.fence && request.told->value <= event.value);
+        break;
+      case Event::Kind::WRITE:
+        for (const Request& request : requests) {
+          if (!request.waited && !ended && std::ranges::contains(request.told->read, event.buffer)) return "A: a write into a buffer that a request may still read";
+        }
+        break;
+      case Event::Kind::RELEASE:
+        for (const Request& request : requests) {
+          if (!request.list_read && !ended && std::ranges::contains(request.told->named, event.buffer)) return "I: a buffer released before the helper has opened it";
+        }
+        break;
+    }
+  }
+  return {};
+}
+
+enum class Fault : uint8_t { NONE, WAIT_ONCE_A_FRAME, RELEASED_AT_ONCE, RELEASED_WHILE_OPENING };
+
+// The bridge's and rt_core's calls, in their order (dlaa_bridge.hpp Request, PollOpening, BeforePieceWrites; rt_core.hpp Update, Trace).
+class Play {
+ public:
+  explicit Play(Fault fault) : fault_(fault) { Grow(); }
+
+  void BeginFrame() {
+    waited_this_frame_ = false;
+    table_.Rewind();
+    table_.Sweep(opening_ && fault_ != Fault::RELEASED_WHILE_OPENING, false);
+  }
+  void Draw(uint32_t corners) {
+    uint32_t place = table_.Take(corners);
+    if (place == NO_PLACE) {
+      Grow(std::max(corners, PIECE));
+      place = table_.Take(corners);
+    }
+    if (place == NO_PLACE) return;
+    if (fault_ != Fault::WAIT_ONCE_A_FRAME || !waited_this_frame_) {
+      waited_this_frame_ = true;
+      if (const auto end = table_.TakeWait(); end && end->fence) log.push_back({.kind = Event::Kind::WAIT, .fence = end->fence.get(), .value = end->value});
+    }
+    log.push_back({.kind = Event::Kind::WRITE, .buffer = table_.At(place).handle});
+  }
+  enum class Answer : uint8_t { STEADY, STEADY_FAILS, WITH_RESULT, NO_RESULT, OPENING };
+  void Request(Answer answer) {
+    Finish();  // the last steady request's answer is read first
+    value_ = (value_ + 1) | 1u;
+    dlaa_bridge::Shared& shared = *shared_;
+    table_.Tell(&shared);
+    Event request = {.kind = Event::Kind::REQUEST, .fence = fence_.get(), .request = requests_++};
+    for (const auto& piece : shared.rt_pieces) {
+      if (piece.number != 0) request.named.push_back(piece.handle);
+    }
+    request.read = request.named;
+    const bool steady = answer == Answer::STEADY || answer == Answer::STEADY_FAILS;
+    request.value = steady ? value_ + 1 : value_;
+    pending_ = request.request;
+    pending_end_ = {fence_, request.value};
+    log.push_back(std::move(request));
+    has_pending_ = true;
+    if (steady) {
+      table_.NoteReads(fence_, value_ + 1);
+    } else if (answer == Answer::OPENING) {
+      opening_ = true;
+      return;
+    } else {
+      Finish();
+      table_.NoteReads(fence_, value_);
+    }
+    // After a request without a result the same frame's draws stream into the same places again.
+    if (answer == Answer::NO_RESULT) table_.Rewind();
+  }
+  // The late answer (PollOpening), or a set given up meanwhile (Release: orphaned).
+  void Answered(bool orphaned) {
+    if (!opening_) return;
+    const bool same_fence = !orphaned && pending_end_.fence == fence_;
+    Finish();
+    opening_ = false;
+    if (same_fence) table_.NoteReads(fence_, value_);
+  }
+  void Resize() {
+    if (!opening_) Finish();
+    fence_ = std::make_shared<Fence>();
+    fences_.push_back(fence_);
+    value_ = 0;
+  }
+  void LetGoAll() {
+    table_.LetGoAll();
+    if (fault_ == Fault::RELEASED_AT_ONCE) table_.Sweep(false, true);
+  }
+  void DeviceRemoved() {
+    if (has_pending_) Finish();
+    fence_->completed = UINT64_MAX;
+  }
+  // Both numbers of what a frame may leave behind: the list's and what waits.
+  [[nodiscard]] size_t Waiting() const { return table_.Waiting(); }
+  [[nodiscard]] const Table& Pieces() const { return table_; }
+  [[nodiscard]] bool Opening() const { return opening_; }
+
+  std::vector<Event> log;
+
+ private:
+  // The helper works through the request that is out: its list read, its end signalled.
+  void Finish() {
+    if (!has_pending_) return;
+    has_pending_ = false;
+    log.push_back({.kind = Event::Kind::READ_LIST, .request = pending_});
+    if (pending_end_.fence->completed != UINT64_MAX) pending_end_.fence->completed = std::max(pending_end_.fence->completed, pending_end_.value);
+  }
+  void Grow(uint32_t corners = PIECE) {
+    const uint64_t handle = ++handles_;
+    table_.Add(BufferRef(new uint64_t(handle), [this](uint64_t* buffer) {
+                 log.push_back({.kind = Event::Kind::RELEASE, .buffer = *buffer});
+                 delete buffer;
+               }),
+               handle, corners, 0);
+  }
+
+  Fault fault_;
+  std::vector<FenceRef> fences_;
+  FenceRef fence_ = fences_.emplace_back(std::make_shared<Fence>());
+  uint64_t value_ = 0;
+  uint64_t handles_ = 0;
+  size_t requests_ = 0;
+  size_t pending_ = 0;
+  twattila::rt_pieces::ReadEnd<FenceRef> pending_end_;
+  bool has_pending_ = false;
+  bool opening_ = false;
+  bool waited_this_frame_ = false;
+  std::unique_ptr<dlaa_bridge::Shared> shared_ = std::make_unique<dlaa_bridge::Shared>();
+  Table table_;  // last: its buffers' ends write into the log
+};
+
+int failures = 0;
+void Check(bool good, const std::string& name) {
+  std::printf("%s %s\n", good ? "ok  " : "FAIL", name.c_str());
+  failures += good ? 0 : 1;
+}
+
+// One battle's worth of every case the bridge has: steady frames, a request without a result with more draws behind it in the same frame, a
+// resize right after one, the helper opening for some frames with a set given up meanwhile, everything let go behind a steady request.
+std::string Battle(Fault fault, uint32_t seed) {
+  std::mt19937 random(seed);
+  const auto roll = [&](uint32_t sides) { return std::uniform_int_distribution<uint32_t>(0, sides - 1)(random); };
+  Play play(fault);
+  for (uint32_t frame = 0; frame < 200; ++frame) {
+    play.BeginFrame();
+    if (play.Opening()) {  // nothing is captured meanwhile
+      if (roll(4) == 0) play.LetGoAll();
+      if (roll(6) == 0) {
+        const bool orphaned = roll(2) == 0;
+        if (orphaned) play.Resize();
+        play.Answered(orphaned);
+      }
+      continue;
+    }
+    for (uint32_t draw = roll(8); draw != 0; --draw) play.Draw(50 + roll(roll(10) == 0 ? 2500 : 400));
+    switch (roll(12)) {
+      case 0:  break;  // a frame without a trace
+      case 1:
+        play.Request(Play::Answer::NO_RESULT);
+        play.Draw(100);
+        play.Draw(300);
+        if (roll(2) == 0) play.Request(Play::Answer::WITH_RESULT);
+        break;
+      case 2:  play.Request(Play::Answer::NO_RESULT); play.Resize(); break;
+      case 3:  play.Request(Play::Answer::OPENING); break;
+      case 4:  play.Request(Play::Answer::STEADY); play.LetGoAll(); break;
+      case 5:  play.Request(Play::Answer::STEADY_FAILS); break;
+      case 6:  play.Resize(); play.Request(Play::Answer::WITH_RESULT); break;
+      default: play.Request(Play::Answer::STEADY); break;
+    }
+    if (frame == 190) play.DeviceRemoved();
+  }
+  return Broken(play.log);
+}
+
+void TestRules() {
+  std::string broken;
+  for (uint32_t seed = 0; seed < 300 && broken.empty(); ++seed) broken = Battle(Fault::NONE, seed);
+  Check(broken.empty(), "300 battles keep both rules" + (broken.empty() ? std::string() : " (" + broken + ")"));
+  constexpr std::array<std::pair<Fault, const char*>, 3> FAULTS = {{{Fault::WAIT_ONCE_A_FRAME, "A"}, {Fault::RELEASED_AT_ONCE, "I"}, {Fault::RELEASED_WHILE_OPENING, "I"}}};
+  constexpr std::array<const char*, 3> NAMES = {"the wait once a frame", "a piece released at once behind a steady request", "a piece released while the helper opens"};
+  for (size_t index = 0; index < FAULTS.size(); ++index) {
+    std::string found;
+    for (uint32_t seed = 0; seed < 300 && found.empty(); ++seed) found = Battle(FAULTS[index].first, seed);
+    Check(found.starts_with(FAULTS[index].second), std::string("planted, ") + NAMES[index] + ": " + (found.empty() ? "NOT FOUND" : found));
+  }
+}
+
+// Two sets: the scene that is kept lies in the other one, also behind frames that were streamed and never traced.
+std::string KeptScene(bool by_frame) {
+  Table table;
+  uint64_t handles = 0;
+  table.Add(std::make_shared<uint64_t>(0), ++handles, PIECE, 0);
+  table.Turn();
+  if (table.Set() != 0) return "turned to a set without a piece";
+  table.Add(std::make_shared<uint64_t>(0), ++handles, PIECE, 1);
+  uint32_t kept = UINT32_MAX;
+  for (uint32_t frame = 0; frame < 20; ++frame) {
+    table.Rewind();
+    const uint32_t place = table.Take(100);
+    if (place == NO_PLACE) return "no place in the set's piece";
+    if (table.At(place).set == kept) return "a frame streamed over the set the kept scene was built from";
+    const bool traced = frame % 5 != 3 && frame % 7 != 5;
+    if (traced) kept = table.Set();
+    if (traced || by_frame) table.Turn();
+  }
+  return {};
+}
+
+void TestPlaces() {
+  Table table;
+  Check(table.WantsNext() && table.Take(1) == NO_PLACE, "no piece: none is given, one is wanted");
+  const auto add = [&](uint32_t corners) { return table.Add(std::make_shared<uint64_t>(0), 7, corners, 0); };
+  add(PIECE);
+  const uint32_t first = table.Take(400);
+  const uint32_t second = table.Take(400);
+  Check(first == dlaa_bridge::RT_FIRST_PIECE << dlaa_bridge::RT_PIECE_SHIFT && second == first + 400, "draws lie one behind the other");
+  Check(table.WantsNext() && table.Take(201) == NO_PLACE && table.Take(200) == first + 800 && table.Take(1) == NO_PLACE, "a draw never crosses the end");
+  add(PIECE * 3);
+  Check(table.Take(2500) >> dlaa_bridge::RT_PIECE_SHIFT == dlaa_bridge::RT_FIRST_PIECE + 1, "a larger draw goes into a piece of its size");
+  while (add(PIECE)) {}
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  table.Tell(shared.get());
+  std::vector<uint32_t> numbers;
+  for (const auto& piece : shared->rt_pieces) numbers.push_back(piece.number);
+  std::ranges::sort(numbers);
+  Check(numbers.front() == 1 && std::ranges::adjacent_find(numbers) == numbers.end() && numbers.size() == dlaa_bridge::RT_PIECES, "31 pieces, every number once, then no more");
+  const auto fence = std::make_shared<Fence>();
+  table.NoteReads(fence, 9);
+  table.LetGoAll();
+  Check(!add(PIECE), "a list place is not given again before its last request has ended");
+  fence->completed = 9;
+  table.Sweep(false, false);
+  Check(table.Waiting() == 0 && add(PIECE), "and then it is");
+
+  Check(table.WantsRows() && table.TakeRows(4) == NO_PLACE, "no rows' buffer: none is given");
+  table.UseRows(std::make_shared<uint64_t>(0), 8, 400);
+  std::vector<uint32_t> asked(150, 4);  // 0.6 M texels into 0.4 M, by a thousand
+  uint32_t left_out = 0;
+  bool inside = true;
+  for (const uint32_t texels : asked) {
+    const uint32_t place = table.TakeRows(texels);
+    left_out += (place == NO_PLACE) ? 1 : 0;
+    inside = inside && (place == NO_PLACE || place + texels <= 400);
+  }
+  Check(inside && left_out == 50 && table.WantsRows(), "full rows: 50 of 150 left out, nothing past the end, a larger buffer is wanted");
+}
+
+}  // namespace
+
+int main() {
+  TestPlaces();
+  TestRules();
+  const std::string kept = KeptScene(false);
+  Check(kept.empty(), "two sets: the kept scene's is never written" + (kept.empty() ? std::string() : " (" + kept + ")"));
+  Check(!KeptScene(true).empty(), "planted, the set turned by the frame: " + KeptScene(true));
+  std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}

@@ -1298,6 +1298,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_volume_auto = scene->SmokeLightAuto();
       std::atomic_ref(shared->rt_volume_frame).store(scene->SmokeLightFrame(), std::memory_order_release);
     }
+    if (version >= twattila::dlaa_bridge::RT_PIECES_VERSION) shared->rt_piece_answer = scene->PieceAnswer();
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)

@@ -49,7 +49,10 @@ namespace twattila::dlaa_bridge {
 // v78 (no bytes, R-2806): the add-on takes the battle fog's mark (rt_battle_fog.hlsli) away when the fog is gone, and the helper dims
 // a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
 // v79 (R-2824): the mean and the spread of a river's waves in each pixel, at the block's end (rt_water_lobe).
-constexpr uint32_t VERSION = 79;
+// v80: the soldiers' corners, the placed draws' rows and the smoke's squares in buffers that the game streams into and the helper reads (RtPiece), at
+// the block's end (rt_pieces).
+constexpr uint32_t VERSION = 80;
+constexpr uint32_t RT_PIECES_VERSION = 80;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
@@ -274,6 +277,27 @@ constexpr bool RT_UNIFIED_PATHS = true;
 static_assert(!RT_UNIFIED_PATHS || VERSION > 46, "ReSTIR PT needs a VERSION of its own: a v46 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
+
+// One of the add-on's shared buffers (v80, rt_pieces.hpp): its legacy handle, which holds nothing alive and is never closed, its room in corners (or
+// rows' texels) of 16 bytes and its number, never given twice (0: no buffer). A draw's place is its piece << RT_PIECE_SHIFT + its first corner; pieces 0
+// and 1 are the helper's own, rt_pieces[i] is piece i + RT_FIRST_PIECE. A draw never crosses two pieces.
+struct RtPiece {
+  uint64_t handle = 0;
+  uint32_t corners = 0;
+  uint32_t number = 0;
+};
+constexpr uint32_t RT_PIECES = 31;
+constexpr uint32_t RT_FIRST_PIECE = 2;
+constexpr uint32_t RT_PIECE_SHIFT = 26;
+constexpr uint32_t RT_PIECE_CORNER = (1u << RT_PIECE_SHIFT) - 1u;
+constexpr uint32_t RT_NO_ROWS = 0xFFFFFFFFu;  // rt_compact_rows, rt_capture_rows: 0 is a place
+// The test of a new device (rt_piece_test): what stands in each word of its buffer `number`, and rt_piece_answer = the first one's number <<
+// RT_PIECE_ANSWER_SHIFT + which of the two the helper reads right.
+constexpr uint32_t RT_PIECE_TEST_BYTES = 65536;
+constexpr uint32_t RtPieceTestWord(uint32_t word, uint32_t number) { return (word + (number << 16)) * 0x9E3779B1u; }
+constexpr uint32_t RT_PIECE_ANSWER_SHIFT = 2;
+constexpr uint32_t RT_PIECE_READS = 1;
+constexpr uint32_t RT_PIECE_READS_SMOKE = 2;
 
 // A draw captured this frame (its key, its triangles' vertices in the vertex texture) or drawn this frame (key only).
 struct RtCapture {
@@ -1264,6 +1288,17 @@ struct Shared {
   // v79, Far Water From Waves (RT_REFLECTION_WATER_LOBE). The addon's: a R32G32_UINT texture of the G-buffer's size, water_lobe.hlsli's two
   // words where a river was drawn, 0 elsewhere; 0: none.
   uint64_t rt_water_lobe = 0;
+  // v80. The addon's: every buffer that a request may name, each time (OURS OP-299); the rows' buffer; the smoke's squares'; the test's two
+  // (0: no test asked); which of two sets of pieces this scene lies in.
+  RtPiece rt_pieces[RT_PIECES] = {};
+  RtPiece rt_rows_buffer = {};
+  RtPiece rt_smoke_buffer = {};
+  RtPiece rt_piece_test[2] = {};
+  uint32_t rt_piece_set = 0;
+  uint32_t rt_piece_answer = 0;  // the helper's
+  // As rt_compact and rt_captures: where in the rows' buffer the draw's rows start, in texels (RT_NO_ROWS: it has none).
+  uint32_t rt_compact_rows[RT_COMPACT_DRAWS] = {};
+  uint32_t rt_capture_rows[RT_CAPTURES] = {};
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1276,7 +1311,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 79) return sizeof(Shared);
+  if (version >= 80) return sizeof(Shared);
+  if (version >= 79) return offsetof(Shared, rt_pieces);
   if (version >= 77) return offsetof(Shared, rt_water_lobe);  // v78: no bytes
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
@@ -1365,7 +1401,9 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(78) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v79 starts right after v77's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
+static_assert(SharedBytes(79) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
+              "v80 starts right after v79's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_rows) + sizeof(Shared::rt_capture_rows),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
