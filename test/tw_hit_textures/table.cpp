@@ -23,6 +23,11 @@
 //   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
 //   refused the PC gives no chunk or only small ones, the card is far from full: no chunk made, let go of or asked for in 200 lists.
 //   first   an opacity source and textures of lower ids want their finest mip in the same list, room for one: the source has it.
+//   budget  cards of 8 to 32 GB with the game, the helper, the textures both have open and 1.4 GB of other programs: the budget is Remix's
+//           half of what is really free and our own, memory is short above four fifths of the card really taken; where nobody
+//           says what is free the other programs, and only they, are missing. Asked in every list, and as it ships (at most once a second).
+//           The last rows plant a fault each and must miss the bar: the shared textures counted twice, the others left out, the room in
+//           our own chunks left out, Windows' budget left out, the card asked in every list.
 //   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
@@ -33,6 +38,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -40,6 +46,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -1035,6 +1042,90 @@ std::string First(uint32_t number, uint32_t process, bool trace) {
   return world.broken;
 }
 
+// What is taken on a card, in MiB: the numbers of stored plays, or made up beside them (N\vrm2\result.md has their sources).
+struct Taken {
+  uint64_t card = 0;
+  uint64_t game = 0;    // without the shared ones
+  uint64_t shared = 0;  // the game's textures the helper has open
+  uint64_t helper = 0;  // without them
+  uint64_t programs = 1400;
+  uint64_t windows = 0;  // what Windows lets the helper use, 0: the whole card
+};
+constexpr std::array<Taken, 7> TAKEN = {{{.card = 12288, .game = 4200, .shared = 2105, .helper = 2200},
+                                         {.card = 12288, .game = 4500, .shared = 1220, .helper = 1800},
+                                         {.card = 12288, .game = 9000, .shared = 2105, .helper = 2200},  // more than there is
+                                         {.card = 8192, .game = 3000, .shared = 910, .helper = 1500},
+                                         {.card = 16384, .game = 6799, .shared = 2105, .helper = 5461},
+                                         {.card = 32768, .game = 13000, .shared = 2105, .helper = 5600},
+                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .windows = 5000}}};
+using Fault = twattila::dlaa_helper::HitTextureFault;
+enum class CardSays : uint32_t { NEVER, EVERY_LIST, ONCE_A_SECOND };
+struct BudgetFault {
+  Fault fault = Fault::NONE;
+  CardSays says = CardSays::NEVER;
+  size_t taken = 0;
+};
+constexpr std::array<BudgetFault, 5> BUDGET_FAULTS = {{{.fault = Fault::SHARED_TWICE},
+                                                       {.fault = Fault::OTHERS_LEFT_OUT, .says = CardSays::ONCE_A_SECOND},
+                                                       {.fault = Fault::SPARE_LEFT_OUT, .says = CardSays::ONCE_A_SECOND},
+                                                       {.fault = Fault::WINDOWS_LEFT_OUT, .says = CardSays::ONCE_A_SECOND, .taken = 6},
+                                                       {.fault = Fault::CARD_ALWAYS_ASKED, .says = CardSays::ONCE_A_SECOND}}};
+constexpr uint32_t BUDGET_ROWS = 3 * TAKEN.size();
+std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
+  const bool planted = number >= BUDGET_ROWS;
+  const BudgetFault row = (planted ? BUDGET_FAULTS[number - BUDGET_ROWS] : BudgetFault{.says = static_cast<CardSays>(number % 3), .taken = number / 3});
+  const bool card_says = row.says != CardSays::NEVER;
+  const Taken& taken = TAKEN[row.taken];
+  World world(process, taken.card * MIB);
+  world.trace = trace;
+  world.budget = 0;  // the card's
+  world.card.budget = taken.windows * MIB;
+  uint64_t pages = 0;  // the add-on's, open in both processes
+  const auto really_free = [&] {
+    const uint64_t all = ((taken.game + taken.shared + taken.helper + taken.programs) * MIB) + pages + world.card.heap_bytes;
+    return (taken.card * MIB) - std::min(taken.card * MIB, all);
+  };
+  world.manager->SetSharedBytes(taken.shared * MIB);
+  uint32_t asked = 0;
+  const auto card_free = [&] {
+    ++asked;
+    return std::optional(really_free());
+  };
+  world.manager->fault_ = (row.says == CardSays::EVERY_LIST ? Fault::CARD_ALWAYS_ASKED : row.fault);
+  world.Add({.width = 1024, .height = 1024, .mips = 11, .keep_top = true, .fixed = true});
+  const Manager& manager = *world.manager;
+  const auto started = std::chrono::steady_clock::now();
+  for (uint32_t list = 0; list < 43; ++list) {
+    if (list == 3 && card_says) {
+      world.manager->SetCardFree(card_free);  // the pages are open by then
+    }
+    // Windows counts a texture in each process that has it.
+    pages = std::accumulate(manager.page_bytes_.begin(), manager.page_bytes_.end(), uint64_t{0});
+    world.card.others = ((taken.shared + taken.helper) * MIB) + pages;
+    world.game_bytes = ((taken.game + taken.shared) * MIB) + pages;
+    world.Step();
+  }
+  const uint64_t seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+
+  const uint64_t card = taken.card * MIB;
+  const uint64_t seen = ((taken.game + taken.shared + taken.helper + (card_says ? taken.programs : 0)) * MIB) + pages + world.card.heap_bytes;
+  const uint64_t in_chunks = manager.heaps_bytes_ - manager.stored_bytes_;
+  const uint64_t limit = (taken.card <= 8704 ? 1024 : taken.card <= 12800 ? 3072 : taken.card <= 16896 ? 4096 : taken.card / 4) * MIB;
+  // An overfull card's own number is 0 and can not say by how much; the sum can.
+  const uint64_t on_card = (card_says ? card - std::min(card, std::min(card, seen) - in_chunks) : card - std::min(card, seen - in_chunks));
+  const uint64_t windows = (taken.windows != 0 ? taken.windows : taken.card) * MIB;
+  const uint64_t free = std::min(on_card, windows - std::min(windows, world.card.others + world.card.heap_bytes - in_chunks));
+  const uint64_t expected = std::clamp((free + manager.Used()) / 2, 32 * MIB, limit);
+  const bool as_expected = manager.BudgetBytes() == expected && manager.ShortWith(0) == (seen > card / 5 * 4)
+                           && (row.says != CardSays::ONCE_A_SECOND || (asked != 0 && asked <= 1 + seconds));
+  if (trace) {
+    std::printf("  card %llu MiB, really free %llu, in our chunks %llu: budget %llu KiB, expected %llu; short: %d; asked %u times in %llu s\n", taken.card, really_free() / MIB, in_chunks / MIB,
+                manager.BudgetBytes() / KIB, expected / KIB, manager.ShortWith(0) ? 1 : 0, asked, seconds);
+  }
+  if (as_expected == planted) world.Broke(planted ? "a planted fault that does not show" : "the budget is not half of what is free and our own, or the card is asked too often");
+  return world.broken;
+}
+
 // Review 5's rows: the same seed gives the same row, whatever the arms.
 std::string Random(uint32_t seed, uint32_t process, std::optional<uint32_t> arms, bool trace) {
   std::mt19937 random((seed * 2654435761u) + 77u);
@@ -1131,7 +1222,7 @@ int main(int count, char** arguments) {
     std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
-                             Group{"other", OTHER_ROWS, Other},
+                             Group{"other", OTHER_ROWS, Other}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {

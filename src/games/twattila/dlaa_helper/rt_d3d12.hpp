@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <d3d12.h>
+#include <dxcore_interface.h>
 #include <dxgi1_6.h>
 #include <psapi.h>
 #include <wrl/client.h>
@@ -804,6 +805,7 @@ class RtScene12 {
     if (device_) return true;
     folder_ = folder;
     adapter->QueryInterface(IID_PPV_ARGS(memory_adapter_.ReleaseAndGetAddressOf()));
+    hit_textures_.SetCardFree([this] { return CardFree(); });
     // Where a start's time goes (PKG-A S1), said on the ready line: the device, the rooms (slots, pools, the placed and
     // cluster rooms), the pipelines and the micromap bakers (the OMM SDK's CPU bakers and its GPU pipelines).
     using Clock = std::chrono::steady_clock;
@@ -816,6 +818,18 @@ class RtScene12 {
     DXGI_ADAPTER_DESC1 adapter_identity = {};
     adapter->GetDesc1(&adapter_identity);
     warp_ = (adapter_identity.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    // CardFree's adapter, where this Windows counts every program's memory on it. By hand: an older Windows 10 has no such file.
+    card_bytes_ = adapter_identity.DedicatedVideoMemory;
+    usage_adapter_.Reset();
+    if (const HMODULE dxcore = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); dxcore != nullptr) {
+      const auto create = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(GetProcAddress(dxcore, "DXCoreCreateAdapterFactory"));
+      ComPtr<IDXCoreAdapterFactory> factory;
+      if (create == nullptr || FAILED(create(IID_PPV_ARGS(factory.GetAddressOf())))
+          || FAILED(factory->GetAdapterByLuid(adapter_identity.AdapterLuid, IID_PPV_ARGS(usage_adapter_.GetAddressOf())))
+          || !usage_adapter_->IsQueryStateSupported(DXCoreAdapterState::AdapterMemoryUsageBytes)) {
+        usage_adapter_.Reset();
+      }
+    }
     if (std::array<char, 16> fake = {}; GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
       adapter_identity.VendorId = std::strtoul(fake.data(), nullptr, 16);
     }
@@ -1297,6 +1311,17 @@ class RtScene12 {
         if (NvAPI_GetLogicalGPUFromPhysicalGPU(gpus[index], &logical_gpu) == NVAPI_OK && NvAPI_GPU_GetLogicalGpuInfo(logical_gpu, &logical) == NVAPI_OK
             && luid.LowPart == adapter_identity.AdapterLuid.LowPart && luid.HighPart == adapter_identity.AdapterLuid.HighPart) {
           matched = gpus[index];
+        }
+      }
+      // CardFree's second way, for a Windows that does not say it [NV: nvpro_core2 nvgpu_monitor\nvml_monitor.cpp:463-467].
+      nvml_memory_info_ = nullptr;
+      if (NvU32 bus = 0, place = 0; !usage_adapter_ && matched && NvAPI_GPU_GetBusId(*matched, &bus) == NVAPI_OK && NvAPI_GPU_GetBusSlotId(*matched, &place) == NVAPI_OK) {
+        if (const HMODULE nvml = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); nvml != nullptr) {
+          const auto initialize = reinterpret_cast<int (*)()>(GetProcAddress(nvml, "nvmlInit_v2"));
+          const auto find = reinterpret_cast<int (*)(const char*, void**)>(GetProcAddress(nvml, "nvmlDeviceGetHandleByPciBusId_v2"));
+          if (initialize != nullptr && find != nullptr && initialize() == 0 && find(std::format("00000000:{:02X}:{:02X}.0", bus, place).c_str(), &nvml_device_) == 0) {
+            nvml_memory_info_ = reinterpret_cast<int (*)(void*, NvmlMemory*)>(GetProcAddress(nvml, "nvmlDeviceGetMemoryInfo"));
+          }
         }
       }
       NV_GPU_TYPE gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
@@ -2730,8 +2755,12 @@ class RtScene12 {
     room_requests_ = 0;
     opening_waits_ = true;
     clas_budget_.refused = false;
+    uint64_t opened_bytes = 0;
     const auto open = [&](uint64_t handle, ComPtr<ID3D12Resource>* resource) {
-      return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())));
+      if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())))) return false;
+      const D3D12_RESOURCE_DESC desc = (*resource)->GetDesc();
+      opened_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+      return true;
     };
     if (!open(shared.rt_vertices, &vertices_) || !open(shared.rt_positions, &positions_) || !open(shared.rt_sun, &sun_)
         || !open(shared.rt_visibility, &visibility_) || !open(shared.rt_ambient, &ambient_)
@@ -2928,6 +2957,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
     // The soft shadows' rays are made at their first use (EnsureSunRays): a null view until then, so the descriptor is valid.
     device_->CreateUnorderedAccessView(nullptr, nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
+    hit_textures_.SetSharedBytes(opened_bytes);
     return true;
   }
 
@@ -11814,6 +11844,22 @@ class RtScene12 {
     hit_textures.ptr += uint64_t{HIT_TEXTURES_FIRST} * descriptor_size_;
     list->SetComputeRootDescriptorTable(ROOT_HIT_TEXTURES, hit_textures);
   }
+  // The bytes free on the card now, whoever has the rest: this process, the game, any other program [MS: dxcore_interface.h
+  // DXCoreAdapterState::AdapterMemoryUsageBytes; NV: nvml.h nvmlDeviceGetMemoryInfo]; nullopt: neither says. Not NVAPI's
+  // NvAPI_GPU_GetMemoryInfoEx: each call keeps two handles until the process ends.
+  [[nodiscard]] std::optional<uint64_t> CardFree() const {
+    if (usage_adapter_) {
+      const DXCoreMemoryQueryInput dedicated = {.physicalAdapterIndex = 0, .memoryType = DXCoreMemoryType::Dedicated};
+      DXCoreMemoryUsage usage = {};
+      if (SUCCEEDED(usage_adapter_->QueryState(DXCoreAdapterState::AdapterMemoryUsageBytes, &dedicated, &usage))) {
+        return card_bytes_ - std::min(card_bytes_, usage.resident);
+      }
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (NvmlMemory memory = {}; nvml_memory_info_ != nullptr && nvml_memory_info_(nvml_device_, &memory) == 0) return memory.free;
+#endif
+    return std::nullopt;
+  }
   // In every list that reads hits, before its first one: the textures of the game's that `request` (Shared::value) brings.
   void ReadHitTextures(ID3D12GraphicsCommandList2* list, uint64_t request) {
 #if defined(RENODX_RECORDER)
@@ -16023,7 +16069,7 @@ class RtScene12 {
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    // (CardFree).
     const uint64_t pixels = uint64_t{width} * height;
     const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
                             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
@@ -16036,21 +16082,9 @@ class RtScene12 {
           memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
         room = video.Budget - std::min(video.CurrentUsage, video.Budget);
       }
-#if defined(RENODX_NVAPI_CLUSTERS)
-      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
-      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
-        const LUID own_adapter = device_->GetAdapterLuid();
-        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
-          LUID adapter = {};
-          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
-          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
-          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
-              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
-            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
-          }
-        }
+      if (const std::optional<uint64_t> on_card = CardFree()) {
+        room = std::min(room, *on_card);
       }
-#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
       if (std::array<wchar_t, 16> value = {};
@@ -26291,6 +26325,18 @@ class RtScene12 {
   // PKG-F F0: the memory lines' adapter (this process's video memory), the pools' high-water marks (vertices, a slot's
   // dynamic normals and UVs) and whether this set's first trace said them.
   ComPtr<IDXGIAdapter3> memory_adapter_;
+  // CardFree's: that adapter where Windows counts every program's memory on it, else NVIDIA's management library (nvml.h nvmlMemory_t).
+  ComPtr<IDXCoreAdapter> usage_adapter_;
+  uint64_t card_bytes_ = 0;
+#if defined(RENODX_NVAPI_CLUSTERS)
+  struct NvmlMemory {
+    unsigned long long total = 0;
+    unsigned long long free = 0;
+    unsigned long long used = 0;
+  };
+  int (*nvml_memory_info_)(void* device, NvmlMemory* memory) = nullptr;
+  void* nvml_device_ = nullptr;
+#endif
   // The game's textures the hits read: the add-on's pages, found by its process.
   uint32_t game_process_ = 0;
   HitTextures hit_textures_;
