@@ -2637,6 +2637,23 @@ inline bool HelperAnswers() {
   return ready != 0 && ready != dlaa_bridge::READY_WARMING;
 }
 
+// A frame drawn below 100% without an upscaler's result: `view`'s corner of the render size stretched over the display into
+// `result`, read where the jitter moved it (aa_dlaa_finish's DLAA_DEBUG_STRETCH). After PrepareDevice and PrepareSize.
+inline void StretchCorner(ID3D11DeviceContext* native, ID3D11ShaderResourceView* view) {
+  const auto& objects = runtime.objects;
+  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};
+  native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
+  UploadSettings(native, {
+                             .metrics = Metrics(objects.width, objects.height),
+                             .dlaa_debug = {DLAA_DEBUG_STRETCH, static_cast<float>(runtime.render_width),
+                                            static_cast<float>(runtime.render_height), DLAA_FEED_SCENE_LIGHT},
+                         });
+  const ComputeScope compute(native);
+  compute.Bind(objects.dlaa_finish.Get(), {nullptr, view}, {objects.result_uav.Get()});
+  native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+  compute.Bind(nullptr, {}, {});
+}
+
 // The upscaler's place before the tone mapper, at the frame's first reader of the lit scene (`scene`, its `view`): the 3D
 // part of the frame ends here, then the upscaler runs on the scene into `result` for its readers (scene_replaced).
 // Below 100% without a result (the helper busy or gone, a refused size, no camera) the scene's corner is stretched there:
@@ -2694,17 +2711,7 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   runtime.scene_replaced = runtime.upscaled_frame == runtime.frame;
   frame_trace::Mark(runtime.scene_replaced ? "scene read: the upscaler ran before it" : "scene read: no upscaler's result");
   if (runtime.scene_replaced || !runtime.scene_scaled) return;
-  const TaaConstants taa = {.jitter = {runtime.jitter[0], -runtime.jitter[1]}};
-  native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
-  UploadSettings(native, {
-                             .metrics = Metrics(objects.width, objects.height),
-                             .dlaa_debug = {DLAA_DEBUG_STRETCH, static_cast<float>(runtime.render_width),
-                                            static_cast<float>(runtime.render_height), DLAA_FEED_SCENE_LIGHT},
-                         });
-  const ComputeScope compute(native);
-  compute.Bind(objects.dlaa_finish.Get(), {nullptr, view}, {objects.result_uav.Get()});
-  native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
-  compute.Bind(nullptr, {}, {});
+  StretchCorner(native, view);
   runtime.scene_replaced = true;
 }
 
@@ -3216,6 +3223,24 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   } else {
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
+    if (scaled && runtime.upscaled_frame != runtime.frame && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+      // No result this frame (another upscaler's first request, a late answer): its corner stretched, as before the tone mapper.
+      const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                         .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
+      ComPtr<ID3D11ShaderResourceView> view;
+      if (SUCCEEDED(device->CreateShaderResourceView(target.Get(), &view_desc, view.GetAddressOf()))) {
+        std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
+        ComPtr<ID3D11DepthStencilView> game_depth;
+        native->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth.GetAddressOf());
+        native->OMSetRenderTargets(0, nullptr, nullptr);
+        internal::StretchCorner(native, view.Get());
+        native->CopyResource(target.Get(), runtime.objects.result.Get());
+        native->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth.Get());
+        for (auto* game_target : game_targets) {
+          if (game_target != nullptr) game_target->Release();
+        }
+      }
+    }
   }
   if (later) {
     // DLSS's result sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the display's
