@@ -2,8 +2,6 @@
 
 ## Next release: notes draft
 
-- Fixed: below 100 % render scale (every DLSS mode but DLAA) the coloured overlays (borders, placement zones, selection marks)
-  could show as long stripes or at the wrong place on the ground and the campaign map's sea. (Not run in game.)
 - Fixed: **Water Caustics (Experimental)** did nothing on the battle's water. It stays off by default. (Not run in game.)
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)

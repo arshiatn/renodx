@@ -2,8 +2,8 @@
 
 ## Next release: notes draft
 
-- Fixed: below 100 % render scale (every DLSS mode but DLAA) the coloured overlays (borders, placement zones, selection marks)
-  could show as long stripes or at the wrong place on the ground, the sea and the campaign map's sea. (Not run in game.)
+- Fixed: in sea battles below 100 % render scale (every DLSS mode but DLAA) the marks of selected ships could show as long stripes on
+  the water. (Not run in game.)
 - Fixed: **Water Caustics (Experimental)** did nothing on the battle's water at Water Quality Ultra and on rivers. It stays off by
   default. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
