@@ -351,6 +351,7 @@ int main(int argc, char** argv) {
             {
               const std::unique_lock lock(runtime.mutex);
               runtime.traced_frame = runtime.frame;
+              runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
             }
             core::Update(settings);
             const bool expected = reconstructing || (row && !off && (half || nrd));

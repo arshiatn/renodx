@@ -1,25 +1,32 @@
 // A new scene's first pictures with rays (twattila/rt_core.hpp: PrepareClusterSet, Capture, Trace, ForgetScene; R-3130), on the graphics
 // card: the real InstallScene, Update, Capture and Trace, and a stand-in helper that takes every request, keeps the cluster sets' bytes and
-// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before the first run.
+// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before the first run. m to o, r and v run with
+// SET_MAIN_MS, the limit by time; the others without it: a slow PC would change their counts of pictures.
 // a. 600 new meshes in one picture (300 soldiers, 300 kinds of placed grass, 1 M triangles): every soldier in its small form in at most 6
 //    pictures. b. The grass's sets made in at most 8. (With 16 sets a picture, as before 12-25: 38 and more.)
 // c. 600 soldiers past a full share, never in: their sets made in at most 6 pictures.
 // d. Each set's bytes as the helper got them: MakeClusterSet's of the mesh's sorted triangles and its first instance's places, 600 of 600.
 // e. The first picture that counts: no soldier as loose triangles in its request; s. the same with 1,100 meshes, more than one request takes.
-// f. A mesh that never gets its set (the game writes its indices every picture): picture 60 counts, none before.
+// f. A mesh that never gets its set (the game writes its indices every picture): picture 60 counts, none before, and the log says "not all".
 // g. A helper without compact draws: picture 3 counts, none before.
 // h. 100 new meshes after the first picture that counted: every picture goes on counting, some of them with loose soldiers.
 // i. Another scene (ForgetScene): pictures that don't count again, the first that does without a loose soldier, then each of 20.
+// t. The helper's scene new in a running battle of 600 soldiers (rt_device; its sets need two requests): the same, in at most 4 pictures.
+// u. A battle whose first two pictures have no soldier yet: the first that counts has them all, none loose.
 // j. The upscaler's history starts again once, with the first picture that counts.
 // k. 1,100 meshes, 20,000 clusters and more, 40 MB of set data and more, the first request with sets refused by the helper: every set
 //    arrives, whole, with at most 4 requests that were taken.
 // l. An index buffer written between the copy and its reading: the set of the new indices.
-// m. The game's thread's time for the new sets, 600 soldiers, 1 M triangles: at most 25 ms in the worst picture (the least of three scenes).
-// n. The same in a picture without a new mesh: at most .1 ms.
+// m. The game's thread's time for the new sets, 600 soldiers, 1 M triangles, three scenes: no mesh begun, read or taken once 20 ms of a
+//    picture are spent [NV: Donut TextureCache.cpp:688-705]; the worst picture's time is told. m, o and r only stand where every set was made
+//    in the pictures they look at.
+// n. The same in a picture without a new mesh: at most .1 ms, and more with one new mesh (the clock runs).
 // o. Memory over what the process had before that scene, the most at any moment: at most 160 MB of private memory, at most 160 MB more of
-//    the card's shared system memory; r. of the latter at most 16 MB left once the sets are made (the read-backs given back).
+//    the card's shared system memory, and more than 0 and 16 MB (else the read-backs were not seen: nothing measured); r. of the latter at
+//    most 16 MB left once the sets are made (the read-backs given back).
 // p. One line in the log a scene, with the number of traced pictures. q. A picture that doesn't count says so to a host that asks
 //    (MasksOnTheirWay), one that counts does not.
+// v. 21 ms of a picture spent before its first draw: none of 20 new meshes begun in it; 10 ms: some; none spent: all.
 // CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // tests.exe [letters: only their scenes, each of these rows must fail]
 #include <windows.h>
@@ -140,6 +147,7 @@ struct Picture {
   bool waits = false;   // rt_scene::MasksOnTheirWay behind it
   bool reset = false;   // the upscaler's history starts again
   double set_ms = 0.;   // the game's thread's time for new sets
+  double last_ms = 0.;  // of it spent before the last draw that took a set further
 };
 
 class Game {
@@ -315,7 +323,8 @@ class Game {
   }
 
   [[nodiscard]] auto Held(const Mesh& mesh) const {
-    if (by_buffer_.size() != runtime.cluster_meshes.size()) {
+    // A mesh that waits for its turn (SET_MAIN_MS) holds no buffer yet: looked at anew.
+    if (by_buffer_.size() != runtime.cluster_meshes.size() || by_buffer_.contains(nullptr)) {
       by_buffer_.clear();
       for (const auto& [set_key, held] : runtime.cluster_meshes) by_buffer_[held.indices.Get()] = set_key;
     }
@@ -326,7 +335,10 @@ class Game {
   // One picture: the present before it, its draws, its trace, the helper's answer, the card and the workers done.
   // `no_room`: the draws find their share full. `changed`: this mesh's indices written behind the draws.
   Picture Play(std::span<const Mesh> soldiers, std::span<const Mesh> grass = {}, bool no_room = false, const Mesh* changed = nullptr) {
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
     core::Update(settings);
+    runtime.set_main_ticks += std::exchange(spent_ms, 0) * frequency.QuadPart / 1000;
     if (no_room) {
       runtime.dynamic_vertices = core::internal::MAX_DYNAMIC_VERTICES;
     }
@@ -339,9 +351,8 @@ class Game {
       context_->UpdateSubresource(changed->buffer.Get(), 0, nullptr, changed->indices.data(), 0, 0);
       core::internal::OnUpdateIndices(&device_proxy, changed->indices.data(), {reinterpret_cast<uint64_t>(changed->buffer.Get())}, 0, changed->indices.size() * 4);
     }
-    LARGE_INTEGER frequency;
-    QueryPerformanceFrequency(&frequency);
-    Picture picture = {.set_ms = static_cast<double>(runtime.set_main_ticks) * 1000. / static_cast<double>(frequency.QuadPart)};
+    Picture picture = {.set_ms = static_cast<double>(runtime.set_main_ticks + std::exchange(set_ticks_, 0)) * 1000. / static_cast<double>(frequency.QuadPart),
+                       .last_ms = static_cast<double>(std::exchange(last_ticks_, 0)) * 1000. / static_cast<double>(frequency.QuadPart)};
     // The camera moves, as at a battle's start: placed meshes are looked at in every picture.
     core::Trace(context_.Get(), nullptr, core::Camera{.position = {static_cast<float>(++pictures_), 0.f, 0.f}});
     auto& shared = *bridge_api::bridge.shared;
@@ -354,11 +365,11 @@ class Game {
     picture.counts = runtime.traced_frame == runtime.frame;
     picture.waits = core::MasksOnTheirWay();
     picture.reset = std::exchange(bridge_api::bridge.reset_next[bridge_api::EVALUATE], false);
-    std::unordered_set<uint64_t> small;
-    for (const auto& compact : std::span(shared.rt_compact, shared.rt_compact_count)) small.insert(compact.set);
+    std::unordered_set<uint64_t> small_forms;
+    for (const auto& compact : std::span(shared.rt_compact, shared.rt_compact_count)) small_forms.insert(compact.set);
     for (const Mesh& mesh : soldiers) {
       const auto held = Held(mesh);
-      picture.loose += (held == runtime.cluster_meshes.end() || !small.contains(held->first)) ? 1u : 0u;
+      picture.loose += (held == runtime.cluster_meshes.end() || !small_forms.contains(held->first)) ? 1u : 0u;
     }
     context_->ClearState();
     context_->End(idle_.Get());
@@ -412,6 +423,7 @@ class Game {
     size_t loose = 0;
     size_t all_small = 0;  // the first picture without a loose soldier (0: none)
     double worst_ms = 0.;
+    double last_ms = 0.;  // the most of Picture::last_ms
     size_t resets = 0;
     bool reset_in_time = false;
     bool waits_told = true;
@@ -421,6 +433,7 @@ class Game {
     for (size_t picture = 1; picture <= limit; ++picture) {
       const Picture shown = Play(soldiers, {}, false, changed);
       start.worst_ms = std::max(start.worst_ms, shown.set_ms);
+      start.last_ms = std::max(start.last_ms, shown.last_ms);
       start.resets += shown.reset ? 1u : 0u;
       if (shown.loose == 0 && start.all_small == 0) {
         start.all_small = picture;
@@ -436,6 +449,8 @@ class Game {
   }
 
   core::Settings settings = {.sun_shadows = true, .grass_sway = true};
+  bool limited = false;  // SET_MAIN_MS holds; else no draw finds any of the picture's time spent
+  int64_t spent_ms = 0;  // of the next picture's time for new sets, before its first draw
   decltype(core::internal::runtime)& runtime = core::internal::runtime;
 
  private:
@@ -465,7 +480,24 @@ class Game {
     context_->VSSetShader(vertex_shaders_[shader].Get(), nullptr, 0);
     action::CommandContext<action::DrawIndexedArguments> command = {
         .cmd_list = &cmd_list_, .arguments = {.index_count = static_cast<uint32_t>(mesh.indices.size()), .instance_count = 2}};
+    // How far its mesh's set is: its indices copied, read, its index buffer taken.
+    const auto step = [&] {
+      const auto keys = runtime.index_buffer_sets.find(reinterpret_cast<uint64_t>(mesh.buffer.Get()));
+      if (keys == runtime.index_buffer_sets.end()) return 0;
+      const auto held = runtime.cluster_meshes.find(keys->second.front());
+      if (held == runtime.cluster_meshes.end()) return 0;
+      if (held->second.remap) return 3;
+      return held->second.making.valid() ? 2 : 1;
+    };
+    if (!limited) {
+      set_ticks_ += std::exchange(runtime.set_main_ticks, 0);
+    }
+    const int step_before = step();
+    const int64_t ticks_before = runtime.set_main_ticks;
     core::internal::Capture(command, scene_shaders[shader]);
+    if (step() != step_before) {
+      last_ticks_ = std::max(last_ticks_, ticks_before);
+    }
   }
 
   ComPtr<IDXGIAdapter3> adapter3_;
@@ -491,6 +523,8 @@ class Game {
   std::thread helper_;
   mutable std::unordered_map<ID3D11Buffer*, uint64_t> by_buffer_;
   uint32_t pictures_ = 0;
+  int64_t set_ticks_ = 0;   // the picture's time for new sets while not `limited`
+  int64_t last_ticks_ = 0;  // Picture::last_ms
 };
 
 uint64_t PrivateBytes() {
@@ -512,7 +546,9 @@ int main(int argc, char** argv) {
 
   if (Asked("mnor")) {
     const std::vector<Mesh> soldiers = game->MakeMany(600, DAY_CELLS, 1);
-    double worst_ms = 1e9;
+    double last_ms = 0.;
+    game->limited = true;
+    bool whole = true;  // each scene's pictures until the first that counts hold the making of every set
     std::string each;
     for (int scene = 0; scene < 3; ++scene) {
       game->NewScene();
@@ -531,7 +567,8 @@ int main(int argc, char** argv) {
       const auto start = game->Begin(soldiers, 100);
       over.store(true);
       watch.join();
-      worst_ms = std::min(worst_ms, start.worst_ms);
+      last_ms = std::max(last_ms, start.last_ms);
+      whole = whole && start.pictures > 1 && start.loose == 0 && game->Made(soldiers) == soldiers.size();
       each += std::format("{}{:.2f}", each.empty() ? "" : ", ", start.worst_ms);
       if (scene == 0) {
         const auto over_before = [](uint64_t now, uint64_t before) { return (static_cast<double>(now) - static_cast<double>(before)) / MEGABYTE; };
@@ -540,18 +577,23 @@ int main(int argc, char** argv) {
         // D3D11 gives a released buffer back some presents later.
         for (int picture = 0; picture < 12; ++picture) game->Play(soldiers);
         const double left_mb = over_before(game->SharedMemory(), shared_before);
-        Row('o', start.pictures != 0 && private_mb <= 160. && shared_mb <= 160.,
+        Row('o', whole && private_mb > 0. && private_mb <= 160. && shared_mb > 16. && shared_mb <= 160.,
             std::format("memory, 600 new meshes of 1 M triangles: at most {:.1f} MB more private memory, {:.1f} MB more of the card's in the system's", private_mb, shared_mb));
-        Row('r', left_mb <= 16., std::format("of the latter {:.1f} MB left 12 pictures later ({:.1f} MB private)", left_mb, over_before(PrivateBytes(), private_before)));
+        Row('r', whole && left_mb <= 16., std::format("of the latter {:.1f} MB left 12 pictures later ({:.1f} MB private)", left_mb, over_before(PrivateBytes(), private_before)));
       }
     }
-    Row('m', worst_ms <= 25., std::format("the game's thread for 600 new meshes: {:.2f} ms in the worst picture, the least of three scenes ({})", worst_ms, each));
+    Row('m', whole && last_ms <= static_cast<double>(core::internal::SET_MAIN_MS),
+        std::format("the game's thread for 600 new meshes: the last one of a picture begun after {:.2f} ms at most; three scenes' worst pictures: {} ms; every set made: {}", last_ms, each, whole));
     game->settings.debug_log = true;  // counted outside the wait too
     game->Play(soldiers);
     double idle_ms = 0.;
     for (int picture = 0; picture < 5; ++picture) idle_ms = std::max(idle_ms, game->Play(soldiers).set_ms);
+    std::vector<Mesh> more = soldiers;
+    more.push_back(game->Make(5, 100, 9100));
+    const double one_ms = game->Play(more).set_ms;
     game->settings.debug_log = false;
-    Row('n', idle_ms <= .1, std::format("a picture without a new mesh: {:.4f} ms", idle_ms));
+    game->limited = false;
+    Row('n', idle_ms <= .1 && one_ms > idle_ms, std::format("a picture without a new mesh: {:.4f} ms; with one: {:.4f} ms", idle_ms, one_ms));
   }
 
   if (Asked("ab")) {
@@ -600,7 +642,7 @@ int main(int argc, char** argv) {
         std::format("the sets the helper got: {} of 600 as meant, byte for byte; those of the soldiers left out: {} of 600", right, left_out_right));
   }
 
-  if (Asked("ehijpq")) {
+  if (Asked("ehijpqtu")) {
     const std::vector<Mesh> soldiers = game->MakeMany(600, 200, 4000);
     game->NewScene();
     const auto start = game->Begin(soldiers, 100);
@@ -642,13 +684,37 @@ int main(int argc, char** argv) {
     for (int picture = 0; picture < 20; ++picture) lost += game->Play(soldiers).counts ? 0u : 1u;
     Row('i', again.pictures > 1 && again.loose == 0 && lost == 0,
         std::format("another scene: picture {} is the first that counts, {} loose in it; of the next 20, {} don't count", again.pictures, again.loose, lost));
+
+    ++bridge_api::bridge.shared->rt_device;
+    const auto anew = game->Begin(soldiers, 100);
+    Row('t', anew.pictures > 1 && anew.pictures <= 4 && anew.loose == 0,
+        std::format("the helper's scene new in the battle: picture {} is the first that counts, {} loose in it", anew.pictures, anew.loose));
+
+    game->NewScene();
+    size_t counted_empty = 0;
+    size_t traced_empty = 0;
+    for (int picture = 0; picture < 2; ++picture) {
+      const Picture shown = game->Play({});
+      counted_empty += shown.counts ? 1u : 0u;
+      traced_empty += shown.traced ? 1u : 0u;
+    }
+    const auto later = game->Begin(soldiers, 100);
+    Row('u', traced_empty == 2 && counted_empty == 0 && later.pictures > 1 && later.loose == 0,
+        std::format("soldiers from the third picture on: {} of the two before are traced, {} count, then picture {} is the first, {} loose in it", traced_empty, counted_empty,
+                    later.pictures, later.loose));
   }
 
   if (Asked("f")) {
     const std::vector<Mesh> soldiers = game->MakeMany(2, 200, 6000);
     game->NewScene();
     const auto start = game->Begin(soldiers, 100, &soldiers[1]);
-    Row('f', start.pictures == 60, std::format("a mesh written every picture: picture {} is the first that counts, {} loose in it", start.pictures, start.loose));
+    size_t lines = 0;
+    {
+      const std::unique_lock lock(log_mutex);
+      lines = static_cast<size_t>(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("meshes are not all ready after 60 traced pictures: 1 small forms") != std::string::npos; }));
+    }
+    Row('f', start.pictures == 60 && lines == 1,
+        std::format("a mesh written every picture: picture {} is the first that counts, {} loose in it; the log says so {} times", start.pictures, start.loose, lines));
   }
 
   if (Asked("g")) {
@@ -707,13 +773,31 @@ int main(int argc, char** argv) {
     Row('l', copied_at != 0 && start.pictures != 0 && right == 1, std::format("written behind the copy of picture {}: the helper has the new indices' set: {}", copied_at, right == 1));
   }
 
+  if (Asked("v")) {
+    const std::vector<Mesh> soldiers = game->MakeMany(20, 200, 8700);
+    const auto begun = [&] { return std::ranges::count_if(soldiers, [&](const Mesh& mesh) { return game->Held(mesh) != game->runtime.cluster_meshes.end(); }); };
+    game->NewScene();
+    game->limited = true;
+    game->Play(soldiers);  // brings the helper's first answer: no set asked for before it
+    game->spent_ms = 21;
+    game->Play(soldiers);
+    const auto past = begun();
+    game->spent_ms = 10;
+    game->Play(soldiers);
+    const auto within = begun();
+    game->Play(soldiers);
+    const auto all = begun();
+    game->limited = false;
+    Row('v', past == 0 && within > 0 && all == 20, std::format("of 20 new meshes begun: {} with 21 ms of the picture spent, {} with 10, {} with none", past, within, all));
+  }
+
   bool good = failed.empty();
   if (!wanted.empty()) {
     good = std::ranges::all_of(wanted, [](char letter) { return failed.contains(letter); });
     std::printf("%s: the rows %s %s\n", good ? "caught" : "NOT CAUGHT", wanted.c_str(), good ? "fail, as they must" : "do not all fail");
   } else {
     std::printf("%s: %zu rows\n", good ? "ALL PASS" : "FAILED", passed.size());
-    good = good && passed.size() == 19;
+    good = good && passed.size() == 22;
   }
   std::fflush(stdout);
   std::_Exit(good ? 0 : 1);

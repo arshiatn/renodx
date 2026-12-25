@@ -27,7 +27,7 @@
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
   turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)
 - Fixed (64-bit): with ray tracing, a battle's first second stuttered while its soldiers were made ready for the rays. The rays now
-  start when all of them are ready; until then you see the game's own light, as before. (Not run in game.)
+  start when all of them are ready, after 60 pictures at the latest; until then you see the game's own light. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the

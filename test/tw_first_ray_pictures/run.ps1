@@ -21,19 +21,25 @@ $Controls = @(
   # The second man's corners.
   @{ Name = 'other_man'; Rows = 'd'; From = '        const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,'
      To = '        first_vertex += arguments.index_count; const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,' },
-  # The gate: the first request taken for an answer; without its limit; without the helpers that never make a set; shut again by a new
-  # mesh; not shut by a new scene; a set without room in the request taken for one that is there.
-  @{ Name = 'open_at_once'; Rows = 'e'; From = '(dlaa_bridge::CompactState() != 0) ? runtime.sets_on_way == 0 : runtime.sets_wait_frames >= 3;'; To = 'runtime.sets_on_way == 0;' },
+  # The gate: the first request taken for an answer (as before 12-25's review); without its limit; without the helpers that never make a
+  # set; shut again by a new mesh; not shut by a new scene, by the helper's new scene; that frame's draws not told; a set without room in
+  # the request taken for one that is there.
+  @{ Name = 'open_at_once'; Rows = 'egu'; From = 'runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0'; To = 'runtime.sets_on_way == 0' },
   @{ Name = 'no_end'; Rows = 'f'; From = 'if (ready || runtime.sets_wait_frames >= hit_textures::PROBE_LISTS) {'; To = 'if (ready) {' },
-  @{ Name = 'compact_only'; Rows = 'g'; From = 'runtime.sets_on_way == 0 : runtime.sets_wait_frames >= 3;'; To = 'runtime.sets_on_way == 0 : false;' },
+  @{ Name = 'compact_only'; Rows = 'g'; From = 'runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0'; To = 'dlaa_bridge::CompactState() != 0 && runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0' },
   @{ Name = 'shut_again'; Rows = 'h'; From = '  if (traced && runtime.sets_wait) {'; To = '  runtime.sets_wait = runtime.sets_wait || runtime.sets_on_way != 0; if (traced && runtime.sets_wait) {' },
-  @{ Name = 'scene_not_told'; Rows = 'i'; From = '  runtime.sets_wait = true;'; To = '' },
+  @{ Name = 'scene_not_told'; Rows = 'i'; From = '  WaitForSets();'; To = '' },
+  @{ Name = 'helper_not_told'; Rows = 't'; From = '    internal::WaitForSets();'; To = '' },
+  @{ Name = 'draws_not_told'; Rows = 't'; From = 'hit_textures::pages.MasksOnTheirWay() || runtime.sets_wait;'; To = 'hit_textures::pages.MasksOnTheirWay();' },
   @{ Name = 'request_full'; Rows = 's'; From = 'if (set_state == SET_NOT_YET || (set_state == SET_MADE && !blocks)) {'; To = 'if (set_state == SET_NOT_YET) {' },
   # The upscaler's reset dropped; a set told as sent before a request took it; a write into the indices not looked at; the read-backs kept.
   @{ Name = 'reset_dropped'; Rows = 'j'; From = '  if (counts && runtime.uncounted_frame + 1 > runtime.traced_frame + 1) {'; To = '  if (false) {' },
   @{ Name = 'sent_early'; Rows = 'k'; From = '      runtime.new_sets.push_back(set_key);'; To = '      runtime.new_sets.push_back(set_key); mesh.sent = true;' },
   @{ Name = 'write_unseen'; Rows = 'l'; From = '  if (mesh.rewritten_frame != 0) {'; To = '  if (false) {' },
-  @{ Name = 'corners_kept'; Rows = 'r'; From = '  mesh.corners.Reset();'; To = '' }
+  @{ Name = 'corners_kept'; Rows = 'r'; From = '  mesh.corners.Reset();'; To = '' },
+  # The game's thread's time a picture: without its limit; its unit wrong.
+  @{ Name = 'no_time_limit'; Rows = 'v'; From = '  if (runtime.sets_wait && runtime.set_main_ticks > most_ticks) return;'; To = '' },
+  @{ Name = 'limit_in_seconds'; Rows = 'v'; From = 'frequency.QuadPart * SET_MAIN_MS / 1000;'; To = 'frequency.QuadPart * SET_MAIN_MS;' }
 )
 if ($Only) { $Controls = @($Controls | Where-Object { $_.Name -in $Only }) }
 if ($NoControls) { $Controls = @() }

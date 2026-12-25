@@ -2978,6 +2978,7 @@ int main(int argc, char** argv) {
         runtime.settings.ambient_occlusion = true;
         runtime.frame = 100;
         runtime.traced_frame = 100 - age;
+        runtime.masks_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
         runtime.traced_size = {SIDE, SIDE};
         runtime.objects.traced_ambient = traced.srv;
       }

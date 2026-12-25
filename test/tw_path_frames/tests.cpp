@@ -131,6 +131,7 @@ int main() {
   using Asks = std::array<bool, 4>;
   const auto asks = [&](const twattila::rt_scene::Settings& settings) {
     core::runtime.traced_frame = core::runtime.frame;  // nrd_ambient: only while the rays run
+    core::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     twattila::rt_scene::Update(settings);
     return Asks{core::NrdAsked(settings), bridge.nrd_ask_bounce, bridge.nrd_ask_reflections, bridge.nrd_ambient};
   };
