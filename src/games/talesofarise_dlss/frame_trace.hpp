@@ -176,7 +176,8 @@ inline std::string Declared(reshade::api::command_list* cmd_list, reshade::api::
   std::string declared;
   if (desc != nullptr && desc->code_size != 0) {
     const auto folder = ExecutableFolder() / std::format("{}_frame_trace_shaders", game);
-    std::filesystem::create_directories(folder);
+    std::error_code error;  // a folder that can't be written: no file, the trace goes on
+    std::filesystem::create_directories(folder, error);
     std::ofstream(folder / std::format("0x{:08X}.cso", hash), std::ios::binary | std::ios::trunc)
         .write(static_cast<const char*>(desc->code), static_cast<std::streamsize>(desc->code_size));
     const auto program = twattila::dxbc::Read({static_cast<const uint8_t*>(desc->code), desc->code_size});
