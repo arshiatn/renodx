@@ -204,7 +204,7 @@ class RayReconstruction12 {
   // (also when it could not run, so the game never waits for nothing). False: it did not run.
   bool Evaluate(const Request& request) {
     if (!fence_ || !queue_) return false;
-    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_DEVICE_REMOVAL");
+    static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_DEVICE_REMOVAL");
     static long test_evaluations = 0;
     if (++test_evaluations == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
@@ -324,7 +324,9 @@ class RayReconstruction12 {
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
     std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
-      if (feature_ != nullptr) {
+      const bool stood = feature_ != nullptr;
+      if (stood) {
+        // Gone before the new one is made [NV: Donut src/render/DLSS-DX12.cpp:112-119, :144-148].
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
           list->Close();
           return unfinished();
@@ -373,12 +375,25 @@ class RayReconstruction12 {
       };
       const std::string described =
           DescribeNgxMode(sizes, choice, request.preset, request.width, request.height, request.output_width, request.output_height);
-      if (const NVSDK_NGX_Result created = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
-          NVSDK_NGX_FAILED(created) || feature_ == nullptr) {
+      static const long test_fails_at = TestCallAt(L"RENODX_TW_TEST_RR_CREATE_FAILS");
+      static long test_creations = 0;
+      const NVSDK_NGX_Result create_result = (++test_creations == test_fails_at) ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory
+                                                                                 : NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
+      if (NVSDK_NGX_FAILED(create_result) || feature_ == nullptr) {
         list->Close();
-        feature_ = nullptr;
+        if (feature_ != nullptr) {
+          NVSDK_NGX_D3D12_ReleaseFeature(std::exchange(feature_, nullptr));
+        }
         motion_xy_.Release();
-        Refuse(key, std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(created), described));
+        const std::string refusal = std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(create_result), described);
+        // Behind one that stood the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss_d/dlss_dEntry.cpp:362];
+        // refused then too, DLSS runs instead as for any size NVIDIA does not take.
+        if (stood) {
+          status_ = refusal;
+          reshade::log::message(reshade::log::level::warning, std::format("[TW DLAA helper] {}: tried again at the next frame.", refusal).c_str());
+        } else {
+          Refuse(key, refusal);
+        }
         return false;
       }
       created_ = key;

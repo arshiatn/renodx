@@ -22,6 +22,7 @@
 
 #include <d3d11.h>
 #include <d3d11_4.h>
+#include <dxgi1_3.h>
 #include <wrl/client.h>
 
 #include <nvsdk_ngx.h>
@@ -192,8 +193,18 @@ inline bool ShutdownInProgress() {
   return shutdown_in_progress != nullptr && shutdown_in_progress() != FALSE;
 }
 
+// What was let go on `context` destroyed now: D3D11 defers that until ClearState + Flush, its driver keeps its internal buffers until Trim
+// [Microsoft: ID3D11DeviceContext::Flush, remarks (synchronous destruction); IDXGIDevice3::Trim, remarks (after ClearState)].
+inline void DestroyReleased(ID3D11DeviceContext* context, ID3D11Device* device) {
+  context->ClearState();
+  context->Flush();
+  if (Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi_device.GetAddressOf())))) {
+    dxgi_device->Trim();
+  }
+}
+
 // Evaluate/Reset must be serialized by the adapter, outside the loader lock.
-// The caller owns complete D3D11 state restoration and a private output resource.
+// The caller owns complete D3D11 state restoration (a feature made again clears it) and a private output resource.
 // Evaluate records on the device's immediate context: this backend's fence is signalled there.
 class Backend {
  private:
@@ -215,6 +226,7 @@ class Backend {
   uint32_t created_width_ = 0;
   uint32_t created_height_ = 0;
   uint64_t features_released_ = 0;
+  bool create_failed_ = false;  // the last creation did (said once in a row)
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;
@@ -371,6 +383,7 @@ class Backend {
     created_width_ = other.created_width_;
     created_height_ = other.created_height_;
     features_released_ += other.features_released_;
+    create_failed_ = std::exchange(other.create_failed_, false);
     initialized_ = std::exchange(other.initialized_, false);
     failed_ = std::exchange(other.failed_, false);
     first_frame_ = std::exchange(other.first_frame_, true);
@@ -441,6 +454,7 @@ class Backend {
     exposure_value_ = 0.f;
     initialized_ = false;
     failed_ = false;
+    create_failed_ = false;
     first_frame_ = true;
     width_ = 0;
     height_ = 0;
@@ -470,7 +484,7 @@ class Backend {
     return unavailable_;
   }
 
-  // Features let go so far: their memory stays with D3D11 until the caller's flush.
+  // Features let go so far.
   uint64_t FeaturesReleased() const {
     return features_released_;
   }
@@ -709,6 +723,9 @@ class Backend {
           return Fail("ReleaseFeature during resize/mode change", result, "DLAA/DLSS reconfiguration failed; game TAA");
         }
         first_frame_ = true;
+        // Gone before the new one is made: both side by side take the larger one's memory twice [NV: Donut src/render/DLSS-DX12.cpp:112-119,
+        // :144-148: waitForIdle, ReleaseFeature, CreateFeature]. D3D12 frees at the release, D3D11 needs this.
+        DestroyReleased(context, device_.Get());
       }
       // Inside NVIDIA's range: the SDK's creation dimensions (the active subrectangle may differ), or the active size
       // for L / M above them. Outside it exactly the active size: NVIDIA reports no dynamic range below 50% (Ultra
@@ -734,14 +751,24 @@ class Backend {
         NVSDK_NGX_Parameter_SetUI(parameters_, preset_name, evaluation.preset);
       }
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
-      const auto result = timed("create", [&] { return NGX_D3D11_CREATE_DLSS_EXT(context, &feature_, parameters_, &create); });
-      if (NVSDK_NGX_FAILED(result)) {
-        return Fail("Create DLAA/DLSS", result, "DLAA/DLSS creation failed; game TAA");
+      static const long test_fails_at = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_DLSS_CREATE_FAILS");
+      static long test_creations = 0;
+      const auto result = (++test_creations == test_fails_at)
+                              ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory
+                              : timed("create", [&] { return NGX_D3D11_CREATE_DLSS_EXT(context, &feature_, parameters_, &create); });
+      if (NVSDK_NGX_FAILED(result) || feature_ == nullptr) {
+        // No end: the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:358 without a feature
+        // every evaluation does; RTX Remix a437ee8 rtx_ngx_wrapper.cpp:687-691 lets go what a failed creation left].
+        if (feature_ != nullptr) {
+          NVSDK_NGX_D3D11_ReleaseFeature(std::exchange(feature_, nullptr));
+        }
+        if (!std::exchange(create_failed_, true)) {
+          LogResult("Create DLAA/DLSS (tried again at each frame)", result);
+        }
+        status_.store("DLAA/DLSS creation failed, tried again; game TAA", std::memory_order_relaxed);
+        return false;
       }
-      if (feature_ == nullptr) {
-        return Fail("CreateFeature returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
-                    "DLAA/DLSS creation failed; game TAA");
-      }
+      create_failed_ = false;
       sizes_ = sizes;
       choice_ = choice;
       created_width_ = create.Feature.InWidth;

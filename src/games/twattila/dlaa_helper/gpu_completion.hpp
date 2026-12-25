@@ -16,10 +16,11 @@
 
 namespace twattila::dlaa_helper {
 
-// The test harnesses' device losses: `variable`=<n> (0: none) removes a device at the n-th call its owner counts, as a
-// GPU hang removes it (main.cpp makes a new one). RENODX_TW_TEST_DEVICE_REMOVAL: Ray Reconstruction's evaluations;
-// RENODX_TW_TEST_FG_DEVICE_REMOVAL: frame generation's presents (Streamline's or FSR's / XeSS's).
-inline long TestRemovalAt(const wchar_t* variable) {
+// The test harnesses' faults: `variable`=<n> (0: none), the n-th call its owner counts. A device removed there, as a GPU hang
+// removes it (main.cpp makes a new one): RENODX_TW_TEST_DEVICE_REMOVAL, Ray Reconstruction's evaluations;
+// RENODX_TW_TEST_FG_DEVICE_REMOVAL, frame generation's presents (Streamline's or FSR's / XeSS's). A creation refused as for want of
+// video memory: RENODX_TW_TEST_DLSS_CREATE_FAILS, RENODX_TW_TEST_RR_CREATE_FAILS.
+inline long TestCallAt(const wchar_t* variable) {
   std::array<wchar_t, 16> value = {};
   if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return 0;
   return std::wcstol(value.data(), nullptr, 10);

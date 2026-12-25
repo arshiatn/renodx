@@ -242,6 +242,22 @@ int RunCase(std::string_view name) {
   Menus menus;
   MakeGame(&menus.game);
   const DWORD helper_ended_wait = 10000;
+  const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
+  // The most both programs together held while `step` ran.
+  const auto peak_of = [&](const auto& step) {
+    std::atomic<bool> stop = false;
+    std::atomic<uint64_t> peak = 0;
+    std::thread watcher([&] {
+      while (!stop.load()) {
+        peak = std::max(peak.load(), both());
+        Sleep(1);
+      }
+    });
+    step();
+    stop = true;
+    watcher.join();
+    return peak.load();
+  };
   const auto end = [&] {
     Shutdown();
     CheckClosed();
@@ -498,8 +514,11 @@ int RunCase(std::string_view name) {
     // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
     // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
-    // game's card busy for some 50 ms with an old texture. With frame generation: its window's set opened once.
+    // game's card busy with an old texture (some 200 ms since 12-25 10:2x: at 50 ms it was done before the new set was made, so the planted
+    // fault that does not wait for it showed nothing). With frame generation: its window's set opened once, its two frames the same ones,
+    // written every frame as the add-on does (KeepFrame, WriteHudless): left alone, Windows takes them out of the video memory counted here.
     const bool generation = name == "exchange_generation";
+    const bool leave_frames = GetEnvironmentVariableW(L"RENODX_TW_TEST_LEAVE_FRAMES", nullptr, 0) != 0;  // a control: nothing writes them
     menus.width = 3840;
     menus.height = 2160;
     menus.rays = true;
@@ -513,10 +532,22 @@ int RunCase(std::string_view name) {
       for (unsigned frame = 0; frame < count; ++frame) {
         all = menus.Evaluate(false) && all;
         menus.Trace();
+        if (!generation || leave_frames) continue;
+        constexpr std::array<float, 4> GREY = {0.5f, 0.5f, 0.5f, 1.f};
+        for (const auto& target : {bridge.fg_frame_rtv, bridge.fg_hudless_rtv}) menus.game.context->ClearRenderTargetView(target.Get(), GREY.data());
       }
       return all;
     };
-    const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
+    // Where Windows keeps the two frames: 1 in the video memory, 2 in shared memory, 3 on the disk.
+    const auto residency = [&] {
+      std::array<DXGI_RESIDENCY, 2> kept = {};
+      std::array<ComPtr<IDXGIResource>, 2> resources;
+      ComPtr<IDXGIDevice> dxgi_device;
+      if (!generation || FAILED(bridge.fg_frame.As(&resources[0])) || FAILED(bridge.fg_hudless.As(&resources[1])) || FAILED(menus.game.device.As(&dxgi_device))) return kept;
+      const std::array<IUnknown*, 2> asked = {resources[0].Get(), resources[1].Get()};
+      dxgi_device->QueryResourceResidency(asked.data(), kept.data(), 2);
+      return kept;
+    };
     // The game's card kept busy: reads of an old input.
     constexpr std::string_view BUSY =
         "Texture2D<float4> t0 : register(t0); RWTexture2D<unorm float4> u0 : register(u0);"
@@ -548,38 +579,39 @@ int RunCase(std::string_view name) {
     load(200);
     menus.game.QueueTail();
     menus.game.TailReached();
-    const unsigned times = std::clamp(static_cast<unsigned>(200.0 * 50.0 / std::max(MsSince(measured), 0.1)), 1u, 20000u);
+    const unsigned times = std::clamp(static_cast<unsigned>(200.0 * 200.0 / std::max(MsSince(measured), 0.1)), 1u, 20000u);
     Check(frames(120), "the battle at the display's size");
     const unsigned sets_before = bridge.sets;
     for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}, std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{2227, 1253}}) {
       const uint64_t steady = both();
       const uint64_t game_before = VideoMemory(menus.game.device.Get(), nullptr);
       const uint64_t set_before = SetBytes();
+      const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
+      const auto kept_before = residency();
       Check(steady != 0, "both programs' video memory is known");
-      std::atomic<bool> stop = false;
-      std::atomic<uint64_t> peak = 0;
-      std::thread watcher([&] {
-        while (!stop.load()) {
-          peak = std::max(peak.load(), both());
-          Sleep(1);
-        }
+      bool ran = false;
+      double exchanged = 0.0;
+      const uint64_t peak = peak_of([&] {
+        load(times);
+        menus.input = size;
+        const auto started = Clock::now();
+        ran = menus.Evaluate(false);
+        exchanged = MsSince(started);
       });
-      load(times);
-      menus.input = size;
-      const auto started = Clock::now();
-      const bool ran = menus.Evaluate(false);
-      const double exchanged = MsSince(started);
-      stop = true;
-      watcher.join();
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
       Check(frames(120), "the battle goes on");
       const uint64_t after = both();
       const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
       const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
       std::printf("  inputs %u x %u: %.1f ms to the first answer; MiB: both programs %llu before, %llu after, peak %llu; the game's moved %.1f, calculated %.1f\n", size[0], size[1],
-                  exchanged, steady >> 20, after >> 20, peak.load() >> 20, game_moved, calculated);
+                  exchanged, steady >> 20, after >> 20, peak >> 20, game_moved, calculated);
+      if (generation) {
+        const auto kept_after = residency();
+        std::printf("  frame generation's two frames kept in memory (1 video, 2 shared, 3 disk): %d %d before, %d %d after\n", kept_before[0], kept_before[1], kept_after[0], kept_after[1]);
+        Check(bridge.fg_frame && bridge.fg_hudless && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless}, "frame generation's two frames stay the same ones");
+      }
       Check(std::abs(game_moved - calculated) <= 16.0, "the video memory moves by the textures alone");
-      Check(peak.load() <= std::max(steady, after) + (32ull << 20), "the old textures are gone before the new ones are made");
+      Check(peak <= std::max(steady, after) + (32ull << 20), "the old textures are gone before the new ones are made");
     }
     menus.input = {3840, 2160};
     Check(menus.Evaluate(false), "a change");
@@ -596,7 +628,8 @@ int RunCase(std::string_view name) {
   if (name == "exchange_feature") {
     // R-2535, T11 (bars of 12-25 01:1x, before any run): preset K, 3840 x 2160. A scale beside another inside one mode keeps DLSS's
     // feature and its history, another mode makes it once; Ray Reconstruction (preset F) has one feature a size [NV: DLSS-RR Integration
-    // Guide 3.3: no dynamic resolution]. NVIDIA's runtime starts once.
+    // Guide 3.3: no dynamic resolution]. NVIDIA's runtime starts once. Behind one that stood, the old feature of Ray Reconstruction goes
+    // before the new one is made: both programs' peak as in `exchange` (bar of 12-25 10:2x, before its first run).
     menus.width = 3840;
     menus.height = 2160;
     menus.guides = true;
@@ -609,10 +642,13 @@ int RunCase(std::string_view name) {
       const std::string created_line = std::format("active input {}x{} -> 3840x2160", size[0], size[1]);
       const unsigned created = Lines("Ray Reconstruction created:");
       const unsigned created_so = Lines(created_line);
+      const uint64_t steady = both();
+      const bool stood = bridge.reconstructing;
       menus.input = size;
       bool all = true;
       bool asked = false;
-      for (unsigned frame = 0; frame < 40; ++frame) {
+      const uint64_t peak = peak_of([&] { all = menus.Evaluate(reconstruct); });
+      for (unsigned frame = 1; frame < 40; ++frame) {
         all = menus.Evaluate(reconstruct) && all;
         asked = asked || bridge.shared->reset != 0;
       }
@@ -620,6 +656,11 @@ int RunCase(std::string_view name) {
       const bool one_created = Lines("Ray Reconstruction created:") == created + 1 && Lines(created_line) == created_so + 1;
       std::printf("  %u x %u%s: %u feature(s) made again; %s\n", size[0], size[1], reconstruct ? ", Ray Reconstruction" : "", Lines("its feature made again") - made, bridge.status.c_str());
       Check(all, "every frame evaluated");
+      if (reconstruct && stood) {
+        const uint64_t after = both();
+        std::printf("  MiB: both programs %llu before, %llu after, peak %llu\n", steady >> 20, after >> 20, peak >> 20);
+        Check(peak <= std::max(steady, after) + (32ull << 20), "Ray Reconstruction's old feature is gone before the new one is made");
+      }
       return std::pair{Lines("its feature made again") - made, one_created};
     };
     play({2528, 1422}, false);
@@ -632,6 +673,37 @@ int RunCase(std::string_view name) {
     }
     Check(Lines(RECONSTRUCTION_RELEASED) == 0 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("another anti-aliasing") == 0, "Ray Reconstruction's runtime stays");
     Check(Lines("preset F") >= 3, "as preset F");
+    return end();
+  }
+  if (name == "exchange_refused") {
+    // Bars of 12-25 10:2x, before any run: NVIDIA's runtime refuses the second creation of each feature, the one behind an exchange
+    // (the helper's two test switches): that one frame has no upscaler, the next one has it again;
+    // the helper lives, its runtimes stay, nothing else takes DLSS's or Ray Reconstruction's place.
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.preset = PRESET_K;
+    menus.reconstruction = &reconstruction_f;
+    menus.input = {3840, 2160};
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_CREATE_FAILS", L"2");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"2");
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    for (const bool reconstruct : {false, true}) {
+      menus.input = {2560, 1440};
+      if (reconstruct) menus.EvaluateSoon(true, "Ray Reconstruction's first picture");
+      menus.input = {1920, 1080};
+      Check(!menus.Evaluate(reconstruct), "the refused creation's frame has no upscaler");
+      std::printf("  refused: %s\n", bridge.status.c_str());
+      bool all = true;
+      for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(reconstruct) && bridge.reconstructing == reconstruct && all;
+      std::printf("  then: %s\n", bridge.status.c_str());
+      Check(all, "every frame behind it has it");
+    }
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    Check(Lines("creation failed") == 0 && Lines("Create DLAA/DLSS (tried again at each frame)") == 1 && Lines("tried again at the next frame") == 1, "each said once");
+    Check(bridge.shared->dlss_refused == 0 && !bridge.rr_refused && Lines("DLSS runs instead") == 0, "nothing in their place");
+    Check(Lines("Initialized public D3D11 NGX SDK") == 1 && Lines(RECONSTRUCTION_MADE) == 1, "a refusal starts no runtime anew");
     return end();
   }
   if (name == "exchange_upscaler") {
