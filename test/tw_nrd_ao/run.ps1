@@ -74,9 +74,9 @@ $mutants = @(
   @('amd/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'nrd_signal = reached_nrd / ambient_rays;', 'nrd_signal = 2.f * ambient_visibility;'),
   # Grass in Ray Tracing (R-2509).
   @('every_ray/solid_before_grass', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return SOLID_THINGS;'),  # the lower step called Every Ray
-  @('torch/fog', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return SOLID_THINGS;'),
+  @('torch/fog', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return (instances == 1u) ? instances : SOLID_THINGS;'),  # as above, b0's word still read: this run writes it
   @('every_ray/solid_before_grass', 'rt_scene.hlsli', 'return (instances != 0u) ? instances : SOLID_THINGS;', 'return (instances != 0u) ? (instances | 0x20u) : SOLID_THINGS;'),  # the still copies too
-  @('torch/list', 'rt_lights.hlsli', 'VisibilityReach(reach, SHADE_RAY_OFFSET), SceneRays());', 'VisibilityReach(reach, SHADE_RAY_OFFSET), SOLID_THINGS);'),  # one kind of ray left at the lower step
+  @('torch/list', 'rt_lights.hlsli', 'VisibilityReach(reach, SHADE_RAY_OFFSET), SceneRays());', 'VisibilityReach(reach, SHADE_RAY_OFFSET), ((SceneRays() == 1u) ? SceneRays() : SOLID_THINGS));'),  # one kind of ray left at the lower step
   @('every_ray/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'if (AMBIENT_GRASS && !GrassInEveryRay()) {', 'if (AMBIENT_GRASS) {'),  # the short ray to the still copies beside it
   @('half_every_ray/blade_up_normal', 'rt_ao_half.hlsl', ' && !GrassInEveryRay()', ''),
   @('sun_every_ray/solid_with_grass_behind', 'rt_sun_pixel.hlsli', 'SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min)', 'SceneRays(), unselfed ? sheet : NO_SHEET, start_t_min)'),  # the sun's ray given the row

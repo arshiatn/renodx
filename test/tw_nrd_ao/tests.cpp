@@ -27,7 +27,8 @@
 // degrees at 45): a ray leaves the place itself on its own side, 1 / 65536 of the place's distance off it; a solid's under its triangle
 // counts as blocked, so 45 degrees leave (1 + cos 45) / 2 = 0.854 of the sky, and a plant's goes on from the other side.
 // Grass in Ray Tracing at Every Ray (R-2509, rt_scene.hlsli SceneRays: b0's word 0xDD): each blade a swaying one (0x10) with its still copy
-// (0x20) 20 cm behind it. Runs "every_ray", "every_ray_open_share", "drawn_every_ray", "half_every_ray": the blades met by the one ray over
+// (0x20) 10 cm behind it, still in front of where the wall's rays start (a blade 60 cm, the starts 45 cm off it). Runs "every_ray",
+// "every_ray_open_share", "drawn_every_ray", "half_every_ray": the blades met by the one ray over
 // its whole range and never the still copies; "sun_every_ray", with the blades once more 45 m toward the sun, past its grass ray's
 // 40 m: bit for bit the lower step's; "torch": a torch behind one card of each instance mask, by the light list's ray, RTXDI's (its quick
 // one and its last) and the fog's, and behind 4000 cards that let the ray through (NVIDIA's rays have no cap; the sun's keeps it in
@@ -725,7 +726,7 @@ int main(int argc, char** argv) {
                       .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
   };
   const ComPtr<ID3D12Resource> tlas = top_level(instances);
-  // The same with every blade a swaying one and its still copy 20 cm behind it.
+  // The same with every blade a swaying one and its still copy 10 cm behind it.
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> swaying;
   for (D3D12_RAYTRACING_INSTANCE_DESC instance : instances) {
     const bool grass = instance.InstanceMask == PLACED_GRASS;
@@ -733,7 +734,7 @@ int main(int argc, char** argv) {
     swaying.push_back(instance);
     if (!grass) continue;
     instance.InstanceMask = STILL_COPY;
-    instance.Transform[2][3] += 0.2f;
+    instance.Transform[2][3] += 0.1f;
     swaying.push_back(instance);
   }
   const ComPtr<ID3D12Resource> swaying_tlas = top_level(swaying);
