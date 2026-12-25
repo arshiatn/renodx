@@ -10,10 +10,10 @@
 //        normal. PLANTED: a level leaf not kept from the marks; the bit of the pixel beside (the wiring).
 //   P3   the share of the rays that meet their OWN triangle; the place exact but for the raster's 1 / 256 pixel grid and float32, 60 m to 6 km, 2160 and
 //        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient (also from spots across a pixel whose neighbour shows another
-//        triangle), short bounce at most 0.1 %. PLANTED: the place itself, 1 mm on; a spot not put onto the triangle's plane. Told without a bar, for the
+//        triangle), short bounce, a path's first ray, the rays toward a kept sample (reuse, shading, ReSTIR GI) at most 0.1 %. PLANTED: the place itself, 1 mm on; a spot not put onto the triangle's plane. Told without a bar, for the
 //        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle.
-//   P3b  the share of the torch rays that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not
-//        aimed again from where the ray leaves.
+//   P3b  the share of the torch rays and of those toward a kept sample that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most
+//        0.1 %. PLANTED: not aimed again from where the ray leaves.
 // Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
 #include <windows.h>
 
@@ -102,7 +102,9 @@ struct Functions : ID3DInclude {
   HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
 };
 
-enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE, SPOT };
+enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE, SPOT, PATH, REUSED_SAMPLE, SHADED_SAMPLE, GI_SAMPLE };
+// The asks whose direction is the point the ray goes to.
+constexpr bool ToAPoint(Kind kind) { return kind == TORCH || kind == LISTED_TORCH || kind == REUSED_SAMPLE || kind == SHADED_SAMPLE || kind == GI_SAMPLE; }
 struct Ask {
   std::array<float, 3> place;
   uint32_t texel;
@@ -254,8 +256,10 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
     bool cosine;  // the directions as such rays are drawn: about the normal by the cosine (else any height over the face alike, both sides)
     bool planted = false;
   };
-  constexpr std::array<Row, 9> ROWS = {{{"sun", SUN, false, false}, {"torch, shading", TORCH, false, false}, {"torch, reuse", TORCH, true, false},
+  constexpr std::array<Row, 13> ROWS = {{{"sun", SUN, false, false}, {"torch, shading", TORCH, false, false}, {"torch, reuse", TORCH, true, false},
                                         {"torch, the lights' pass", LISTED_TORCH, false, false}, {"ambient", AMBIENT, false, true}, {"short bounce", BOUNCE, false, true},
+                                        {"a path's first ray", PATH, false, true}, {"a kept sample, reuse", REUSED_SAMPLE, false, false}, {"a kept sample, shading", SHADED_SAMPLE, false, false},
+                                        {"ReSTIR GI's kept sample", GI_SAMPLE, false, false},
                                         {"ambient from spots across the pixel", SPOT, false, true}, {"PLANTED the place itself, 1 mm on", FROM_THE_PLACE, false, false, true},
                                         {"PLANTED a spot off the triangle's plane", SPOT, false, true, true}}};
   const std::string spots_off_the_plane = Changed(functions, "return off - face.normal * dot(off, face.normal);", "return off;");
@@ -267,9 +271,8 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
       seen[index] = SeenAt(distance, lines, noise);
       const double cosine = row.cosine ? std::sqrt(Uniform(0.0, 1.0)) : Uniform(row.kind == SUN ? -1.0 : 0.0, 1.0);
       const Vector direction = Round(seen[index].normal, cosine);
-      const bool point = row.kind == TORCH || row.kind == LISTED_TORCH;
       asks[index] = {.place = Single(seen[index].place), .texel = tw_test::PackedNormal(seen[index].normal),
-                     .direction = Single(point ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
+                     .direction = Single(ToAPoint(row.kind) ? Along(seen[index].place, Uniform(2.0, 60.0), direction) : direction), .kind = row.kind};
     }
     size_t rays = 0;
     size_t own = 0;
@@ -310,7 +313,8 @@ void TestTarget(const std::string& source, const std::string& functions) {
       ++found;
     }
     Require(found == 2, "both torch rays are aimed again");
-    return text;
+    text = Changed(text, "    direction = hit - start;\n    reach = length(direction);\n", "    direction *= reach;\n    reach = length(direction);\n");
+    return Changed(text, "    direction = EyePlace(sample_position) - start;\n", "    direction = to_sample;\n");
   }();
   struct Row {
     const char* name;
@@ -318,7 +322,9 @@ void TestTarget(const std::string& source, const std::string& functions) {
     bool conservative;
     double planted_from;  // from this distance on the ray that is not aimed again has to be found
   };
-  constexpr std::array<Row, 3> ROWS = {{{"torch, reuse", TORCH, true, 100.0}, {"torch, shading", TORCH, false, 1000.0}, {"torch, the lights' pass", LISTED_TORCH, false, 1000.0}}};
+  constexpr std::array<Row, 6> ROWS = {{{"torch, reuse", TORCH, true, 100.0}, {"torch, shading", TORCH, false, 1000.0}, {"torch, the lights' pass", LISTED_TORCH, false, 1000.0},
+                                        {"a kept sample, reuse", REUSED_SAMPLE, false, 100.0}, {"a kept sample, shading", SHADED_SAMPLE, false, 1000.0},
+                                        {"ReSTIR GI's kept sample", GI_SAMPLE, false, 1000.0}}};
   for (const Row& row : ROWS) {
     std::string shares;
     std::string planted;
@@ -371,6 +377,9 @@ int main(int count, char** arguments) {
         Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
         + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
+        + Between(scene, "bool SampleHidden(", "\n}\n") + "struct RAB_Surface {\n  float3 position;\n  DrawnFace face;\n};\n"
+        + Between(ReadText(twattila / "dlaa_helper" / "rt_gi_bridge.hlsli"), "static const float GI_VISIBILITY_END", ";\n")
+        + Between(ReadText(twattila / "dlaa_helper" / "rt_gi_bridge.hlsli"), "bool GiSampleVisible(", "\n}\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_lights.hlsli"), "bool LightRayReaches(", "\n}\n") + "uint Marked(uint face, bool plant) {\n"
         + Between(ReadText(twattila / "rt_positions.cs_5_0.hlsl"), "  if (face != 0u && face < 0xFFFF0000u) {", "\n  }\n") + "  return face;\n}\n"
         + Between(ReadText(arguments[3]), "vec3 offsetRay(", "\n}\n") + spot;

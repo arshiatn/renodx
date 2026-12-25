@@ -4,7 +4,7 @@
 // (state.bin). There every slice that says it holds normals must hold those of the very frame whose places stand beside them, the
 // slice the next torches read those of the last frame that kept its places, and the next trace may only take them for its history
 // where that was the frame before (ambient_frame).
-// Cases: torches alone; paths alone (the texture is made by the torches: they come first, then go off); both; reflections first, with
+// Cases: torches alone; paths alone, after the torches and as the first ones in new textures (the paths make the kept normals then); both; reflections first, with
 // the water's places and other normals written before them; the reflections' water places over a kept slice (it holds none then); a
 // smaller view in the same textures; a skipped frame, and the frame right after the gap; a frame whose torch request never came; new
 // textures at another size, and the first trace after them (nothing held).
@@ -239,6 +239,8 @@ int main() {
       {.name = "a torch request that never came", .steps = {T, T, T, T | NO_TORCH_REQUEST}, .torches = 3, .history = false},
       {.name = "new textures", .steps = {T, T, T, T | IN_OTHER_SET, T | IN_OTHER_SET, T | IN_OTHER_SET}, .torches = 6},
       {.name = "the first trace of new textures", .steps = {T, T, T}, .torches = NOTHING, .newest = NOTHING, .before = NOTHING, .history = false},
+      {.name = "paths alone in new textures", .steps = {P, P}, .newest = 2, .before = 1, .history = false},
+      {.name = "paths alone in new textures, resized", .steps = {P | IN_OTHER_SET, P | IN_OTHER_SET}, .newest = 2, .before = 1, .history = false},
   };
   uint32_t failed = 0;
   for (const Case& run : cases) {

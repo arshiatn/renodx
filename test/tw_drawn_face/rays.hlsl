@@ -4,7 +4,7 @@
  */
 
 // The rays a surface pixel sends, written down instead of traced: the helper's own functions (THE_FUNCTIONS: their text cut from
-// rt_scene.hlsli, rt_di_surface.hlsli, rt_lights.hlsli and rt_positions.cs_5_0.hlsl by tests.cpp, with NVIDIA's offsetRay from her file)
+// rt_scene.hlsli, rt_di_surface.hlsli, rt_gi_bridge.hlsli, rt_lights.hlsli and rt_positions.cs_5_0.hlsl by tests.cpp, with NVIDIA's offsetRay from her file)
 // under a query that only keeps what it is given.
 #define select(condition, yes, no) ((condition) ? (yes) : (no))
 #define vec3 float3
@@ -31,6 +31,7 @@ struct KeptQuery {
 };
 #define SCENE_QUERY(flags) KeptQuery
 #define OCCLUDED_KIND_A_FROM(origin, direction, t_min, t_max, mask) Kept(origin, direction, t_min, t_max)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, t_max) Kept(origin, direction, t_min, t_max)
 #define NO_GRASS_SMOKE 0u
 #define RAY_FLAG_NONE 0u
 #define COMMITTED_TRIANGLE_HIT 1u
@@ -41,6 +42,10 @@ static const float light_size = 0.f;
 static float4 lights[1];
 float Random(uint4 seed) { return 0.f; }
 bool LightReal(uint light) { return false; }
+float3 EyePlace(float3 place) { return place; }
+float FirstRange() { return 1e7f; }
+bool FirstSkyOpen(float3 origin, float3 direction, float range, float t_min) { return true; }
+bool GiSampleIsSky(float sample_distance) { return false; }
 float3 LightPoint(float3 from, float3 place, float size, float2 random, bool real, out float chance) {
   chance = 1.f;
   return place;
@@ -105,6 +110,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else if (ask.kind == 6u) {  // a torch, by rt_lights
       lights[0] = float4(ask.direction, 1.f);
       LightRayReaches(0u, ask.place, false, 0u, 0u, face);
+    } else if (ask.kind == 9u) {  // a path's first ray (rt_path.hlsli PathTraceTexel)
+      Kept(RayStart(ask.place, face, ask.direction), ask.direction, RayBegin(face, PATH_RAY_TMIN), 1e7f);
+    } else if (ask.kind == 10u || ask.kind == 11u) {  // toward a kept sample, in the reuse or for the shading, by a way and a length from the place, as its callers give them
+      const float3 to_hit = ask.direction - ask.place;
+      SampleHidden(ask.place, face, ask.direction, normalize(to_hit), length(to_hit), (ask.kind == 10u) ? REUSE_RAY_OFFSET : SHADE_RAY_OFFSET);
+    } else if (ask.kind == 12u) {  // toward ReSTIR GI's
+      RAB_Surface surface;
+      surface.position = ask.place;
+      surface.face = face;
+      GiSampleVisible(surface, ask.direction, REUSE_RAY_OFFSET);
     } else if (ask.kind == 8u) {
       // The ambient from a spot across the pixel; the pixels beside it on the triangle's plane, as far apart as its slope to the view has them at 2160 lines, but
       // the right one, which shows another triangle: 0.15 of that gap higher.

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -39,6 +40,7 @@ class SkyTest {
     BesideAWall();
     House();
     Ridge();
+    UnderItsTriangle();
     WithTheSun();
     OntoItself();
     LostTargets();
@@ -247,6 +249,39 @@ class SkyTest {
     const PictureCamera camera = PictureCameraAt({0., 3., -6.}, 0., -0.5);
     Judge("Sky, a ridge of 45 degrees", &picture, camera, regions, 0.01, 12);
     Judge("Sky, a ridge of 45 degrees", &picture, camera, regions, 0.01, 8, "MUTANT_SENDERS_SKY");
+  }
+
+  // R-2725 N2b on open ground under an even sky, the draw's triangle level. P7: a pixel normal 115 degrees from the triangle's, as an overhang's straight up one:
+  // (1 + n.f) / 2 of its light comes from before the triangle. P7b: one sheet seen from behind, whose pixel holds its front's normal: the whole sky.
+  void UnderItsTriangle() {
+    const std::vector<uint32_t> solid(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false));
+    const std::vector<uint32_t> plant(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, true));
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+    struct Lean {
+      const char* name;
+      std::string normal;
+      double expected;
+    };
+    const double length = std::hypot(0.43, 0.9);
+    for (const Lean& lean : {Lean{"Sky, an overhang's normal over its triangle", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)", 0.5 * (1. - (0.43 / length))}, Lean{"Sky, a sheet seen from behind", "PICTURE_ONE_NORMAL=float3(0.f,-1.f,0.f)", 1.}}) {
+      Picture picture = Scene(EVEN);
+      picture.more_defines.push_back(lean.normal);
+      if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.SetDrawnNormals(solid)) return Check(false, std::string(lean.name) + ": the scene");
+      const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, [&](const Row4&) { return lean.expected; }}};
+      Judge(lean.name, &picture, camera, regions, 0.02, 8);
+      if (lean.expected == 1.) {
+        Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_SHEET_TURN");
+        continue;
+      }
+      Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_FIRST_FACE_RULE");
+      for (const bool marked : {false, true}) {
+        std::vector<Shown> shown;
+        if (!picture.SetDrawnNormals(marked ? plant : std::vector<uint32_t>{}) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": the passes");
+        const double light = MeanOf(shown[0].light).value;
+        Check(marked ? light > 1.1 * lean.expected : std::abs((light / lean.expected) - 1.) > 0.1,
+              std::format("control: {}, {}: {:.5f} for {:.5f}", lean.name, marked ? "the plant's bit" : "no drawn normal", light, lean.expected));
+      }
+    }
   }
 
   // What the sun adds is the same with the first surface's sky in the samples and without it: only the sky is worked out anew.

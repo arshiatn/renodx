@@ -561,6 +561,23 @@ class Picture {
   bool SetMotion(const std::vector<std::array<float, 2>>& motion) { return Set(motion_.Get(), motion); }
   bool SetSampleIds(const std::vector<uint32_t>& ids) { return Set(sample_ids_.Get(), ids); }
   bool SetDuplicationMap(const std::vector<std::array<uint8_t, 2>>& map) { return Set(duplication_map_.Get(), map); }
+  // The draws' triangle normals by pixel (tw_drawn_normal.hpp), this frame's and beside last frame's places; empty: a host without them.
+  bool SetDrawnNormals(const std::vector<uint32_t>& texels) {
+    if (texels.empty()) {
+      added.erase("geo_normals");
+      added.erase("previous_geo_normals");
+      return true;
+    }
+    if (geo_normals_ == nullptr) {
+      geo_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
+      previous_geo_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT, 3);
+    }
+    gpu_->Fill(geo_normals_.Get(), 0, texels.data(), 4);
+    for (uint32_t slice = 0; slice < 3; ++slice) gpu_->Fill(previous_geo_normals_.Get(), slice, texels.data(), 4);
+    added["geo_normals"] = {.resource = geo_normals_.Get(), .format = DXGI_FORMAT_R32_UINT};
+    added["previous_geo_normals"] = {.resource = previous_geo_normals_.Get(), .format = DXGI_FORMAT_R32_UINT};
+    return gpu_->Execute();
+  }
   // One of the two smoothed duplication maps (a frame's own: PtFrame::smoothed_set).
   bool SetSmoothed(uint32_t set, const std::vector<float>& map) { return Set(smoothed_[set].Get(), map); }
   std::vector<float> Smoothed(uint32_t set) { return As<float>(gpu_->ReadTexture(smoothed_[set].Get(), 4)); }
@@ -779,7 +796,7 @@ class Picture {
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
-  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
+  ComPtr<ID3D12Resource> positions_, previous_positions_, geo_normals_, previous_geo_normals_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;

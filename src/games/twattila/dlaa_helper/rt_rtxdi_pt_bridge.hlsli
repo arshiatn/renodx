@@ -709,7 +709,9 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   }
   const bool drawn = any(surface.face.normal != 0.f);
   // One sheet seen from behind, as TexelSurface's. Last frame's was kept turned and bent: not again.
+#if !defined(MUTANT_NO_SHEET_TURN)
   if (drawn && !surface.face.plant && !previous) surface.normal = PT_KEPT_NORMAL(NrdNormal(surface.normal, surface.face.normal, surface.view_direction));
+#endif
   // [OURS OP-256]: where the draw gave no normal a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.

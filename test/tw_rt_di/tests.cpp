@@ -2006,7 +2006,8 @@ int main(int argc, char** argv) {
     Weights last;
     Weights this_trace;
     CHECK(brighter(shipped[1], &last));
-    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
+    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position))",
+                                        "Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false), light_sample.position))"), &this_trace));
     const double error = 4.0 * std::sqrt(OWN_SHARE * (1.0 - OWN_SHARE) / PIXELS);
     const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - OWN_SHARE) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
                         && this_trace.wrong > 0;
@@ -3884,6 +3885,7 @@ int main(int argc, char** argv) {
         double history = 0.0;                          // what a pixel's reservoir counts after the temporal pass (mean)
         uint32_t memory_dark = 0, trace_dark = 0;      // pixels the sun does not wholly reach, by the memory's ray, by the trace's own
         uint32_t bits = 0;                             // pixels the torch reaches by rt_lights
+        double sun_share = 0.0;                        // the memory's share of the sun, the factor of the game's own sun light (mean)
       };
       const auto kept_lists = tile_lists;
       const auto kept_previous = previous;
@@ -3963,7 +3965,10 @@ int main(int argc, char** argv) {
         found->history = static_cast<double>(counted) / PIXELS;
         if (view.sunny) {
           const std::vector<uint8_t> shares = read_texture(share.Get(), 4);
-          for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) found->memory_dark += (half(shares, (size_t{pixel} * 2) + 1) == 1.0) ? 0 : 1;
+          for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+            found->memory_dark += (half(shares, (size_t{pixel} * 2) + 1) == 1.0) ? 0 : 1;
+            found->sun_share += half(shares, size_t{pixel} * 2) / PIXELS;
+          }
           return true;
         }
         const std::vector<uint8_t> light = read_texture(light_textures[0].Get(), 8);
@@ -4013,7 +4018,7 @@ int main(int argc, char** argv) {
       CHECK(make_pass(pair_shader, &pair));
       const Steps shipped_steps = {&passes[0], &passes[1], &passes[2], &passes[3], &pair};
       // The passes with one text changed (`second`: another), those of `changed` built anew.
-      std::array<std::array<Pass, 5>, 9> planted_passes;
+      std::array<std::array<Pass, 5>, 11> planted_passes;
       size_t planted_count = 0;
       const auto planted = [&](std::initializer_list<size_t> changed, const wchar_t* file, const char* from, const char* to, const Shader::Mutant& second, Steps* steps) {
         std::array<Pass, 5>& built = planted_passes[planted_count++];
@@ -4199,7 +4204,27 @@ int main(int argc, char** argv) {
       const bool sun_right = sun_lit.memory_dark == 0 && sun_lit.trace_dark == 0 && sun_through.memory_dark == 0 && sun_through.trace_dark == 0;
       const bool sun_faults = sun_asked.memory_dark == PIXELS && sun_asked.trace_dark == PIXELS && sun_near_side.memory_dark == PIXELS && sun_near_side.trace_dark == PIXELS;
 
-      const bool part35 = wall_right && wall_faults && slices_right && moves_right && moves_faults && card_right && card_faults && sun_right && sun_faults;
+      // P14: the wall seen from its other side holds its front's normal, away from the eye. The torches take it turned, the game's own sun light does not: the sun shines
+      // from that normal's side.
+      const auto show_level = [&](uint32_t height_byte) {
+        std::vector<std::array<uint32_t, 4>> shown_surface = surface;
+        for (auto& texel : shown_surface) texel[0] = 128u | (height_byte << 8) | (128u << 16) | (128u << 24);
+        fill(surface_texture.Get(), shown_surface.data(), 16);
+        fill(previous_surface_texture.Get(), shown_surface.data(), 16);
+        return execute();
+      };
+      Shown front, sheet, sheet_behind, sheet_sun, not_turned, sun_turned;
+      CHECK(show_level(255u) && look(shipped_steps, before, &front));
+      CHECK(show_level(0u) && look(shipped_steps, before, &sheet) && look(shipped_steps, behind, &sheet_behind) && look(shipped_steps, sun_behind, &sheet_sun));
+      {
+        Steps steps;
+        CHECK(planted({0, 1, 2, 3, 4}, BRIDGE, "if (surface.face.plant || all(surface.face.normal == 0.f)) return;", "return;", {}, &steps) && look(steps, before, &not_turned));
+        CHECK(planted({0, 1, 2, 3}, BRIDGE, "texel.x ^= surface.turned;  // the game multiplies the sun with its own normal", "", {}, &steps) && look(steps, sun_behind, &sun_turned));
+      }
+      const bool sheet_right = near_to(sheet.light, front.light) && near_to(sheet.matte, front.matte) && sheet_behind.lit == 0 && std::abs(sheet_sun.sun_share - 1.0) <= 0.01;
+      const bool sheet_faults = not_turned.lit == 0 && sun_turned.sun_share == 0.0;
+
+      const bool part35 = wall_right && wall_faults && slices_right && moves_right && moves_faults && card_right && card_faults && sun_right && sun_faults && sheet_right && sheet_faults;
       std::printf("%s 35 the drawn triangle: a torch behind the wall lights %u pixels and %u bits (0), before it %.5f of today's light, %u bits (%u); a reservoir counts %.3f (today %.3f), without the "
                   "last normals %.3f (1)%s\n   mutants: no rule %u pixels, %u bits; the ray's rule alone %u, the target's alone %u (0); the last normals of another slice %.3f (1)\n",
                   part35 ? "PASS" : "FAIL", hidden.lit, hidden.bits, lit.light / today.light, lit.bits, PIXELS, lit.history, today.history, unkept.history,
@@ -4216,6 +4241,9 @@ int main(int argc, char** argv) {
                   "%u, from the eye's side %u, %u (all)\n",
                   (card_right && card_faults) ? "" : " WRONG", card_lines.c_str(), (sun_right && sun_faults) ? "" : " WRONG", sun_lit.memory_dark, sun_lit.trace_dark, sun_through.memory_dark,
                   sun_through.trace_dark, sun_asked.memory_dark, sun_asked.trace_dark, sun_near_side.memory_dark, sun_near_side.trace_dark);
+      std::printf("   the wall seen from its other side%s: the torch before it %.5f of the turned normal's light (1), behind it %u pixels (0), the sun's share on the game's normal's side %.4f (1); mutants: "
+                  "not turned %u pixels (0), the sun asked with the turned normal %.4f (0)\n",
+                  (sheet_right && sheet_faults) ? "" : " WRONG", sheet.light / front.light, sheet_behind.lit, sheet_sun.sun_share, not_turned.lit, sun_turned.sun_share);
       failures += part35 ? 0 : 1;
       tile_lists = kept_lists;
       previous = kept_previous;
