@@ -2,6 +2,7 @@
 # where the test is built and run (default: the maintainer's excluded test folder).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Root = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Root -eq '') { $Root = $repairRoot }
 $testRoot = Join-Path $repairRoot 'test\tw_output_encoding'
@@ -18,7 +19,7 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 if ($LASTEXITCODE -ne 0) { throw 'Output encoding test compile failed' }
 & (Join-Path $testBuild 'output_encoding.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Output encoding test failed' }
-& (Join-Path $testBuild 'output_encoding.exe') control
+Invoke-Fault 'the control' { & (Join-Path $testBuild 'output_encoding.exe') control }
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see a missing "off" mark' }
 'Control failed as it must.'
 exit 0  # the last planted fault ended its program with an error, as it must

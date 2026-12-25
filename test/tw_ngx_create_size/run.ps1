@@ -3,6 +3,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Con
 # CONTROL_NGX_MODE_FIRST_IN_RANGE (Ray Reconstruction's mode before R-2322b M3): the run must FAIL.
 # -Real <folder>: that folder's nvngx_dlss.dll and nvngx_dlssd.dll answer and create every mode (amd64; the GPU).
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ngx_create_size'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -18,7 +19,7 @@ if ($Control) { $defines += '/DCONTROL_DLSS_LM_CREATE_AT_OPTIMAL' }
 if ($ModeControl) { $defines += '/DCONTROL_NGX_MODE_FIRST_IN_RANGE' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @defines /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\DLSS\include" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:ngx_create_size.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib version.lib @libraries
 if ($LASTEXITCODE -ne 0) { throw 'NGX create size test compile failed' }
-& (Join-Path $testBuild 'ngx_create_size.exe')
+Invoke-Fault 'the control' { & (Join-Path $testBuild 'ngx_create_size.exe') } -IsFault ($Control -or $ModeControl)
 if ($LASTEXITCODE -ne 0) { throw 'NGX create size test failed' }
 if ($Real -ne '') {
   & (Join-Path $testBuild 'ngx_create_size.exe') --real (Resolve-Path -LiteralPath $Real).Path

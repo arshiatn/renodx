@@ -6,6 +6,7 @@
 param([string]$Revision = '', [ValidateSet('', 'flag', 'slot', 'row', 'install')][string]$Fault = '', [string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
   [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sun_draw_ao" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))), [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twthronesofbritannia.include' }
 $external = Join-Path $tree 'external'
@@ -35,7 +36,7 @@ if ($Fault) { $arm = "${arm}_$Fault" }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sun_draw_ao (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  & (Join-Path $BuildDir 'sun_draw_ao.exe') "$sources\src\games\twrome2\addon.cpp" "$sources\src\games\twthronesofbritannia\addon.cpp" $Dumps (Join-Path $Include 'embed') @planted |
+  Invoke-Fault $arm { & (Join-Path $BuildDir 'sun_draw_ao.exe') "$sources\src\games\twrome2\addon.cpp" "$sources\src\games\twthronesofbritannia\addon.cpp" $Dumps (Join-Path $Include 'embed') @planted } -IsFault ($arm -ne 'tree') |
       Tee-Object -FilePath (Join-Path $BuildDir "run_$arm.txt")
   if ($LASTEXITCODE -ne 0) { throw "The test failed ($arm)" }
 } finally {

@@ -3,6 +3,7 @@
 # The run holds a shared ticket of tools/tw's GPU lock; -NoLock: the caller holds one. -Step build: the exes alone (through the build queue), run: what is built.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_soldier_motion') (Split-Path -Leaf $repoRoot) }
@@ -58,7 +59,7 @@ try {
   & (Join-Path $OutDir 'soldier_motion.exe')
   if ($LASTEXITCODE -ne 0) { $failed += 'the test' }
   foreach ($control in $Controls) {
-    & (Join-Path $OutDir "soldier_motion$($control.Name).exe") $control.Part $control.Name
+    Invoke-Fault "control $($control.Name)" { & (Join-Path $OutDir "soldier_motion$($control.Name).exe") $control.Part $control.Name }
     if ($LASTEXITCODE -ne 0) { $failed += "control $($control.Name)" }
   }
 } finally {

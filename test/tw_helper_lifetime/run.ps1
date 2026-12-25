@@ -45,6 +45,7 @@ if (-not $RunOnly) {
 }
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 # One run of the test at a time, ended after $Minutes (more than twice a quiet PC's: a step that never comes ends the test by
 # itself, after END_LIMIT).
 function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
@@ -77,7 +78,7 @@ try {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 15)
+      $output = @(Invoke-Fault "CONTROL $($control.Define)" { Invoke-LifetimeTest $controlRoot @('--real', 'old') 15 })
       $output
       if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
       if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {

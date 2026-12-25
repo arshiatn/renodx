@@ -19,6 +19,7 @@
 # already holds the GPU lock.
 param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_light_copy'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_rt_light_copy_test' }
@@ -78,7 +79,7 @@ try {
   $hashes = @{}
   foreach ($name in $sources.Keys) {
     "== $name"
-    $output = @(& (Join-Path $testBuild 'rt_light_copy_gpu.exe') (Join-Path $testBuild "$name.cso"))
+    $output = @(Invoke-Fault "the $name" { & (Join-Path $testBuild 'rt_light_copy_gpu.exe') (Join-Path $testBuild "$name.cso") } -IsFault ($name -eq 'mutant'))
     $code = $LASTEXITCODE
     $output
     $hashes[$name] = ($output | Select-String -Pattern 'FNV-1a ([0-9a-f]+)').Matches | ForEach-Object { $_.Groups[1].Value }

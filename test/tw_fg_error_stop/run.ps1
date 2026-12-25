@@ -3,6 +3,7 @@
 # tools/tw's GPU lock. -Source: another tree (a commit before R-2382) with its -Helper: the control, whose E1 must fail.
 param([Parameter(Mandatory)][string]$Helper, [string]$Source = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sourceRoot = if ($Source -ne '') { (Resolve-Path -LiteralPath $Source).Path } else { $repairRoot }
 $realRoot = (Resolve-Path -LiteralPath $Helper).Path
@@ -18,7 +19,7 @@ if (-not $NoLock -and (Test-Path -LiteralPath $lockModule)) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_fg_error_stop (GPU)' -Kind shared -SettleS 0
 }
 try {
-  & (Join-Path $realRoot 'fg_error_stop.exe')
+  Invoke-Fault 'the control' { & (Join-Path $realRoot 'fg_error_stop.exe') } -IsFault ($Source -ne '')
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

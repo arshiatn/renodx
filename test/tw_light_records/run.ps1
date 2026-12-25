@@ -15,6 +15,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
       [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_light_records'
 $testbin = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin'
@@ -79,17 +80,22 @@ if (Test-Path -LiteralPath $lockModule) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_light_records $Limits ($Architecture)" -SettleS 0 @ticket
 }
 try {
-  $run = Start-Process (Join-Path $build 'light_records.exe') -ArgumentList (@($mode) + @($Logs | ForEach-Object { "`"$_`"" })) -NoNewWindow -PassThru -RedirectStandardOutput "$build\last_run.txt"
-  $null = $run.Handle
-  $ended = $run.WaitForExit(120000)
-  if (-not $ended) { $run.Kill(); $run.WaitForExit() }
+  # room: or the read of the row `full` runs off the 1 MB readback's end: an access violation right after the row before it.
+  $past = { param($code, $lines) $Limits -eq 'room' -and $code -eq -1073741819 -and $lines[-1] -match '^PASS log unlit:' }
+  $printed = @(Invoke-Fault "the old limit ($Limits)" {
+      $run = Start-Process (Join-Path $build 'light_records.exe') -ArgumentList (@($mode) + @($Logs | ForEach-Object { "`"$_`"" })) -NoNewWindow -PassThru -RedirectStandardOutput "$build\last_run.txt"
+      $null = $run.Handle
+      $ended = $run.WaitForExit(120000)
+      if (-not $ended) { $run.Kill(); $run.WaitForExit() }
+      Get-Content -LiteralPath "$build\last_run.txt"
+      if (-not $ended) { throw 'Light records test: no end after 120 s, stopped' }
+      $global:LASTEXITCODE = $run.ExitCode
+    } -IsFault (-not $Time -and $Limits -ne 'new') -OtherVerdict $past)
+  $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
-$printed = Get-Content -LiteralPath "$build\last_run.txt"
 $printed
-if (-not $ended) { throw 'Light records test: no end after 120 s, stopped' }
-$code = $run.ExitCode
 'exit code 0x{0:X8}' -f $code
 if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
@@ -97,8 +103,6 @@ if ($Time -or $Limits -eq 'new') {
   $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)'
                  turn = 'FAIL all: the last torch'; cut = 'FAIL all: after a camera cut \(three'; views = 'FAIL all: a torch of two views'; off = 'FAIL all: the row off'; battle = 'FAIL all: the next battle'; note = 'FAIL all: a camera 1 km away'; late = 'FAIL all: after a camera cut seen only'; dark = 'FAIL all: torches that are off'
                  camera = 'FAIL log view: .* 0 hold their own'; unlit = 'FAIL log unlit: 0 of' }[$Limits]
-  # room: or the read of the row `full` runs off the 1 MB readback's end: an access violation right after the row before it.
-  $past = $Limits -eq 'room' -and $code -eq -1073741819 -and @($printed)[-1] -match '^PASS log unlit:'
-  if (-not $past -and ($code -ne 1 -or -not ($printed -match $expected))) { throw "The old limit ($Limits) was not caught" }
+  if (-not (& $past $code $printed) -and ($code -ne 1 -or -not ($printed -match $expected))) { throw "The old limit ($Limits) was not caught" }
   "CAUGHT: $Limits"
 }

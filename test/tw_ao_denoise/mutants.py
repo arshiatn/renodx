@@ -11,6 +11,7 @@ import argparse
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,13 +83,19 @@ def main():
                     missed += 1
                     print(f"FAIL mutant {what} does not build: {build.stdout[-300:]}")
                 continue
-            run = subprocess.run([str(arguments.exe), str(tree), str(arms), str(arms_tree), test], capture_output=True, text=True, timeout=120)
+            # Another exit code than 0 and 1 is no verdict (a crash, no memory): once more, as test\tw_fault_run.ps1.
+            for wait in (10, 0):
+                run = subprocess.run([str(arguments.exe), str(tree), str(arms), str(arms_tree), test], capture_output=True, text=True, timeout=120)
+                if run.returncode in (0, 1):
+                    break
+                print(f"mutant {what}: no verdict, its program ended with exit code 0x{run.returncode & 0xFFFFFFFF:08X}")
+                time.sleep(wait)
         finally:
             path.write_bytes(original)
         named = [line for line in run.stdout.splitlines() if line.startswith("FAIL ") and words in line]
         seen = run.returncode == 1 and bool(named)
         missed += not seen
-        print(f"{'PASS' if seen else 'FAIL'} CONTROL mutant {what}: {named[0] if named else 'no test sees it'}")
+        print(f"{'PASS' if seen else 'FAIL'} CONTROL mutant {what}: {'NOT JUDGED' if run.returncode not in (0, 1) else named[0] if named else 'no test sees it'}")
     print(f"{'PASS' if missed == 0 else 'FAIL'} mutants: {len(MUTANTS) - missed} of {len(MUTANTS)} {'built' if building else 'seen'}")
     return 1 if missed else 0
 

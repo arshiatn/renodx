@@ -161,7 +161,7 @@ void Check(bool passed, const char* format, ...) {
 void Require(bool passed, const char* what) {
   if (passed) return;
   std::printf("FAIL setup: %s\n", what);
-  std::exit(1);
+  std::exit(2);
 }
 
 std::vector<uint8_t> ReadFile(const std::string& path) {

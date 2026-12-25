@@ -1652,7 +1652,7 @@ std::map<uint32_t, std::filesystem::path> CensusFiles(const std::vector<Reader>&
 
 int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& dumps, const std::filesystem::path& packs, bool all,
           const std::set<uint32_t>& only, const std::filesystem::path& fold_table) {
-  if (!CreateDevice()) return 1;
+  if (!CreateDevice()) return 2;
   uint32_t unread = 0;
   const auto readers = Readers(site_rows, &unread);
   int failures = 0;
@@ -2256,7 +2256,7 @@ int main(int argc, char** argv) {
     if (name == "twins" || name == "chain") {
       uint32_t unread = 0;
       const auto files = CensusFiles(Readers(golden_path, &unread), dumps, argv[6]);
-      if (!CreateDevice()) return 1;
+      if (!CreateDevice()) return 2;
       if (name == "twins") return Twins(files, argv[7], only);
       const auto part = (slash == std::string::npos) ? std::pair(1u, 1u) : std::pair(static_cast<uint32_t>(std::stoul(rest)), static_cast<uint32_t>(std::stoul(rest.substr(slash + 1))));
       return Chain(files, only, part.first, part.second);

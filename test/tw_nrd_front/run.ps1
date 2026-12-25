@@ -147,7 +147,7 @@ $faults = @(foreach ($mutant in $tested) {
 & $exe @given translate
 if ($LASTEXITCODE -ne 0) { throw 'NRD front: the shaders'' translation failed' }
 foreach ($fault in $faults) { $null = & $exe @given translate @($fault.Arguments) }  # one that doesn't compile says so in its run
-$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note } })
+$runs = @(@{ Exe = $exe; Arguments = $given; Note = 'tw_nrd_front (GPU)' }) + @($faults | ForEach-Object { @{ Exe = $exe; Arguments = $given + $_.Arguments; Note = $_.Note; IsFault = $true } })
 $missed = 0
 $index = -1
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSCommandPath -Lock $Lock -NoLock:$NoLock | ForEach-Object {
@@ -158,7 +158,7 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSComm
     $fault = $faults[$index]
     if ($_.Code -ne 1 -or @($_.Lines | Where-Object { $_.StartsWith("FAIL $($fault.Row):") }).Count -ne 1) {
       ++$missed
-      "MUTANT NOT CAUGHT by $($fault.Row)`: $($fault.Before) -> $($fault.After)"
+      "MUTANT $(if ($_.NoVerdict) { "NOT JUDGED ($($_.NoVerdict))" } else { 'NOT CAUGHT' }) by $($fault.Row)`: $($fault.Before) -> $($fault.After)"
       $_.Lines
     }
   }

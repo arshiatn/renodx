@@ -13,6 +13,7 @@ param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game 
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repo 'external'
 if (-not $Tree) { $Tree = $repo }
@@ -78,7 +79,7 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_at_sun (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 4 -NeedRamGb 5
 }
 try {
-  $lines = @(& $exe (Join-Path $Out 'frames\frames.txt') $addon @Dumps)
+  $lines = @(Invoke-Fault "the fault '$Fault'" { & $exe (Join-Path $Out 'frames\frames.txt') $addon @Dumps } -IsFault ($Fault -ne ''))
   $code = $LASTEXITCODE
   $lines
   if ($Fault) {

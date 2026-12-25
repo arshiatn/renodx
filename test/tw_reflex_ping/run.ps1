@@ -2,6 +2,7 @@
 # -Before: the reflex.hpp before R-2759 (a ping read first carried the next frame's number): each check of such a ping has to refuse it, no other.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir, [string]$Before, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
@@ -73,7 +74,7 @@ $failed = @()
 & "$testBuild\reflex_ping.exe"
 if ($LASTEXITCODE -ne 0) { $failed += 'the test' }
 foreach ($name in $faults.Keys) {
-  $lines = @(& "$testBuild\fault_$name.exe")
+  $lines = @(Invoke-Fault "fault $name" { & "$testBuild\fault_$name.exe" } -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
   $refusals = @($lines -match '^FAIL')
   $caught = $LASTEXITCODE -ne 0 -and $refusals.Count -ne 0
   "$(if ($caught) { 'CAUGHT' } else { 'MISSED' }): fault $name, $($refusals.Count) checks refuse it"
@@ -81,7 +82,7 @@ foreach ($name in $faults.Keys) {
   if (-not $caught) { $failed += $name }
 }
 if ($Before) {
-  $lines = @(& "$testBuild\reflex_before.exe")
+  $lines = @(Invoke-Fault 'the older reflex.hpp' { & "$testBuild\reflex_before.exe" } -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
   $read_first = @($lines -match '^(PASS|FAIL): .*a ping read first')
   $refused = @($read_first -match '^FAIL').Count
   $others = @($lines -match '^FAIL' -notmatch 'a ping read first').Count

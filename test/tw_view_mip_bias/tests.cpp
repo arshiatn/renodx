@@ -36,7 +36,7 @@ int main() {
   ComPtr<ID3D11Device> device;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr))) {
     std::printf("FAIL: no device\n");
-    return 1;
+    return 2;
   }
   const D3D11_BUFFER_DESC desc = {.ByteWidth = VIEW_BYTES, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
                                   .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};

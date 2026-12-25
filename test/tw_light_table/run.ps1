@@ -6,6 +6,7 @@
 # 'none' = without). -Step build (inside build_lock: everything but the card), then -Step run; without it both.
 param([Parameter(Mandatory = $true)][string]$Before, [string]$Out = '', [string]$Log = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_light_table') (Split-Path -Leaf $repairRoot) }
@@ -23,7 +24,7 @@ if ($Step -ne 'run') {
   function Invoke-MakerTest([string]$Folder, [string[]]$Replay) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Folder" "/I$twattila" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\light_table.exe" /link d3d11.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "place table test compile failed ($Folder)" }
-    & "$Folder\light_table.exe" maker @Replay | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
+    Invoke-Fault (Split-Path -Leaf $Folder) { & "$Folder\light_table.exe" maker @Replay } -IsFault ($Folder -ne $good) | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
     return $LASTEXITCODE
   }
   $header = [IO.File]::ReadAllText((Join-Path $twattila 'rt_light_table.hpp')).Replace("`r`n", "`n")

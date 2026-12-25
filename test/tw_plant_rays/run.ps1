@@ -10,6 +10,7 @@
 param([Parameter(Mandatory = $true)][string]$OutDir, [Parameter(Mandatory = $true)][string]$Meshes, [string]$Tree = '', [string]$Include = '',
       [switch]$Base, [switch]$Sway, [string]$Game = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $testRoot = $PSScriptRoot
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Tree -eq '') { $Tree = $repairRoot }
@@ -54,7 +55,7 @@ try {
     $hlsl = Join-Path $Tree 'src\games\twattila'
     & (Join-Path $OutDir 'plant_sway.exe') $Meshes $Game $hlsl | Tee-Object -FilePath (Join-Path $OutDir 'last_sway.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Plant sway test failed' }
-    & (Join-Path $OutDir 'plant_sway_weightless.exe') $Meshes $Game $hlsl weightless | Tee-Object -FilePath (Join-Path $OutDir 'last_sway_control.txt')
+    Invoke-Fault 'the control without the sway weight' { & (Join-Path $OutDir 'plant_sway_weightless.exe') $Meshes $Game $hlsl weightless } | Tee-Object -FilePath (Join-Path $OutDir 'last_sway_control.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Plant sway control failed (the missing test of the sway weight was not found)' }
   } else {
     & (Join-Path $OutDir 'plant_rays.exe') $Meshes | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')

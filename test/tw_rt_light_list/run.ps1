@@ -4,6 +4,7 @@
 # files ('' = the default runs of 12-18; 'none' = known answers only).
 param([string]$Out = '', [string]$Logs = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_rt_light_list') (Split-Path -Leaf $repairRoot) }
@@ -17,7 +18,7 @@ Set-Location -LiteralPath $Out
 function Invoke-LightListTest([string]$Folder, [string[]]$Replay) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /DNOMINMAX "/I$Folder" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\light_list.exe" | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "light list test compile failed ($Folder)" }
-  & "$Folder\light_list.exe" @Replay | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
+  Invoke-Fault (Split-Path -Leaf $Folder) { & "$Folder\light_list.exe" @Replay } -IsFault ($Folder -ne $good) | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
   return $LASTEXITCODE
 }
 

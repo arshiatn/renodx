@@ -6,6 +6,7 @@
 param([Parameter(Mandatory)][string]$GameShaders, [string]$Old = '', [string]$Out = '', [string]$Source = '', [string[]]$Planted = @(), [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $Out) { $Out = Join-Path $root 'build\tw_wh3_before_tm_test' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -28,7 +29,7 @@ try {
     $env:RENODX_TW_TEST_PLANTED = $number
     $arguments = @($GameShaders, $Out) + @($parts -split ' ' | Where-Object { $_ })
     if ($parts -eq 'old') { $arguments += $Old }
-    Invoke-OnCard -Exe $program -Arguments $arguments -Minutes 1.5 -VramGb 6 -RamGb 5 -NoLock
+    Invoke-Fault "planted fault $number" { Invoke-OnCard -Exe $program -Arguments $arguments -Minutes 1.5 -VramGb 6 -RamGb 5 -NoLock } -IsFault ($number -ne '0')
     if (($LASTEXITCODE -eq 0) -ne ($number -eq '0')) { $bad += $(if ($number -eq '0') { "the frame ($parts)" } else { "planted fault $number (not seen)" }) }
   }
 } finally {

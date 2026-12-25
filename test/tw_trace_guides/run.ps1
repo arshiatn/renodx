@@ -15,6 +15,7 @@
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -58,7 +59,7 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments) {
   $record = $null
   if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 3 -SettleS 0 -Lock $Lock }
   try {
-    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $lines = @(Invoke-Fault (Split-Path -Leaf $Exe) { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault ((Split-Path -Leaf $Exe) -match '_M\d+\.exe$') -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
     $code = $LASTEXITCODE
   } finally {
     if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }

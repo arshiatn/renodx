@@ -333,7 +333,7 @@ class Card {
   Card() {
     if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_))) {
       std::printf("FAIL  no device\n");
-      std::exit(1);
+      std::exit(2);
     }
     static constexpr char VERTEX[] = R"(
       cbuffer lights : register(b0) { float4 g_light; };
@@ -382,7 +382,7 @@ class Card {
     Pixel pixel;
     if (code.empty() || FAILED(device_->CreatePixelShader(code.data(), code.size(), nullptr, &pixel.shader)) || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&pixel.reflection)))) {
       Report(false, "no shader " + path.string());
-      std::exit(1);
+      std::exit(2);
     }
     return pixel;
   }
@@ -476,7 +476,7 @@ class Card {
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
       Report(false, std::format("the card gave no picture back ({:08X})", static_cast<uint32_t>(device_->GetDeviceRemovedReason())));
-      std::exit(1);
+      std::exit(2);
     }
     for (uint32_t y = 0; y < SIZE; ++y) std::memcpy(&picture[size_t{y} * SIZE], static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch), SIZE * 16);
     context_->Unmap(staging_.Get(), 0);

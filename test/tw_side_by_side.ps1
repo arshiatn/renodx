@@ -1,10 +1,14 @@
 # Dot-sourced by the tests' run.ps1: a test's many runs of its programs (its parts, its planted faults) side by side.
 
+. (Join-Path $PSScriptRoot 'tw_fault_run.ps1')
+
 # The runs of $Runs, each a table: Exe, Arguments, Note, and with -Minutes the most it may take. At most $AtOnce run at a time, each with a
 # shared ticket of tools/tw's GPU lock of its own (its measured need), asked for when its turn comes and given back at its end. With -NoLock
 # (the caller holds ONE ticket), and on a PC without the lock, they run one after the other. -NoTicket: side by side without any, for
-# compilers in a build slot (at most two). A run's Folder: where it starts (default: its program's).
-# Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket).
+# compilers in a build slot (at most two). A run's Folder: where it starts (default: its program's). A run's IsFault: a planted fault's program; an end that is
+# no verdict (tw_fault_run.ps1) is repeated once, one that was stopped is not.
+# Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket), NoVerdict (a planted fault's: why
+# its last run judged nothing either; '' for a verdict).
 function Invoke-SideBySide {
   param([Parameter(Mandatory)][object[]]$Runs, [int]$AtOnce = 6, [double]$VramGb = 1, [double]$RamGb = 1, [double]$Minutes = 5, [string]$Script = $PSCommandPath, [string]$Lock = '', [switch]$NoLock, [switch]$NoTicket)
   $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
@@ -52,11 +56,20 @@ function Invoke-SideBySide {
         foreach ($argument in $one, $run, $lockModule, $Script, $Lock, $VramGb, $RamGb, $Minutes) {
           if ($argument -is [scriptblock]) { $null = $shell.AddScript($argument.ToString()) } else { $null = $shell.AddArgument($argument) }
         }
-        @{ Shell = $shell; Handle = $shell.BeginInvoke(); Note = $run.Note }
+        @{ Shell = $shell; Handle = $shell.BeginInvoke(); Note = $run.Note; Run = $run; Began = Get-Date }
       })
     foreach ($each in $begun) {
       $answer = @($each.Shell.EndInvoke($each.Handle)) | Select-Object -Last 1
       if ($answer -isnot [hashtable]) { throw "$($each.Note): not run" }
+      if ($each.Run.IsFault) {
+        $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+        if ($answer.NoVerdict -ne '' -and $answer.Code -ne -1 -and (Wait-FaultAgain $each.Note $answer.NoVerdict $each.Began)) {
+          $again = @{} + $each.Run
+          $again.IsFault = $false
+          $answer = Invoke-SideBySide -Runs $again -VramGb $VramGb -RamGb $RamGb -Minutes $Minutes -Script $Script -Lock $Lock -NoLock:$NoLock -NoTicket:$NoTicket
+          $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+        }
+      }
       $answer
     }
   } finally {

@@ -3,10 +3,12 @@
 # folder (test programs only in the maintainer's excluded folders). -Step build | run: one half alone.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_census') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_census'
 $external = Join-Path $repairRoot 'external'
 $programs = @('forward_census', 'forward_census_target_index')
+$frame = '1. the planted frame'  # tests.cpp's line before it
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -39,11 +41,12 @@ $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_census' -Kind s
 try {
   & (Join-Path $Out "$($programs[0]).exe")
   $code = $LASTEXITCODE
-  $null = & (Join-Path $Out "$($programs[1]).exe")
+  # The planted fault reads outside the list: an access violation in the planted frame is its own end.
+  $said = @(Invoke-Fault $programs[1] { & (Join-Path $Out "$($programs[1]).exe") } -OtherVerdict { param($code, $lines) $code -eq -1073741819 -and $lines[-1] -eq $frame })
   $fault = $LASTEXITCODE
 } finally {
   Exit-GpuLock -Record $record
 }
 if ($code -ne 0) { throw 'forward census test failed' }
-if ($fault -eq 0) { throw 'CONTROL: the targets asked for by their index passed' }
+if ($fault -eq 0 -or $said -notcontains $frame) { throw 'CONTROL: the targets asked for by their index passed' }
 "FORWARD CENSUS: PASS; the planted fault is caught (exit $fault)"

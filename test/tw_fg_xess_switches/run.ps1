@@ -19,6 +19,7 @@ if (-not $NoBuild) {
 }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { exit 0 }
 . "$root\test\tw_run_on_card.ps1"
+. "$root\test\tw_fault_run.ps1"
 $codes = @{}
 foreach ($run in @(@('new', $Helper), @('control', $Control))) {
   $name, $source = $run
@@ -29,7 +30,8 @@ foreach ($run in @(@('new', $Helper), @('control', $Control))) {
   Copy-Item "$Out\fg_xess_switches.exe" $folder -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxess_fg.dll" -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxell.dll" -Force
-  Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 4 -VramGb 3 -RamGb 2 -NoLock:$NoLock
+  # Its exit code: a bit for each of its four parts that failed.
+  Invoke-Fault $name { Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 4 -VramGb 3 -RamGb 2 -NoLock:$NoLock } -IsFault ($name -eq 'control') -OtherVerdict { param($code) $code -in 0..15 }
   $codes[$name] = $LASTEXITCODE
 }
 if ($codes.new -ne 0) { "VERDICT FAIL: exit $($codes.new)"; exit 1 }

@@ -6,6 +6,7 @@
 # pictures. -Out: the folder of the programs.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
@@ -55,7 +56,7 @@ try {
   & (Join-Path $testBuild 'nrd_jitter.exe') $testBuild $Pictures
   $code = $LASTEXITCODE
   if (-not $NoMutants) {
-    $said = @(& (Join-Path $testBuild 'mutant.exe') $testBuild)
+    $said = @(Invoke-Fault 'the turned jitter' { & (Join-Path $testBuild 'mutant.exe') $testBuild })
     if ($LASTEXITCODE -ne 1 -or @($said | Where-Object { $_.StartsWith('FAIL J2') }).Count -eq 0) {
       $said
       throw 'NRD jitter: the turned jitter passed'

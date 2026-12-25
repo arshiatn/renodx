@@ -9,6 +9,7 @@
 param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample_1222'),
       [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = 'a4f1be9'
 $sandboxCommit = '9262280'  # the occlusion signals' settings, which main no longer has
@@ -246,7 +247,7 @@ try {
   $missed = 0
   for ($i = 0; $i -lt $mutants.Count; ++$i) {
     $row, $before, $after = $mutants[$i]
-    $said = @(& (Join-Path $testBuild "mutant_$i.exe"))
+    $said = @(Invoke-Fault "mutant $i ($row)" { & (Join-Path $testBuild "mutant_$i.exe") })
     $caught = $LASTEXITCODE -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
     if (-not $caught) {
       ++$missed

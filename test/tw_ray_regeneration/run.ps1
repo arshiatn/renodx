@@ -6,6 +6,7 @@
 # -Bin: the folder of dxc.exe. -Fsr: AMD's kit (Kits\FidelityFX). -Out: the test's folder.
 param([ValidateSet('build', 'run')][string]$Step = 'build', [string[]]$Cells = @(), [switch]$Mutants, [string]$Bin = '', [string]$Fsr = '', [string]$Out = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $Cells = @($Cells | ForEach-Object { $_ -split ',' })  # one word through powershell -File
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -128,7 +129,8 @@ try {
     foreach ($change in $changes) {
       if ($Cells.Count -ne 0 -and $Cells -notcontains $change[0]) { continue }
       $log = Join-Path $Out "mutant_$($change[0]).txt"
-      & (Join-Path $Out "driver_$($change[0]).exe") $Out $change[1] 2>&1 | Out-File -FilePath $log -Encoding utf8
+      # throw_ends: the throw that nothing catches ends the program itself (abort: 0xC0000409, or 3).
+      Invoke-Fault "the mutant $($change[0])" { & (Join-Path $Out "driver_$($change[0]).exe") $Out $change[1] 2>&1 } -OtherVerdict { param($code) $change[0] -eq 'throw_ends' -and $code -in 3, -1073740791 } | Out-File -FilePath $log -Encoding utf8
       $lines = @(Get-Content -LiteralPath $log | Where-Object { $_ -like 'FAIL *' })
       if ($LASTEXITCODE -eq 0) {
         $failed = $true

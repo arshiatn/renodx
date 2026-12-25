@@ -155,10 +155,11 @@ if ($Cost -or $SeaTake -or $CardsTake) {
   # The whole in three runs: the two longest parts, and all but these.
   $shares = @(if ($Parts -eq 'all') { 'sea', 'numbers', '-sea,numbers' } else { $Parts })
   $runs = @($shares | ForEach-Object { @{ Exe = Join-Path $testBuild 'motion_rigid.exe'; Arguments = $twattila, $dump, $_, $Rope; Note = "tw_motion_rigid $_ (GPU)" } }) +
-    @($Controls | ForEach-Object { @{ Exe = Join-Path $testBuild "motion_rigid_$($_.Name).exe"; Arguments = $twattila, $dump, $_.Part, $Rope, $_.Name; Note = "tw_motion_rigid $($_.Name) (GPU)" } })
+    @($Controls | ForEach-Object { @{ Exe = Join-Path $testBuild "motion_rigid_$($_.Name).exe"; Arguments = $twattila, $dump, $_.Part, $Rope, $_.Name; Note = "tw_motion_rigid $($_.Name) (GPU)"; IsFault = $true } })
   $exits = @()
   Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 30 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
     $_.Lines
+    if ($_.NoVerdict) { "NOT JUDGED: a control, $($_.NoVerdict)" }
     $exits += $_.Code
   }
 }

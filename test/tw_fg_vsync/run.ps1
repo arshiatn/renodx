@@ -4,6 +4,7 @@
 # -Out: the build folder.
 param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fg_vsync') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -28,7 +29,7 @@ foreach ($build in @(@('fg_vsync', 'src/games/twattila/frame_generation.hpp'), @
 }
 & (Join-Path $Out 'fg_vsync.exe')
 if ($LASTEXITCODE -ne 0) { throw 'FG V-Sync test failed' }
-$planted = & (Join-Path $Out 'fg_vsync_planted.exe')
+$planted = Invoke-Fault 'the planted fault' { & (Join-Path $Out 'fg_vsync_planted.exe') }
 if ($LASTEXITCODE -eq 0) { throw 'FAIL: the planted fault was not caught' }
 "PASS: the planted fault is caught ($(@($planted)[-1]))"
 exit 0  # the last planted fault ended its program with an error, as it must

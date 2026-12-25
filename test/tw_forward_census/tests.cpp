@@ -641,6 +641,7 @@ bool Run() {
   twattila::frame_history::render_width.store(SIZE);
   twattila::frame_history::render_height.store(SIZE);
 
+  std::printf("1. the planted frame\n");  // run.ps1 knows by it where the planted fault ended the program
   std::string log;
   CHECK(Census(&fixture, Change::NONE, &log));
   const auto expected = Lines(EXPECTED);

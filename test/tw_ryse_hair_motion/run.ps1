@@ -10,6 +10,7 @@ if ($Fxc -eq '') { $Fxc = Join-Path $root 'bin\fxc.exe' }
 $build = if ($OutDir -ne '') { $OutDir } else { Join-Path $root 'build\tw_ryse_hair_motion_test' }
 $source = Join-Path $root 'src\games\rysesonofrome'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 
@@ -80,7 +81,7 @@ try {
     $folder = Join-Path $build $name
     $arguments = @($GameShaders, $folder)
     if ($option -ne '') { $arguments += $option }
-    $output = Invoke-OnCard -Exe (Join-Path $folder "$exe.exe") -Arguments $arguments -Minutes 2 -NoLock
+    $output = Invoke-Fault "FAULT $label" { Invoke-OnCard -Exe (Join-Path $folder "$exe.exe") -Arguments $arguments -Minutes 2 -NoLock } -IsFault ($name -ne 'clean' -or $option -ne '')
     $code = $LASTEXITCODE
     if ($name -eq 'clean' -and $option -eq '') {
       $output

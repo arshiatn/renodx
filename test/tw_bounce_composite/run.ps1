@@ -11,6 +11,7 @@ param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '', [string]$Nrd = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -175,11 +176,11 @@ try {
       Copy-Item -Force -LiteralPath $path -Destination $folder
       $path = Join-Path $folder (Split-Path -Leaf $path)
       Push-Location $folder
-      $lines = @(& $path)
+      $lines = @(Invoke-Fault $program[0] { & $path } -IsFault ($program[0] -ne ''))
       $code = $LASTEXITCODE
       Pop-Location
     } else {
-      $lines = @(& $path $repairRoot $Dump)
+      $lines = @(Invoke-Fault $program[0] { & $path $repairRoot $Dump } -IsFault ($program[0] -ne ''))
       $code = $LASTEXITCODE
     }
     if ($program[0] -eq '') {

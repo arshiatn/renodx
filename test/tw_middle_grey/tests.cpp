@@ -75,7 +75,7 @@ void Case(const std::string& what, const std::vector<ComPtr<ID3D11Resource>>& fr
 int main() {
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("FAIL  no device\n");
-    return 1;
+    return 2;
   }
   Case("each frame the points of three frames before", {Points(0.f, 1.f), Points(0.5f, 2.5f), Points(0.f, 10.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)}, {0.f, 0.f, 0.f, 0.18f, 0.36f, 1.8f});
   const auto four = [](const ComPtr<ID3D11Resource>& points) { return std::vector<ComPtr<ID3D11Resource>>(4, points); };

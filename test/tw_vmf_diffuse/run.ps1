@@ -8,6 +8,7 @@
 # vmf_diffuse.h with VMF_MEDIAN_RHO + 0.001; its pin gate must fail.
 param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$Cpu)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vmf_diffuse'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -34,7 +35,7 @@ $movedValue = ([double]$pinMatch.Groups[1].Value + 0.001).ToString('0.0######', 
 "pin control: VMF_MEDIAN_RHO $($pinMatch.Groups[1].Value) -> $movedValue; sha256 $((Get-FileHash -LiteralPath $header).Hash.Substring(0, 16)) (header) / $((Get-FileHash -LiteralPath $controlHeader).Hash.Substring(0, 16)) (copy)"
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DVMF_PIN_CONTROL "/I$controlFolder" "$testRoot\tests.cpp" /Fe:vmf_diffuse_pin_control.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'vMF diffuse pin control compile failed' }
-$controlLines = & (Join-Path $testBuild 'vmf_diffuse_pin_control.exe') $repairRoot $Bin --cpu
+$controlLines = Invoke-Fault 'CONTROL' { & (Join-Path $testBuild 'vmf_diffuse_pin_control.exe') $repairRoot $Bin --cpu }
 $controlExit = $LASTEXITCODE
 $controlPin = @($controlLines | Where-Object { $_ -like '* VMF_MEDIAN_RHO pin*' })
 $controlPin

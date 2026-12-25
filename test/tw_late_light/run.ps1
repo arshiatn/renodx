@@ -13,6 +13,7 @@ param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-
       [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes')][string]$Which = 'both',
       [switch]$Quiet, [int]$LimitS = 240)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $external = Join-Path $repairRoot 'external'
@@ -132,14 +133,18 @@ foreach ($program in $programs) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb $(if ($program -eq 'faults') { 5 } else { 3 }) -SettleS 0
   try {
     $started = Get-Date
-    $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps;$DumpsTdd`"", "`"$twattila`"", $mode
-    $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
-    if (-not $test.WaitForExit($LimitS * 1000)) {
-      Stop-Process -Id $test.Id -Force -Confirm:$false
-      throw "$mode`: stopped after $LimitS s (-LimitS)"
-    }
-    $failed += [Math]::Abs($test.ExitCode)
-    $line = "$mode`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $($test.ExitCode)"
+    Invoke-Fault "the $program" {
+      $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps;$DumpsTdd`"", "`"$twattila`"", $mode
+      $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
+      if (-not $test.WaitForExit($LimitS * 1000)) {
+        Stop-Process -Id $test.Id -Force -Confirm:$false
+        throw "$mode`: stopped after $LimitS s (-LimitS)"
+      }
+      $global:LASTEXITCODE = $test.ExitCode
+    } -IsFault ($program -eq 'faults')
+    $code = $LASTEXITCODE
+    $failed += [Math]::Abs($code)
+    $line = "$mode`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $code"
     $line
     Add-Content -LiteralPath $log -Value $line
   } finally {

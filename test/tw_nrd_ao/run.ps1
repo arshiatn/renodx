@@ -8,6 +8,7 @@
 # -Only: the mutants of the runs whose name begins so.
 param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [string]$Only = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -103,7 +104,7 @@ try {
         if ($text.Split([string[]]@($mutant[$at + 1]), [StringSplitOptions]::None).Count -ne 2) { throw "$patch`: $($mutant[$at]) must say once: $($mutant[$at + 1])" }
         [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$($mutant[$at])"), $text.Replace($mutant[$at + 1], $mutant[$at + 2]))
       }
-      $said = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0])
+      $said = @(Invoke-Fault "the mutant of $patch" { & (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0] })
       $caught = $LASTEXITCODE -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
       if (-not $caught) {
         ++$missed

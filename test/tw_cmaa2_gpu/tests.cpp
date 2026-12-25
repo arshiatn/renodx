@@ -574,6 +574,6 @@ int main(int argc, char** argv) {
     return 0;
   } catch (const std::exception& error) {
     std::printf("FAIL tw_cmaa2_gpu: %s\n", error.what());
-    return 1;
+    return 2;
   }
 }

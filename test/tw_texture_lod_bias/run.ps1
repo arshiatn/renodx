@@ -11,6 +11,7 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$NoLock,
   [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_texture_lod_bias'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -95,7 +96,7 @@ try {
   $treeClones = @(& (Join-Path $testBuild 'texture_lod_bias.exe') clones | Where-Object { $_ -like 'CLONES *' })
   foreach ($name in $arms.Keys) {
     if ($arms[$name].Expect -le 0) {
-      $lines = @(& (Join-Path $testBuild "texture_lod_bias_$name.exe") clones)
+      $lines = @(Invoke-Fault "$name (part 4)" { & (Join-Path $testBuild "texture_lod_bias_$name.exe") clones } -IsFault ($arms[$name].Expect -ne 0))
       $code = $LASTEXITCODE
       $lines | ForEach-Object { "  [$name] $_" }
       $clones = @($lines | Where-Object { $_ -like 'CLONES *' })
@@ -104,7 +105,8 @@ try {
       "$Architecture $Configuration $name, part 4: $(if (-not $good) { 'FAIL' } elseif ($code -eq 0) { 'PASS (the tree''s digest and line)' } else { 'killed' })"
       if ($arms[$name].Expect -lt 0) { continue }
     }
-    $lines = @(& (Join-Path $testBuild "texture_lod_bias_$name.exe") gate)
+    # Its end by Debug's bounds check is judged below.
+    $lines = @(Invoke-Fault $name { & (Join-Path $testBuild "texture_lod_bias_$name.exe") gate } -IsFault ($arms[$name].Expect -ne 0) -OtherVerdict { param($code) $Configuration -eq 'Debug' -and $code -eq -1073740791 })
     $code = $LASTEXITCODE
     $lines | ForEach-Object { "  [$name] $_" }
     $gate = $lines | Where-Object { $_ -match '^GATE cases (\d+) differ (\d+) faulted (\d+)$' } | Select-Object -Last 1

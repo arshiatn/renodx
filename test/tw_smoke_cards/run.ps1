@@ -55,9 +55,10 @@ if ($Step -ne 'run') {
 }
 
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $failed = 0
 foreach ($run in @('bars', @('stream', 'inputs', 'geometry')), @('faults', @('faults'))) {
-  Invoke-OnCard -Exe (Join-Path $OutDir "smoke_cards_$($run[0]).exe") -Arguments (@($Dumps, $twattila) + $run[1]) -Minutes 2 -VramGb 1 -RamGb 2 -NoLock:$NoLock
+  Invoke-Fault "the $($run[0])" { Invoke-OnCard -Exe (Join-Path $OutDir "smoke_cards_$($run[0]).exe") -Arguments (@($Dumps, $twattila) + $run[1]) -Minutes 2 -VramGb 1 -RamGb 2 -NoLock:$NoLock } -IsFault ($run[0] -eq 'faults')
   $failed += [Math]::Abs($LASTEXITCODE)
 }
 if ($failed -ne 0) { throw "tw_smoke_cards failed ($OutDir)" }

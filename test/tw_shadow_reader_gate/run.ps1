@@ -15,6 +15,7 @@ param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D-
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_shadow_reader_gate'
 $external = Join-Path $repairRoot 'external'
@@ -75,7 +76,7 @@ try {
     foreach ($switch in $null, 'all', '0') {
       $env:RENODX_TW_FORWARD_SHADOWS = $switch
       $env:RENODX_TW_FORWARD_SHADOW_FORM = $form
-      & (Join-Path $Out 'shadow_reader_gate.exe') $Dumps $Packs
+      Invoke-Fault "-Fault $Fault" { & (Join-Path $Out 'shadow_reader_gate.exe') $Dumps $Packs } -IsFault ($Fault -ne 0)
       if ($LASTEXITCODE -ne 0) { $failed += "'$switch' '$form'" }
     }
   }

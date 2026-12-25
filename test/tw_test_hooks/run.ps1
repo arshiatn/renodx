@@ -1,5 +1,6 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_test_hooks'
 $external = Join-Path $repairRoot 'external'
@@ -18,7 +19,7 @@ foreach ($mode in 'proxy', 'noproxy', 'failed', 'setfile', 'bothset', 'nohooks',
   & (Join-Path $testBuild 'test_hooks.exe') $mode
   if ($LASTEXITCODE -ne 0) { throw "Test hooks test failed ($mode)" }
 }
-& (Join-Path $testBuild 'test_hooks.exe') control
+Invoke-Fault 'the control' { & (Join-Path $testBuild 'test_hooks.exe') control }
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see the game runtime answering behind the proxy' }
 'Control failed as it must.'
 exit 0  # the last planted fault ended its program with an error, as it must

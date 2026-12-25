@@ -38,6 +38,7 @@
 param([string]$OutDir = '', [string]$CMakeCache = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly,
       [switch]$Mutant)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_cmaa2_gpu'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_cmaa2_gpu_test' }
@@ -103,7 +104,7 @@ if ($NoLock) {
 try {
   if ($Mutant) {
     # The old load must fail B5 in every arm (4 presets x 2 feeds).
-    $output = & (Join-Path $testBuild 'cmaa2_gpu.exe') $csoDir
+    $output = Invoke-Fault 'the mutant' { & (Join-Path $testBuild 'cmaa2_gpu.exe') $csoDir }
     $exit = $LASTEXITCODE
     $output
     $caught = @($output | Where-Object { $_ -match '^FAIL: .*flat texels of the frame''s outermost' }).Count

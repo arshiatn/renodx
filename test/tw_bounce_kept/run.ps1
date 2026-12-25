@@ -19,6 +19,7 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
       [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '', [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($RyseInclude -eq '') { $RyseInclude = Join-Path $repairRoot 'build\rysesonofrome.include' }
@@ -286,7 +287,7 @@ try {
     if ($run.Exe) {
       if ($run.Step) { $env:RENODX_TW_BOUNCE_STEP = $run.Step } else { Remove-Item Env:\RENODX_TW_BOUNCE_STEP -ErrorAction SilentlyContinue }
       $started = Get-Date
-      $output = @(& $run.Exe)
+      $output = @(Invoke-Fault "mutant $($run.Name)" { & $run.Exe } -IsFault ($run.Name -ne 'test'))
       $code = $LASTEXITCODE
       $output | Out-Host
       if ($run.Name -ne 'test') { Remove-Item -LiteralPath $run.Exe -ErrorAction SilentlyContinue }

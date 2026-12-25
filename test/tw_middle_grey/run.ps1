@@ -3,6 +3,7 @@
 # build_lock), then -Step run; without it both.
 param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_middle_grey') (Split-Path -Leaf $repairRoot) }
@@ -46,18 +47,23 @@ $missed = @()
 try {
   foreach ($fault in $faults) {
     $folder = Join-Path $Out $fault[0]
-    $test = Start-Process -FilePath "$folder\middle_grey.exe" -NoNewWindow -PassThru -RedirectStandardOutput "$folder\last_run.txt"
-    $null = $test.Handle
-    if (-not $test.WaitForExit(20000)) { $test.Kill(); throw "middle grey test ($($fault[0])) stopped after 20 s" }
-    $failed = @(Get-Content -LiteralPath "$folder\last_run.txt" | Where-Object { $_ -like 'FAIL *' })
+    $said = @(Invoke-Fault "fault $($fault[0])" {
+        $test = Start-Process -FilePath "$folder\middle_grey.exe" -NoNewWindow -PassThru -RedirectStandardOutput "$folder\last_run.txt"
+        $null = $test.Handle
+        if (-not $test.WaitForExit(20000)) { $test.Kill(); throw "middle grey test ($($fault[0])) stopped after 20 s" }
+        Get-Content -LiteralPath "$folder\last_run.txt"
+        $global:LASTEXITCODE = $test.ExitCode
+      } -IsFault ($fault[0] -ne 'good'))
+    $code = $LASTEXITCODE
+    $failed = @($said | Where-Object { $_ -like 'FAIL *' })
     if ($fault[0] -eq 'good') {
-      Get-Content -LiteralPath "$folder\last_run.txt"
-      if ($test.ExitCode -ne 0) { throw 'middle grey test failed' }
-    } elseif ($test.ExitCode -eq 1 -and $failed.Count -gt 0) {
+      $said
+      if ($code -ne 0) { throw 'middle grey test failed' }
+    } elseif ($code -eq 1 -and $failed.Count -gt 0) {
       "fault $($fault[0]): caught by $($failed.Count) case(s), first: $($failed[0].Substring(6))"
     } else {
       $missed += $fault[0]
-      "fault $($fault[0]): NOT CAUGHT (exit $($test.ExitCode))"
+      "fault $($fault[0]): NOT CAUGHT (exit $code)"
     }
   }
 } finally {

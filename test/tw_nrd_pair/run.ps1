@@ -7,6 +7,7 @@
 # -Out: the folder of the programs.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Out = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
@@ -66,7 +67,7 @@ try {
   if (-not $NoMutants) {
     $missed = 0
     for ($i = 0; $i -lt $mutants.Count; ++$i) {
-      $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso")
+      $said = @(Invoke-Fault "mutant $i ($($mutants[$i][0]))" { & (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso" })
       if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($mutants[$i][0]) }).Count -eq 0) {
         ++$missed
         "MUTANT NOT CAUGHT ($($mutants[$i][0])): $($mutants[$i][2]) -> $($mutants[$i][3])"

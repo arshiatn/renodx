@@ -17,6 +17,7 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
   [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '', [switch]$Asan)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 if ($Asan -and ($Architecture -ne 'amd64' -or $Configuration -ne 'Release' -or $Part -or $Mutants)) { throw '-Asan: amd64 Release only, without -Part / -Mutants' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_view_filter'
@@ -141,7 +142,7 @@ foreach ($name in $arms.Keys) {
   }
   $armBuild = Join-Path $testBuild "build_$name"
   Build-Test $armBuild $armRoot
-  $lines = @(& (Join-Path $armBuild "view_filter_$Architecture.exe") --part push)
+  $lines = @(Invoke-Fault $name { & (Join-Path $armBuild "view_filter_$Architecture.exe") --part push } -IsFault ($name -ne 'base'))
   $code = $LASTEXITCODE
   $lines | Where-Object { $_ -match '^\s*(T-F2|differs|get_device|push:)' } | Select-Object -First 12 | ForEach-Object { "  [$name] $_" }
   $a = $lines | Where-Object { $_ -match '^T-F2a differ (\d+)' } | Select-Object -Last 1

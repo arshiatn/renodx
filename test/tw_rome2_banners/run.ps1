@@ -7,6 +7,7 @@ param([string]$Revision = '', [ValidateSet('', 'pole', 'flag', 'every_draw', 'la
   [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
   [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_banners" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))), [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twrome2.include' }
 $external = Join-Path $tree 'external'
@@ -36,7 +37,7 @@ if ($Fault) { $arm = "${arm}_$Fault" }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rome2_banners (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 1 -SettleS 0
 try {
-  & (Join-Path $BuildDir 'rome2_banners.exe') "$sources\src\games\twrome2\addon.cpp" $Dumps @planted | Tee-Object -FilePath (Join-Path $BuildDir "run_$arm.txt")
+  Invoke-Fault $arm { & (Join-Path $BuildDir 'rome2_banners.exe') "$sources\src\games\twrome2\addon.cpp" $Dumps @planted } -IsFault ($arm -ne 'tree') | Tee-Object -FilePath (Join-Path $BuildDir "run_$arm.txt")
   if ($LASTEXITCODE -ne 0) { throw "The test failed ($arm)" }
 } finally {
   Exit-GpuLock -Record $record

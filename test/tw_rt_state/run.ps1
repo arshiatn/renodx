@@ -6,6 +6,7 @@
 # and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
@@ -158,11 +159,11 @@ try {
   foreach ($control in $Controls) {
     if ($control.Cases) {
       "CONTROL $($control.Name) (its cases $($control.Cases) must fail):"
-      & (Join-Path $testBuild "rt_state_$($control.Name).exe") small $control.Cases
+      Invoke-Fault "CONTROL $($control.Name)" { & (Join-Path $testBuild "rt_state_$($control.Name).exe") small $control.Cases }
     } else {
       $part = if ($control.Part) { $control.Part } else { 'left_out' }
       "CONTROL $($control.Name) (its part, $part, must differ):"
-      & (Join-Path $testBuild "rt_state_$($control.Name).exe") $part control
+      Invoke-Fault "CONTROL $($control.Name)" { & (Join-Path $testBuild "rt_state_$($control.Name).exe") $part control }
     }
     if ($LASTEXITCODE -ne 0) { throw "Ray tracing state control failed ($($control.Name))" }
   }

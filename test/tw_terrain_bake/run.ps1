@@ -13,6 +13,7 @@ param([Parameter(Mandatory = $true)][string]$OutDir, [string]$GameShaders = 'D:\
       [ValidateSet(1024, 2048, 4096)][int]$Size = 2048, [ValidateSet('all', 'bars', 'debug', 'glue', 'glue_in_flight')][string]$Mode = 'all',
       [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $game = Join-Path $repairRoot 'src\games\twattila'
 if (-not $Include) { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -101,7 +102,7 @@ $programs = @(switch ($Mode) {
 try {
   $failed = $false
   foreach ($program in $programs) {
-    & (Join-Path $OutDir $program[0]) $repairRoot $GameShaders $ModShaders $Size $OutDir $program[1] | Tee-Object -FilePath (Join-Path $OutDir "last_run_${Size}_$($program[1]).txt")
+    Invoke-Fault $program[1] { & (Join-Path $OutDir $program[0]) $repairRoot $GameShaders $ModShaders $Size $OutDir $program[1] } -IsFault ($program[1] -eq 'planted') | Tee-Object -FilePath (Join-Path $OutDir "last_run_${Size}_$($program[1]).txt")
     $failed = $failed -or $LASTEXITCODE -ne 0
   }
   if ($failed) { throw 'The terrain bake test failed' }

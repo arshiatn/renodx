@@ -7,6 +7,7 @@
 param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_fog_draw'),
       [string]$Embed = '', [ValidateRange(0, 4)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repairRoot 'external'
 if ($Embed -eq '') { $Embed = Join-Path $repairRoot 'build\twattila.include' }
@@ -45,7 +46,7 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_battle_fog draw' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 }
 try {
-  & (Join-Path $Out 'battle_fog_draw.exe')
+  Invoke-Fault "-Fault $Fault" { & (Join-Path $Out 'battle_fog_draw.exe') } -IsFault ($Fault -ne 0)
   if ($LASTEXITCODE -ne 0) { throw "battle fog draw test failed ($LASTEXITCODE)" }
 } finally {
   if (-not $NoLock) { Exit-GpuLock -Record $record }

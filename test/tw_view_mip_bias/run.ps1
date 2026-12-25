@@ -4,6 +4,7 @@
 param([string]$Control = '', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_view_mip_bias'
 $external = Join-Path $repairRoot 'external'
@@ -30,7 +31,7 @@ foreach ($build in @(@('view_mip_bias', (Join-Path $repairRoot 'src\games\taleso
 Invoke-OnCard (Join-Path $testBuild 'view_mip_bias.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'View mip bias test failed' }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }
-$text = @(Invoke-OnCard (Join-Path $testBuild 'view_mip_bias_control.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock)
+$text = @(Invoke-Fault 'Control' { Invoke-OnCard (Join-Path $testBuild 'view_mip_bias_control.exe') -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock })
 $code = $LASTEXITCODE
 $text
 if ($code -ne 1 -or -not ($text -match '^FAIL A: bias ')) { throw "Control: exit $code. It must run and fail a row A, or the test does not see the bias replace the game value" }

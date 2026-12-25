@@ -6,6 +6,7 @@
 param([string]$Bin = '', [string]$Nrd = '', [string]$MathLib = '', [string]$External = '', [string]$Out = '', [string]$Frames = '', [string]$Lock = '',
       [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [switch]$NoMutants)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $addon = Join-Path $root 'src\games\twattila'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
@@ -125,7 +126,7 @@ try {
   if (-not $NoMutants) {
     for ($i = 0; $i -lt $mutants.Count; ++$i) {
       $row, $file, $before, $after = $mutants[$i]
-      $said = @(& ".\mutant_$i.exe" $testBuild)
+      $said = @(Invoke-Fault "mutant $i ($row)" { & ".\mutant_$i.exe" $testBuild })
       if ($LASTEXITCODE -ne 1 -or @($said | Where-Object { $_.StartsWith("FAIL $row ") }).Count -eq 0) {
         ++$missed
         "MUTANT NOT CAUGHT by $row`: $before -> $after"

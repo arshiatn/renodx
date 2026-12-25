@@ -9,6 +9,7 @@
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -60,7 +61,9 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   $record = $null
   if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
   try {
-    $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    # A mutant's program, or the shader's own faults of the part F.
+    $isFault = (Split-Path -Leaf $Exe) -match '_M\d+\.exe$' -or ($Arguments.Count -gt 1 -and $Arguments[0] -eq 'F')
+    $lines = @(Invoke-Fault "$(Split-Path -Leaf $Exe) $Arguments" { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault $isFault -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
     $code = $LASTEXITCODE
   } finally {
     if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }

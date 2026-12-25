@@ -24,6 +24,7 @@ if (-not $RunOnly) {
 }
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 if ($Rows.Count -eq 0) {
   # The last seven are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
   # bed's motion, one whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
@@ -37,9 +38,10 @@ $failed = @()
 $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 }
+    $ended = $true  # not when it was stopped or judged nothing
+    try { Invoke-Fault $row { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } -IsFault ($row -like '*fault=*') } catch { "$_"; $ended = $false }
     # A fault's run must fail.
-    if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+    if (-not $ended -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
       for ($wait = 0; $wait -lt 100; $wait++) {

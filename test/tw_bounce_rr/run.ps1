@@ -7,6 +7,7 @@
 # standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_rr'
 $external = Join-Path $repairRoot 'external'
@@ -55,7 +56,7 @@ foreach ($mutant in $mutants.GetEnumerator()) {
   [IO.File]::WriteAllText($header, $text.Replace($right, $wrong))
   $exe = "bounce_rr_mutant_$($mutant.Key).exe"
   Build-Test $mutantRoot $exe
-  & (Join-Path $testBuild $exe) | Select-Object -Last 1
+  Invoke-Fault "the mutant $($mutant.Key)" { & (Join-Path $testBuild $exe) } | Select-Object -Last 1
   $mutantExit = $LASTEXITCODE
   Remove-Item -LiteralPath $mutantRoot -Recurse -Force
   if ($mutantExit -ne 1) { throw "The mutant $($mutant.Key) did not FAIL (exit $mutantExit): the test does not see it" }

@@ -61,18 +61,19 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 Invoke-OnCard -Exe (Join-Path $Out 'smoke_light_set.exe') -Minutes 2 -VramGb 2 -RamGb 1
 if ($LASTEXITCODE -ne 0) { throw 'smoke light set test failed' }
 foreach ($mutant in $mutants.Keys) {
-  $lines = @(& (Join-Path $Out "mutant_$mutant.exe") rules)
+  $lines = @(Invoke-Fault "the mutant $mutant" { & (Join-Path $Out "mutant_$mutant.exe") rules })
   if ($LASTEXITCODE -ne 1) { throw "The mutant $mutant did not fail (exit $LASTEXITCODE)" }
   "PASS fault, $($mutant): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
-$lines = @(& (Join-Path $Out 'mutant_greyed_late.exe') rules)
+$lines = @(Invoke-Fault 'the mutant greyed_late' { & (Join-Path $Out 'mutant_greyed_late.exe') rules })
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_late: not the row at Real alone (exit $LASTEXITCODE)" }
 "PASS fault, greyed_late: $($failed[0])"
-$lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
+$lines = @(Invoke-Fault 'the mutant not_cleared' { Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1 })
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }
 "PASS fault, not_cleared: $($failed[0])"

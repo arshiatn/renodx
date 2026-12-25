@@ -23,7 +23,7 @@ $folder = Join-Path $repoRoot 'src\games\twattila'
 # '': some scenes with the vertex number, which only SoldierNumber=vertex draws with: their rows are told, the controls compare with them (1: a row failed).
 # 'first': what the add-on draws with (SoldierNumber=first, the default): every row holds.
 $names = @('', 'first') + @(if (-not $NoControls) { $Controls })
-$runs = @($names | ForEach-Object { @{ Exe = $exe; Arguments = @($folder) + @(if ($_) { $_ }); Note = "tw_soldier_passes $_ (GPU)" } })
+$runs = @($names | ForEach-Object { @{ Exe = $exe; Arguments = @($folder) + @(if ($_) { $_ }); Note = "tw_soldier_passes $_ (GPU)"; IsFault = $_ -notin '', 'first' } })
 # A run's rows in their order: whether each held.
 $rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
 $index = 0
@@ -43,7 +43,7 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 1 -RamGb 1 -Script $PSComm
     $bars = @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' })
     $broken | ForEach-Object { "$control`: $($bars[$_].Trim())" }
     "control $control`: $($broken.Count) rows failed that the unchanged shaders pass"
-    if ($_.Code -ne 1 -or $broken.Count -eq 0) { $failed += "control $control" }
+    if ($_.NoVerdict) { $failed += "control $control NOT JUDGED ($($_.NoVerdict))" } elseif ($_.Code -ne 1 -or $broken.Count -eq 0) { $failed += "control $control" }
   }
 }
 if ($failed.Count -ne 0) { throw "soldier passes: $($failed -join ', ')" }

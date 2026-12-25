@@ -4,6 +4,7 @@
 # 12-18; 'none' = without the battle).
 param([string]$Out = '', [string]$Log = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_kept_lights') (Split-Path -Leaf $repairRoot) }
@@ -18,7 +19,7 @@ $source = Join-Path $repairRoot 'src\games\twattila'
 function Invoke-KeptLightsTest([string]$Folder, [string[]]$Battle) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /DNOMINMAX "/I$Folder" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\kept_lights.exe" | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "kept lights test compile failed ($Folder)" }
-  & "$Folder\kept_lights.exe" @Battle | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
+  Invoke-Fault (Split-Path -Leaf $Folder) { & "$Folder\kept_lights.exe" @Battle } -IsFault ($Folder -ne $good) | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
   return $LASTEXITCODE
 }
 

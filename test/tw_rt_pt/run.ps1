@@ -9,6 +9,7 @@
 # slot waits for the card).
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
@@ -38,7 +39,7 @@ if (-not $NoBuild) {
 if ($BuildOnly) { return }
 foreach ($program in 'rt_pt', 'rt_pt_control') {
   "=== $program, settings"
-  & (Join-Path $Out "$program.exe") $repairRoot $Bin "$Rtxdi\Include" settings | Tee-Object -FilePath (Join-Path $Out "$program.txt")
+  Invoke-Fault $program { & (Join-Path $Out "$program.exe") $repairRoot $Bin "$Rtxdi\Include" settings } -IsFault ($program -eq 'rt_pt_control') | Tee-Object -FilePath (Join-Path $Out "$program.txt")
   if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT module test failed ($program)" }
 }
 '=== rt_pt on the graphics card'

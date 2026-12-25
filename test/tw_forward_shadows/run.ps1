@@ -32,6 +32,7 @@ param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golde
       [ValidateSet('', 'twins', 'chain')][string]$Proof = '',
       [ValidateRange(0, 17)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -154,14 +155,17 @@ if ($Draw) {
     $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_forward_shadows draws ($($scope.Split(':')[0]))" -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
     try {
       $started = Get-Date
-      $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
-        @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs, $FoldTable) | ForEach-Object { "`"$_`"" })
-      $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
-      if (-not $test.WaitForExit($LimitS * 1000)) {
-        Stop-Process -Id $test.Id -Force -Confirm:$false
-        throw "stopped after $LimitS s (-LimitS)"
-      }
-      $code = [Math]::Max($code, [Math]::Abs($test.ExitCode))
+      Invoke-Fault "-Fault $Fault, $scope" {
+        $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
+          @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs, $FoldTable) | ForEach-Object { "`"$_`"" })
+        $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
+        if (-not $test.WaitForExit($LimitS * 1000)) {
+          Stop-Process -Id $test.Id -Force -Confirm:$false
+          throw "stopped after $LimitS s (-LimitS)"
+        }
+        $global:LASTEXITCODE = $test.ExitCode
+      } -IsFault ($Fault -ne 0)
+      $code = [Math]::Max($code, [Math]::Abs($LASTEXITCODE))
       Write-Host "$scope drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
     } finally {
       Exit-GpuLock -Record $record
@@ -169,6 +173,6 @@ if ($Draw) {
   }
   $global:LASTEXITCODE = $code
 } else {
-  & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps (Join-Path $testRoot 'golden.tsv') $(if ($Golden -ne '') { 'golden' } else { 'check' })
+  Invoke-Fault "-Fault $Fault" { & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps (Join-Path $testRoot 'golden.tsv') $(if ($Golden -ne '') { 'golden' } else { 'check' }) } -IsFault ($Fault -ne 0)
 }
 if ($LASTEXITCODE -ne 0) { throw 'forward shadows test failed' }

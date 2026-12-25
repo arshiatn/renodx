@@ -8,6 +8,7 @@ param([string]$GameCso = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_tw
       [string]$OutDir = '', [switch]$Faults, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($OutDir -eq '') { $OutDir = Join-Path $repairRoot 'build\tw_scene_exposure_test' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -95,7 +96,7 @@ try {
         $exe = Join-Path $OutDir "$($fault.Name).exe"
         $folder = Join-Path $OutDir 'cso'
       }
-      $lines = @(Invoke-OnCard $exe @($folder, $GameCso) -NoLock)
+      $lines = @(Invoke-Fault $fault.Name { Invoke-OnCard $exe @($folder, $GameCso) -NoLock })
       $code = $LASTEXITCODE
       $seen = @($lines | Where-Object { $_ -match '^FAIL (\S+) ' -and ($fault.Bars -split ' ') -contains $Matches[1] })
       if ($code -ne 1 -or $seen.Count -eq 0) { $failed += "$($fault.Name): NOT SEEN by $($fault.Bars) (exit $code)" } else { "$($fault.Name): seen: $($seen[0])" }
