@@ -4477,7 +4477,7 @@ inline void DrawAntiAliasing(bool advanced) {
     }
     if (frame_generation.load()) {
       constexpr std::array<std::pair<uint32_t, const char*>, 7> FRAME_GENERATION_MODES = {
-          {{2u, "2x"}, {3u, "3x"}, {4u, "4x"}, {5u, "5x"}, {6u, "6x"}, {0u, "Dynamic (up to the display's refresh rate)"}, {1u, "Off (Reflex only)"}}};
+          {{2u, "2x"}, {3u, "3x"}, {4u, "4x"}, {5u, "5x"}, {6u, "6x"}, {0u, "Dynamic (up to the display's refresh rate or the limit)"}, {1u, "Off (Reflex only)"}}};
       const uint32_t current = frame_multiplier.load();
       const auto selected = std::ranges::find(FRAME_GENERATION_MODES, current, &std::pair<uint32_t, const char*>::first);
       if (ImGui::BeginCombo("Frame generation mode",
@@ -4571,7 +4571,7 @@ inline void DrawAntiAliasing(bool advanced) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                         "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                        "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
+                        "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                         "0: off.");
     }
   }

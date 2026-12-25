@@ -73,7 +73,7 @@ struct AaSliders {
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
   float frame_backend = 1.f;       // Attila's (graphics_page.hpp): frame generation's: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // NVIDIA Reflex: off, on, on + boost (frame generation: always on)
-  float frame_limit = 0.f;         // Reflex's limit, rendered frames per second (0: off)
+  float frame_limit = 0.f;         // Reflex's limit, frames per second (0: off)
   float frame_preset = 0.f;        // frame generation's: the driver's, A, B, C
   float hud_recomposition = 1.f;   // frame generation's: the UI laid over the generated frames
   float hud_recomposition_xess = 0.f;  // XeSS's own: off as Intel ships it (XeSS-FG guide "Recommendations for UI Handling")
@@ -677,7 +677,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .label = "Frame Generation (Experimental)",
                                             .section = AA_SECTION,
                                             .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
-                                                       "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate takes): RTX 50.\n"
+                                                       "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate or the limit takes): RTX 50.\n"
                                                        "Needs DLAA, a windowed or borderless game,\n"
                                                        "and Streamline's files next to renodx-tw-dlaa64.exe.",
                                             .labels = {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"},

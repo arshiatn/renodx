@@ -946,7 +946,7 @@ class ProxyFrameGeneration12 {
   bool xefg_restarted_ = false;  // started again after one, not generating for long yet
   uint32_t xefg_most_ = 1;    // generated frames per rendered frame: the GPU's most (others than Intel's: 1)
   uint32_t xefg_frames_ = 1;  // as asked
-  uint32_t frame_limit_ = 0;  // Xe Low Latency's, rendered frames per second (0: none)
+  uint32_t frame_limit_ = 0;  // Xe Low Latency's, frames shown per second [Intel: XeLL developer guide, "XeSS-FG Support"] (0: none)
   uint32_t marked_frame_ = UINT32_MAX;  // the frame whose sleep and first markers were given
 #endif
 };
