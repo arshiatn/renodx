@@ -57,6 +57,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
   const RTXDI_PTReservoir reservoir = GenerateInitialSamples(sampling, parameters, g_Const.restirPT.reconnection, random, surface, user_data);
   float3 light = reservoir.weightSum * reservoir.targetFunction;
+#if !defined(MUTANT_WATER_NO_GUARD)  // tests only
+  // What is no light leaves the pass as none, as the land's (rt_pt_final.hlsl).
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:40-47 InvalidPixelGuard.
+  light = select(and(isfinite(light), light >= 0.f), light, 0.f);
+#endif
 #if !defined(MUTANT_WATER_NO_FOG)
   // The game's fog up to what the ray met; it adds none on its sky. This line goes when the paths dim their light themselves (R-2673).
   if (user_data.first_distance > 0.f && user_data.first_distance < SKY_HIT_DISTANCE) {

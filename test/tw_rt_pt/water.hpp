@@ -8,9 +8,11 @@
 //  - the same pixels as polished metal through the module's own first and last pass (shine.hpp proved those), three lamps in a closed room;
 //  - open ground's one sky, 2 from everywhere, a pixel at a time, with the four planes: the game's share of the mirrored light and the
 //    water's own specular albedo in doubles, under waves' normals, down to 3 degrees, and no colours of the sky;
-//  - the game's fog in doubles, the same paths with and without it.
+//  - the game's fog in doubles, the same paths with and without it;
+//  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing.
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with colours, the
-// land lit too, and the paths' torches missing in the words the pass runs with (the wiring).
+// land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
+// grass left in them (the wiring).
 
 #pragma once
 
@@ -42,8 +44,13 @@ class WaterTest {
 
   void Run() {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    three_strengths_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
-    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
+    const std::vector<std::array<uint16_t, 4>> strengths(16, {0x4000, 0xB400, 0x4400, 0x3C00});  // 2, -0.25, 4
+    for (uint32_t side = 0; side < 6; ++side) {
+      gpu_->Fill(environment_.Get(), side, twos.data(), 8);
+      gpu_->Fill(three_strengths_.Get(), side, strengths.data(), 8);
+    }
     namespace table = twattila::dlaa_helper::lobe_weight;
     lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
@@ -56,6 +63,7 @@ class WaterTest {
     InTheRoom("MUTANT_WATER_EVERYWHERE");
     ThroughTheFog("");
     ThroughTheFog("MUTANT_WATER_NO_FOG");
+    for (const std::string fault : {"", "MUTANT_WATER_NO_GUARD", GRASS_ASKED}) UnderGrass(fault);
   }
 
  private:
@@ -64,6 +72,7 @@ class WaterTest {
   static constexpr double LIMIT = 0.01;
   static constexpr double WATER_ROUGHNESS = 0.0300061;
   static constexpr uint32_t FIRST_INDEX = 700'000;
+  static constexpr const char* GRASS_ASKED = "the land's word for grass";
 
   static double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
   static Vector Of(const Row4& row) { return {row[0], row[1], row[2]}; }
@@ -104,6 +113,7 @@ class WaterTest {
     bool metal = false;  // the strip a polished metal, for the module's own passes
     bool black_bed = false;  // as the metal, for the paths' second bounce sees either's colour
     bool waves = false;  // the G-buffer's normals tilted by up to 17 degrees
+    bool grass = false;  // over the left half, and the sky of three strengths
     std::string mutant;
   };
   bool Fill(Picture* picture, const Scene& at, Planes* planes) const {
@@ -117,14 +127,14 @@ class WaterTest {
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
     }
-    picture->added = {{"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->added = {{"environment", {.resource = (at.grass ? three_strengths_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
     for (const auto& [name, format] : {std::pair{"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT},
                                        std::pair{"pt_psr_albedo", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_specular", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_depth", DXGI_FORMAT_R32_FLOAT},
                                        std::pair{"specular_occlusion", DXGI_FORMAT_R8_UNORM}, std::pair{"specular_open", DXGI_FORMAT_R16_FLOAT}}) {
       (*planes)[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
       picture->added[name] = {.resource = planes->at(name).Get(), .format = format};
     }
-    return at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN);
+    return at.room ? picture->CreateRoom() : picture->CreateUnderSky(at.grass ? SkyScene::GRASS : SkyScene::OPEN);
   }
   static void Set(const Scene& at, Chain* chain) {
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain->frame);
@@ -135,11 +145,16 @@ class WaterTest {
     chain->frame.arm = PtArm::INITIAL_ONLY;
     chain->even_hits = true;
   }
-  // The water's pass as the host runs it: the frame's own constants without its history (rt_d3d12.hpp Paths).
-  static bool Pass(Chain* chain) {
-    const bool history = std::exchange(chain->frame.history, false);
+  // The water's pass with the host's own constants for it. `grass_asked`, a planted fault: the frame's word for grass left in them.
+  static bool Pass(Chain* chain, bool grass_asked = false) {
+    using namespace twattila::dlaa_helper;
+    chain->change = [grass_asked](PtConstants* constants) {
+      const uint32_t kept = grass_asked ? (constants->flags & PT_SKY_FIRST) : 0u;
+      *constants = PtWaterConstants(*constants);
+      constants->flags |= kept;
+    };
     const bool ran = chain->Pass("rt_pt_water.hlsl", {});
-    chain->frame.history = history;
+    chain->change = nullptr;
     return ran;
   }
 
@@ -372,10 +387,46 @@ class WaterTest {
     }
   }
 
+  // Every pixel mirrors the open sky alone: its three channels as they are, none for the one below 0.
+  void UnderGrass(const std::string& fault) const {
+    const bool grass_asked = fault == GRASS_ASKED;
+    const std::string title = std::format("{}Water beside grass under a sky of three strengths: ", fault.empty() ? "" : "planted fault, " + fault + ": ");
+    Picture picture(gpu_, repository_, include_);
+    Planes planes;
+    if (!Fill(&picture, {.grass = true, .mutant = grass_asked ? "" : fault}, &planes)) return Check(false, title + "the scene");
+    Chain chain(&picture);
+    Set({}, &chain);
+    chain.Restart(FIRST_INDEX);
+    if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0)) || !Pass(&chain, grass_asked)) return Check(false, title + "the passes");
+    const std::vector<Row4> positions = picture.Positions();
+    const std::vector<Row4> reflection = picture.Reflection();
+    constexpr Row4 SKY = {2.f, 0.f, 4.f, 1.f};
+    std::array<size_t, 2> pixels = {};  // under the grass, beside it
+    std::array<size_t, 2> off = {};
+    std::array<size_t, 2> black = {};
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const uint32_t half = HalfOf(positions[pixel]);
+      if (half == 0) continue;
+      const Row4& shown = reflection[pixel];
+      ++pixels[half - 1];
+      off[half - 1] += std::ranges::equal(shown, SKY, [](float is, float right) { return std::abs(is - right) <= 0.005f; }) ? 0 : 1;
+      black[half - 1] += (shown[0] == 0.f && shown[1] == 0.f && shown[2] == 0.f) ? 1 : 0;
+    }
+    const std::string text = std::format("{}{} pixels under the grass, {} of them off, {} black; {} beside it, {} off, {} black", title, pixels[0], off[0], black[0], pixels[1], off[1], black[1]);
+    const bool enough = pixels[0] >= 500 && pixels[1] >= 500;
+    if (fault.empty()) {
+      Check(enough && off[0] == 0 && off[1] == 0, text);
+    } else if (grass_asked) {
+      Check(enough && black[0] == pixels[0] && off[1] == 0, text + ": seen under the grass");
+    } else {
+      Check(enough && off == pixels && black[0] == 0 && black[1] == 0, text + ": seen in the green");
+    }
+  }
+
   Gpu* gpu_;
   std::string repository_;
   std::string include_;
-  ComPtr<ID3D12Resource> environment_, lobe_weight_;
+  ComPtr<ID3D12Resource> environment_, three_strengths_, lobe_weight_;
 };
 
 }  // namespace tw_rt_pt

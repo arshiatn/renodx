@@ -306,6 +306,14 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
   };
 }
 
+// The frame's `constants` as the water's pass takes them (rt_pt_water.hlsl): it reads no kept path, and where its mirrored ray meets
+// nothing it brings the sky, also beside grass, whose blades that ray does not meet: asked, they would leave the water black there.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GlassPass.hlsl:147-157.
+inline PtConstants PtWaterConstants(PtConstants constants) {
+  constants.flags &= ~(PT_HISTORY | PT_SKY_FIRST);
+  return constants;
+}
+
 // The passes of a frame between its initial sampling and its final shading, which every module frame runs, in their order.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/ReSTIRPTRenderPasses.cpp:84-144.
 struct PtPasses {

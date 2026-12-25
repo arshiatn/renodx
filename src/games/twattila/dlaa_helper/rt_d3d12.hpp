@@ -7585,6 +7585,12 @@ class RtScene12 {
       const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      // Made beside the paths' own, not first when they run: the water would keep the reflections' own rays that much longer.
+      if (lobes_sent) {
+        TakePipelines(&water_set_, "ReSTIR PT's water", true);
+      }
+#endif
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       if (whole_asked && environment_size_count[1] != 0) {
         NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
@@ -10268,8 +10274,7 @@ class RtScene12 {
             water_words.lights_in_bounce = constants.lights_in_bounce & ~(LIGHTS_IN_PATHS | LIGHTS_REGIR);  // tests only: the reflections' own without their torch row
 #endif
             std::memcpy(slot.paths_data + PATHS_BYTES, &water_words, sizeof(water_words));
-            PtConstants water_constants = pt_constants_;
-            water_constants.flags &= ~PT_HISTORY;  // it reads no kept path
+            const PtConstants water_constants = PtWaterConstants(pt_constants_);
             std::memcpy(slot.pt_data, &water_constants, sizeof(water_constants));
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress() + PATHS_BYTES);
             list->SetComputeRootConstantBufferView(ROOT_PT, slot.pt->GetGPUVirtualAddress());
