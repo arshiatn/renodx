@@ -23,6 +23,10 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
   In game: the main menu, the row on and off: the soldier's plume and cloak change, the white columns don't.
 - New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
   as gamma 2.0 shows it, lighter shadows; highlights stay.
+- Fixed: **below 100% Resolution Scale with Anti-Aliasing at Game's every highlight was cut at UI Brightness** and fire turned
+  yellow: the game's own upscaler (AMD FidelityFX CAS) ends at 1. Now it works from 0 to the display's peak in linear light,
+  AMD's rule for HDR, and sharpens bright spots too. The SDR mode and Output SDR stay as the game. `test/tw_highlight_cuts`.
+  In game: a battle at 67%, Anti-Aliasing at Game's: a fire and the sun's glints as bright as at 100%.
 - Fixed: **Bend Screen-Space Shadows** never showed with Anti-Aliasing at Game's.
 - Fixed: contact shadows got longer on screen below 100% Resolution Scale; now the same length at every scale.
 - Fixed: a short smear of the old picture after a camera cut with DLSS, FSR or XeSS (their history starts again).

@@ -40,6 +40,9 @@
   before or brighter (`test/tw_psychov35` part 8b).
 - Fixed: **below 100 % render scale with Gamma Correction off** the upscalers' passes decode and encode the picture at
   gamma 2.0, as it is (they used 2.2).
+- Fixed: the lines of the Lizardmen's **geomantic web** on the campaign map: in the HDR modes orange, yellow and lime are three
+  colors again and glow; the game cuts them at 1, so all three ended as one yellow. The SDR mode stays as the game.
+  `test/tw_highlight_cuts`. In game: a Lizardmen campaign with the web shown, HDR and SDR mode one after the other.
 - Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture. The add-on's own
   ambient occlusion, bounced light and particle smoothing start again there too, also under the game's TAA.
 - Fixed: the textures' LOD bias at 100 % (DLAA) is NVIDIA's.
