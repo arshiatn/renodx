@@ -108,6 +108,8 @@ RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
+// dlaa_bridge.h Shared::specular_f0: the F0 of the specular albedo above, ^(1 / 2.2); a 1 on water. Unbound: nobody asks.
+RWTexture2D<unorm float4> specular_f0 : register(u6);
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
 // The sun the rays take (rt_sun.cs_5_0.hlsl): texel 0 the way toward it. Unbound: 0.
@@ -207,6 +209,7 @@ void main(uint3 id : SV_DispatchThreadID)
     normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
     roughness[id.xy] = 1.f;
     specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(1.f);
+    specular_f0[id.xy] = 0.f;
     return;
   }
 #endif
@@ -277,6 +280,7 @@ void main(uint3 id : SV_DispatchThreadID)
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
+  specular_f0[id.xy] = float4(pow(max(colour.a * material.rgb, 0.f), 1.f / 2.2f), 1.f);
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
@@ -293,6 +297,7 @@ void main(uint3 id : SV_DispatchThreadID)
   roughness[id.xy] = given_roughness;
 #if defined(TW_RR_MODELS)
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(given_roughness);
+  specular_f0[id.xy] = float4(sky ? (float3)0.f : pow(max(f0, 0.f), 1.f / 2.2f), water ? 1.f : 0.f);
 #endif
 #endif
 }

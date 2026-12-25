@@ -198,6 +198,9 @@ struct Settings {
   // G-buffer's later writes are not checked.
   bool late_guides = false;
   bool ray_traced_reflections = false;
+  // The whole reflections' textures in the set: the game's cube and the surfaces' F0 (dlaa_bridge PrepareOptions::environment,
+  // specular_f0; rt_scene.hpp Configure).
+  bool whole_reflections = false;
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
   // The guides' roughness by the traced reflections' Squared Lobe (rt_scene Configure; the helper's PATH_SQUARED_LOBE).
   bool reflection_squared_lobe = false;
@@ -980,7 +983,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                         const std::array<ID3D11UnorderedAccessView*, 4>* targets = nullptr,
                         ID3D11ShaderResourceView* drawn_depth = nullptr) {
   constexpr UINT VIEWS = 11;
-  constexpr UINT STORAGE = 6;
+  constexpr UINT STORAGE = 7;
   constexpr UINT CONSTANTS = 3;
   const bool single_sample = std::ranges::all_of(gbuffer, [](ID3D11ShaderResourceView* view) {
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
@@ -1043,6 +1046,8 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                                                             bridge.normals.uav.Get(), bridge.roughness.uav.Get(), census.Get()};
   if (targets != nullptr) {
     std::ranges::copy(*targets, guides.begin());
+  } else {
+    guides[6] = bridge.specular_f0.uav.Get();
   }
   std::array<ID3D11ShaderResourceView*, VIEWS> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   std::array<ID3D11Buffer*, CONSTANTS> constants = {runtime.objects.guides_camera.Get()};
@@ -1064,7 +1069,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     constants[1] = water_bed.lighting.Get();
     constants[2] = water_bed.sea.Get();
   }
-  constexpr std::array<UINT, STORAGE> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  constexpr std::array<UINT, STORAGE> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->CSSetShader((drawn_depth != nullptr ? runtime.objects.rr_late_guides : runtime.objects.rr_guides).Get(), nullptr, 0);
   native->CSSetShaderResources(0, VIEWS, inputs.data());
   native->CSSetUnorderedAccessViews(0, STORAGE, guides.data(), KEEP_COUNTS.data());
@@ -1950,6 +1955,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
+       .environment = settings.whole_reflections,
+       .specular_f0 = settings.whole_reflections,
        .torch_di = settings.torch_di,
        .geo_normal = object_motion::KnowsPast(),
        .fog_smoke = settings.fog_smoke,

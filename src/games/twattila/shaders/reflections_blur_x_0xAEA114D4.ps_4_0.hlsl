@@ -64,7 +64,7 @@ void main(
   const float2 rt_pixel = ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy);  // the reflection pass's own
   const uint rt_blur = RtBlur(rt_pixel, t_rt_material.Load(int3(rt_pixel, 0)).w, g_flags);
   [branch]
-  if (rt_blur == RT_BLUR_NONE) {
+  if (rt_blur == RT_BLUR_NONE || rt_blur == RT_BLUR_MATERIAL) {
     o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;
     return;
   }

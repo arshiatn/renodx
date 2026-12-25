@@ -94,7 +94,7 @@ Texture2D<float4> positions : register(t2);
 Texture2D<float4> guide_normals : register(t3);  // as the front read them, behind rt_reflect_normal.cs
 Texture2D<float> guide_roughness : register(t4);
 Texture2D<unorm float4> specular_f0_guide : register(t5);
-cbuffer Finish : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
+cbuffer FinishReflect : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
   float3 camera;
   uint lobe;  // 1: the roughness guide holds the lobe's (LIGHTS_LOBE_GUIDE); 2: Squared Lobe (PATH_SQUARED_LOBE)
 };

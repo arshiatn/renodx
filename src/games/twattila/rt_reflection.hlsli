@@ -9,7 +9,8 @@
 // 1 where the reflections were traced). Where the rays met something their light replaces the screen-space march; the
 // game's environment, dimmed by t46, stays for the rest (the sky; the rougher surfaces they leave to it).
 // Attila (RENODX_ATTILA_REFLECT, its shared.h) also has the whole reflections (rt_reflection_flags.y): rays at every
-// roughness, the sky from the game's cube along them, t47's a then the mark "the rays' own light stands here", 0 or 1.
+// roughness, the sky from the game's cube along them, t47's a then the mark "the rays' own light stands here": 0, 1, or 2 with
+// its material in it (dlaa_bridge.h RT_REFLECTION_MATERIAL).
 #ifndef SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 
@@ -72,7 +73,10 @@ float3 RtOccludedEnvironment(float2 render_pixel, float3 environment) {
 
 // The reflection at a render pixel: the rays' light for the share that met a surface, `environment` for the rest.
 float3 RtReflection(float2 render_pixel, float3 environment) {
-  const float4 traced = t_rt_reflection.Load(int3(render_pixel, 0));
+  float4 traced = t_rt_reflection.Load(int3(render_pixel, 0));
+#ifdef RENODX_ATTILA_REFLECT
+  traced.a = min(traced.a, 1.f);
+#endif
   return traced.rgb * traced.a + environment * (1.f - traced.a);
 }
 

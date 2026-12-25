@@ -226,6 +226,7 @@ struct PrepareOptions {
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
+  bool specular_f0 = false;       // `bridge.specular_f0` (Shared::specular_f0), with the guides and ray tracing
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
@@ -392,6 +393,7 @@ struct Bridge {
   // march's (rt_scene OnReflectionDrawn) (`hit_distance_written`).
   Texture rt_reflection;
   Texture rt_specular;
+  Texture specular_f0;     // v76: the G-buffer's F0, written with the guides (PrepareOptions::specular_f0)
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
@@ -1082,6 +1084,7 @@ struct SharedSet {
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
   uint64_t rt_environment = 0;
+  uint64_t specular_f0 = 0;
   uint64_t rr_hit_distance = 0;
   uint64_t dlss_exposure_texture = 0;
   std::array<uint64_t, FSR_MASKS> fsr_masks = {};
@@ -1153,6 +1156,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
   shared.rt_environment = set.rt_environment;
+  shared.specular_f0 = set.specular_f0;
   shared.rr_hit_distance = set.rr_hit_distance;
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
   std::ranges::copy(set.fsr_masks, shared.fsr_masks);
@@ -1309,6 +1313,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
   bridge.rt_environment = {};
+  bridge.specular_f0 = {};
   bridge.rr_hit_distance = {};
   bridge.rt_light_surface = {};
   bridge.rt_di_light = {};
@@ -1422,6 +1427,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
+  options.specular_f0 = options.specular_f0 && guides && ray_tracing;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   options.geo_normal = options.geo_normal && ray_tracing;
   options.fog_smoke = options.fog_smoke && ray_tracing;
@@ -1517,6 +1523,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
     bridge.rt_environment = {};
+    bridge.specular_f0 = {};
     bridge.rr_hit_distance = {};
     bridge.rt_light_surface = {};
     bridge.rt_di_light = {};
@@ -1789,6 +1796,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return false;
   };
   if (!made) return fail("DLAA: the shared textures could not be made.", true);
+  if (options.specular_f0 && !make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_f0, &shared.specular_f0)) {
+    renodx::utils::log::w("[Total War] DLAA: the surfaces' specular colour could not be shared: the reflections keep the game's look.");
+    bridge.specular_f0 = {};
+    shared.specular_f0 = 0;
+  }
   if (options.geo_normal && !make(DXGI_FORMAT_R32_UINT, &bridge.rt_geo_normal, &shared.rt_geo_normal)) {
     renodx::utils::log::w("[Total War] DLAA: the drawn normals' texture could not be shared: the rays' normals come from the neighbouring pixels.");
     bridge.rt_geo_normal = {};
