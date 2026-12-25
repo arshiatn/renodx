@@ -79,7 +79,7 @@
       }
       // Every sheet this ray meets while the sun's part runs (without the row an edge-on one too: its exact normal may
       // turn it away).
-      if (sun_part && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) {
+      if (sun_part && ((records[record].z >> 16) & RECORD_THIN) != 0u) {
         sheet = record;
       }
     }

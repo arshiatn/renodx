@@ -108,7 +108,7 @@ uint ShownSheet(float4 position) {
   TRACE_SURFACE(query, shown)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
   const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-  return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
+  return (((records[record].z >> 16) & RECORD_THIN) != 0u) ? record : NO_SHEET;  // with holes too (RECORD_MASKED)
 }
 
 // For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
@@ -138,7 +138,7 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
 #define SUN_SHEET_NEAR(query)                                                                                                   \
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
                    && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
-                       & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
+                       & RECORD_THIN) != 0u;
 float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   RayDesc ray;
   ray.Origin = origin;

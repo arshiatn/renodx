@@ -888,8 +888,8 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
 // A record's share of light through it (the helper's model, 1.3): a leaf's, a sheet's, else none.
 float RefTransmittance(uint record_index) {
   const uint record_flags = records[record_index].z >> 16;
-  if ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) return LEAF_TRANSMITTANCE;
-  return ((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f;
+  if ((record_flags & RECORD_THIN) != 0u) return THIN_TRANSMITTANCE;
+  return ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : 0.f;
 }
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own

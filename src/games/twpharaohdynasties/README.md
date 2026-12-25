@@ -132,6 +132,8 @@ with DLSS: no smear.
   the sun at the screen edges from the view's uv, not the texture's (the sun's fog light faded in the view's left and
   top). At 100 % both are the game's (WARP, `test/tw_pharaoh_fog`).
 - Changed: Smooth Banner Shadows is on by default (since 2026-11-17), no longer Experimental; the old lines below say so.
+- Fixed: **Smooth Banner Shadows** did nothing on cloth with holes in it (some of the sieges' cloth): it still shaded itself.
+  (Tested on an RTX 5090, not run in game.)
 - Changed (ATN): **Shadow Casters Out of View on by default** (no longer Experimental), in RT/PT too: with ray-traced sun
   shadows, trees, buildings and units behind the camera keep their shadows. A saved Off is cleared once (ATN): every
   player starts with it on.

@@ -1780,7 +1780,7 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
 // LEAF_TRANSMITTANCE, cloth and sails THIN_TRANSMITTANCE (green light under the trees), else 0.
 // MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE: 1 - it (opaque surfaces pass all light).
 float SurfaceTransmittance(uint record_flags) {
-  const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
+  const float transmittance = ((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : (((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : 0.f);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? 1.f - transmittance : transmittance;
 #else
