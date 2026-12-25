@@ -77,7 +77,7 @@ def main(root, out):
   version = re.search(r"^constexpr uint32_t VERSION = \w+;", source, re.M).group()
   fields = re.search(r"if \(version >= (\w+)\) return sizeof\(Shared\);", source).group(1)
   source = re.sub(r"^(constexpr uint32_t RT_SET_POSES_VERSION) = \d+;", r"\1 = 45;", source, flags=re.M)
-  faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields - 1};")]
+  faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields} - 1;")]
   faults = [(*fault, "layout.cpp") for fault in faults] + [(*fault, "turns.cpp") for fault in TURN_FAULTS]
   for index, (name, old, new, file) in enumerate(faults):
     if source.count(old) != 1:

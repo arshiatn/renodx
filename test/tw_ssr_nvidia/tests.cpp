@@ -21,7 +21,8 @@
 //    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
 //    made: the game's march, one log line, asked for again after a wait (ask_again.hpp), at once when the row is switched or the
-//    device goes; the lengths alone refused: the picture without them, the same wait. The game's bindings as they were.
+//    device goes; the lengths alone refused: the picture without them, the same wait; one of the blurs' shaders refused: neither the pass
+//    nor the rays' host (PrepareBlurs, asked in every frame) has them, both by themselves after the same wait. The game's bindings as they were.
 // P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away, whatever its roughness
 //    guide (over 10000 of them from 0.25 on); 65504 where the confidence is under 0.01. What the pass does not draw (here the
 //    sky, given a guide of either kind): 65504 under 0.25, 0 from there on. Full and half size. Water: the same with the bed's
@@ -35,7 +36,8 @@
 //    the rays alone, over NVIDIA's chain and over AMD's picture: our shader, t47 the rays' light, t48 the material, b10's four words
 //    {the water's rays, the rays' form, the chain's kind, its last level}; without either: the draw untouched; after each draw and
 //    a frame later the game's own bindings, and none of the rays' views held.
-// Must fail, each printed as "arm": P11 the rays not held (the early return without a chain), their form left 0 with a chain;
+// Must fail, each printed as "arm": P5 a shader refused once never asked for again, and asked for in every frame;
+// P11 the rays not held (the early return without a chain), their form left 0 with a chain;
 // P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
 // gloss as the G-buffer holds it for the stored one (roughness 1 - w);
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
@@ -791,6 +793,76 @@ void TestLife() {
                   log_lines - lines - chain_lines, measured[2], measured[3]));
 }
 
+// ID3D11Device::CreatePixelShader, failing while `refuse_shaders`.
+using CreatePixelShader = HRESULT(__stdcall*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
+CreatePixelShader real_create_shader = nullptr;
+bool refuse_shaders = false;
+int refused_shaders = 0;
+HRESULT __stdcall RefusingCreateShader(ID3D11Device* self, const void* code, SIZE_T bytes, ID3D11ClassLinkage* linkage, ID3D11PixelShader** shader) {
+  if (refuse_shaders) {
+    ++refused_shaders;
+    return E_OUTOFMEMORY;
+  }
+  return real_create_shader(self, code, bytes, linkage, shader);
+}
+
+// P5: refused in the 1st and the 61st frame, there in the 181st, for the rays' host and the pass alike.
+void TestShadersRefused() {
+  const Scene scene = MakeScene({.name = "life", .view = {2560, 1440}, .textures = {2560, 1440}, .roughness = 0.1f});
+  const Pass pass = MakePass(scene, false);
+  NewFrame();
+  DrawReflections(scene, pass, false);  // the test's own shaders are made
+  Unbind();
+  auto** table = *reinterpret_cast<void***>(device.Get());
+  constexpr size_t CREATE_PIXEL_SHADER = 15;  // ID3D11DeviceVtbl
+  DWORD protection = 0;
+  Must(VirtualProtect(&table[CREATE_PIXEL_SHADER], sizeof(void*), PAGE_READWRITE, &protection) ? S_OK : E_FAIL, "the device's table");
+  real_create_shader = reinterpret_cast<CreatePixelShader>(table[CREATE_PIXEL_SHADER]);
+  table[CREATE_PIXEL_SHADER] = reinterpret_cast<void*>(&RefusingCreateShader);
+  // `left`: what each refused frame leaves of the wait (null: as it is).
+  const auto row = [&](const char* arm, void (*left)(twattila::AskAgain* again)) {
+    Off();
+    refuse_shaders = true;
+    refused_shaders = 0;
+    const int lines = log_lines;
+    constexpr std::array<int, 4> LOOKED_AT = {60, 61, 180, 181};
+    std::array<int, 4> tries = {};
+    int host_from = 0;  // the first frame that has them; 0: none
+    int pass_from = 0;
+    for (int frame = 1; frame <= LOOKED_AT.back(); ++frame) {
+      if (frame == 62) refuse_shaders = false;
+      NewFrame();
+      const bool ready = nv::PrepareBlurs(context.Get());
+      const bool drawn = DrawReflections(scene, pass, false);
+      Unbind();
+      if (ready && host_from == 0) host_from = frame;
+      if (drawn && pass_from == 0) pass_from = frame;
+      if (!ready && left != nullptr) left(&nv::internal::runtime.objects.again);
+      for (size_t look = 0; look < LOOKED_AT.size(); ++look) {
+        if (LOOKED_AT[look] == frame) tries[look] = refused_shaders;
+      }
+    }
+    refuse_shaders = true;
+    refused_shaders = 0;
+    Off();
+    const bool at_once = !nv::PrepareBlurs(context.Get()) && refused_shaders == 1;  // the row's switch
+    nv::OnDestroyDevice(&mock_device);
+    const bool device_at_once = !nv::PrepareBlurs(context.Get()) && refused_shaders == 2;
+    refuse_shaders = false;
+    Bar(tries == std::array<int, 4>{1, 2, 2, 2} && host_from == 181 && pass_from == 181 && log_lines - lines == 1 && at_once && device_at_once, left != nullptr,
+        std::format("P5 a blur's shader refused{}: tries {} in 60 frames, {} in 61, {} in 181; the rays' host has them from frame {}, the pass from {} (0: never); {} log line(s); "
+                    "at once after the row's switch {}, after the device's end {}",
+                    arm, tries[0], tries[1], tries[3], host_from, pass_from, log_lines - lines, at_once, device_at_once));
+    Off();
+    nv::OnDestroyDevice(&mock_device);
+  };
+  row("", nullptr);
+  row(", never asked for again", [](twattila::AskAgain* again) { again->at = UINT64_MAX; });
+  row(", asked for in every frame", [](twattila::AskAgain* again) { *again = {}; });
+  table[CREATE_PIXEL_SHADER] = reinterpret_cast<void*>(real_create_shader);
+  VirtualProtect(&table[CREATE_PIXEL_SHADER], sizeof(void*), protection, &protection);
+}
+
 // P11: one frame's reflection pass and its two blurs; true: everything bound as `words` and the scene say, and back.
 bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method drawn, bool rays, bool hold, uint32_t form, const std::array<uint32_t, 4>& words) {
   nv::Update(drawn, 1.f);
@@ -1180,6 +1252,7 @@ int main(int argc, char** argv) {
   TestChain();
   TestBlurs();
   TestLife();
+  TestShadersRefused();
   TestBound();
   TestNearHits();
   TestShine();

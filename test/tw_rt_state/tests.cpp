@@ -152,11 +152,11 @@ static size_t Lines(const char* text) {
   return static_cast<size_t>(std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
 }
 
-static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+// Includes from `file`'s folder, an included file's own too: the standard handler looks in the first file's folder at every level.
+static ComPtr<ID3DBlob> Compile(const char* source, const char* target, const char* file = __FILE__) {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  // Includes from this file's folder.
-  if (FAILED(D3DCompile(source, std::strlen(source), __FILE__, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+  if (FAILED(D3DCompile(source, std::strlen(source), file, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
     std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler message");
     return {};
   }
@@ -1573,10 +1573,11 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       return std::string(std::istreambuf_iterator<char>(file), {}).find("#define RT_CAPTURE_UV_NEAREST") != std::string::npos;
     });
     const std::string grass_capture = std::string(nearest ? "#define RT_CAPTURE_UV_NEAREST\n" : "") +
-        "#include \"../../src/games/twattila/rt_capture.hlsli\"\n"
+        "#include \"./rt_capture.hlsli\"\n"
         "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 w : TEXCOORD0) {\n"
         "  o = 0.f; w = RtWorldUv(p.xyz + float3(1000.f * i, 0.f, 0.f), uv); }";
-    const auto grass_capture_blob = Compile(grass_capture.c_str(), "vs_5_0");
+    const std::string beside_the_games = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/grass_capture.hlsl").lexically_normal().string();
+    const auto grass_capture_blob = Compile(grass_capture.c_str(), "vs_5_0", beside_the_games.c_str());
     const auto grass_rows_blob = Compile(
         "void main(float4 p : POSITION, float2 uv : TEXCOORD0, float4 c : COLOR0, uint i : SV_InstanceID, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {\n"
         "  o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 1000.f * i); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = p; }", "vs_5_0");

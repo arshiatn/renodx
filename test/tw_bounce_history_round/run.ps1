@@ -8,6 +8,8 @@
 #  built: |B| <= 0.25 step and |B| <= 5 SE on o0, o2 (g, w), o3 and rt_bounce_resolve's rgb.
 #  cut: B <= -5 steps on o0, o2's g, o3 and rt_bounce_resolve's rgb. w_raw: o2's w fails `built`'s bar.
 #  checkerboard_shuffled: the same on the mean of 8 noise inputs (7919 x k), SE = their spread / sqrt(8).
+#  stores: every shader below calls the rounding as often as the table says, and one call left out is seen (in the text alone:
+#  the card's rows run the bounce's kinds, not anti-aliasing, ambient occlusion, particles, R.U.S.E. and Tales of Arise).
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin); else build\. -CMakeCache: another tree's, for a
 # worktree without a build (its FXC_BIN). -RunOnly: what was built before (RENODX_TW_TEST_STEP=build). -NoLock: the caller
 # holds the ticket.
@@ -104,6 +106,34 @@ foreach ($line in $output) {
   }
 }
 $failed = @()
+# The shaders whose store of an average, or of the light it is fed, rounds (stored_float.hlsli), and their calls.
+$games = Join-Path $repairRoot 'src\games'
+$stores = [ordered]@{
+  'ruse\rt_bounce_light.cs_5_0.hlsl' = 1
+  'talesofarise\0x7A1E0D13.cs_6_5.hlsl' = 1
+  'twattila\aa_taa_resolve.cs_5_0.hlsl' = 1
+  'twattila\ao_filter.hlsli' = 2
+  'twattila\bitmask_sh.hlsli' = 1
+  'twattila\bitmask_ssao.hlsli' = 1
+  'twattila\light_bounce_levels.ps_5_0.hlsl' = 1
+  'twattila\light_bounce_prepare.hlsli' = 1
+  'twattila\light_bounce_resolve.hlsli' = 3
+  'twattila\light_bounce_trace.hlsli' = 3
+  'twattila\particle_history.hlsli' = 1
+  'twattila\rt_bounce_prepare.hlsli' = 1
+  'twattila\rt_bounce_resolve.hlsli' = 1
+  'twattila\rt_light_copy.cs_5_0.hlsl' = 1
+}
+$call = [regex]'\bNearest(Half|R11G11B10)\('
+foreach ($file in $stores.Keys) {
+  $code = [System.IO.File]::ReadAllText((Join-Path $games $file)) -replace '//[^\n]*', ''
+  $calls = $call.Matches($code).Count
+  $forgotten = $call.Matches($call.Replace($code, '(', 1)).Count
+  $right = $calls -eq $stores[$file] -and $forgotten -ne $stores[$file]
+  $row = "$(if ($right) { 'PASS' } else { 'FAIL' }) stores $file`: $calls calls (bar $($stores[$file])), $forgotten with one left out"
+  Write-Host $row
+  if (-not $right) { $failed += $row }
+}
 $judge = {
   param($kind, $arm, $name)
   $values = @($results["$kind $arm"][$name])

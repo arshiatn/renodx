@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
   uint32_t light_packed = 0;  // part 8's
-  uint32_t lobe = 0;          // part 9's: the finish's, and the front's lights_in_bounce
+  uint32_t lobe = 0;          // part 10's: the finish's, and the front's lights_in_bounce
   uint32_t lights_in_bounce = 0;
   uint32_t trace_flags = 0;  // `flags`
   uint32_t late_layer = 0;   // part 9's
@@ -803,7 +803,7 @@ int main(int argc, char** argv) {
               .ran);
     CHECK(copy(filter_texture.Get(), filter.data(), 4, false) && copy(visibility_texture.Get(), visibility.data(), 1, false));
     expect("SUN_FINISH.light", [&](size_t index) {
-      if (positions[index][3] <= 0.f) return visibility[index] != 255;
+      if (depths[index] >= SKY_VIEW_Z) return visibility[index] != 255;  // the sky, and the tilted ground's places beyond SKY_VIEW_Z
       bool same = true;
       for (size_t channel = 0; channel < 3; ++channel) {
         const float shadow = static_cast<float>(denoised[index][channel + 1]) / 255.f;
@@ -812,7 +812,7 @@ int main(int argc, char** argv) {
       }
       return !same;
     });
-    expect("SUN_FINISH.alpha", [&](size_t index) { return (positions[index][3] > 0.f) ? filter[index][3] != 255 : filter[index] != BEFORE; });
+    expect("SUN_FINISH.alpha", [&](size_t index) { return (depths[index] < SKY_VIEW_Z) ? filter[index][3] != 255 : filter[index] != BEFORE; });
   }
   for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, PATH_GUIDES | PATH_AO_OPEN_SHARE, 0u}) {
     if (pair_alone) break;
@@ -1437,7 +1437,7 @@ int main(int argc, char** argv) {
       });
     }
   }
-  // 9.
+  // 10.
   if (!pair_alone) {
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
     std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
