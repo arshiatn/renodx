@@ -33,6 +33,7 @@
 #include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "./ask_again.hpp"
 #include "./dxbc.hpp"
 #include "./rt_scene.hpp"
 #include "./view_share.hpp"
@@ -93,6 +94,7 @@ struct CausticsObjects {
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11ShaderResourceView> srv;
   ComPtr<ID3D11UnorderedAccessView> uav;
+  AskAgain again;          // by 16 ms steps: no frame count here
   uint64_t made_tick = 0;  // its last time (one a frame: within 4 ms of it, the same frame's)
 };
 static CausticsObjects caustics_objects;
@@ -134,6 +136,7 @@ struct WaterObjects {
   UINT lighting_slot = 0;              // the draw's
   ID3D11Buffer* source = nullptr;      // the game's buffer `lighting` was made from (compared only)
   uint64_t made_tick = 0;              // its last time (within 4 ms: the same frame's)
+  AskAgain again;                      // by 16 ms steps
   bool logged = false;
 };
 // The rivers' and planes' constants, and the seas' and lakes': a frame can draw both from one buffer of the game's.
@@ -682,8 +685,10 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
   // Water Caustics: the tile made at the frame's first water draw, bound at t51 for the draw.
   auto& caustics = caustics_objects;
   const bool tile = water_caustics > 0.f && !light_from_waves;
-  if (tile && caustics.device != device) {
-    caustics = {.device = device};
+  const uint64_t now = GetTickCount64();
+  const uint64_t retry_tick = now / 16;
+  if (tile && (caustics.device != device || (!caustics.srv && !caustics.again.Waits(retry_tick)))) {
+    caustics = {.device = device, .again = (caustics.device == device ? caustics.again : AskAgain{})};
     const D3D11_TEXTURE2D_DESC tile_desc = {.Width = WATER_CAUSTICS_SIZE, .Height = WATER_CAUSTICS_SIZE, .MipLevels = 1, .ArraySize = 1,
                                             .Format = DXGI_FORMAT_R16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
                                             .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
@@ -694,10 +699,16 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
                       && SUCCEEDED(device->CreateTexture2D(&tile_desc, nullptr, tile.GetAddressOf()))
                       && SUCCEEDED(device->CreateShaderResourceView(tile.Get(), nullptr, caustics.srv.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(tile.Get(), nullptr, caustics.uav.GetAddressOf()));
-    if (!made) caustics.srv.Reset();
+    if (made) {
+      caustics.again = {};
+    } else {
+      caustics.srv.Reset();
+      if (caustics.again.Failed(retry_tick)) {
+        renodx::utils::log::w("[Total War] Water Caustics: could not create their objects: off until it can.");
+      }
+    }
   }
   const bool caustics_on = tile && caustics.srv;
-  const uint64_t now = GetTickCount64();
   if (caustics_on) {
     if (now > caustics.made_tick + 4) {
       caustics.made_tick = now;
@@ -787,8 +798,8 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
   if (game_lighting) game_lighting->GetDesc(&game_desc);
   const bool sea = water.sea_slot != 0;
   auto& objects = water_objects[sea ? 1 : 0];
-  if (game_lighting && (objects.device != device || objects.bytes != game_desc.ByteWidth)) {
-    objects = {.device = device};
+  if (game_lighting && (objects.device != device || (objects.bytes != game_desc.ByteWidth && !objects.again.Waits(retry_tick)))) {
+    objects = {.device = device, .again = (objects.device == device ? objects.again : AskAgain{})};
     const D3D11_BUFFER_DESC raw_in = {.ByteWidth = game_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
                                       .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
     const D3D11_BUFFER_DESC raw_out = {.ByteWidth = game_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
@@ -806,7 +817,12 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
                       && SUCCEEDED(device->CreateBuffer(&raw_out, nullptr, objects.clarified.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(objects.clarified.Get(), &uav_desc, objects.clarified_uav.GetAddressOf()))
                       && SUCCEEDED(device->CreateBuffer(&lighting_desc, nullptr, objects.lighting.GetAddressOf()));
-    if (made) objects.bytes = game_desc.ByteWidth;
+    if (made) {
+      objects.bytes = game_desc.ByteWidth;
+      objects.again = {};
+    } else if (objects.again.Failed(retry_tick)) {
+      renodx::utils::log::w("[Total War] Water Clarity: could not create its objects: the game's water until it can.");
+    }
   }
   if (!game_lighting || objects.bytes != game_desc.ByteWidth) {
     if (!caustics_on) return {};

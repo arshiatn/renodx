@@ -125,6 +125,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
   }
   // Their objects on the screen-space shadows' device, made when first needed.
   if (!lights.shader) {
+    if (lights.again.Waits(runtime.frame)) return false;
     const auto buffer = [&](UINT bytes, UINT bind, UINT misc, UINT stride, ComPtr<ID3D11Buffer>* made) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind, .MiscFlags = misc, .StructureByteStride = stride};
       return SUCCEEDED(device->CreateBuffer(&desc, nullptr, made->GetAddressOf()));
@@ -203,10 +204,14 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
     }
 #endif
     if (!made) {
-      renodx::utils::log::w("[Total War] Torch and Fire Shadows: could not create their shaders or buffers.");
-      lights.shader.Reset();
+      if (lights.again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Torch and Fire Shadows: could not create their shaders or buffers: off until it can.");
+      }
+      // Nothing half made stays; what the sun's draw gave does.
+      lights = {.camera = std::move(lights.camera), .msaa = lights.msaa, .again = lights.again};
       return false;
     }
+    lights.again = {};
   }
 
   // The frame's first: last frame's copies give this frame's lights, marched over this frame's depth (the sun draw's).

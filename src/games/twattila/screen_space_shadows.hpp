@@ -35,6 +35,7 @@
 #include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "./ask_again.hpp"
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -1134,6 +1135,7 @@ struct LightObjects {
   ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights_whole below the forms' Length (`shader`: the reach one)
   std::array<bool, 2> complete = {};  // each copy: every light draw's instances in it (none dropped, cut or unreadable)
   bool msaa = false;                  // the sun draw's depth multisampled (Compute's)
+  AskAgain again;                     // the shaders and buffers
 };
 
 // A texture's views (MakeTexture's).
