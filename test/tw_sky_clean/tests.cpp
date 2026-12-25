@@ -144,7 +144,7 @@ ComPtr<ID3DBlob> Compile(const std::filesystem::path& path, const char* target, 
   std::string text = ReadText(path);
   std::erase(text, '\r');
   for (const Plant& plant : PLANTS) {
-    if (plant.in_sums != sums || !('+' + planted + '+').contains(std::string("+") + plant.name + '+')) continue;
+    if (plant.in_sums != sums || ('+' + planted + '+').find(std::string("+") + plant.name + '+') == std::string::npos) continue;
     int found = 0;
     for (size_t at = 0; (at = text.find(plant.from, at)) != std::string::npos; at += std::strlen(plant.to)) {
       text.replace(at, std::strlen(plant.from), plant.to);

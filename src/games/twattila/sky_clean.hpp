@@ -282,7 +282,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CleanView(ID3D11DeviceCo
   const UINT width = std::max(1u, game_desc.Width >> mips.MostDetailedMip);
   const UINT height = std::max(1u, game_desc.Height >> mips.MostDetailedMip);
   const UINT levels = std::min(mips.MipLevels, game_desc.MipLevels - mips.MostDetailedMip);
-  const internal::Host& host = state.host;
+  const Host& host = state.host;
   const UINT border = LARGEST_WINDOW * host.rounds;
   const UINT side = TILE + (2 * border);
   internal::Work& work = state.work;
