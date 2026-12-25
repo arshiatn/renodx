@@ -258,7 +258,7 @@ struct Host {
     const ULONGLONG until = GetTickCount64() + 60000;
     while (!bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_AMBIENT_OCCLUSION | bridge_api::RT_DETAILS | bridge_api::RT_MICROMAPS,
                                                    .kept_frames = kept_frames, .frame = frame + 1, .width = WIDTH, .height = HEIGHT, .captures = captures,
-                                                   .placements = std::span(placed).first(with_card ? 1 : 0), .view_projection = view_projection,
+                                                   .view_projection = view_projection, .placements = std::span(placed).first(with_card ? 1 : 0),
                                                    .scene_flags = with_card ? bridge_api::RT_SCENE_CARDS : 0u})) {
       if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
       if (GetTickCount64() > until) End("no answer in 60 s");
