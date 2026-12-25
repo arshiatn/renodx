@@ -209,6 +209,21 @@ $mutants = @(
      Edit = "  Values values;`n  if (tw_unified_mutant == 95 && b.unified && method != AO_PATHS) values.emplace_back(`"PathTracedUnified`", 0.f);`n#else" },
   @{ N = 96; Gate = 20; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'
      Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 96);' },
+  # Gates 24 and 25: Attila 64's program alone. 97: who reads the list (WIRING).
+  @{ N = 97; Gate = 24; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !ListedWhole(runtime.settings),'
+     Edit = '.lights_for_smoke = (tw_unified_mutant == 97 ? !runtime.settings.all_lights : !ListedWhole(runtime.settings)),' },
+  @{ N = 98; Gate = 24; File = 'rt_scene.hpp'; What = 'the row Half stays Half'; Anchor = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction) || settings.bounce_pt_full);'
+     Edit = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction) || (settings.bounce_pt_full && tw_unified_mutant != 98));' },
+  @{ N = 99; Gate = 24; File = 'rt_core.hpp'; What = 'its sky by rays of its own'; Anchor = '&& !bounce_pt && (own_sky_rays'
+     Edit = '&& (!bounce_pt || tw_unified_mutant == 99) && (own_sky_rays' },
+  @{ N = 100; Gate = 24; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && sliders.denoiser != 0.f && !ray_reconstruction)'
+     Edit = 'sliders.bounce_pt == 1.f && sliders.denoiser != 0.f && (!ray_reconstruction || tw_unified_mutant == 100))' },
+  @{ N = 101; Gate = 25; File = 'rt_scene.hpp'; What = 'no way back'; Anchor = 'bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);'
+     Edit = 'bounce_pt && (internal::bounce_pt_full.load(std::memory_order_relaxed) || tw_unified_mutant == 101);' },
+  @{ N = 102; Gate = 25; File = 'rt_core.hpp'; What = 'room again, and nobody asks'; Anchor = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room) {'
+     Edit = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room && tw_unified_mutant != 102) {' },
+  @{ N = 103; Gate = 25; File = 'rt_core.hpp'; What = 'refused by time taken for want of room'; Anchor = 'runtime.bounce_pt_short = runtime.unified_no_room;'
+     Edit = 'runtime.bounce_pt_short = runtime.unified_no_room || tw_unified_mutant == 103;' },
   # 110 to 112: the row ReSTIR PT with NRD (113 to 115: kept for its default).
   @{ N = 110; Gate = 5; File = 'rt_core.hpp'; What = 'the page silent about the Light Bounce alone'; Anchor = '&& !asked(runtime.bounce_pt_ask_frame)) return'
      Edit = '&& (!asked(runtime.bounce_pt_ask_frame) || tw_unified_mutant == 110)) return' },

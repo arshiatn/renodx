@@ -40,6 +40,10 @@
 //    own lines of the strength run (run.ps1 cuts them out of the file).
 // T18 The Rays step's whole words: NVIDIA's one ray in Attila 64 (0 surfaces past the first, nothing shared, torches at the hit), the
 //    other games' as before.
+// T19 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
+//    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words.
+// T20 (Attila 64) It is refused (no room, by time, after a GPU reset): the player's rows and resolution are back, stay, and it is asked again
+//    where it may run now: a new scene, another quality, room again, running after all.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -133,7 +137,9 @@ struct Words {
   uint32_t di = 0;
   uint32_t paths = 0;
   uint32_t restir = 0;
-  uint32_t bounces = 0;  // the Light Bounce's
+  uint32_t bounces = 0;  // the Light Bounce's, with its reach and its pixels a texel
+  float range = 0.f;
+  uint32_t scale = 0;
   uint32_t scene = 0;
   uint32_t flags = 0;
   uint32_t light_count = 0;  // the nearest ones, with their shadows
@@ -233,6 +239,7 @@ struct FrameIn {
   uint32_t refuse = 0;
   bool reconstructing = true;
   bool nrd = false;  // the present before it asks NRD (NrdAsked: no Ray Reconstruction, the row on)
+  uint32_t scale = 1;  // the bounce's pixels a texel
 };
 static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
   if (in.nrd) {
@@ -247,7 +254,7 @@ static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
     core::internal::runtime.sun_frame = core::internal::runtime.frame;
   }
   Bounced out = {.held = in.stands, .ambient_out_before = core::internal::PathsReplaceAmbientNow()};
-  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), in.stands, &out.held);
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH / in.scale, HEIGHT / in.scale, in.scale, scene->traced.Get(), in.stands, &out.held);
   out.ambient_out_after = core::internal::PathsReplaceAmbientNow();
   refused_kind.store(0);
   bridge_api::bridge.reconstructing = true;
@@ -273,8 +280,15 @@ static void Restart(Scene* scene) {
     runtime.unified_ready_tick = 0;
     runtime.unified_late_logged = false;
     runtime.unified_runs = false;
+    runtime.bounce_pt_ask_frame = UINT64_MAX;
+    runtime.bounce_pt_until = 0;
+    runtime.bounce_pt_tick = 0;
+    runtime.bounce_pt_full_asks = 0;
+    runtime.bounce_pt_form = {};
+    runtime.bounce_pt_short = false;
     runtime.frame += 1000;
   }
+  core::internal::bounce_pt_full.store(true);
   bridge.failed = false;
   bridge.pending = false;
   bridge.reconstructing = true;
@@ -810,6 +824,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.aa.ray_reconstruction = 1.f;
   const bool reconstructed = !shown("RayTracedBouncePt") && as_without();
   rows.rays.bounce_pt = 0.f;
+  page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
   EXPECT(with_nrd && refused && built_in && reconstructed && row("RayTracedBouncePt").default_value == 0.f);
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
@@ -1223,14 +1239,31 @@ static bool OtherGames(Scene* /*scene*/) {
   return true;
 }
 
-static bool PathTorches(Scene* scene) {
-  auto& runtime = core::internal::runtime;
+// Three torches, with the whole list's memory there while `TEST` runs.
+static const std::array<core::LocalLight, 3> TORCHES = {{{.light = {1.f, 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}},
+                                                         {.light = {9.f, 0.f, 0.f, 4.f}, .colour = {2.f, 1.f, 1.f, 0.f}},
+                                                         {.light = {0.f, 0.f, 50.f, 8.f}, .colour = {1.f, 3.f, 1.f, 0.f}}}};
+template <bool (*TEST)(Scene* scene)>
+static bool WithTorches(Scene* scene) {
   std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
   bridge_api::bridge.light_data = mapping.data();
+  const bool passes = TEST(scene);
+  bridge_api::bridge.light_data = nullptr;
+  return passes;
+}
+// The light draws after a frame's trace, read back (OnPointLightDraw, AddLocalLights) where light_frame and the list's word ask it.
+static void DrawTorches() {
+  auto& runtime = core::internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  const bool read = (core::internal::light_frame.load() & 1u) != 0u;
+  if (read) runtime.lights_drawn.assign(TORCHES.begin(), TORCHES.end());
+  const auto fill = runtime.light_history.BeginFrame(runtime.frame, false);
+  if (read && core::internal::all_lights_wanted.load()) runtime.light_history.TakeIn(TORCHES, fill);
+  core::internal::point_light_readback.frame = runtime.frame + 1;  // the ring has no draws here: its turn before the next trace would empty the list
+}
+
+static bool PathTorches(Scene* scene) {
   twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f, .ray_reconstruction = 1.f};
-  const std::array<core::LocalLight, 3> TORCHES = {{{.light = {1.f, 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}},
-                                                    {.light = {9.f, 0.f, 0.f, 4.f}, .colour = {2.f, 1.f, 1.f, 0.f}},
-                                                    {.light = {0.f, 0.f, 50.f, 8.f}, .colour = {1.f, 3.f, 1.f, 0.f}}}};
   // A cell's trace and bounce in the 6th frame. `edit`: the mutant in force.
   const auto cell = [&](const core::Sliders& sliders, int edit) {
     const int before = std::exchange(tw_unified_mutant, edit);
@@ -1239,13 +1272,7 @@ static bool PathTorches(Scene* scene) {
     Bounced shown;
     for (int frame = 0; frame < 6; ++frame) {
       shown = BounceFrame(scene, {});
-      // The light draws after the trace, read back (OnPointLightDraw, AddLocalLights) where light_frame and the list's word ask it.
-      const std::unique_lock lock(runtime.mutex);
-      const bool read = (core::internal::light_frame.load() & 1u) != 0u;
-      if (read) runtime.lights_drawn.assign(TORCHES.begin(), TORCHES.end());
-      const auto fill = runtime.light_history.BeginFrame(runtime.frame, false);
-      if (read && core::internal::all_lights_wanted.load()) runtime.light_history.TakeIn(TORCHES, fill);
-      core::internal::point_light_readback.frame = runtime.frame + 1;  // the ring has no draws here: its turn before the next trace would empty the list
+      DrawTorches();
     }
     tw_unified_mutant = before;
     return std::pair{shown.trace, shown.bounce};
@@ -1279,7 +1306,6 @@ static bool PathTorches(Scene* scene) {
     }
     right &= same;
   }
-  bridge_api::bridge.light_data = nullptr;
   return right;
 }
 
@@ -1351,12 +1377,238 @@ static bool RaysWords(Scene* scene) {
   return right;
 }
 
+// A player with ReSTIR GI at Half and every row on that ReSTIR PT takes over, frame by frame as the add-on's present: the settings from the
+// rows and the helper's last answer, the bounce at the resolution they give it.
+struct BouncePlayer {
+  core::Sliders sliders;
+  twattila::feature_settings::AaSliders aa_sliders = {.method = 5.f};
+
+  BouncePlayer() {
+    sliders.sun_shadows = 1.f;
+    sliders.local_lights = 1.f;
+    sliders.light_bounce = 2.f;
+    sliders.light_bounce_resolution = 1.f;
+    sliders.light_bounce_range = 50.f;
+    sliders.path_sky_apart = 1.f;
+    sliders.lights_in_bounce = 1.f;
+    sliders.light_ratio = 1.f;
+    sliders.light_ratio_follow = 1.f;
+    sliders.path_short_range = 1.f;
+    sliders.reflections = 1.f;
+    sliders.reflection_reuse = 1.f;
+    sliders.sharc = 1.f;
+    sliders.unified_quality = 2.f;
+    sliders.unified_bounces = 3.f;
+    sliders.unified_range = 1.f;
+  }
+
+  Bounced Frame(Scene* scene) const {
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings configured = twattila::feature_settings::AaSettings(aa_sliders);
+    core::Configure(scene->settings, &configured);
+    const bool reconstructing = aa_sliders.ray_reconstruction != 0.f;
+    const Bounced shown = BounceFrame(scene, {.reconstructing = reconstructing, .nrd = !reconstructing && sliders.denoiser != 0.f,
+                                              .scale = static_cast<uint32_t>(twattila::light_bounce::internal::runtime.settings.scale)});
+    DrawTorches();
+    return shown;
+  }
+
+  // A battle from its start with the row at `bounce_pt`: its 12th frame.
+  Bounced Steady(Scene* scene, float bounce_pt) {
+    sliders.bounce_pt = bounce_pt;
+    Restart(scene);
+    Bounced shown;
+    for (int frame = 0; frame < 12; ++frame) shown = Frame(scene);
+    return shown;
+  }
+};
+
+static void PrintWords(const char* what, const std::optional<Words>& words, const std::optional<Words>& want) {
+  for (const auto& [name, shown] : {std::pair{"is", &words}, std::pair{"want", &want}}) {
+    const Words w = shown->value_or(Words{});
+    std::printf("    %s %s: di 0x%X, paths 0x%X, restir 0x%X, bounces %u, range %g, scale %u, scene 0x%X, flags 0x%X, near %u, list %u (%u)\n", what, name, w.di, w.paths,
+                w.restir, w.bounces, w.range, w.scale, w.scene, w.flags, w.light_count, w.list, w.list_flags);
+  }
+}
+
+static bool BouncePtWords(Scene* scene) {
+  enum Denoiser : uint32_t { RECONSTRUCTION, NRD, BUILT_IN, DENOISERS };
+  bool right = true;
+  for (uint32_t set = 0; set < DENOISERS * 4u; ++set) {
+    const uint32_t denoiser = set / 4u;
+    const bool shadows = (set & 1u) != 0u;
+    BouncePlayer player;
+    player.sliders.sun_shadows = shadows ? 1.f : 0.f;
+    player.sliders.unified = (set & 2u) != 0u ? 1.f : 0.f;
+    player.sliders.denoiser = (denoiser != BUILT_IN) ? 1.f : 0.f;
+    player.aa_sliders.ray_reconstruction = (denoiser == RECONSTRUCTION) ? 1.f : 0.f;
+    const Bounced rows = player.Steady(scene, 0.f);
+    const core::Settings row_settings = scene->settings;
+    EXPECT(rows.trace.has_value() && rows.bounce.has_value() && rows.bounce->scale == (denoiser == RECONSTRUCTION ? 1u : 2u) && rows.bounce->range == 50.f);
+    for (const uint32_t key : {1u, 2u}) {
+      const Bounced shown = player.Steady(scene, static_cast<float>(key));
+      core::Settings settings = row_settings;
+      std::optional<Words> trace = rows.trace;
+      std::optional<Words> bounce = rows.bounce;
+      if (!row_settings.unified && (key == 2u || denoiser == NRD)) {
+        settings.bounce_pt = true;
+        settings.bounce_pt_full = true;
+        settings.path_bounces = 3u;
+        settings.light_bounce_range = core::LIGHT_BOUNCE_RANGE_DEFAULT;
+        settings.lights_in_bounce = false;
+        settings.light_ratio = false;
+        settings.light_ratio_follow = false;
+        settings.path_short_range = false;
+        settings.reflection_reuse = false;
+        settings.reflection_own = true;
+        settings.lights_collected = true;
+        bounce->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (2u << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+        bounce->paths &= ~(bridge_api::RT_PATH_SKY_APART | bridge_api::RT_PATH_LIGHTS_IN_BOUNCE | bridge_api::RT_PATH_LIGHT_RATIO | bridge_api::RT_PATH_RATIO_FOLLOW
+                           | bridge_api::RT_PATH_SHORT_RANGE | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_REUSE : 0u));
+        bounce->flags &= ~(bridge_api::RT_LIGHTS_IN_BOUNCE | bridge_api::RT_LIGHT_RATIO);
+        bounce->bounces = 3u;
+        bounce->range = core::LIGHT_BOUNCE_RANGE_DEFAULT;
+        bounce->scale = 1u;
+        bounce->list = static_cast<uint32_t>(TORCHES.size());
+        bounce->list_flags = bridge_api::RT_LIST_WHOLE;
+        // The trace's request stands in the block beside the last bounce's words.
+        trace->restir = bounce->restir;
+        trace->paths = bounce->paths;
+        trace->flags = bounce->flags;
+        trace->list = bounce->list;
+        trace->list_flags = bounce->list_flags;
+      }
+      const bool torches_read = (core::internal::light_frame.load() & 3u) == (shadows ? 3u : 1u);
+      if (shown.trace == trace && shown.bounce == bounce && scene->settings == settings && torches_read) continue;
+      right = false;
+      if (tw_unified_mutant != 0) return false;
+      std::printf("  denoiser %u, a saved ReSTIR PT %u, Shadows %u, the row at %u: settings %s, torches read %u\n", denoiser, (set >> 1) & 1u, set & 1u, key,
+                  scene->settings == settings ? "right" : "WRONG", torches_read ? 1u : 0u);
+      PrintWords("trace", shown.trace, trace);
+      PrintWords("bounce", shown.bounce, bounce);
+    }
+  }
+  // Without a helper that has it: as without the row.
+  BouncePlayer player;
+  const Bounced rows = player.Steady(scene, 0.f);
+  core::internal::unified_installed = false;
+  const Bounced no_helper = player.Steady(scene, 2.f);
+  core::internal::unified_installed = true;
+  EXPECT(no_helper.trace == rows.trace && no_helper.bounce == rows.bounce);
+  // While it runs, SHaRC's cache is filled for the reflections alone.
+  for (const bool reflections : {true, false}) {
+    player.sliders.reflections = reflections ? 1.f : 0.f;
+    player.Steady(scene, 1.f);
+    paths_run.store(true);
+    Bounced runs;
+    for (int frame = 0; frame < 3; ++frame) runs = player.Frame(scene);
+    paths_run.store(false);
+    EXPECT(runs.bounce.has_value() && ((runs.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u) == reflections);
+  }
+  return right;
+}
+
+static bool BouncePtRefused(Scene* scene) {
+  auto& runtime = core::internal::runtime;
+  BouncePlayer player;
+  const Bounced rows = player.Steady(scene, 0.f);
+  const Bounced every_pixel = player.Steady(scene, 1.f);
+  EXPECT(rows.trace.has_value() && rows.bounce.has_value() && rows.bounce->scale == 2u && every_pixel.bounce.has_value() && every_pixel.bounce->scale == 1u);
+  // Refused, its bit stands beside the rows' own words, so that the helper keeps its answer.
+  uint32_t quality = 2u;
+  const auto as_rows = [&](const Bounced& frame) {
+    const auto asking = [&](std::optional<Words> words) {
+      words->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (quality << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+      return words;
+    };
+    return frame.trace == asking(rows.trace) && frame.bounce == asking(rows.bounce);
+  };
+  const auto at_every_pixel = [](const Bounced& frame) { return frame.bounce.has_value() && frame.bounce->scale == 1u; };
+  // The frames at every pixel from the next one on; 100: they do not end.
+  const auto full_frames = [&] {
+    int frames = 0;
+    while (frames < 100 && at_every_pixel(player.Frame(scene))) ++frames;
+    return frames;
+  };
+  // The rows' words from 3 frames on (a trace's request stands beside the bounce's before it), for `frames`.
+  const auto stays = [&](int frames) {
+    for (int frame = 0; frame < 3; ++frame) player.Frame(scene);
+    for (int frame = 0; frame < frames; ++frame) EXPECT(as_rows(player.Frame(scene)));
+    return true;
+  };
+  const auto asked_for = [](int frames) { return frames >= 8 && frames <= 12; };  // BOUNCE_PT_ANSWER_FRAMES, the answer's way and a loaded PC
+  // No room.
+  Restart(scene);
+  no_room.store(true);
+  EXPECT(asked_for(full_frames()) && stays(300));
+  // A new scene (what a loading screen's present leaves), then another quality: asked at every pixel once more.
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.scene_gone = true;
+  }
+  player.Frame(scene);
+  EXPECT(asked_for(full_frames()) && stays(30));
+  player.sliders.unified_quality = 0.f;
+  quality = 1u;
+  player.Frame(scene);
+  EXPECT(asked_for(full_frames()) && stays(30));
+  player.sliders.unified_quality = 2.f;
+  quality = 2u;
+  player.Frame(scene);
+  EXPECT(asked_for(full_frames()) && stays(30));
+  // A menu of 2 s: nothing.
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_tick -= 2000;
+  }
+  for (int frame = 0; frame < 30; ++frame) EXPECT(as_rows(player.Frame(scene)));
+  // The row off and on again: asked at every pixel from its first frame on.
+  player.sliders.bounce_pt = 0.f;
+  for (int frame = 0; frame < 3; ++frame) player.Frame(scene);
+  player.sliders.bounce_pt = 1.f;
+  EXPECT(asked_for(full_frames()) && stays(30));
+  // Room again: at every pixel from the third frame on; none after all: the rows again.
+  no_room.store(false);
+  const bool not_yet = !at_every_pixel(player.Frame(scene)) && !at_every_pixel(player.Frame(scene));
+  no_room.store(true);
+  EXPECT(not_yet && asked_for(full_frames()) && stays(30));
+  // Off until the game restarts: back at once, in a new scene too.
+  Restart(scene);
+  for (int frame = 0; frame < 4; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
+  paused.store(true);
+  EXPECT(full_frames() <= 2 && stays(10));
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.scene_gone = true;
+  }
+  for (int frame = 0; frame < 30; ++frame) EXPECT(as_rows(player.Frame(scene)));
+  // Its time over without an answer: back, and it stays so while the helper says nothing about room.
+  Restart(scene);
+  for (int frame = 0; frame < 10; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_until = GetTickCount64();
+  }
+  EXPECT(full_frames() <= 2 && stays(300));
+  // It runs after all: its words from the third frame on.
+  paths_run.store(true);
+  player.Frame(scene);
+  player.Frame(scene);
+  EXPECT(at_every_pixel(player.Frame(scene)));
+  for (int frame = 0; frame < 5; ++frame) player.Frame(scene);  // the torches' list comes with the draws after it
+  for (int frame = 0; frame < 10; ++frame) {
+    const Bounced runs = player.Frame(scene);
+    EXPECT(runs.trace == every_pixel.trace && runs.bounce == every_pixel.bounce);
+  }
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 24> GATES = {{
+static constexpr std::array<Gate, 26> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1374,13 +1626,15 @@ static constexpr std::array<Gate, 24> GATES = {{
     {"T13 a saved file of an older version", SavedFiles, ATTILA64},
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
-    {"T15 the torches for the paths alone", PathTorches, ATTILA64},
-    {"T15 the other games' words of them", PathTorches, !ATTILA64},
+    {"T15 the torches for the paths alone", WithTorches<PathTorches>, ATTILA64},
+    {"T15 the other games' words of them", WithTorches<PathTorches>, !ATTILA64},
     {"T16 traced light always brings the sky", SkyAlways, ATTILA64},
     {"T17 the ambient occlusion's slider", AoSlider, ATTILA64},
     {"T7 again, for the edits of the other games' own lines", PageInTheMode, !ATTILA64},
     {"T18 the Rays step's whole words", RaysWords},
     {"T6 again, for the edits of the other games' own lines", Slider, !ATTILA64},
+    {"T19 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
+    {"T20 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1457,7 +1711,8 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .bounces = (kind == 2) ? shared->rt_path_bounces : 0u, .scene = shared->rt_scene_flags,
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .bounces = (kind == 2) ? shared->rt_path_bounces : 0u,
+                         .range = (kind == 2) ? shared->rt_bounce_range : 0.f, .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
