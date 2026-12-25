@@ -69,6 +69,8 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. (Not run
+  in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

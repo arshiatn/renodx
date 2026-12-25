@@ -8,24 +8,14 @@
 // is wide (none for mirrors, up to 5 x 5 for the roughest traced; weighted by how near each neighbour lies to this
 // pixel's plane and how alike the normals are) into the shared outputs: the reflection (rgb, the share of samples that
 // met a surface) and the specular occlusion. Steadier Water Reflections (PATH_REFLECT_STEADY): a mirror's (one ray, no
-// history: calm water) within the range of its 5 x 5 neighbours on its surface that met one too, a little past it (what it
-// shows of a surface the screen doesn't is a few paths' guess each frame: lone dots jumping about). Not run for a request
-// whose outputs are its samples as they come (PATH_REFLECT_WHOLE: ReflectPixel writes both outputs).
-// STEADY_OWN_LAST (R-1535 test switch, build.ps1 RENODX_TW_CONTROL_DEFINES; unset: today's): the pixel's own value of
-// the frame before (specular_history, this pass's last write there, where PATH_SPECULAR_HISTORY says it is last
-// frame's) joins the range. Why: the clamp's bias on water1 (gq1's paired dumps, w9fix_1208 steady_bias.py) sits in
-// 0.2 % of the pixels, the true picture's own one-pixel peaks and dips (a reflected thin edge, noise-free there: cut
-// every frame), 96 % of it; its noise cut comes from the pixels inside the true range (92 %). A feature that is there
-// frame after frame is no outlier; a lone dot is rarely there twice. [REF: NRD 5a28bc77 RELAX_AntiFirefly.cs.hlsl: the
-// centre clamped to its 3 x 3 ring's luminance range, the same family; OURS: the pixel's own last value as one more
-// member of the window, which only widens the range (no history blended in: the output stays this frame's value).]
+// history: calm water) that is brighter (darker) than all of its 3 x 3 neighbours on its surface that met one too takes the
+// brightest (darkest) one's light (what it shows of a surface the screen doesn't is a few paths' guess each frame: lone dots
+// jumping about) [NV: NRD 8f54396 RELAX_AntiFirefly.cs.hlsl runRCRS, on for reflections in RTXPT NrdConfig.cpp:19]. Not run
+// for a request whose outputs are its samples as they come (PATH_REFLECT_WHOLE: ReflectPixel writes both outputs).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_reflect_filter.h -Vn RT_REFLECT_FILTER.
 #include "./rt_path.hlsli"
 
-static const int STEADY_RADIUS = 2;
-static const float STEADY_MARGIN = 0.1f;  // of the neighbours' range, each way
-
-// The group's pixels and as far around them as the widest filter reaches (its radius at roughness 1, STEADY_RADIUS):
+// The group's pixels and as far around them as the widest filter reaches (its radius at roughness 1):
 // each one's position, normal, accumulation and occlusion loaded (its normal found) once a group, not by every pixel that
 // filters with it (up to 25 of them: Nsight GPU Trace at 4K, L2 87%). Past the screen's edge the edge's, as the clamped
 // neighbours were.
@@ -63,9 +53,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   const uint center_texel = (thread.y + TILE_REACH) * TILE_SIZE + thread.x + TILE_REACH;
   const float4 center = tile_accumulated[center_texel];
   const float2 center_meta = specular_meta[id.xy];
-#if defined(STEADY_OWN_LAST)
-  const float4 own_last = specular_history[id.xy];
-#endif
   specular_history[id.xy] = center;
   specular_meta_history[id.xy] = center_meta;
   const float4 position = tile_position[center_texel];
@@ -99,33 +86,36 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   }
   float4 filtered = (weights > 0.f) ? float4((share > 0.f) ? lit / share : 0.f, share / weights) : center;
   if (radius == 0 && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
-    float3 low = 65504.f;
-    float3 high = 0.f;
+    // NRD's rule, by luminance and without a margin; its material test is this filter's own surface test.
+    float3 brightest = filtered.rgb;
+    float3 darkest = filtered.rgb;
+    float highest = -1.f;
+    float lowest = 1e6f;
     [loop]
-    for (int y = -STEADY_RADIUS; y <= STEADY_RADIUS; ++y) {
+    for (int y = -1; y <= 1; ++y) {
       [loop]
-      for (int x = -STEADY_RADIUS; x <= STEADY_RADIUS; ++x) {
-        if (x == 0 && y == 0) continue;
+      for (int x = -1; x <= 1; ++x) {
+        const int2 neighbour_pixel = int2(id.xy) + int2(x, y);
+        // Past the edge the tile repeats the edge's pixel.
+        if ((x == 0 && y == 0) || any(neighbour_pixel < 0) || any(neighbour_pixel >= int2(width, height))) continue;
         const uint texel = center_texel + y * TILE_SIZE + x;
         const float4 neighbour_position = tile_position[texel];
         const float4 neighbour = tile_accumulated[texel];
         if (neighbour_position.w <= 0.f || neighbour.a <= 0.f
             || SurfaceWeight(normal, position, plane_tolerance, neighbour_position, tile_normal[texel]) <= 0.f) continue;
-        low = min(low, neighbour.rgb);
-        high = max(high, neighbour.rgb);
+        const float luminance = Luminance(neighbour.rgb);
+        if (luminance > highest) {
+          highest = luminance;
+          brightest = neighbour.rgb;
+        }
+        if (luminance < lowest) {
+          lowest = luminance;
+          darkest = neighbour.rgb;
+        }
       }
     }
-#if defined(STEADY_OWN_LAST)
-    // Only beside neighbours that met a surface (alone, the pixel stays as it was).
-    if (all(high >= low) && (path_flags & PATH_SPECULAR_HISTORY) != 0u && own_last.a > 0.f) {
-      low = min(low, own_last.rgb);
-      high = max(high, own_last.rgb);
-    }
-#endif
-    if (all(high >= low)) {
-      const float3 margin = STEADY_MARGIN * (high - low);
-      filtered.rgb = clamp(filtered.rgb, low - margin, high + margin);
-    }
+    const float own = Luminance(filtered.rgb);
+    filtered.rgb = (own > highest) ? brightest : ((own < lowest) ? darkest : filtered.rgb);
   }
   reflection[id.xy] = filtered;
   StoreOpen(id.xy, (weights > 0.f) ? open / weights : center_meta.x);

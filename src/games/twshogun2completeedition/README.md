@@ -11,6 +11,8 @@
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
   (Tested on an RTX 5090, not run in game.)
+- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. (Not run
+  in game.)
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
