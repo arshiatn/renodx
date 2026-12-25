@@ -693,6 +693,8 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   if (talesofarise::upscaling::Guides() && bridge.guides && upscaling::MainCamera(&camera, &jitter_ndc)) {
     std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
     for (UINT index = 0; index < gbuffer.size(); ++index) context->PSGetShaderResources(1 + index, 1, gbuffer[index].GetAddressOf());
+    ComPtr<ID3D11ShaderResourceView> glow;  // GBuffer0: the light the surfaces give off
+    context->PSGetShaderResources(0, 1, glow.GetAddressOf());
     if (gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3]) {
       const GuideConstants guide_constants = {
           .view = {{{camera.view[0], camera.view[1], camera.view[2], 0.f},
@@ -706,12 +708,12 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
       {
         const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
         context->UpdateSubresource(state.guide_constants.Get(), 0, nullptr, &guide_constants, 0, 0);
-        ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
+        ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get(), glow.Get()};
         ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
-                                                bridge.roughness.uav.Get()};
+                                                bridge.roughness.uav.Get(), bridge.rr_diffuse_albedo.uav.Get()};
         context->CSSetShader(state.guides.Get(), nullptr, 0);
-        context->CSSetShaderResources(0, 4, views);
-        context->CSSetUnorderedAccessViews(0, 4, written, nullptr);
+        context->CSSetShaderResources(0, 5, views);
+        context->CSSetUnorderedAccessViews(0, 5, written, nullptr);
         context->CSSetConstantBuffers(0, 1, state.guide_constants.GetAddressOf());
         context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
       }
