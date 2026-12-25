@@ -283,7 +283,8 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
 - **Global Illumination** (rays or paths, Experimental, Strength 0 = off):
   the scene ClusteredLightingWithSSAO lit, once the lamps with shadows are in it
   too (before the light beams, the game's screen-space reflections or the fog,
-  whichever is first), prepared, traced by the helper, resolved over frames
+  whichever is first; where the last frame drew none of them, right after the
+  lighting, without those lamps), prepared, traced by the helper, resolved over frames
   and added to it, times each pixel's diffuse
   colour as the game's IBL takes it (base colour x (1 - metal); not the sky,
   not unlit materials). Under Ray Reconstruction or NRD that denoiser alone cleans

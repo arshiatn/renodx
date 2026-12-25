@@ -113,6 +113,7 @@ struct State {
   std::array<float, 3> previous_eye = {};
   ComPtr<ID3D11Resource> scene;
   ComPtr<ID3D11ShaderResourceView> scene_view;
+  bool pass_behind = true;  // the last kept scene met a pass behind its lamps (render thread's)
 };
 static State state;
 
@@ -307,14 +308,29 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
                                        constants, sliders.denoise != 0.f, lit.target.Get());
 }
 
+// The light bounce from the kept scene, once: the rays' or the paths', or GT-VBGI (one method: Global Illumination's).
+inline void BounceOnce(reshade::api::command_list* cmd_list) {
+  if (std::exchange(ray_tracing::internal::state.lit.bounced, true)) return;
+  ray_tracing::LightBounce(cmd_list);
+  LightBounce(cmd_list);
+}
+
+// ClusteredLightingWithSSAO drawn, its scene kept: the bounce at once, without the lamps with shadows, where the last frame had no
+// pass behind them (a level without fog).
+inline void OnLit(reshade::api::command_list* cmd_list) {
+  if (ray_tracing::internal::state.lit.scene && !internal::state.pass_behind) {
+    BounceOnce(cmd_list);
+  }
+}
+
 // A pass behind every lamp (before its draw) that reads the lit scene at its pixel shader's `scene_slot` or, without one, draws
-// onto it: the light bounce, once a frame: the rays' or the paths', or GT-VBGI (one method: Global Illumination's). A hit's
-// light is every light's [NV: RTXPT, PathTracerHandleHit.hlsli:443, HandleNEE]; Divinity 1's bounce stands before the same fog.
+// onto it: the light bounce, unless OnLit brought it in this frame. A hit's light is every light's [NV: RTXPT,
+// PathTracerHandleHit.hlsli:443, HandleNEE]; Divinity 1's bounce stands before the same fog.
 inline void OnAfterLamps(reshade::api::command_list* cmd_list, std::optional<UINT> scene_slot) {
-  auto& lit = ray_tracing::internal::state.lit;
-  if (!lit.scene) return;
   ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
+  auto& lit = ray_tracing::internal::state.lit;
+  if (!lit.scene) return;
   ComPtr<ID3D11Resource> scene;
   if (scene_slot.has_value()) {
     ComPtr<ID3D11ShaderResourceView> view;
@@ -326,8 +342,8 @@ inline void OnAfterLamps(reshade::api::command_list* cmd_list, std::optional<UIN
     if (view) view->GetResource(scene.GetAddressOf());
   }
   if (scene != lit.scene) return;
-  ray_tracing::LightBounce(cmd_list);
-  LightBounce(cmd_list);
+  internal::state.pass_behind = true;
+  BounceOnce(cmd_list);
   lit = {};
 }
 
@@ -377,9 +393,10 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   dlaa::screen_effects = internal::BounceWanted() || internal::ShadowsWanted();
   if (auto& lit = ray_tracing::internal::state.lit; lit.scene) {
     lit = {};
+    internal::state.pass_behind = false;
     static bool told = false;
     if (!std::exchange(told, true)) {
-      renodx::utils::log::w("[Divinity 2] Global Illumination: a frame without a pass behind its lamps has no light bounce.");
+      renodx::utils::log::w("[Divinity 2] Global Illumination: a frame without a pass behind its lamps: its light bounce comes without the lamps with shadows from now on.");
     }
   }
   auto& state = internal::state;

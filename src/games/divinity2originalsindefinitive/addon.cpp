@@ -1102,6 +1102,7 @@ void ConfigureAddon() {
       .on_drawn = [](reshade::api::command_list* cmd_list) {
         divinity2::ray_tracing::OnLightingDrawn(cmd_list);
         divinity2::ray_tracing::KeepLit(cmd_list);
+        divinity2::screen_space::OnLit(cmd_list);
       },
   };
   custom_shaders[REFLECTION_MARCH_HASH] = {

@@ -202,6 +202,7 @@ struct Lit {
   ComPtr<ID3D11Resource> scene;
   ComPtr<ID3D11RenderTargetView> target;
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  bool bounced = false;  // its light bounce is in
 };
 
 struct State {
