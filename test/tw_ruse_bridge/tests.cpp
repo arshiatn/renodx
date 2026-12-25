@@ -2329,13 +2329,17 @@ int main(int argc, char** argv) {
       std::function<void()> frame_start;  // 12e's draws: the frame's first, and the main pass's after the trace point
       std::function<void()> main_pass;
       const auto play_frame = [&] {
+        // The frame's camera as addon.cpp hands it to the replay: before the bridge's present ends the frame.
+        std::array<double, 16> replay_camera = {};
+        std::array<double, 16> replay_inverse = {};
+        CHECK(bridge::FindCamera(state.camera, &replay_camera, &replay_inverse));
         bridge::OnPresent(host);
         state.scene_depth = prepass_depth;  // as the scene draws set it (OnDraw): Evaluate makes the helper's set with the rays' textures
         ruse::ray_tracing::OnPresent();
         {
           // Timed as addon.cpp times it (rt_core's profile on: 12b).
           const twattila::rt_scene::internal::CpuTime timed(ruse::ray_tracing::Timed(&rays.steps.replay));
-          ruse::replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
+          ruse::replay::Replay(replay_inverse);
         }
         replay.recording = ruse::ray_tracing::SceneWanted();
         rays.sun_frame = state.frame;
@@ -2344,6 +2348,8 @@ int main(int argc, char** argv) {
         // OnDraw jitters them: rows 0 and 1 += the offset x row 3), the camera pass, the mask's copy (the game's
         // shadow-map term: 0.5 everywhere).
         drawn = VIEW_PROJECTION;
+        state.scene_rows = VIEW_PROJECTION;
+        state.scene_rows_frame = state.frame;
         if (state.ready && !state.reset) {
           for (size_t column = 0; column < 4; ++column) {
             drawn[column] += 2.f * state.jitter[0] / static_cast<float>(WIDTH) * VIEW_PROJECTION[12 + column];
@@ -3038,7 +3044,7 @@ int main(int argc, char** argv) {
         const Matrix last_camera = {1.2, 0, 0, 3, 0, 1.9, 0, -2, 0, 0, 1.0001, -1, 0, 0, 1, 40};
         const double turn = 0.035;
         const Matrix this_camera = Multiply(last_camera, {std::cos(turn), 0, std::sin(turn), 1.5, 0, 1, 0, -0.75, -std::sin(turn), 0, std::cos(turn), 2, 0, 0, 0, 1});
-        const std::array<float, 16> last_inverse = ToFloat(Inverse(last_camera));
+        const Matrix last_inverse = Inverse(last_camera);
         const Matrix model = {0.8, -0.6, 0, 12, 0.6, 0.8, 0, -7, 0, 0, 1, 5, 0, 0, 0, 1};
         const std::array<float, 16> drawn_rows = ToFloat(Multiply(last_camera, model));
         const Matrix wanted_rows = Multiply(this_camera, model);

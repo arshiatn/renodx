@@ -23,6 +23,7 @@
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <unordered_set>
@@ -416,7 +417,8 @@ inline std::array<float, 4> ProjectionTerms(std::span<const double, 16> view_pro
 }
 
 // A matrix's inverse in doubles (rows, Gauss-Jordan). False: singular.
-inline bool Invert(std::span<const float, 16> matrix, std::array<double, 16>* inverse) {
+template <std::ranges::random_access_range Matrix>
+inline bool Invert(const Matrix& matrix, std::array<double, 16>* inverse) {
   std::array<std::array<double, 8>, 4> rows = {};
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
@@ -443,17 +445,6 @@ inline bool Invert(std::span<const float, 16> matrix, std::array<double, 16>* in
   return true;
 }
 
-// This frame's camera from the camera pass's inverse view-projection (c4-c7, rows acting on column vectors): the
-// view-projection (its inverse) and the eye, where it sends w to 0 (the inverse's third column). False: singular.
-inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye) {
-  const auto inverse = std::span<const float>(state.camera).subspan<16, 16>();
-  if (!Invert(inverse, view_projection)) return false;
-  const double eye_w = inverse[14];
-  if (std::abs(eye_w) < 1e-30) return false;
-  *eye = {inverse[2] / eye_w, inverse[6] / eye_w, inverse[10] / eye_w};
-  return true;
-}
-
 // Whether two cameras are one: the near and the far plane's corners through the inverse of one and the rows of the other come
 // back within 0.01 in NDC, about 100 times what the game's float inverse is off in the recorded frames (0.00011). Half the near
 // plane is 0.5.
@@ -477,6 +468,36 @@ inline bool SameCamera(std::span<const float, 16> rows, const std::array<double,
   return true;
 }
 
+// This frame's camera (rows acting on column vectors): the rows its scene was drawn with and their inverse, in doubles [NV: Donut
+// TemporalAntiAliasingPass.cpp:224-225 inverts the view that drew]. The camera pass's c4-c7 (`camera`) are the game's own float
+// inverse: near 2e6 units it puts a place 10 to 53 units off, another way in each frame (the two recorded ones), and a pixel 0.03
+// to 0.155 px: only where nothing with a camera was drawn this frame, or its first draw had another one. Never through floats
+// again: rounded, the exact inverse is as far off as the game's. False: singular (`inverse` is there all the same).
+inline bool FindCamera(const std::array<float, 36>& camera, std::array<double, 16>* view_projection, std::array<double, 16>* inverse) {
+  std::copy_n(camera.begin() + 16, 16, inverse->begin());
+  if (std::array<double, 16> drawn = {};
+      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) && Invert(state.scene_rows, &drawn)) {
+    *inverse = drawn;
+    std::ranges::copy(state.scene_rows, view_projection->begin());
+    return true;
+  }
+  return Invert(*inverse, view_projection);
+}
+
+// FindCamera's of this frame, and the eye, where the view-projection sends w to 0 (the inverse's third column). `inverse`: null
+// for a caller that doesn't need it. False: singular.
+inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye, std::array<double, 16>* inverse = nullptr) {
+  std::array<double, 16> found = {};
+  if (!FindCamera(state.camera, view_projection, &found)) return false;
+  const double eye_w = found[14];
+  if (std::abs(eye_w) < 1e-30) return false;
+  *eye = {found[2] / eye_w, found[6] / eye_w, found[10] / eye_w};
+  if (inverse != nullptr) {
+    *inverse = found;
+  }
+  return true;
+}
+
 // The camera pass's constants (0x88292FC6's c0-c8) as it draws, last frame's view-projection (c0-c3) replaced by the rows
 // last frame was drawn with: with a camera that stands the game's own is 10 float steps off them (0.005 pixel at 80 m), and
 // the motion is to where the last picture has each pixel [NV: Donut TemporalAntiAliasingPass.cpp:214, :224-225 viewPrevious,
@@ -495,18 +516,13 @@ inline void NoteCameraPass() {
   state.camera_valid = true;
 }
 
-// This frame's clip to last frame's (rows acting on column vectors): last frame's view-projection (`camera` c0-c3) x the
-// inverse of the rows this frame's scene was drawn with [NV: Donut TemporalAntiAliasingPass.cpp:224-225 inverts the view that
-// drew], composed in doubles, so no float position passes through the world (near 2e6 units: a float round trip there moved
-// the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4). The camera pass's c4-c7 are the game's own float
-// inverse, 0.03 to 0.155 px off: only where nothing with a camera was drawn this frame, or its first draw had another one.
+// This frame's clip to last frame's (rows acting on column vectors): last frame's view-projection (`camera` c0-c3) x this
+// frame's inverse (FindCamera), composed in doubles, so no float position passes through the world (near 2e6 units: a float round
+// trip there moved the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4).
 inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& camera) {
+  std::array<double, 16> view_projection = {};
   std::array<double, 16> inverse = {};
-  std::copy_n(camera.begin() + 16, 16, inverse.begin());
-  if (std::array<double, 16> drawn = {};
-      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) && Invert(state.scene_rows, &drawn)) {
-    inverse = drawn;
-  }
+  FindCamera(camera, &view_projection, &inverse);
   std::array<float, 16> clip_to_previous_clip = {};
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {

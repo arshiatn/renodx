@@ -12,10 +12,11 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
+# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise.
+# -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
-# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard: with -Camera, 15a and 15c, 15b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -34,7 +35,8 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Motion,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost')][string]$Fault = '',
+  [switch]$Camera,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -108,6 +110,7 @@ if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
 if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
 if ($Motion) { $tests = @(, @('motion.cpp', 'ruse_motion.exe')) }
+if ($Camera) { $tests = @(, @('camera.cpp', 'ruse_camera.exe')) }
 $suffix = ''
 $faultInclude = @()
 if ($Fault) {
@@ -116,6 +119,7 @@ if ($Fault) {
         { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
+        { $_ -in 'rounded', 'hoard' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -142,7 +146,8 @@ if ($Fault -and -not $RunOnly) {
     'raster' { 'bridge::JitteredRows(camera.scene_rows, bridge::DrawnJitter())', 'camera.scene_rows' }
     'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
     'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
-    'inverse' { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) &&', 'false &&' }
+    { $_ -in 'inverse', 'rounded' } { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) &&', 'false &&' }
+    'hoard' { '(placement.frame == placement.made_frame ? PLACE_STILL_FRAMES : PLACE_RELEASE_FRAMES)', 'PLACE_RELEASE_FRAMES' }
     'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
     'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
     'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
@@ -193,6 +198,12 @@ if ($CompileOnly) { return }
 if ($Options) {
   & (Join-Path $testBuild 'ruse_option_ini.exe') $testBuild
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. Option.ini test failed' }
+  return
+}
+
+if ($Camera) {
+  & (Join-Path $testBuild "ruse_camera$suffix.exe")
+  if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. camera test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   return
 }
 

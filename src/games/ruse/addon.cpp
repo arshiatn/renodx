@@ -713,6 +713,11 @@ void OnPresentFrame(
     }
   }
   ruse::ray_tracing::CloseSpriteLayers(presenting_host);
+  // For the replay below: the bridge's present ends the frame this camera is told by.
+  std::array<double, 16> view_projection = {};
+  std::array<double, 16> inverse_view_projection = {};
+  const bool camera_known = ruse::bridge::state.camera_valid
+                            && ruse::bridge::FindCamera(ruse::bridge::state.camera, &view_projection, &inverse_view_projection);
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
@@ -765,8 +770,7 @@ void OnPresentFrame(
   }
   {
     const twattila::rt_scene::internal::CpuTime timed(ruse::ray_tracing::Timed(&ruse::ray_tracing::state.steps.replay));
-    ruse::replay::Replay(ruse::bridge::state.camera_valid ? std::span<const float>(ruse::bridge::state.camera).subspan(16, 16)
-                                                         : std::span<const float>());
+    ruse::replay::Replay(camera_known ? std::span<const double>(inverse_view_projection) : std::span<const double>());
   }
   // For the units' motion every frame; with the rays alone only for a try that takes them: no replay work while they don't
   // trace.
