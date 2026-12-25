@@ -19,6 +19,7 @@
 #ifndef SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 #define SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 
+#include "../talesofarise_dlss/ue_material.hlsli"
 #include "./rt_cache.hlsli"
 #include "./rt_scene.hlsli"
 
@@ -197,7 +198,7 @@ void PathTracePixel(uint2 id) {
   }
 
   if (!reflections_on && !occlusion) return;
-  const float roughness = saturate(material[id].b);
+  const float roughness = UeRoughness(material[id]);
   const float alpha = max(roughness * roughness, 1e-3f);
   const bool mirror = roughness < 0.05f;
   const bool traced = reflections_on && roughness <= ROUGH_LIMIT;

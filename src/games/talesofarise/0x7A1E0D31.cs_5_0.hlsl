@@ -6,8 +6,10 @@
 // DLSS Ray Reconstruction's guides (the helper's, twattila/dlaa_bridge.hpp) from UE 4.21's G-buffer (copied at Bandai's
 // lighting pass; the render size, at the bridge textures' top-left): the
 // diffuse albedo (base colour x (1 - metallic)), the specular albedo (F0 = lerp(0.08 x specular, base colour, metallic)
-// through NVIDIA's EnvBRDFApprox2 at the pixel's N.V), the world normal and the roughness. Sky and unlit pixels (no normal):
+// through NVIDIA's EnvBRDFApprox2 at the pixel's N.V), the world normal and the roughness; Bandai's characters by their own terms
+// (ue_material.hlsli). Sky and unlit pixels (no normal):
 // the guide's sky values (DLSS-RR integration guide 310.9.16, 3.4.1-3.4.4: diffuse 0.5, specular 0, normal 0, roughness 0).
+#include "../talesofarise_dlss/ue_material.hlsli"
 #include "../twattila/rr_specular.hlsli"
 
 Texture2D<float4> GBufferA : register(t0);  // world normal x 0.5 + 0.5
@@ -42,10 +44,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   normal /= normal_length;
-  const float metallic = saturate(material.r);
-  const float specular = saturate(material.g);
-  const float roughness = saturate(material.b);
-  const float3 f0 = lerp(0.08f * specular, base_colour, metallic);
+  const uint model = UeShadingModel(material);
+  const float metallic = UeMetallic(material);
+  const float roughness = UeRoughness(material);
+  float3 f0 = lerp(0.08f * saturate(material.g), base_colour, metallic);
+  // [OURS OP-430: a character's reflection as a colour. The game adds a light cube's reflection x 2y x (x + (1 - x)(1 - V.H)^5) (0x7EF5B0CC,
+  // 0xCB0EC552); the guide asks for the colour seen head-on (DLSS-RR integration guide 310.9.16, 3.4.2).]
+  if (model >= UE_MODEL_CHARACTER) {
+    f0 = saturate(2.f * material.g * ((model == UE_MODEL_CHARACTER_METAL) ? 1.f : material.r));
+  }
   // N.V with the pixel's view ray (view x right, y up, z forward).
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(extent) * float2(2.f, -2.f) + float2(-1.f, 1.f);
   const float3 view_ray = normalize(float3(ndc / projection, 1.f));

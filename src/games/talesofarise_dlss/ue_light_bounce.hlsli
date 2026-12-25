@@ -14,6 +14,7 @@
 // x right, y up, z forward. UE_BOUNCE_IRRADIANCE (the includer's apply): the diffuse albedo 1, for a game whose own
 // lighting pass multiplies its base colour into what the apply writes.
 #define UE_VIEW_REGISTER b11
+#include "./ue_material.hlsli"
 #include "./ue_view.hlsli"
 #include "../twattila/light_bounce_gbuffer.hlsli"
 
@@ -56,8 +57,8 @@ float3 BounceDiffuseAlbedo(int2 texel) {
   return 1.f;
 #else
   const float4 material = BounceLoad(ue_gbuffer_b, texel);
-  if ((uint(round(material.a * 255.f)) & 15u) == 0u) return 0.f;
-  return BounceLoad(ue_gbuffer_c, texel).rgb * (1.f - material.r);
+  if (UeShadingModel(material) == 0u) return 0.f;
+  return BounceLoad(ue_gbuffer_c, texel).rgb * (1.f - UeMetallic(material));
 #endif
 }
 

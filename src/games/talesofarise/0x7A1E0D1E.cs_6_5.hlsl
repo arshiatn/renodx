@@ -5,6 +5,7 @@
 // [OURS] This filter and its history. Official: NRD REBLUR / RELAX, or Ray Reconstruction.
 // ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_surface.hlsli"
+#include "../talesofarise_dlss/ue_material.hlsli"
 
 Texture2D<float4> normals : register(t6);    // G-buffer A: world normal x 0.5 + 0.5
 Texture2D<float4> material : register(t13);  // G-buffer B: metallic, specular, roughness, shading model
@@ -33,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float3 normal = normalize(encoded * 2.f - 1.f);
   // With Ray Reconstruction (it denoises the frame) no filter.
-  const int radius = ((flags & RAY_RECONSTRUCTION) != 0u) ? 0 : (int)round(saturate(material[id.xy].b * 3.f) * 2.f);
+  const int radius = ((flags & RAY_RECONSTRUCTION) != 0u) ? 0 : (int)round(saturate(UeRoughness(material[id.xy]) * 3.f) * 2.f);
   const float plane_tolerance = 2.f + 0.02f * position.w;
   float4 sum = 0.f;
   float open = 0.f;

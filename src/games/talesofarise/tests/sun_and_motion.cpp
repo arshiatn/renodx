@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * Two of the add-on's compute passes on the GPU.
+ * Three of the add-on's compute passes on the GPU.
  *  sun     The sun shadow mask (shaders/sunshadow00_0x2084C889) with random depths in the shadow map, its tiles lit, shadowed
  *          and mixed, and a random traced sun at t40. With SI.rays_replace_sun_shadows the mask is the traced sun's in every
  *          tile, whatever the map says; without it the darker of both, and the map alone when no rays are bound.
@@ -13,6 +13,9 @@
  *  sparks  The same preparation at Tales' 1080p Balanced: a view of 1114 x 627 in buffers of 1116 x 628, one bright particle
  *          texel, the particle textures at the buffer's size and at half of it: its mask and its own motion at its own pixels,
  *          nowhere else. CONTROL (N, not here): their share taken of the view puts them two columns to the left.
+ *  guides  The G-buffer guides (0x7A1E0D31) of Bandai's characters (shading models 11 to 15) against a plain metal pixel at the same place whose
+ *          base colour and roughness are what the game's lamp and reflection passes make of the same bytes: the specular albedo and
+ *          the roughness are equal, the diffuse albedo is the whole base colour. Unreal's own model 1 reads the bytes as they stand.
  * With a second argument (a folder with the former sunshadow00.hlsl and prepare.hlsl): the mask without the switch is byte for
  * byte the former one's, and the former preparation fails the motion check.
  * Run by test/tw_tales_unit (after the talesofarise target); its argument is the add-on's source folder.
@@ -327,6 +330,70 @@ int main(int argc, char** argv) {
         expect(marked == divisor * divisor && wrong == 0, "sparks, particle textures at 1/" + std::to_string(divisor) + ": " + std::to_string(marked)
                                                               + " pixels marked, " + std::to_string(wrong) + " with a wrong mask or motion");
       }
+    }
+    // The guides: a column a shading model, a row a strength (G-buffer B's y).
+    {
+      constexpr std::array<uint32_t, 6> MODELS = {1u, 11u, 12u, 13u, 14u, 15u};
+      constexpr std::array<float, 2> STRENGTHS = {0.4f, 0.7f};
+      constexpr float X = 0.2f;
+      constexpr float Z = 0.3f;
+      constexpr std::array<float, 4> COLOUR = {0.8f, 0.6f, 0.2f, 1.f};
+      Picture normals(EDGE * EDGE, {0.5f, 0.5f, 0.f, 0.f});  // toward the camera
+      Picture materials(EDGE * EDGE);
+      Picture colours(EDGE * EDGE, COLOUR);
+      Picture plain_materials(EDGE * EDGE);
+      Picture plain_colours(EDGE * EDGE);
+      for (UINT index = 0; index < EDGE * EDGE; ++index) {
+        const uint32_t model = MODELS[(index % EDGE) % MODELS.size()];
+        const float strength = STRENGTHS[(index / EDGE) % STRENGTHS.size()];
+        // The flags in the high 4 bits, a character's model's number among them.
+        materials[index] = {X, strength, Z, static_cast<float>((13u << 4) | model) / 255.f};
+        const float head_on = std::min(2.f * strength * (model == 13u ? 1.f : X), 1.f);
+        const float roughness = (model == 1u) ? Z : ((model == 15u) ? 0.7f : std::pow(Z, 1.6f));
+        plain_materials[index] = {1.f, 0.f, roughness, 1.f / 255.f};
+        for (size_t channel = 0; channel < 3; ++channel) {
+          plain_colours[index][channel] = (model == 1u) ? std::lerp(0.08f * strength, COLOUR[channel], X) : head_on;
+        }
+      }
+      struct {
+        std::array<std::array<float, 4>, 3> world_to_view = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}};
+        std::array<float, 2> projection = {1.f, 1.f};
+        std::array<uint32_t, 2> extent = {EDGE, EDGE};
+      } constants;
+      const auto constants_buffer = buffer(&constants, sizeof(constants));
+      context->CSSetConstantBuffers(0, 1, constants_buffer.GetAddressOf());
+      const auto file = source / "0x7A1E0D31.cs_5_0.hlsl";
+      // Its unorm targets as float ones: the values before they are rounded.
+      std::string text = warp::Read(file);
+      for (size_t at = text.find("<unorm "); at != std::string::npos; at = text.find("<unorm ")) text.erase(at + 1, 6);
+      const auto guides = shader(text, file);
+      const auto normal_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, normals.data());
+      const auto written = [&](const Picture& material, const Picture& colour) {
+        const auto material_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, material.data());
+        const auto colour_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, colour.data());
+        ID3D11ShaderResourceView* const inputs[] = {normal_view.Get(), material_view.Get(), colour_view.Get()};
+        context->CSSetShaderResources(0, 3, inputs);
+        return run(guides.Get(), {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT});
+      };
+      const auto game = written(materials, colours);
+      const auto plain = written(plain_materials, plain_colours);
+      std::array<float, MODELS.size()> diffuse_error = {};
+      std::array<float, MODELS.size()> specular_error = {};
+      std::array<float, MODELS.size()> roughness_error = {};
+      for (UINT index = 0; index < EDGE * EDGE; ++index) {
+        const size_t column = (index % EDGE) % MODELS.size();
+        roughness_error[column] = std::max(roughness_error[column], std::abs(game[3][index][0] - plain[3][index][0]));
+        for (size_t channel = 0; channel < 3; ++channel) {
+          specular_error[column] = std::max(specular_error[column], std::abs(game[1][index][channel] - plain[1][index][channel]));
+          diffuse_error[column] = std::max(diffuse_error[column], std::abs(game[0][index][channel] - (COLOUR[channel] * (column == 0 ? 1.f - X : 1.f))));
+        }
+      }
+      for (size_t column = 0; column < MODELS.size(); ++column) {
+        expect(diffuse_error[column] < 1e-5f && specular_error[column] < 1e-5f && roughness_error[column] < 1e-5f,
+               "guides, shading model " + std::to_string(MODELS[column]) + ": off by " + std::to_string(diffuse_error[column]) + " diffuse, " + std::to_string(specular_error[column])
+                   + " specular, " + std::to_string(roughness_error[column]) + " roughness");
+      }
+      expect(plain[1][0][0] > 0.01f, "control, guides: a specular albedo of " + std::to_string(plain[1][0][0]) + " is not black");
     }
     std::cout << (failures == 0 ? "sun_and_motion: all passed\n" : "sun_and_motion: FAILED\n");
     return (failures == 0) ? 0 : 1;
