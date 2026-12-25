@@ -500,7 +500,7 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: no VFX boost",
         .group = "preset-line-1",
-        .tooltip = "PsychoV35 with less bloom and full Hue Clip Emulation; weapon fire and weather effects at the game's brightness.\n"
+        .tooltip = "PsychoV35 with less bloom; weapon fire and weather effects at the game's brightness.\n"
                    "Right for any display. Display calibration is preserved.",
         .on_change = []() { ApplyRecommendedPreset(); },
     },
