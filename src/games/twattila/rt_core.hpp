@@ -490,6 +490,9 @@ struct SceneShader {
   bool terrain = false;
   bool dynamic = false;
   bool foliage = false;
+  // `foliage` that is no leaf (SceneCoverage, Host::leaf_pixel_shaders): where its test passes it blocks as a solid does
+  // (RT_SOLID_CUT_OUT), and it is solid while its mask is not known.
+  bool solid_cut_out = false;
   // A placed plant the wind bends that nothing cuts out (Attila's trunks and branches; with `plant_facts_shader`): swaying copies near the
   // camera as leaves have, solid and without a slice of the atlas; none for a mesh whose facts say that no wind moves it. A mesh bent a
   // vertex is NVIDIA's cluster templates filled each frame (its forest demo's terrain_tessellation_table_dx12.cpp:526-549), as leaves are.
@@ -631,6 +634,9 @@ struct Host {
   // copied at each draw, the UVs made in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such
   // draws stay out of the scene.
   bool mask_uv_scales = false;
+  // The masked draws SceneCoverage takes as leaves (sorted; their materials' pixel shaders): through the others no light goes, as an alpha test
+  // alone gives none [NV: NRD-Sample NRDSample.cpp:3178 material.isLeaf; RTXPT MaterialsBaker.h:145 DiffuseTransmissionFactor 0]. Empty: all.
+  std::span<const uint32_t> leaf_pixel_shaders;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
   // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
@@ -1599,6 +1605,7 @@ struct Runtime {
     uint64_t copied_frame = 0;
     uint64_t used_frame = 0;
     std::optional<CutOff> cut;
+    std::optional<UINT> channel;  // MaskLimit::channel_register's, with `cut`; none: no channel, no hole
   };
   std::unordered_map<uint64_t, LimitRead> limit_reads;
   bool unknown_sampler_logged = false;
@@ -2617,57 +2624,88 @@ inline bool MaskRewritten(ID3D11Resource* texture) {
   return writes.rewritten;
 }
 
+// The cut-off of a mask whose constants don't give one.
+inline CutOff UnknownCutOff() { return {.cutoff = (host.leaf_cutoff != 0.f ? host.leaf_cutoff : 0.5f)}; }
+
+// What a mask's `limit` reads from the draw's constants (Runtime::LimitRead); null: not read yet. By the mask's key (MaskKey), and where a
+// constant names the channel by the buffer that holds it too: Unreal's ground tiles share a shader and may share a weight map, each with
+// its holes in another channel. runtime.mutex held.
+inline const Runtime::LimitRead* ReadLimit(ID3D11DeviceContext* native, uint32_t hash, ID3D11Resource* texture, uint64_t mask_key, const MaskLimit& limit) {
+  if (limit.channel_register) {
+    ComPtr<ID3D11Buffer> buffer;
+    D3D11_BOX bytes = {};
+    if (BoundConstant(native, hash, limit.registers[*limit.channel_register], &buffer, &bytes)) {
+      mask_key = (mask_key ^ reinterpret_cast<uintptr_t>(buffer.Get()) ^ (uint64_t{bytes.left} << 40)) * 1099511628211ull;
+    }
+  }
+  auto& read = runtime.limit_reads[mask_key];
+  read.texture = texture;
+  read.used_frame = runtime.frame;
+  if (!read.cut && !read.staging) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(limit.registers.size() * 16), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    bool copied = SUCCEEDED(runtime.objects.device->CreateBuffer(&desc, nullptr, read.staging.GetAddressOf()));
+    for (size_t index = 0; copied && index < limit.registers.size(); ++index) {
+      ComPtr<ID3D11Buffer> buffer;
+      D3D11_BOX bytes = {};
+      copied = BoundConstant(native, hash, limit.registers[index], &buffer, &bytes);
+      if (copied) native->CopySubresourceRegion(read.staging.Get(), 0, static_cast<UINT>(index * 16), 0, 0, buffer.Get(), 0, &bytes);
+    }
+    read.copied_frame = runtime.frame;
+    if (!copied) {
+      read.staging.Reset();
+      read.cut = UnknownCutOff();
+    }
+  }
+  if (!read.cut) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (runtime.frame < read.copied_frame + 2) return nullptr;
+    const HRESULT result = native->Map(read.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING) return nullptr;
+    read.cut = UnknownCutOff();
+    if (SUCCEEDED(result)) {
+      const std::span registers(static_cast<const std::array<float, 4>*>(mapped.pData), limit.registers.size());
+      read.cut = CutOffOf(limit, registers).value_or(UnknownCutOff());
+      if (limit.channel_register) {
+        const auto& weights = registers[*limit.channel_register];
+        const auto one = std::ranges::find(weights, 1.f);
+        if (one != weights.end() && std::ranges::count(weights, 0.f) == 3) {
+          read.channel = static_cast<UINT>(one - weights.begin());
+        }
+      }
+      native->Unmap(read.staging.Get(), 0);
+    }
+    read.staging.Reset();
+  }
+  return &read;
+}
+
 // The mask of a draw to capture, read through `view` and cut by its shader's channel at `mask_limit` (null: SceneShader::alpha_cutoff,
 // or 0.5): the game's own texture, which the helper holds from its first draw on; kept from here until KeepMasks asks (a texture the
-// game lets go of before would be gone). None: its cut-off is not read yet (Runtime::LimitRead); `word` 0: no page for its format, or no
-// route on this PC. runtime.mutex held.
+// game lets go of before would be gone). None: its cut-off is not read yet (Runtime::LimitRead); `word` 0: no page for its format, no
+// route on this PC, or a constant that names no channel of it (MaskLimit::channel_register: no hole). runtime.mutex held.
 inline std::optional<Mask> MaskOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView* view, ID3D11Resource* texture, const SceneShader& shader, const MaskLimit* mask_limit,
                                   uint32_t address_modes) {
   auto& pages = hit_textures::pages;
   const uint32_t id = pages.Use(view, hit_textures::DEFINE_KEEP_TOP | (shader.mask_channel == 0u ? hit_textures::DEFINE_ONE_CHANNEL : 0u));
   if (id == HIT_TEXTURE_NONE || !pages.Keep(id)) return Mask{};
+  UINT channel = shader.mask_channel;
   CutOff cut = {.cutoff = (shader.alpha_cutoff != 0.f ? shader.alpha_cutoff : 0.5f)};
   if (mask_limit != nullptr) {
-    const CutOff unknown = {.cutoff = (host.leaf_cutoff != 0.f ? host.leaf_cutoff : 0.5f)};
     if (mask_limit->registers.empty()) {
-      cut = CutOffOf(*mask_limit, {}).value_or(unknown);
+      cut = CutOffOf(*mask_limit, {}).value_or(UnknownCutOff());
     } else {
-      auto& read = runtime.limit_reads[MaskKey(texture, shader.mask_channel, mask_limit, address_modes)];
-      read.texture = texture;
-      read.used_frame = runtime.frame;
-      if (!read.cut && !read.staging) {
-        const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(mask_limit->registers.size() * 16), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-        bool copied = SUCCEEDED(runtime.objects.device->CreateBuffer(&desc, nullptr, read.staging.GetAddressOf()));
-        for (size_t index = 0; copied && index < mask_limit->registers.size(); ++index) {
-          ComPtr<ID3D11Buffer> buffer;
-          D3D11_BOX bytes = {};
-          copied = BoundConstant(native, shader.hash, mask_limit->registers[index], &buffer, &bytes);
-          if (copied) native->CopySubresourceRegion(read.staging.Get(), 0, static_cast<UINT>(index * 16), 0, 0, buffer.Get(), 0, &bytes);
-        }
-        read.copied_frame = runtime.frame;
-        if (!copied) {
-          read.staging.Reset();
-          read.cut = unknown;
-        }
+      const auto* read = ReadLimit(native, shader.hash, texture, MaskKey(texture, shader.mask_channel, mask_limit, address_modes), *mask_limit);
+      if (read == nullptr) return {};
+      if (mask_limit->channel_register) {
+        if (!read->channel) return Mask{};
+        channel = *read->channel;
       }
-      if (!read.cut) {
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (runtime.frame < read.copied_frame + 2) return {};
-        const HRESULT result = native->Map(read.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-        if (result == DXGI_ERROR_WAS_STILL_DRAWING) return {};
-        read.cut = unknown;
-        if (SUCCEEDED(result)) {
-          read.cut = CutOffOf(*mask_limit, {static_cast<const std::array<float, 4>*>(mapped.pData), mask_limit->registers.size()}).value_or(unknown);
-          native->Unmap(read.staging.Get(), 0);
-        }
-        read.staging.Reset();
-      }
-      cut = *read.cut;
+      cut = *read->cut;
     }
   }
   const uint32_t version = pages.Version(texture);
   runtime.mask_writes.try_emplace(texture, Runtime::MaskWrites{.first_version = version});
-  return Mask{.word = id | (shader.mask_channel << dlaa_bridge::RT_MASK_CHANNEL_SHIFT) | (cut.kept_below ? dlaa_bridge::RT_MASK_KEPT_BELOW : 0u)
+  return Mask{.word = id | (channel << dlaa_bridge::RT_MASK_CHANNEL_SHIFT) | (cut.kept_below ? dlaa_bridge::RT_MASK_KEPT_BELOW : 0u)
                       | (address_modes << dlaa_bridge::RT_MASK_ADDRESS_U_SHIFT) | (MaskRewritten(texture) ? dlaa_bridge::RT_MASK_REWRITTEN : 0u),
               .cutoff = cut.cutoff, .texture = texture, .version = version};
 }
@@ -3601,7 +3639,14 @@ void Capture(Context& command, const SceneShader& shader) {
       // The set carries the micromaps of the mask it was first drawn with: another texture, channel or cut-off is another set
       // (RTXPT: OmmBakeInputKey.h:22-45; dxvk-remix: OpacityMicromapHashSourceData).
       mask_modes = MaskAddressModes(native, shader, mask_slot);
-      const uint64_t mask_key = MaskKey(read_mask_resource(), shader.mask_channel, mask_limit, mask_modes);
+      uint64_t mask_key = MaskKey(read_mask_resource(), shader.mask_channel, mask_limit, mask_modes);
+      // A channel the constants name: another set for each (all of a ground's tiles share an index range). By the channel, not by its
+      // buffer: a set stays one whatever buffer the game puts the constants in.
+      if (mask_limit != nullptr && mask_limit->channel_register && runtime.objects.device != nullptr) {
+        if (const auto* read = ReadLimit(native, shader.hash, read_mask_resource(), mask_key, *mask_limit); read != nullptr && read->channel) {
+          mask_key = (mask_key ^ (*read->channel + 1u)) * 1099511628211ull;
+        }
+      }
       set_key = (set_key ^ mask_key) * 1099511628211ull;
       // One the game wrote since: another set, without micromaps.
       if (compactable && MaskRewritten(read_mask_resource())) {
@@ -3935,16 +3980,18 @@ void Capture(Context& command, const SceneShader& shader) {
   // The opacity mask of what is captured now, or of its swaying copy. No page for its format: a cut-out mesh stays solid (its holes
   // unknown, no ray would meet it), leaves and cards stay out (solid they were black boards). Its cut-off on its way: a still mesh waits
   // for it (solid once, it would stay so).
+  const bool solid_cut_out = cut_out || shader.solid_cut_out;
   Mask opacity;
   if (foliage && mask && (!place || sway)) {
     const std::optional<Mask> answer = MaskOf(native, mask.Get(), read_mask_resource(), shader, mask_limit, mask_modes);
-    if (!answer && cut_out && !dynamic && !place) return;
+    if (!answer && solid_cut_out && !dynamic && !place) return;
     opacity = answer.value_or(Mask{});
-    if (answer && opacity.word == 0 && runtime.maskless_logged.insert(shader.hash).second) {
+    const bool channel_named = mask_limit != nullptr && mask_limit->channel_register;  // 0: no hole in it
+    if (answer && opacity.word == 0 && !channel_named && runtime.maskless_logged.insert(shader.hash).second) {
       D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
       mask->GetDesc(&view_desc);
       renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its opacity mask (DXGI format {}) can not reach the helper: {} (said once a shader).",
-                                        shader.hash, static_cast<uint32_t>(view_desc.Format), cut_out ? "solid in the rays" : "left out of the rays"));
+                                        shader.hash, static_cast<uint32_t>(view_desc.Format), solid_cut_out ? "solid in the rays" : "left out of the rays"));
     }
   }
   // A unit stays solid (left out, it would lose its shadow) without room for its corners, or with Leaf Micromaps off (rays that skip alpha
@@ -3954,7 +4001,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   const bool cut_out_room = !(shader.dynamic || shader.clip_cut_outs)
                             || (runtime.settings.micromaps && runtime.tree_corners + (triangles * 3) <= runtime.tree_share);
-  if (cut_out && (!cut_out_room || ((!place || sway) && opacity.word == 0))) {
+  const bool no_room = cut_out && !cut_out_room;
+  if (no_room || (solid_cut_out && (!place || sway) && opacity.word == 0)) {
     cut_out = false;
     foliage = false;
     if (sway) {
@@ -3964,7 +4012,7 @@ void Capture(Context& command, const SceneShader& shader) {
     mask.Reset();
     opacity = {};
     // Log Details, once a vertex shader (its hash's complement: beside the left-out lines' own marks).
-    if (runtime.settings.debug_log && !cut_out_room && runtime.left_out_logged.insert(~shader.hash).second) {
+    if (runtime.settings.debug_log && no_room && runtime.left_out_logged.insert(~shader.hash).second) {
       renodx::utils::log::i(std::format("[Total War] Ray tracing: solid, its cut-outs without room: vs {:08X}, {} triangles.", shader.hash, triangles));
     }
   }
@@ -4028,7 +4076,7 @@ void Capture(Context& command, const SceneShader& shader) {
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
-                         | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);
+                         | ((cut_out || (foliage && shader.solid_cut_out)) ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);
   // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
   // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
   const bool sun_card = clip_captures && !placed && !cascade_draw && host.scene_draw == nullptr && shader.sun_facing && !shader.capture_shader.empty();
@@ -6381,6 +6429,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     const auto* code = static_cast<const uint8_t*>(desc->code);
     if (subobjects[index].type == reshade::api::pipeline_subobject_type::pixel_shader && host.scene_draw != nullptr) {
       PixelCoverage coverage = ClassifyCoverage({code, desc->code_size});
+      coverage.leaf = host.leaf_pixel_shaders.empty() || std::ranges::binary_search(host.leaf_pixel_shaders, renodx::utils::hash::ComputeCRC32(code, desc->code_size));
       const std::unique_lock lock(pixel_coverage_mutex);
       pixel_coverage[pipeline.handle] = std::move(coverage);
       continue;
@@ -8004,6 +8053,7 @@ inline bool SceneCoverage(ID3D11DeviceContext* native, SceneShader* shader) {
   if (!found->second.transform.steps.empty() && !internal::host.mask_uv_scales) return false;
   if (found->second.coverage == internal::Coverage::MASKED) {
     shader->foliage = true;
+    shader->solid_cut_out = !found->second.leaf;
     shader->uv_semantic = found->second.uv_semantic.c_str();
     shader->uv_semantic_index = found->second.uv_index;
     shader->uv_component = found->second.uv_component;

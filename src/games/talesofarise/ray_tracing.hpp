@@ -32,6 +32,7 @@
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/unreal_meshes.hpp"
+#include "./leaf_pixel_shaders.hpp"
 
 // Ray Tracing in the Helper (Experimental; off: rt_shadows.hpp's rays on the add-on's own D3D12 device): Tales of
 // Arise's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe, its own D3D12 device), in
@@ -312,6 +313,7 @@ inline const twattila::rt_scene::Host HOST = {
     // material register (rt_vertices.cs_5_0.hlsl's RT_VERTICES_UV_SCALES): in the scene, not left out.
     .leaf_cutoff = 0.3333f,
     .mask_uv_scales = true,
+    .leaf_pixel_shaders = LEAF_PIXEL_SHADERS,
     .characters_dynamic = true,
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,

@@ -1,0 +1,39 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+// The masked depth pixel shaders of Tales of Arise's leaves, sorted (rt_core.hpp Host::leaf_pixel_shaders): the materials most of whose
+// G-buffer shaders write Unreal's shading model for light through a surface (6 two-sided foliage, 2 subsurface). By name:
+// m_grass_masked, m_leaves_masked, m_leaves_masked_camera, mp_-leaf_mat, mp_000_parent_alpha_mat,
+// mp_bogmyrtle_01_billboard_mat, mp_flora_back, mp_flora_twosides, mp_m_billboard, mp_m_flora_subsurface,
+// mp_m_flora_subsurface_camera, mp_m_flora_subsurface_camera2, mp_mp_m_branch_03, mp_mp_m_branch_master,
+// mp_mp_m_bush_master, mp_mp_m_grass00_m, mp_straw_edge_01, st_m_billboard, st_m_billboard_camera, st_m_fronds,
+// st_m_fronds_camera, st_m_leaves.
+namespace talesofarise::dlss::ray_tracing {
+
+constexpr std::array<uint32_t, 136> LEAF_PIXEL_SHADERS = {
+    0x0024E54D, 0x05119046, 0x05523FB2, 0x075EB4EF, 0x09299B9E, 0x0B3DF2A5, 0x10095CF4, 0x11E45979, 0x140F37A4,
+    0x14F939B3, 0x176604CE, 0x18353358, 0x186C0756, 0x23C1E546, 0x25C6FD40, 0x2718D0D6, 0x27ED2B18, 0x2817E78C,
+    0x289D61AB, 0x2AF5074A, 0x2F126ECD, 0x3200D03B, 0x331A3F4E, 0x3413A4EB, 0x34B74CA5, 0x3510F78D, 0x3706BA62,
+    0x3BAAE01E, 0x3BB25254, 0x3C64774D, 0x3CA283F9, 0x3EC2DB60, 0x42E71B27, 0x43247964, 0x4376E3CD, 0x44EECD0D,
+    0x44F3CE64, 0x462C7CEA, 0x4D2BA47E, 0x4F2CF089, 0x52F4935B, 0x556A0CE8, 0x55C369B1, 0x57DB72B9, 0x59C21196,
+    0x5AC09480, 0x5C3A4E36, 0x5C41F342, 0x5CB5FB84, 0x5CEBDD7D, 0x5EFDBB5F, 0x603F5E17, 0x60A420DD, 0x6412C1C7,
+    0x68A13178, 0x697FEF6C, 0x6CCDE02B, 0x6D656070, 0x6E7DEBAB, 0x6F1EB965, 0x70EACDAE, 0x71E1FB58, 0x745026A4,
+    0x74A03B40, 0x76C67A1B, 0x7A84EB1F, 0x7A903351, 0x7CE6C726, 0x7E89D13D, 0x7F3925C0, 0x7F78E10A, 0x81CBC80E,
+    0x8286C112, 0x83E20B6F, 0x83F407E8, 0x84A733BC, 0x84D14DFC, 0x85FE125D, 0x89A7CBAB, 0x8BE88C2A, 0x8CA4E46D,
+    0x8CB6BA6A, 0x8CBAD99E, 0x8D3255DC, 0x8F0E8F08, 0x97E38895, 0x987A2EA4, 0x98942E8F, 0x9A18D803, 0x9A5AB05A,
+    0x9DED984C, 0x9E6606BD, 0x9EDAD883, 0x9F2F57F1, 0xA0EF736E, 0xA28634FC, 0xA2941B77, 0xA2EC10DD, 0xA5D5EBE8,
+    0xA7441690, 0xA7E6C54A, 0xA7FC8E06, 0xAB0819E7, 0xAC441E47, 0xAC9A6F10, 0xB6819AEF, 0xB98703FC, 0xBC5FAD43,
+    0xBEEBAF60, 0xC7ABDE59, 0xCB838E3B, 0xCD33DC15, 0xD25EE46E, 0xD54FED22, 0xD75C05D1, 0xD959F835, 0xDA787912,
+    0xDC213C0A, 0xDC78F90B, 0xDE3249F2, 0xE04B1B4F, 0xE0DED273, 0xE1731722, 0xE27035A0, 0xE276AFBB, 0xE3CB76A4,
+    0xE52450E7, 0xE65F2835, 0xE6D85C6D, 0xED4ABBBE, 0xEDEBCC4D, 0xF4DC9401, 0xFACC95C5, 0xFB2C42A3, 0xFC5CEB1A,
+    0xFED5DCC9,
+};
+
+}  // namespace talesofarise::dlss::ray_tracing

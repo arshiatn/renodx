@@ -11,7 +11,8 @@
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
 // 5. rt_core's MaskOf with a material's constant buffer bound at an offset: the mask names the game's own texture with each shader's own
 //    cut-off and side; it is there two frames after the constants were copied, not before; a constant that is not bound:
-//    Host::leaf_cutoff. Planted faults it catches: MaskKey without the limit, BoundConstant without the first constant or with the pixel
+//    Host::leaf_cutoff. A channel a register names (Unreal's ground, MaskLimit::channel_register): two tiles on one weight map each cut by
+//    their own, a third whose register names none has no mask. Planted faults it catches: MaskKey without the limit, BoundConstant without the first constant or with the pixel
 //    shader's buffer for a vertex register, the registers copied elsewhere.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
@@ -384,6 +385,30 @@ cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   const float4 mask = t0.Sample(s0, uv);
   if (lerp(mask.y, mask.w, material[2].x) - 0.3333f < 0.f) discard;
+})";
+// Unreal's ground (Expeditions 88F88E91, Tales A2E3A917): the weight map's channel that a register's 1 names holds the holes.
+constexpr const char* GROUND = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[27]; }
+void main(float4 position : SV_Position, float4 uv : TEXCOORD1) {
+  if (0.6667f - dot(t0.Sample(s0, uv.xy), material[26]) < 0.f) discard;
+})";
+// No such pick: the channels in another order than the register's, and one of another texture.
+constexpr const char* GROUND_OUT_OF_ORDER = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[27]; }
+void main(float4 position : SV_Position, float4 uv : TEXCOORD1) {
+  if (0.6667f - dot(t0.Sample(s0, uv.xy).yxzw, material[26]) < 0.f) discard;
+})";
+constexpr const char* GROUND_OF_TWO = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[27]; }
+void main(float4 position : SV_Position, float4 uv : TEXCOORD1) {
+  if (0.6667f - dot(float4(t0.Sample(s0, uv.xy).xyz, t1.Sample(s0, uv.xy).w), material[26]) < 0.f) discard;
 })";
 constexpr const char* FLOW = R"(
 Texture2D<float4> t0 : register(t0);
@@ -930,7 +955,7 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 34> shapes = {{
+  const std::array<Shape, 37> shapes = {{
       {"unscaled", MASKED, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}, {Constant(1, 14, 0), -0.3333f}},
@@ -962,6 +987,9 @@ int main(int argc, char** argv) {
       {"a limb cut off", LIMB, SOLID},
       {"a picked channel", PICKED, LEFT_OUT},
       {"a flowing UV", FLOW, LEFT_OUT},
+      {"a ground tile's holes", GROUND, core::Coverage::MASKED, 0, 3, 1, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {-1.f, 0.6667f}},
+      {"channels out of order", GROUND_OUT_OF_ORDER, SOLID},
+      {"channels of two textures", GROUND_OF_TWO, SOLID},
       {"kept below 0.7", KEPT_BELOW, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {-1.f, 0.7f}},
       {"cut at a vertex' value", VERTEX_LIMIT, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {}},
       {"a shroud over the map", SHROUD, SOLID},
@@ -993,6 +1021,12 @@ int main(int argc, char** argv) {
                 found.transform.steps.size(), factor, offset, same ? "" : "NOT AS EXPECTED");
   }
   CHECK(all_as_expected);
+  // Only the ground's limit names a register for its channel.
+  for (size_t i = 0; i < shapes.size(); ++i) {
+    const MaskLimit& limit = coverages[i].limit;
+    CHECK(limit.channel_register.has_value() == (shapes[i].source == GROUND));
+    CHECK(!limit.channel_register || limit.registers.at(*limit.channel_register) == (MaskSteps::Register{.slot = 0, .index = 26}));
+  }
 
   // 3. SceneCoverage: a mask at a moved UV stays out unless the host moves UVs; then in, with its transform.
   context->PSSetShader(bound[3].Get(), nullptr, 0);
@@ -1228,6 +1262,35 @@ int main(int argc, char** argv) {
     const auto sprite = mask_of({.hash = 1, .mask_limit = &found[2].limit}, &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, &frames);
     std::printf("part 5: the sprite soldiers' own cut-off: kept from %.5f (0.37647)\n", sprite.cutoff);
     CHECK(std::abs(sprite.cutoff - (96.f / 255.f)) < 1e-6f && frames == 0);
+    // Three of Unreal's ground tiles on one weight map, their constants in three buffers, asked for in turn each frame.
+    {
+      core::PixelCoverage ground;
+      CHECK(Bind(GROUND, &ground) && ground.limit.channel_register);
+      std::array<ComPtr<ID3D11Buffer>, 3> tiles;
+      constexpr std::array<std::array<float, 4>, 3> CHANNELS = {{{0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 0.f}}};
+      for (size_t tile = 0; tile < tiles.size(); ++tile) {
+        material[26] = CHANNELS[tile];
+        CHECK(SUCCEEDED(device->CreateBuffer(&material_desc, &material_data, &tiles[tile])));
+      }
+      std::array<std::optional<twattila::rt_scene::internal::Mask>, 3> masks;
+      for (uint32_t frame = 0; frame < 1000 && !std::ranges::all_of(masks, [](const auto& mask) { return mask.has_value(); }); ++frame) {
+        for (size_t tile = 0; tile < tiles.size(); ++tile) {
+          context->PSSetConstantBuffers(0, 1, tiles[tile].GetAddressOf());
+          const std::unique_lock lock(runtime.mutex);
+          masks[tile] = core::MaskOf(context.Get(), view.Get(), texture.Get(), {.hash = 1, .mask_channel = ground.mask_channel}, &ground.limit, 0);
+        }
+        ++runtime.frame;
+        context->Flush();
+        Sleep(1);
+      }
+      const auto by = [&](size_t tile, uint32_t channel) {
+        return masks[tile] && (masks[tile]->word & twattila::dlaa_bridge::RT_MASK_ID) == id && ((masks[tile]->word >> twattila::dlaa_bridge::RT_MASK_CHANNEL_SHIFT) & 3u) == channel
+               && (masks[tile]->word & twattila::dlaa_bridge::RT_MASK_KEPT_BELOW) != 0 && std::abs(masks[tile]->cutoff - 0.6667f) < 1e-5f;
+      };
+      const bool whole = masks[2] && masks[2]->word == 0;
+      std::printf("part 5: ground tiles on one weight map: holes in its green %d, in its blue %d, none %d\n", by(0, 1u), by(1, 2u), whole);
+      CHECK(by(0, 1u) && by(1, 2u) && whole);
+    }
     std::ranges::sort(keys);
     CHECK(all_there && std::ranges::adjacent_find(keys) == keys.end());
     context->ClearState();

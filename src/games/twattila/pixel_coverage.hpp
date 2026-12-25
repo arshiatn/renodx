@@ -91,6 +91,9 @@ struct MaskTransform : MaskSteps {
 struct MaskLimit : MaskSteps {
   uint8_t factor = 0;  // the steps that give them
   uint8_t offset = 0;
+  // The one of `registers` whose component that is 1 names the mask's channel (Unreal's ground: which channel of a tile's weight map holds
+  // its holes); no 1: no hole.
+  std::optional<uint8_t> channel_register;
   uint16_t key = 0;  // rt_core MaskKey's part of it, worked out once
   bool operator==(const MaskLimit&) const = default;
 };
@@ -103,6 +106,9 @@ inline uint16_t LimitKey(const MaskLimit& limit) {
   }
   for (const MaskSteps::Register& constant : limit.registers) add((constant.vertex ? 1u << 31 : 0u) | (constant.slot << 16) | constant.index);
   add(limit.factor | (uint32_t{limit.offset} << 8));
+  if (limit.channel_register) {
+    add(*limit.channel_register);
+  }
   return static_cast<uint16_t>(hash ^ (hash >> 16));
 }
 // The limit of a mask kept from `cutoff` on (a game's table, or a constant it knows on the CPU).
@@ -198,6 +204,7 @@ struct PixelCoverage {
   UINT uv_component = 0;
   MaskTransform transform;
   MaskLimit limit;
+  bool leaf = true;  // Host::leaf_pixel_shaders
 };
 
 inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
@@ -329,6 +336,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     uint32_t sampler = 0;
     uint32_t channel = 0;
     std::array<Value, 2> uv;
+    std::optional<MaskSteps::Register> picked_by;  // MaskLimit::channel_register's: this alpha stands for the channel it names
   };
   std::map<std::pair<size_t, uint32_t>, size_t> read_places;
   std::vector<Read> reads;
@@ -749,6 +757,25 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         for (uint32_t component = 0; component < components; ++component) {
           value.affine = affine_sum(value.affine, affine_product(read(sources[0], component).affine, read(sources[1], component).affine));
         }
+        // The four channels of one read, each times a register's component of its own name: the register picks the channel (MaskLimit::channel_register).
+        // The alpha's line for all four: the one mask among them then.
+        if (opcode == dxbc::OP_DP4) {
+          const size_t constant = (sources[0].type == OPERAND_CONSTANT_BUFFER ? 0 : 1);
+          const dxbc::Operand& weights = sources[constant];
+          bool picks = weights.type == OPERAND_CONSTANT_BUFFER && weights.mode == 1 && !weights.relative && !weights.negated && !weights.modified;
+          std::array<int, 4> channels = {};
+          for (uint32_t component = 0; picks && component < 4; ++component) {
+            const Affine level = read(sources[1 - constant], component).level;
+            const uint32_t channel = (weights.select >> (2 * component)) & 3;
+            picks = level.Moving() && level.inputs[1] < 0 && level.factors[0] == ONE && level.offset == ZERO && reads[level.inputs[0]].channel == channel;
+            channels[channel] = level.inputs[0];
+          }
+          picks = picks && std::ranges::all_of(channels, [&](int input) { return reads[input].slot == reads[channels[ALPHA]].slot && reads[input].uv == reads[channels[ALPHA]].uv; });
+          if (picks) {
+            value.level = {.known = true, .inputs = {channels[ALPHA], -1}, .factors = {ONE, ZERO}};
+            reads[channels[ALPHA]].picked_by = MaskSteps::Register{.slot = weights.index[0], .index = weights.index[1]};
+          }
+        }
       }
       results.fill(value);
       const bool sampled = opcode == dxbc::OP_SAMPLE || opcode == dxbc::OP_SAMPLE_L || opcode == dxbc::OP_SAMPLE_D || opcode == dxbc::OP_SAMPLE_B;
@@ -1093,6 +1120,10 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       if (write_steps(line, &limit, steps)) {
         limit.factor = steps[0];
         limit.offset = steps[1];
+        if (mask->picked_by) {
+          limit.channel_register = static_cast<uint8_t>(limit.registers.size());
+          limit.registers.push_back(*mask->picked_by);
+        }
         limit.key = LimitKey(limit);
         found.limit = std::move(limit);
       }

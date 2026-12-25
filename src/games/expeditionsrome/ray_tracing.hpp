@@ -33,6 +33,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
+#include "./leaf_pixel_shaders.hpp"
 #include "./sun_light.hpp"
 
 // Ray tracing (Experimental): Expeditions: Rome's scene through the Total War helper (twattila/rt_core.hpp;
@@ -860,6 +861,7 @@ inline const twattila::rt_scene::Host HOST = {
     // own cut-off is read from their code (SceneShader::mask_limit). Masks at a tiled UV are in the scene.
     .leaf_cutoff = 0.4167f,
     .mask_uv_scales = true,
+    .leaf_pixel_shaders = LEAF_PIXEL_SHADERS,
     .skinned_code = internal::Skinned,
     .characters_dynamic = true,
 };
