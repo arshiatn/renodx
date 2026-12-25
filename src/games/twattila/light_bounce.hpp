@@ -504,8 +504,9 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> open_share;
   ComPtr<ID3D11PixelShader> open_share_direct;
   frame_history::Target kept_light;  // R16G16B16A16_FLOAT: kept and moved in R11G11B10_FLOAT the light is cut twice, 2 % of its blue
-  // 16-bit UNORM as NVIDIA keeps an ambient occlusion history (NRD 4.18.0 Reblur.cpp:36): it rounds to nearest, a half may be cut, and an
-  // average over frames then sinks.
+  // A share of 0 to 1 kept over frames is a UNORM, as NVIDIA's ambient occlusion history (RTXPT 1.9.0 AORenderer.cpp:198, 8 bits at .9 kept):
+  // it rounds to nearest, a half is cut, and the average sinks. 16 bits (NRD 4.18.0 Reblur.cpp:36), as .95 is kept here. NRD 4.18.1, the one
+  // built in, has a half there because its hit distances go to 2 (UPDATE.md:361-362); this share never goes to NRD.
   frame_history::Target traced_open;
   std::array<frame_history::Target, 2> history_open;
   frame_history::Target denoised_open;
