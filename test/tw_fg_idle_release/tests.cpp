@@ -15,7 +15,8 @@
 // From DLSS's frame generation to FSR's or XeSS's while on (R-2919; main.cpp's open_generation), part `switch`; the
 // helper's memory is read here (Windows' counter of its process, the one its own lines show):
 // W1 FSR's (XeSS's) 14 s after the switch holds at most 144 MB (M1's bar) more than before DLSS's first start.
-// W2 DLSS again 5 s after the switch: no frame missed in 14 s, no release meanwhile, and at least half of the rate
+// W2 DLSS again 5 s after the switch (tried up to 3 times where FSR's start took so long that the release ended first: 10 s after
+//    the switch): no frame missed in 14 s, no release meanwhile, and at least half of the rate
 //    before the switch (a release that goes on beside it stops it and makes its buffers again after each); and DLSS-G is on
 //    at its end (one that stays off misses nothing and is faster).
 // W3 DLSS, FSR for 3 s, then XeSS for 14 s: the release goes on beside the third one, W1's bar and one line.
@@ -312,12 +313,21 @@ int Child(bool switch_part) {
       check(started && over <= 144, std::format("W3 DLSS, FSR for 3 s, then XeSS: {} MB more than XeSS alone (at most 144)", over));
       check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
     }
-    const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
-    const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
-    const std::optional<Stretch> between = stretch(bridge_api::FG_BACKEND_FSR, 5000);
-    const std::string log_before = ReadLog();
+    std::optional<Stretch> before;
+    std::optional<Stretch> between;
+    std::string log_before;
     // Else W2 tests nothing: the release had ended before DLSS came back.
-    check(Numbers(log_before, LET_GO, "memory now ").size() == lines_before, "W2 the release still waits when DLSS comes back");
+    bool release_waits = false;
+    for (uint32_t attempt = 1; attempt <= 3 && !release_waits; ++attempt) {
+      before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
+      const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const ULONGLONG switched = GetTickCount64();
+      between = stretch(bridge_api::FG_BACKEND_FSR, 5000);
+      std::printf("  W2 attempt %u: DLSS back %llu ms after the switch to FSR\n", attempt, GetTickCount64() - switched);
+      log_before = ReadLog();
+      release_waits = Numbers(log_before, LET_GO, "memory now ").size() == lines_before;
+    }
+    check(release_waits, "W2 the release still waits when DLSS comes back");
     const std::optional<Stretch> again = stretch(bridge_api::FG_BACKEND_DLSS, 14000);
     const std::string again_status = bridge_api::FrameGenerationStatus();
     const std::string log_after = ReadLog();

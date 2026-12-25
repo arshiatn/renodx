@@ -64,7 +64,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
 #endif
 #if defined(PICTURE_DARK_GROUND)
-  if (position.y < 0.001f) picture_albedo[pixel] = float4((3.f / 255.f).xxx, 1.f);
+  if (position.y < 0.001f) picture_albedo[pixel] = float4((1.f / 255.f).xxx, 1.f);
 #endif
 #if defined(PICTURE_EVEN_HITS)
   // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:

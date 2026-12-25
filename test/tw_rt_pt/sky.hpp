@@ -45,13 +45,13 @@ class SkyTest {
   }
 
   // Part dark (OP-007, rt_pt_common.hlsli PtBaseColour): the light on the ground beside a wall in the sun, at Medium without the first
-  // surface's sky, whose minimum throughput is 0.05, is the same whether the ground's colour is 0.5 or 3 / 255. The wall is so dark
-  // that the minimum throughput ends the path there on either ground (0.5 x |its colour| is 0.039), so the ground's colour is in nothing
-  // but the throughput, the target and the last pass's division. On a wall of 0.4 only the bright ground's path would go on, and the
-  // light past the wall be missing over the dark one: the minimum throughput's own loss, not the floor's. Without the floor every path
-  // ends at the dark ground: no light at all.
+  // surface's sky is the same whether the ground's colour is 0.5 or 1 / 255. The minimum throughput is 0.01 (SetPtQuality, OP-324), and
+  // the wall so dark that it ends the path there on either ground (0.5 x |its colour| is 0.0078), so the ground's colour is in nothing
+  // but the throughput, the target and the last pass's division. On a brighter wall only the bright ground's path would go on, and the
+  // light past the wall be missing over the dark one (-16.8 % at a wall of 0.078): the minimum throughput's own loss, not the floor's.
+  // Without the floor every path ends at the dark ground (|1 / 255| is 0.0068; 2 / 255's 0.0136 would go on): no light at all.
   void RunDark() {
-    Picture picture = Scene({0.4f, 0.1f, 0.1f, 0.025f, 0.1f, 0.1f}, {0.050f, 0.045f, 0.040f, 1.f});
+    Picture picture = Scene({0.4f, 0.1f, 0.1f, 0.025f, 0.1f, 0.1f}, {0.010f, 0.009f, 0.008f, 1.f});
     picture.sun_up = true;
     picture.more_defines.emplace_back("PICTURE_ONE_COLOUR");
     if (!picture.CreateUnderSky(SkyScene::WALL)) return Check(false, "Dark ground: the scene");
@@ -67,7 +67,7 @@ class SkyTest {
       std::vector<double> apart;
       for (size_t seed = 0; seed < SEEDS; ++seed) apart.push_back((light[0].light[seed] - bright[seed]) / mean);
       const Mean off = MeanOf(apart);
-      const std::string text = std::format("Dark ground, {}: {:.5f} on colour 3 / 255 for {:.5f} on 0.5, {:+.3f} % +- {:.3f} (limit 1.0; {} pixels)", regions[0].name, MeanOf(light[0].light).value, mean,
+      const std::string text = std::format("Dark ground, {}: {:.6f} on colour 1 / 255 for {:.6f} on 0.5, {:+.3f} % +- {:.3f} (limit 1.0; {} pixels)", regions[0].name, MeanOf(light[0].light).value, mean,
                                            100. * off.value, 100. * off.error, light[0].pixels);
       if (mutant.empty()) {
         Check(mean > 0. && std::abs(off.value) <= 0.01 && off.error * 3. <= 0.01, text);
