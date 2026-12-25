@@ -58,9 +58,9 @@ float3 RtRealLight(TwPointLightSurface surface, float3 camera_place, float3 matt
                    float4 light, float3 colour) {
   if (!TorchGivesLight(colour * rt_light_real.x)) return 0.f;
   if ((rt_light_count.w & RT_LIGHT_WORDS_SHINE) != 0u) {
-    // The scale 1: `colour` holds the frame's. No falloff yet. The half angle: [NV: Donut lighting.hlsli:123-125].
+    // The scale 1: `colour` holds the frame's. No falloff yet. The lamp's tangent: [NV: Donut lighting.hlsli:123-125].
     TwPointLightAlong(surface, (surface.position - light.xyz) / max(light_distance, 1e-3f), 1.f, colour, camera_place, 1.f, 1.f, false, true,
-                      atan(min(rt_light_real.y / max(light_distance, 1e-3f), 1.f)), matte, shine);
+                      min(rt_light_real.y / max(light_distance, 1e-3f), 1.f), matte, shine);
     matte *= TwPointLightMatteColour(surface);
   }
   const float share = light_distance / light.w;

@@ -70,10 +70,13 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 // least RTXPT's 0.0016, its form without mirrors [NV: BxDF.hlsli:744: a lamp is no mesh, a mirror's ray would never find it]. A
 // normal that turns away from the view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229]; the matte light keeps the raw
 // normal [OURS OP-451: RTXPT has one normal for both; the sun, the game's other lights and ReSTIR PT's lobes here take the raw one].
-// `lamp_half_angle`: half the angle the lamp's sphere takes up at the pixel, for a light draw, whose direction is the one from the
-// lamp's centre: its highlight gets as wide as the lamp, by Donut's rule for lights with a size [NV: Donut brdf.hlsli:100-134,
-// lighting.hlsli:123-128, :150-151; Karis 2013, "Real Shading in Unreal Engine 4"]. 0: a point of the sphere (the helper's samples).
-float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position, float lamp_half_angle) {
+// `lamp_tangent`: of half the angle the lamp's sphere takes up at the pixel (its radius over its distance, 1 at most), for a light draw,
+// whose direction is the one from the lamp's centre; 0: a point of the sphere (the helper's samples). The highlight gets as wide as the
+// lamp: the direction is turned as Donut turns it for lights with a size [NV: Donut brdf.hlsli:105-118, lighting.hlsli:123-128, :150-151;
+// Karis 2013, "Real Shading in Unreal Engine 4"], the lobe lowered by the rule that knows the view's angle [REF: de Carpentier and Ishiyama,
+// "Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017, page 68] [OURS OP-467: a mix of the two: Donut's own lowering holds straight on
+// alone; its masking hides that, RTXPT's does not: 5 times the light at 80 degrees].
+float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position, float lamp_tangent) {
   if (!(dot(light_to_pixel, light_to_pixel) > 0.f)) return 0.f;  // no direction at the lamp's own point
   static const float EARLIER = 0.05f;
   const float3 camera_to_pixel = normalize(surface.position - camera_position);
@@ -86,16 +89,20 @@ float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixe
   const float alpha = max(roughness * roughness, 0.0016f);
   float3 to_light = -light_to_pixel;
   float lowered = 1.f;
-  if (lamp_half_angle > 0.f) {
-    // Toward the mirror's direction by the half angle, never past it (utils.hlsli:33-41 slerp); the lobe's light spread over the lamp.
+  if (lamp_tangent > 0.f) {
+    // Toward the mirror's direction by the half angle, never past it (Donut's slerp by the angle's cosine and sine, the talk's page 14).
     const float3 mirrored = reflect(camera_to_pixel, normal);
-    const float angle = acos(clamp(dot(mirrored, to_light), -1.f, 1.f));
-    const float turned = min(lamp_half_angle, angle);
-    const float mirrored_share = sin(turned);
-    to_light = normalize(lerp(to_light, mirrored, mirrored_share / max(mirrored_share + sin(angle - turned), 1e-9f)));
-    lowered = alpha / saturate(alpha + (0.5f * tan(lamp_half_angle)));
+    const float along = dot(mirrored, to_light);
+    const float3 across = mirrored - along * to_light;
+    const float half_cosine = rsqrt(1.f + lamp_tangent * lamp_tangent);
+    const float3 turned = half_cosine * (to_light + (lamp_tangent * rsqrt(max(dot(across, across), 1e-12f))) * across);
+    to_light = (along < half_cosine) ? turned : mirrored;
+    // The lobe's light spread over the lamp. The talk's `light_radius` is a length; here it is over the distance, as alpha has no unit: seen
+    // straight on the light in all is then right (3 stands for pi). The cosine of view and half vector is the lamp's centre's, as there.
+    const float spread = alpha * alpha * (sqrt(saturate(0.5f + 0.5f * dot(camera_to_pixel, light_to_pixel))) + 0.001f);
+    lowered = spread / (spread + (0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)));
   }
-  return 3.14159265f * lowered * lowered * MaterialShine(mul(basis, -camera_to_pixel), mul(basis, to_light), alpha, f0);
+  return 3.14159265f * lowered * MaterialShine(mul(basis, -camera_to_pixel), mul(basis, to_light), alpha, f0);
 }
 #endif
 
@@ -112,7 +119,7 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
                          float diffuse_scale, float ssao, bool low_def
 #if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
                          , bool nvidia_shine  // a real lamp's: its shine in the game's place, the matte light without the game's (highdef)
-                         , float lamp_half_angle  // for that shine
+                         , float lamp_tangent  // for that shine
 #endif
 #if defined(TW_POINT_LIGHT_PARTS)
                          , out float3 matte, out float3 shine
@@ -210,7 +217,7 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
     // skinlm's matte light has no part of its shine in it; slm's gave the game's shine away, so it is made anew: Lambert
     // [NV: RTXDI FullSample RAB_Surface.hlsli:233], weighed by the game's reflectance [OURS OP-450: real light, the game's materials].
     if (slm) matte_light = lit_n_dot_l * whole;
-    shine_light = (slm || surface.model == TW_POINT_LIGHT_SKIN) ? TwPointLightNvidiaShine(surface, light_to_pixel, camera_position, lamp_half_angle) * whole : 0.f;
+    shine_light = (slm || surface.model == TW_POINT_LIGHT_SKIN) ? TwPointLightNvidiaShine(surface, light_to_pixel, camera_position, lamp_tangent) * whole : 0.f;
     lit = (slm ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : surface.channel_2.rgb) * matte_light + shine_light;
   }
 #endif

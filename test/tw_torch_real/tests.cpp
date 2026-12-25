@@ -24,10 +24,13 @@
 //    gives up to 17 %; without the least alpha four of five are off by more).
 //    Half of these are the game's slm model at a grazing angle with little reflectance, where the game's own shine is over the
 //    reflectance, so that its matte part would show.
-// 6. the highlight of a lamp of 4 cm that a light draw aims at by its middle, Donut's rule for lights with a size (brdf.hlsli:100-134),
-//    against the mean over 65,536 points of its sphere, at alpha 0.0016, 0.02 and 0.07 and 1, 3 and 10 m. Bars, written before the
-//    first run: the light in all within 12 %, the peak between 0.45 and 1.2 of the mean's (on paper 0.89 to 0.99 and 0.50 to 0.95;
-//    from the middle alone the peak is up to 162 times too bright).
+// 6. the highlight of a lamp of 4 cm that a light draw aims at by its middle (Donut's turn, brdf.hlsli:105-118; the lowering of "Decima
+//    Engine: Advances in Lighting and AA", SIGGRAPH 2017, page 68), against the mean over 65,536 points of its sphere, at alpha 0.0016,
+//    0.02 and 0.07 and 1, 3 and 10 m, seen straight on and at 60 and 80 degrees. Bars, written before the first run: the peak between 0.45
+//    and 1.2 of the mean's, the light in all at most 1.12 of it and at least 0.88 straight on, 0.8 at 60 degrees, 0.55 at 80 (the published
+//    lowering takes the whole lobe as narrower at a slant, also its flank). On paper the light is 0.995 to 1.02, 0.86 to 0.99, 0.60 to 0.91,
+//    the peak 0.51 to 0.96; from the middle alone the peak is up to 157, 314 and 902 times too bright, and Donut's own lowering gives up to
+//    1.9 times the light at 60 degrees, 5 times at 80.
 // Each planted fault must fail part 3, the three of the rays' end part 4, the shine's part 5, the lamp's part 6.
 #include <DirectXPackedVector.h>
 
@@ -41,6 +44,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -176,7 +180,7 @@ class Test {
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
     gpu_->Execute();
-    results_ = gpu_->Buffer(128 * 3 * 16);
+    results_ = gpu_->Buffer(128 * 6 * 16);
   }
 
   gpu::Pass Compile(const std::string& entry, const std::vector<std::string>& more = {}) {
@@ -446,45 +450,60 @@ class Test {
     return static_cast<int>(all_wrong);
   }
 
-  // Part 6; how many of the nine lamps are outside the bars. `fault`: only that number is said.
+  // Part 6; how many of the 27 views of a lamp are outside the bars. `fault`: only that number is said.
   int Lamp(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
     constexpr size_t ANGLES = 128;
     gpu::Pass pass = Compile("Lamp", flags);
     int wrong = 0;
-    double brightest = 0.;
-    for (const double alpha : {0.0016, 0.02, 0.07}) {
-      const double encoded = 1. - std::sqrt(alpha);  // GlossRoughness: 1 - the gloss as sRGB stores it
-      for (const double light_distance : {1., 3., 10.}) {
-        std::vector<std::array<float, 4>> inputs;
-        for (size_t index = 0; index < ANGLES; ++index) {
-          inputs.push_back({static_cast<float>(1e-5 * std::pow(0.8 / 1e-5, index / (ANGLES - 1.))), static_cast<float>(light_distance),
-                            static_cast<float>(std::pow((encoded + 0.055) / 1.055, 2.4)), 0.f});
-        }
-        const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
-        gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
-                           {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}});
-        SetLights(&pass, {}, {}, {}, 0.04f);
-        gpu_->Dispatch(&pass, static_cast<uint32_t>(ANGLES), 1, 1);
-        gpu_->Execute();
-        const auto got = gpu_->Read<std::array<float, 4>>(results_.Get(), ANGLES);
-        double drawn = 0., mean = 0.;
-        for (size_t index = 0; index < ANGLES; ++index) {
-          // The angles stand at even steps of their logarithm: a ring's share is its angle x sine.
-          const double ring = double{inputs[index][0]} * std::sin(double{inputs[index][0]});
-          drawn += got[index][0] * ring;
-          mean += got[index][1] * ring;
-        }
-        const double peak = double{got[0][0]} / got[0][1];
-        const double light = drawn / mean;
-        const bool right = peak >= 0.45 && peak <= 1.2 && std::abs(light - 1.) <= 0.12;  // not a number: wrong
-        wrong += right ? 0 : 1;
-        brightest = std::max(brightest, peak);
-        if (fault.empty()) {
-          Report(right, std::format("6 alpha {} at {} m: the highlight's peak is {:.3f} of the lamp's mean (bar 0.45 to 1.2), its light in all {:.3f} (bar 12 %)", alpha, light_distance, peak, light));
+    double brightest = 0., most_light = 0.;
+    // The view's angle off the normal, how many ways off the mirror's direction (half of them: the other half is the mirror image), the least light.
+    for (const auto& [degrees, ways, least_light] : {std::tuple{0, 1, 0.88}, std::tuple{60, 6, 0.8}, std::tuple{80, 6, 0.55}}) {
+      const double cosine = std::cos(degrees * PI / 180.), sine = std::sin(degrees * PI / 180.);
+      for (const double alpha : {0.0016, 0.02, 0.07}) {
+        const double encoded = 1. - std::sqrt(alpha);  // GlossRoughness: 1 - the gloss as sRGB stores it
+        for (const double light_distance : {1., 3., 10.}) {
+          std::vector<std::array<float, 4>> inputs;
+          std::vector<double> shares;
+          for (int way = 0; way < ways; ++way) {
+            for (size_t index = 0; index < ANGLES; ++index) {
+              const double radius = 1e-5 * std::pow(0.8 / 1e-5, index / (ANGLES - 1.));
+              // Off the mirror's direction, in the view's plane and beside it: there nearer, as the lobe is narrower, so that few ways do.
+              const double in_plane = radius * std::cos((way + 0.5) / ways * PI);
+              const double beside = radius * std::sin((way + 0.5) / ways * PI) * std::sqrt(cosine);
+              const double angle = std::hypot(in_plane, beside);
+              const double stretch = std::sin(angle) / angle;
+              inputs.push_back({static_cast<float>(std::cos(angle) * sine + stretch * in_plane * cosine), static_cast<float>(stretch * beside),
+                                static_cast<float>(std::cos(angle) * cosine - stretch * in_plane * sine), static_cast<float>(light_distance)});
+              inputs.push_back({static_cast<float>(-5. * sine), 0.f, static_cast<float>(5. * cosine), static_cast<float>(std::pow((encoded + 0.055) / 1.055, 2.4))});
+              shares.push_back(radius * radius * stretch);  // the angles stand at even steps of their logarithm
+            }
+          }
+          const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
+          gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
+                             {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 6, 16}}});
+          SetLights(&pass, {}, {}, {}, 0.04f);
+          gpu_->Dispatch(&pass, static_cast<uint32_t>(shares.size()), 1, 1);
+          gpu_->Execute();
+          const auto got = gpu_->Read<std::array<float, 4>>(results_.Get(), shares.size());
+          double drawn = 0., mean = 0.;
+          for (size_t index = 0; index < shares.size(); ++index) {
+            drawn += got[index][0] * shares[index];
+            mean += got[index][1] * shares[index];
+          }
+          const double peak = double{got[0][0]} / got[0][1];
+          const double light = drawn / mean;
+          const bool right = peak >= 0.45 && peak <= 1.2 && light >= least_light && light <= 1.12;  // not a number: wrong
+          wrong += right ? 0 : 1;
+          brightest = std::max(brightest, peak);
+          most_light = std::max(most_light, light);
+          if (fault.empty()) {
+            Report(right, std::format("6 seen at {} degrees, alpha {} at {} m: the highlight's peak is {:.3f} of the lamp's mean (bar 0.45 to 1.2), its light in all {:.3f} (bar {} to 1.12)",
+                                      degrees, alpha, light_distance, peak, light, least_light));
+          }
         }
       }
     }
-    if (!fault.empty()) Report(wrong != 0, std::format("fault {}: {} of 9 lamps outside the bars, a peak of {:.2f} at most", fault, wrong, brightest));
+    if (!fault.empty()) Report(wrong != 0, std::format("fault {}: {} of 27 views of a lamp outside the bars, a peak of {:.2f} and a light of {:.2f} at most", fault, wrong, brightest, most_light));
     return wrong;
   }
 
@@ -686,14 +705,16 @@ int main(int argc, char** argv) {
   shine_fault("the_shine_not_asked_for", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "false");
 
   // The wiring: a point of the sphere has no size of its own.
-  shine_fault("the_helpers_samples_as_wide_as_the_lamp", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "DI_NVIDIA_SHINE) != 0u, 0.f", "DI_NVIDIA_SHINE) != 0u, atan(light_size / distance(position, light.place.xyz))");
+  shine_fault("the_helpers_samples_as_wide_as_the_lamp", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "DI_NVIDIA_SHINE) != 0u, 0.f", "DI_NVIDIA_SHINE) != 0u, light_size / distance(position, light.place.xyz)");
 
   const auto lamp_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
     test.Lamp({"-D", "LIGHT_FILE=" + test.Faulty("tw_point_light.hlsli", name, {{from, to}})}, name);
   };
-  lamp_fault("the_lamp_a_point", "if (lamp_half_angle > 0.f) {", "if (false) {");
-  lamp_fault("the_direction_not_turned", "const float turned = min(lamp_half_angle, angle);", "const float turned = 0.f;");
-  lamp_fault("the_lobe_not_lowered", "lowered = alpha / saturate(alpha + (0.5f * tan(lamp_half_angle)));", "lowered = 1.f;");
+  lamp_fault("the_lamp_a_point", "if (lamp_tangent > 0.f) {", "if (false) {");
+  lamp_fault("the_direction_not_turned", "(along < half_cosine) ? turned : mirrored;", "to_light;");
+  lamp_fault("the_lobe_not_lowered", "lowered = spread / (spread + (0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)));", "lowered = 1.f;");
+  lamp_fault("the_lowering_blind_to_the_angle", "sqrt(saturate(0.5f + 0.5f * dot(camera_to_pixel, light_to_pixel)))", "1.f");
+  lamp_fault("the_lowering_with_a_2", "(3.f * alpha + lamp_tangent)", "(2.f * alpha + lamp_tangent)");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

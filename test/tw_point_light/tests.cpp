@@ -599,9 +599,9 @@ int RealLights(const std::filesystem::path& repository) {
   };
   const std::filesystem::path probe = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   // The reference at the variants' three targets, right and with each fault.
-  std::map<std::string, std::array<Shader, 8>> truths;
+  std::map<std::string, std::array<Shader, 9>> truths;
   for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-    for (size_t fault = 0; fault < 8; ++fault) {
+    for (size_t fault = 0; fault < 9; ++fault) {
       const std::string number = std::to_string(fault);
       truths[target][fault] = CompilePixel(probe, target, {{"PROBE_REAL", "1"}, {"REAL_FAULT", number.c_str()}});
       if (truths[target][fault].made == nullptr) return 1;
@@ -655,7 +655,7 @@ int RealLights(const std::filesystem::path& repository) {
     size_t right = 0;
     size_t least_lit = PIXELS * 3;
     float largest = 0.f;
-    std::array<size_t, 8> caught = {};
+    std::array<size_t, 9> caught = {};
     size_t game_lobe = 0;
     for (const Variant& variant : VARIANTS) {
       const auto& [ours, without] = shaders[variant.index];
@@ -677,8 +677,8 @@ int RealLights(const std::filesystem::path& repository) {
         if (!dark) std::printf("  %s, %s: light\n", run.what, Name(variant).c_str());
         continue;
       }
-      std::array<RealRow, 8> rows;
-      for (size_t fault = 0; fault < (run.Shine() ? 8u : 5u); ++fault) {
+      std::array<RealRow, 9> rows;
+      for (size_t fault = 0; fault < (run.Shine() ? 9u : 5u); ++fault) {
         const Shader& truth = truths[variant.target][fault];
         const auto drawn = Draw(truth.made.Get(), truth.code.Get(), inputs, constants);
         if (drawn.size() != 4) return 1;
@@ -708,7 +708,7 @@ int RealLights(const std::filesystem::path& repository) {
     // caught[0]: the draws without the bit (and rows[0], which `right` holds at 0).
     say(caught[0] == compared && caught[1] == compared && caught[2] == compared, Format("CONTROL real, %s: no bit, no window, the other falloff caught in %zu, %zu, %zu of %zu", run.what, caught[0], caught[1], caught[2], compared));
     if (run.colour > 1e5f) say(caught[3] >= 20 && caught[4] == compared, Format("CONTROL real, %s: the limit on the sum caught in %zu, no limit in %zu", run.what, caught[3], caught[4]));
-    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && caught[7] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, a lamp without a size, the game's lobe caught in %zu, %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], caught[7], game_lobe, compared));
+    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && caught[7] == compared && caught[8] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, a lamp without a size, its size in metres, the game's lobe caught in %zu, %zu, %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], caught[7], caught[8], game_lobe, compared));
     std::fflush(stdout);
   }
   std::printf("%s\n", (wrong == 0) ? "ALL OK (real)" : "FAILED (real)");

@@ -92,15 +92,19 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
     }
     normal = normalize(normal + (max(-0.05f, -dot(view, normal) + 1e-4f) + 0.05f) / 1.05f * view);  // [NV: ShadingData.hlsli:225-229]
 #if REAL_FAULT == 7
-    const float half_angle = 0.f;
+    const float tangent = 0.f;
+#elif REAL_FAULT == 8  // the lamp's radius in metres, not over its distance
+    const float tangent = min(probe_radius, 1.f);
 #else
-    const float half_angle = atan(min(probe_radius / light_distance, 1.f));
+    const float tangent = min(probe_radius / light_distance, 1.f);
 #endif
+    // Without acos: the compiler's is up to 6.7e-5 off, past 0.1 % of a lobe's flank. `left`: the sine of the angle that is left.
+    const float2 half_angle = float2(1.f, tangent) / sqrt(1.f + tangent * tangent);
     const float3 mirrored = 2.f * dot(normal, view) * normal - view;
-    const float along = clamp(dot(mirrored, toward), -1.f, 1.f);
+    const float along = dot(mirrored, toward);
     const float3 aside = toward - along * mirrored;
-    const float left = max(acos(along) - half_angle, 0.f);
-    const float3 aimed = (left > 0.f) ? (cos(left) * mirrored + sin(left) * normalize(aside)) : mirrored;
+    const float left = length(aside) * half_angle.x - along * half_angle.y;
+    const float3 aimed = (left > 0.f) ? ((along * half_angle.x + length(aside) * half_angle.y) * mirrored + left * normalize(aside)) : mirrored;
     const float3 facet = normalize(view + aimed);
     const float n_v = dot(normal, view);
     const float n_l = dot(normal, aimed);
@@ -111,8 +115,8 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
     const float roughness = (surface.channel_1.w <= 0.0031308f) ? (1.f - 12.92f * surface.channel_1.w) : (1.055f - 1.055f * pow(surface.channel_1.w, 1.f / 2.4f));
 #endif
     const float alpha = max(roughness * roughness, 0.0016f);
-    const float spread = alpha / min(alpha + 0.5f * tan(half_angle), 1.f);
     const float square = alpha * alpha;
+    const float spread = 1.f + 0.25f * tangent * (3.f * alpha + tangent) / (square * (dot(view, normalize(view + toward)) + 0.001f));
     const float base = (n_h * square - n_h) * n_h + 1.f;
     const float2 cosines = max(float2(n_v, n_l), 1e-6f);
     const float2 masking = 0.5f * (sqrt(1.f + square * max(1.f - cosines * cosines, 0.f) / (cosines * cosines)) - 1.f);
@@ -121,7 +125,7 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
     shine = 0.f;
     if (min(n_v, n_l) >= 1e-6f) {
       shine = light * (1.f + f0 * lerp(0.2f * alpha, 0.32f * alpha + 1.94f * square, n_v)) * fresnel
-              * (square / (base * base) / (1.f + masking.x + masking.y) * 0.25f / n_v) * spread * spread;  // the lobe's 1 / pi and the falloff's cancel
+              * (square / (base * base) / (1.f + masking.x + masking.y) * 0.25f / n_v) / spread;  // the lobe's 1 / pi and the falloff's cancel
 #if REAL_FAULT == 5
       shine /= 3.14159265f;
 #endif
