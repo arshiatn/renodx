@@ -1267,6 +1267,11 @@ class RtScene12 {
     const size_t video_memory = (GetEnvironmentVariableW(L"RENODX_TW_TEST_GPU_GB", test_gigabytes.data(), static_cast<DWORD>(test_gigabytes.size())) != 0)
                                     ? (static_cast<size_t>(_wtoi(test_gigabytes.data())) << 30)
                                     : adapter_desc.DedicatedVideoMemory;
+    // The leaves' corners an add-on streams (DynamicUvs): all over 20 GB, half over 12 GB, else a quarter, as long as the clusters are cut
+    // by the card's memory as well.
+    leaf_corners_ = (video_memory > (size_t{20} << 30))   ? dlaa_bridge::RT_DYNAMIC_UVS
+                    : (video_memory > (size_t{12} << 30)) ? dlaa_bridge::RT_DYNAMIC_UVS / 2
+                                                          : dlaa_bridge::RT_DYNAMIC_UVS / 4;
     // The TLAS's instances grow up to D3D12's most over 20 GB, 8,388,608 over 12 GB, else 4,194,304 (powers of two: rt_place's table).
     placed_limit_ = (video_memory > (size_t{20} << 30))   ? D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
@@ -3354,9 +3359,9 @@ class RtScene12 {
   // (the addon sends its sets again).
   [[nodiscard]] uint32_t CompactState() const { return clusters_ ? 1u + set_drops_ : 0u; }
 
-  // Its alpha-tested dynamic corners a request (rt_dynamic_uvs): as many as an add-on ever sends, on every card. Their UVs are its own
-  // vertices' here, no pool's; an older add-on would still cut by a smaller number.
-  [[nodiscard]] static constexpr uint32_t DynamicUvs() { return dlaa_bridge::RT_DYNAMIC_UVS; }
+  // The alpha-tested dynamic corners an add-on may stream a request (rt_dynamic_uvs). Nothing here is cut by it, their UVs are its own
+  // vertices'; but past the clusters this card may hold (CLUSTER_TIERS) more of them would be streamed for plants that stand still.
+  [[nodiscard]] uint32_t DynamicUvs() const { return leaf_corners_; }
 
   // The queue its requests go to (main.cpp's frame boundaries for Nsight Graphics).
   [[nodiscard]] ID3D12CommandQueue* Queue() const { return queue_.Get(); }
@@ -17160,7 +17165,7 @@ class RtScene12 {
     };
     uint32_t dynamic_triangles_used = 0;  // their numbers behind the still ones' (rt_corner_places.h)
     uint32_t micromap_uvs_used = 0;
-    uint64_t cluster_vertices = 0;  // the units' CLASes' (at most TRANSFER_VERTICES: clas_inputs_)
+    uint64_t cluster_vertices = 0;  // the corners let in (at most TRANSFER_VERTICES, the vertex copy's, until step 8)
     uint32_t compact_drawn = 0;
     uint32_t compact_clusters = 0;
     bool compact_masked = false;
@@ -25665,7 +25670,8 @@ class RtScene12 {
   uint32_t room_requests_ = 0;
   bool opening_waits_ = true;  // for new templates' sizes, until an answer came too late in this opening
   uint32_t cluster_reserved_ = 0;  // reserved: the limit the room's buffers hold (Initialize's cluster_limit_)
-  uint32_t dynamic_uvs_ = DynamicUvs();     // recorded only (older helpers refuse a recording without it)
+  uint32_t leaf_corners_ = dlaa_bridge::RT_DYNAMIC_UVS;  // DynamicUvs
+  uint32_t dynamic_uvs_ = dlaa_bridge::RT_DYNAMIC_UVS;   // recorded only (older helpers refuse a recording without it)
 #if defined(RENODX_NVAPI_CLUSTERS)
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS clas_inputs_ = {};
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS cluster_blas_inputs_ = {};
