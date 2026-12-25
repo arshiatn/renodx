@@ -36,9 +36,12 @@
 // B19 no sun colour, the sun 5 degrees under the horizon, no HDR, or none of the light let through (no water over the bed: the factor the game's shadow stands in
 //    too): 99.9 % of the pixels the game's bits in all four targets; with the sun and HDR those of o0, o1 and o2. Five shaders.
 // B20 Flatter Waves, eye 300 m up, 40 degrees down, HDR and the sun ahead: where its wave is the game's (seen at .4 or steeper) 99.9 % the game's bits in all four targets.
-// B22 From Waves' build is made from the shaders as the game has them: the caustics' and the wave normal's patches in them. Five shaders.
+// B22 From Waves' build is made from the shaders with the light through the waves (not shown yet) and the wave normal's patch in them. Five shaders.
+// B24 the river's draws as the game has them: its shaders with all of the add-on's patches in them (test/made_by_the_game.hpp), targets 5 to 7 bound and not bound, both
+//    choices, five shaders: taken; the words within B4's (From Waves) and F1's (Flatter Waves) bars; in 5 and 7 at least 99.9 % of the river's pixels the bits of the
+//    game's own build, and none the clear's; every binding stands after it. All other rows run on these shaders too.
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
-// Flatter Waves (PatchFlatWaves; F4 is tw_rt_open_sky's part 17, F8 tw_unified_paths'), the shaders with their wave's normal in them (PatchWaveNormal), as in the game:
+// Flatter Waves (PatchFlatWaves; F4 is tw_rt_open_sky's part 17, F8 tw_unified_paths'), the shaders as in the game:
 // F1 the two words, eye 60, 23, 10 and 3 degrees down, five shaders: the shader's own wave through NVIDIA's clampShadingNormal in double, x and z within .001 on
 //    every pixel, no spread; 100,000 pixels or more on both sides of the threshold.
 // F2 the same draws, 99.9 % of the pixels: seen at .4 or steeper the game's bits in all four targets; lower the game's in o1 (the wave the bed is bent by) and
@@ -60,7 +63,8 @@
 // P25 the highlights' widths left out, P26 the sun's direction not turned round (wiring), P31 their light and widths by a natural logarithm (B16) | P27 the
 // game's share taken as 0 (B17) | P28 WaveWorks' own V.y (1 + Lambda V) for the seen area (B18; judged in double) | P29 HDR not asked (B19) | P30 From Waves'
 // build in Flatter Waves' place (B20) | P32 the block only where the game's one wave looks at the sun (B16, 10 degrees) | P33 the highlights as wide across the
-// sun's direction as along it (B21) |
+// sun's direction as along it (B21) | P34 the shader's bytes kept as handed over, P35 targets 5 to 7 asked to be empty, P36 the build without the drawn surface's targets,
+// P37 four targets put back (B24; each in a copy of water_builds.hpp that run.ps1 writes) |
 // FF1 a threshold of .2, FF2 the game's own wave in the words (F1; the card's words judged by them) | FF3 the bed bent by the flatter wave (F2) | FF4 the choice not
 // handed to the frame (F3) | FF5 the lobe not handed over: the amount at the turned ray (F5) | FF6 a flat river blurred as near water (F6) | FF7 the half vector for
 // the normal (F7) | FF10 the bed's share by the game's own wave (F10).
@@ -76,6 +80,8 @@
 #include <thread>
 
 #include "src/games/twattila/water_builds.hpp"
+#include "../made_by_the_game.hpp"
+#include "water_builds_faults.hpp"  // run.ps1 writes it: P34 to P37
 
 extern "C" __declspec(dllexport) const char* const NAME = "Far water test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -83,6 +89,10 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 namespace {
 
 namespace builds = twattila::water_builds;
+namespace faults_p34 = twattila::water_builds_p34;
+namespace faults_p35 = twattila::water_builds_p35;
+namespace faults_p36 = twattila::water_builds_p36;
+namespace faults_p37 = twattila::water_builds_p37;
 namespace bridge_ns = twattila::dlaa_bridge;
 namespace rt = twattila::rt_scene;
 namespace nv = twattila::ssr_nvidia;
@@ -115,6 +125,23 @@ Lobe Unpack(const Words& words) {
   const double y = std::sqrt(std::max(1. - (x * x) - (z * z), 1e-12));
   return {.mean = {x / y, z / y},
           .spread = {(words[1] & 0x7FFu) / 4094., (static_cast<double>((words[1] >> 11) & 0x7FFu) - 1024.) / 2046., (words[1] >> 22) / 2046.}};
+}
+
+made_by_the_game::Standing standing;
+
+// What the add-on's patches read at a river draw: the drawn surface's rows, the render scale (0: not scaled), the rays' shadow, its tint and the
+// caustics (none). An empty place reads the same, but the debug layer may count it.
+void BindInputs(ID3D11DeviceContext* native) {
+  native->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, standing.rows.GetAddressOf());
+  native->PSSetConstantBuffers(twattila::view_share::internal::SLOT, 1, scene.shadow_constants.GetAddressOf());
+  const std::array<ID3D11ShaderResourceView*, 3> none = {scene.black.Get(), scene.black.Get(), scene.black.Get()};
+  native->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(none.size()), none.data());
+}
+
+// With targets 5 to 7, as they stand at every river draw while rays are traced.
+void BindStanding(ID3D11DeviceContext* native) {
+  standing.Bind(native);
+  BindInputs(native);
 }
 
 // The river's targets, shown as the G-buffer.
@@ -452,38 +479,53 @@ void FarTests() {
   scene.SetWater(EYE[0], EYE[2], SURFACE);
 }
 
+// The shader's own wave normals in the view that stands; w: 1 where its water is.
+std::vector<Half4> OwnWaves(uint32_t hash) {
+  ClearTargets();
+  Bind(hash);
+  ComPtr<ID3D11PixelShader> own;
+  const auto& code = water::wave_map_shaders[hash];
+  Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
+  context->PSSetShader(own.Get(), nullptr, 0);
+  context->Draw(6, 0);
+  return Read<Half4>(scene.targets[0].Get());
+}
+
+// B4's bars: every seventh pixel's words against the shader's own wave.
+struct NearWords {
+  size_t judged = 0, floor = 0, close = 0;
+  double off = 0.;
+  [[nodiscard]] bool Right() const { return judged > 100000 && floor == judged && close == judged; }
+};
+NearWords JudgeNear(const std::vector<Words>& words, const std::vector<Half4>& normals) {
+  NearWords sum;
+  for (size_t at = 0; at < words.size(); at += 7) {
+    if (Half(normals[at][3]) != 1.f) continue;
+    ++sum.judged;
+    const int x = static_cast<int>(words[at][1] & 0x7FFu);
+    const int across = static_cast<int>((words[at][1] >> 11) & 0x7FFu);
+    const int z = static_cast<int>(words[at][1] >> 22);
+    sum.floor += (words[at][0] != 0 && std::abs(x - 13) <= 1 && std::abs(across - 1024) <= 1 && std::abs(z - 6) <= 1) ? 1 : 0;
+    const double here = std::max(std::abs(((static_cast<double>(words[at][0] & 0xFFFFu) - 32768.) / 32767.) - Half(normals[at][0])),
+                                 std::abs(((static_cast<double>(words[at][0] >> 16) - 32768.) / 32767.) - Half(normals[at][2])));
+    sum.off = std::max(sum.off, here);
+    sum.close += here <= 1. / 255. ? 1 : 0;
+  }
+  return sum;
+}
+
+// High enough that the water of the whole picture is behind the near plane (1 m), at most 5.2 m away.
+void LookNear() { LookFrom({EYE[0], SURFACE + 1.5, EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5); }
+
 void NearTests() {
-  // High enough that the water of the whole picture is behind the near plane (1 m), at most 5.2 m away.
-  LookFrom({EYE[0], SURFACE + 1.5, EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
+  LookNear();
   for (const uint32_t hash : builds::SHADERS) {
     NextFrame();
     ClearTargets();
     const bool taken = DrawRiver(hash);
-    const auto words = Read<Words>(lobe_view.Get());
-    ClearTargets();
-    Bind(hash);
-    ComPtr<ID3D11PixelShader> own;
-    const auto& code = water::wave_map_shaders[hash];
-    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
-    context->PSSetShader(own.Get(), nullptr, 0);
-    context->Draw(6, 0);
-    const auto normals = Read<Half4>(scene.targets[0].Get());
-    size_t judged = 0, floor = 0, close = 0;
-    double off = 0.;
-    for (size_t at = 0; at < words.size(); at += 7) {
-      if (Half(normals[at][3]) != 1.f) continue;
-      ++judged;
-      const int x = static_cast<int>(words[at][1] & 0x7FFu);
-      const int across = static_cast<int>((words[at][1] >> 11) & 0x7FFu);
-      const int z = static_cast<int>(words[at][1] >> 22);
-      floor += (words[at][0] != 0 && std::abs(x - 13) <= 1 && std::abs(across - 1024) <= 1 && std::abs(z - 6) <= 1) ? 1 : 0;
-      const double here = std::max(std::abs(((static_cast<double>(words[at][0] & 0xFFFFu) - 32768.) / 32767.) - Half(normals[at][0])),
-                                   std::abs(((static_cast<double>(words[at][0] >> 16) - 32768.) / 32767.) - Half(normals[at][2])));
-      off = std::max(off, here);
-      close += here <= 1. / 255. ? 1 : 0;
-    }
-    Bar(taken && judged > 100000 && floor == judged && close == judged,
-        std::format("B4 {:08X}: of {} pixels {} have the least spread, {} the shader's normal (at most {:.5f} off)", hash, judged, floor, close, off));
+    const NearWords sum = JudgeNear(Read<Words>(lobe_view.Get()), OwnWaves(hash));
+    Bar(taken && sum.Right(),
+        std::format("B4 {:08X}: of {} pixels {} have the least spread, {} the shader's normal (at most {:.5f} off)", hash, sum.judged, sum.floor, sum.close, sum.off));
   }
 }
 
@@ -957,9 +999,9 @@ void GlitterTests() {
   // B22.
   for (const uint32_t hash : builds::SHADERS) {
     const auto& shader = *std::ranges::find(WATERS, hash, &water::WaterShader::hash);
-    const auto light = water::PatchWaterLight(builds::internal::codes[hash], shader);
-    const auto as_in_game = (light.empty() ? light : water::PatchWaveNormal(light, shader.bend));
-    const auto code = (as_in_game.empty() ? as_in_game : water::PatchWaterWidths(as_in_game, shader, false));
+    const auto light = water::PatchWaterLight(GameCode(game_folder, hash), shader);
+    const auto with_normal = (light.empty() ? light : water::PatchWaveNormal(light, shader.bend));
+    const auto code = (with_normal.empty() ? with_normal : water::PatchWaterWidths(with_normal, shader, false));
     ComPtr<ID3D11PixelShader> made;
     Bar(!code.empty() && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, made.GetAddressOf())),
         std::format("B22 {:08X}: From Waves' build on the shader with the caustics and the wave's normal in it", hash));
@@ -1084,6 +1126,8 @@ void GlitterTests() {
 }
 
 void NotTakenTests() {
+  // Without targets 5 to 7: the views for writing take the places of targets 4 up, and a uint target can not be blended (the add-on's own blend states leave 5 to 7 out).
+  scene.bind_more = BindInputs;
   LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
   const auto blend_state = [](bool independent, bool first, bool last, UINT8 last_mask) {
     D3D11_BLEND_DESC desc = {.IndependentBlendEnable = independent ? TRUE : FALSE};
@@ -1125,6 +1169,7 @@ void NotTakenTests() {
     Bar(taken == each.taken && untouched != taken && NowBound() == before && builds::Written(frame.number) == taken,
         std::format("B11 {}: {}, its bindings {} after it", each.name, taken ? "taken" : "not taken", NowBound() == before ? "stand" : "do NOT stand"));
   }
+  scene.bind_more = BindStanding;
 }
 
 // What Flatter Waves makes of a wave (`wave`, `view`: of length 1), in double [NV: Godot fork 49a825d shaders/raytracing/brdf_inc.glsl:1005
@@ -1153,16 +1198,8 @@ std::pair<Vec, bool> RayOff(const Vec& view, const Vec& normal) {
 
 constexpr uint32_t ONE_WAVE = 0x200000;  // Flatter Waves' second word: no spread
 
-// F1 to F3. It leaves the five builds of Flatter Waves made as in the game, for F5 to F10.
+// F1 to F3.
 void FlatTests() {
-  // As in the game: the shaders write their wave's normal for Ray Reconstruction (PatchWaveNormal) before this patch comes.
-  const auto kept_codes = builds::internal::codes;
-  const auto kept_pixels = scene.pixels;
-  for (const uint32_t hash : builds::SHADERS) {
-    auto& code = builds::internal::codes[hash];
-    code = water::PatchWaveNormal(code, water::Bend::RIVER);
-    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, scene.pixels[hash].ReleaseAndGetAddressOf()), "a shader that writes its wave's normal");
-  }
   constexpr std::array<double, 3> THRESHOLDS = {0.4, 0.2, 0.};  // NVIDIA's; FF1's; FF2: the game's own wave
   struct Judged {
     size_t river = 0, steep = 0, low = 0;                // pixels: all, seen at .4 or steeper, lower
@@ -1197,14 +1234,7 @@ void FlatTests() {
     const auto ours = texels(true);
     frame.flat = false;
     const auto words = Read<Words>(lobe_view.Get());
-    ClearTargets();
-    Bind(hash);
-    ComPtr<ID3D11PixelShader> own;
-    const auto& code = water::wave_map_shaders[hash];
-    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
-    context->PSSetShader(own.Get(), nullptr, 0);
-    context->Draw(6, 0);
-    const auto waves = Read<Half4>(scene.targets[0].Get());
+    const auto waves = OwnWaves(hash);
     const WaterPlaces places;
     for (size_t at = 0; at < words.size(); at += 7) {
       const auto view = ViewFrom(places, at);
@@ -1316,8 +1346,140 @@ void FlatTests() {
       std::format("F3 From Waves, Flatter Waves, From Waves: {} river pixels, {} and {} say one wave, the third frame has {:.3f} % of the first's words", river, one_wave[0], one_wave[1],
                   share(same, river)));
   Bar(one_wave[0] != river, "F3 planted fault FF4 the choice not handed to the frame (the first frame judged as Flatter Waves), must be red");
-  builds::internal::codes = kept_codes;
-  scene.pixels = kept_pixels;
+}
+
+// A water_builds.hpp as B24 asks it: the product's, or a copy with a planted fault in it (water_builds_faults.hpp, written by run.ps1).
+struct Builds {
+  void (*start)();  // the test's frame for its host
+  bool (*take)(ID3D11DeviceContext*, uint32_t);
+  void (*put_back)(ID3D11DeviceContext*);
+  void (*present)();
+};
+#define TW_BUILDS_OF(space)                                                                                                                    \
+  Builds {                                                                                                                                     \
+    .start = [] { space::host = {.frame = [] { return std::bit_cast<space::Frame>(frame); }, .before_shared_writes = [](ID3D11DeviceContext*) {}}; }, \
+    .take = space::internal::TakeDraw, .put_back = space::internal::PutBack, .present = space::OnPresent                                       \
+  }
+
+
+// The five river shaders as the game's device gets them, and what stands at their draws: for every test after it.
+void MakeAsTheGame() {
+  const std::string order = made_by_the_game::OrderFault(source_folder);
+  Bar(order.empty(), "B24 the test's order of the patches is the add-on's: " + (order.empty() ? std::string("yes") : order));
+  Must(standing.Make(device.Get(), W, H) ? S_OK : E_FAIL, "the drawn surface's targets");
+  made_by_the_game::Start({.waters = WATERS});  // the rivers have no row in RENDER_SCALE_READS
+  mock::Device game_device;
+  game_device.native = device;
+  for (const uint32_t hash : builds::SHADERS) {
+    const auto made = made_by_the_game::Make(&game_device, GameCode(game_folder, hash), reshade::api::pipeline_stage::pixel_shader, hash,
+                                             {builds::OnInitWater, faults_p34::OnInitWater, faults_p35::OnInitWater, faults_p36::OnInitWater, faults_p37::OnInitWater});
+    const bool shadowed = std::ranges::find(twattila::forward_shadows::BATTLE_WATER, hash) != twattila::forward_shadows::BATTLE_WATER.end();
+    Bar(made.patched[1] == shadowed && made.patched[2] && !made.patched[3] && made.patched[4],
+        std::format("B24 {:08X} as the game gets it: render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", hash, made.patched[0], made.patched[1], made.patched[2],
+                    made.patched[3], made.patched[4]));
+    Must(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, scene.pixels[hash].ReleaseAndGetAddressOf()), "a river shader as the game gets it");
+  }
+  scene.bind_more = BindStanding;
+}
+
+void MadeByTheGameTests() {
+  constexpr std::array<uint32_t, 2> CLEARED = {7, std::bit_cast<uint32_t>(7.f)};  // the face's word, both parts of the depths
+  struct Judged {
+    bool taken = false, words = false, put_back = false;
+    size_t river = 0;
+    double surface = 0.;  // the river's pixels with the game's build's bits in 5 and 7, in per cent; 100 where they are not bound
+    [[nodiscard]] bool Right() const { return taken && words && put_back && river > 1000000 && surface >= 99.9; }
+  };
+  const auto judge = [&](const Builds& of, uint32_t hash, bool flat, bool bound) {
+    scene.bind_more = (bound ? BindStanding : BindInputs);
+    Judged sum;
+    const auto drawn = [&](bool ours) {
+      of.present();
+      ++frame.number;
+      frame.flat = flat;
+      ClearTargets();
+      constexpr std::array<float, 4> SEVEN = {7.f, 7.f, 7.f, 7.f};
+      for (const auto& target : standing.targets) context->ClearRenderTargetView(target.Get(), SEVEN.data());
+      Bind(hash);
+      const Bound before = NowBound();
+      const bool taken = ours && of.take(context.Get(), hash);
+      context->Draw(6, 0);
+      if (taken) of.put_back(context.Get());
+      frame.flat = false;
+      if (ours) {
+        sum.taken = taken;
+        sum.put_back = NowBound() == before;
+      }
+      return std::pair{Read<uint32_t>(standing.targets[0].Get()), Read<std::array<uint32_t, 2>>(standing.targets[2].Get())};
+    };
+    const auto [game_face, game_depths] = drawn(false);
+    const auto [face, depths] = drawn(true);
+    if (!sum.taken) return sum;
+    const auto words = Read<Words>(lobe_view.Get());
+    const auto waves = OwnWaves(hash);
+    if (flat) {
+      const WaterPlaces places;
+      size_t judged = 0, right = 0;
+      for (size_t at = 0; at < words.size(); at += 7) {
+        const auto view = ViewFrom(places, at);
+        if (Half(waves[at][3]) != 1.f || !view) continue;
+        ++judged;
+        const double x = Half(waves[at][0]);
+        const double z = Half(waves[at][2]);
+        const Vec expected = Flattened(*view, {x, std::sqrt(std::max(1. - (x * x) - (z * z), 0.)), z}, 0.4);
+        const Vec normal = NormalOf(words[at]);
+        right += (words[at][1] == ONE_WAVE && std::max(std::abs(expected[0] - normal[0]), std::abs(expected[2] - normal[2])) <= 0.001) ? 1 : 0;
+      }
+      sum.words = judged > 100000 && right == judged;
+    } else {
+      sum.words = JudgeNear(words, waves).Right();
+    }
+    size_t same = 0;
+    for (size_t at = 0; at < words.size(); ++at) {
+      if (words[at][0] == 0) continue;
+      ++sum.river;
+      const bool written = face[at] != CLEARED[0] && depths[at] != std::array{CLEARED[1], CLEARED[1]};
+      same += (!bound || (written && face[at] == game_face[at] && depths[at] == game_depths[at])) ? 1 : 0;
+    }
+    sum.surface = 100. * static_cast<double>(same) / static_cast<double>(std::max<size_t>(sum.river, 1));
+    return sum;
+  };
+  const auto told = [](const Judged& sum) {
+    return std::format("{}, its words {}, {:.3f} % of {} pixels have the game's surface, the bindings {}", sum.taken ? "taken" : "NOT taken", sum.words ? "right" : "NOT right", sum.surface,
+                       sum.river, sum.put_back ? "stand" : "do NOT stand");
+  };
+  struct Fault {
+    const char* name;
+    Builds builds;
+    bool (*red)(const Judged&);  // the part of the row it must turn red
+  };
+  const std::array<Fault, 4> faults = {{
+      {"P34 the bytes kept as handed over", TW_BUILDS_OF(faults_p34), [](const Judged& sum) { return !sum.taken; }},
+      {"P35 targets 5 to 7 asked to be empty", TW_BUILDS_OF(faults_p35), [](const Judged& sum) { return !sum.taken; }},
+      {"P36 the build without the drawn surface's targets", TW_BUILDS_OF(faults_p36), [](const Judged& sum) { return sum.taken && sum.surface < 99.9; }},
+      {"P37 four targets put back", TW_BUILDS_OF(faults_p37), [](const Judged& sum) { return sum.taken && !sum.put_back; }},
+  }};
+  for (const auto& fault : faults) fault.builds.start();
+  for (const bool flat : {false, true}) {
+    if (flat) {
+      const double down = 10. * std::numbers::pi / 180.;
+      LookFrom({EYE[0], SURFACE + 3., EYE[2]}, {0.8 * std::cos(down), -std::sin(down), 0.6 * std::cos(down)}, SURFACE - 1.5);
+    } else {
+      LookNear();
+    }
+    const char* const choice = (flat ? "Flatter Waves" : "From Waves");
+    for (const uint32_t hash : builds::SHADERS) {
+      for (const bool bound : {true, false}) {
+        const Judged sum = judge(TW_BUILDS_OF(builds), hash, flat, bound);
+        Bar(sum.Right(), std::format("B24 {:08X}, {}, targets 5 to 7 {}: {}", hash, choice, bound ? "bound" : "not bound", told(sum)));
+      }
+    }
+    for (const auto& fault : faults) {
+      const Judged sum = judge(fault.builds, PLANE, flat, true);
+      Bar(fault.red(sum), std::format("B24 planted fault {}, {}, must be red: {}", fault.name, choice, told(sum)));
+    }
+  }
+  scene.bind_more = BindStanding;
 }
 
 bridge_ns::Texture Storage(DXGI_FORMAT format) {
@@ -2432,12 +2594,13 @@ int main(int argc, char** argv) {
   water::water_shaders = WATERS;
   MakeScene(game_folder, argv[3]);
   MakeTargets();
-  for (const uint32_t hash : builds::SHADERS) builds::internal::codes[hash] = GameCode(game_folder, hash);
+  MakeAsTheGame();
   scene.refraction = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   scene.SetSun(45., 40.);
   FarTests();
   NearTests();
+  MadeByTheGameTests();
   GameBitsTests();
   GlitterTests();
   NotTakenTests();

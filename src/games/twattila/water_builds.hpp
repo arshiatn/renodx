@@ -35,6 +35,7 @@
 #include "./anti_aliasing.hpp"
 #include "./frame_history.hpp"
 #include "./rt_scene.hpp"
+#include "./surface_targets.hpp"
 #include "./water_effects.hpp"
 
 namespace twattila::water_builds {
@@ -84,10 +85,18 @@ struct Runtime {
   ComPtr<ID3D11UnorderedAccessView> lobe_writes;
   ComPtr<ID3D11ComputeShader> clean;
   bool size_logged = false;
+  bool taken_logged = false;
 };
 static Runtime runtime;
 static std::mutex codes_mutex;
-static std::unordered_map<uint32_t, std::vector<uint8_t>> codes;  // the shaders' final bytes by the game's hash, under codes_mutex
+// The shaders' bytes by the game's hash, every patch in them but the drawn surface's targets (BuildCode adds them last); under codes_mutex.
+static std::unordered_map<uint32_t, std::vector<uint8_t>> codes;
+
+// The build's bytes with the drawn surface's targets, 5 up, as the game's own build has them (surface_targets.hpp). Empty: refused.
+inline std::vector<uint8_t> BuildCode(std::span<const uint8_t> code, const water_effects::WaterShader& water, bool flat) {
+  const auto patched = (flat ? water_effects::PatchFlatWaves(code, water) : water_effects::PatchWaterWidths(code, water, false));
+  return (patched.empty() ? patched : dxbc::AddSurfaceTargets(patched, drawn_surface::Plant(water.hash), drawn_surface::FaceMark(water.hash)));
+}
 
 // water_moments.cs_5_0.hlsl over the bound map's first level, then every level from the one above it.
 inline Moments MakeMoments(ID3D11DeviceContext* native, ID3D11ShaderResourceView* map, const D3D11_TEXTURE2D_DESC& map_desc) {
@@ -154,20 +163,30 @@ struct Taken {
   ComPtr<ID3D11PixelShader> shader;
   ComPtr<ID3D11SamplerState> sampler;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
-  std::array<ComPtr<ID3D11RenderTargetView>, GAME_TARGETS> targets;
-  ComPtr<ID3D11DepthStencilView> depth;
 };
 static Taken taken;
+
+// `view` as the fifth target, the others and the depth as they stand (object_motion.hpp may have bound the drawn surface's meanwhile).
+inline void BindFifth(ID3D11DeviceContext* native, ID3D11RenderTargetView* view) {
+  std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> held;
+  ComPtr<ID3D11DepthStencilView> depth;
+  native->OMGetRenderTargets(static_cast<UINT>(held.size()), held[0].GetAddressOf(), depth.GetAddressOf());
+  std::array<ID3D11RenderTargetView*, held.size()> bound = {};
+  for (size_t index = 0; index < held.size(); ++index) bound.at(index) = held.at(index).Get();
+  bound.at(GAME_TARGETS) = view;
+  native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth.Get());
+}
 
 // The draw's build, moments, sampler and fifth target bound. False: today's draw.
 inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
   const Frame frame = host.frame();
   if (frame.lobe_target == nullptr || !frame_history::MainViewport(native)) return false;
-  // Four targets of the lobe's size with one sample, no view for writing beside them, no blending (a UINT target can not), red and green written.
+  // Four targets of the lobe's size with one sample, the fifth free (above it stand the drawn surface's), no view for writing beside them, no
+  // blending (a UINT target can not), red and green written.
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   Taken draw;
-  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), draw.depth.GetAddressOf());
-  for (size_t index = 0; index < targets.size(); ++index) {
+  native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), nullptr);
+  for (size_t index = 0; index <= GAME_TARGETS; ++index) {
     if ((targets.at(index) != nullptr) != (index < GAME_TARGETS)) return false;
   }
   for (const auto& target : std::span(targets).first(GAME_TARGETS)) {
@@ -211,7 +230,7 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
     {
       const std::unique_lock lock(codes_mutex);
       if (const auto found = codes.find(hash); found != codes.end()) {
-        code = (frame.flat ? water_effects::PatchFlatWaves(found->second, water) : water_effects::PatchWaterWidths(found->second, water, false));
+        code = BuildCode(found->second, water, frame.flat);
       }
     }
     if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, build->second.GetAddressOf()))) {
@@ -265,25 +284,22 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
   native->PSGetShader(draw.shader.GetAddressOf(), nullptr, nullptr);
   native->PSGetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, draw.sampler.GetAddressOf());
   native->PSGetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, draw.views[0].GetAddressOf());
-  std::array<ID3D11RenderTargetView*, GAME_TARGETS + 1> bound = {};
-  for (size_t index = 0; index < GAME_TARGETS; ++index) {
-    draw.targets.at(index) = targets.at(index);
-    bound.at(index) = targets.at(index).Get();
-  }
-  bound.back() = frame.lobe_target;
-  native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), draw.depth.Get());
+  BindFifth(native, frame.lobe_target);
   native->PSSetShader(build->second.Get(), nullptr, 0);
   if (!frame.flat) {
     native->PSSetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, runtime.sampler.GetAddressOf());
     native->PSSetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, moment_views.data());
   }
   taken = std::move(draw);
+  if (!std::exchange(runtime.taken_logged, true)) {
+    renodx::utils::log::i(std::format("[Total War] Far Water, {}: water shader {:08X} runs with it.", (frame.flat ? "Flatter Waves" : "From Waves"), hash));
+  }
   return true;
 }
 
 inline void PutBack(ID3D11DeviceContext* native) {
   const Taken draw = std::exchange(taken, {});
-  native->OMSetRenderTargets(GAME_TARGETS, draw.targets[0].GetAddressOf(), draw.depth.Get());
+  BindFifth(native, nullptr);
   native->PSSetShader(draw.shader.Get(), nullptr, 0);
   native->PSSetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, draw.sampler.GetAddressOf());
   native->PSSetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, draw.views[0].GetAddressOf());
@@ -322,7 +338,7 @@ inline void OnPresent() {
   internal::runtime.lobe_writes.Reset();
 }
 
-// The game made a water shader: its final bytes, every other patch in them.
+// The game made a water shader: its bytes with every other patch in them, before the drawn surface's targets went in.
 inline void OnInitWater(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects) {
   for (const auto& identity : info->shader_details) {
     if (std::ranges::find(SHADERS, identity.shader_hash) == SHADERS.end()) continue;
@@ -330,9 +346,9 @@ inline void OnInitWater(renodx::utils::pipeline::PipelineInfo* info, uint32_t su
       if (subobject.type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
       const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
       if (desc == nullptr || desc->code == nullptr) continue;
-      const auto* bytes = static_cast<const uint8_t*>(desc->code);
+      const auto code = drawn_surface::CodeBefore({static_cast<const uint8_t*>(desc->code), desc->code_size});
       const std::unique_lock lock(internal::codes_mutex);
-      internal::codes[identity.shader_hash] = std::vector<uint8_t>(bytes, bytes + desc->code_size);
+      internal::codes[identity.shader_hash] = std::vector<uint8_t>(code.begin(), code.end());
     }
   }
 }
