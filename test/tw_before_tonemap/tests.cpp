@@ -452,14 +452,14 @@ int main(int count, char** arguments) {
         || FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0,
                              faulty_masks.GetAddressOf(), nullptr))) {
       std::printf("FAIL setup: the planted fault %s could not be made\n", fault.c_str());
-      return 1;
+      return 2;
     }
     aa::fsr_masks_shader = {static_cast<const uint8_t*>(faulty_masks->GetBufferPointer()), faulty_masks->GetBufferSize()};
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL setup: no D3D11 device\n");
-    return 1;
+    return 2;
   }
   mock::Device mock_device;
   mock_device.native = device;
@@ -551,7 +551,7 @@ int main(int count, char** arguments) {
   const ComPtr<ID3D11Buffer> constant_points = constant_buffer({0.25f, 4.25f, 0.f, 0.f});  // black, white
   if (!dsv || !scene.srv || !wide_scene.srv || !other.srv || !output.srv || !portrait.srv || !downsample.srv || !points[1].srv || !half_share) {
     std::printf("FAIL setup: the test's textures\n");
-    return 1;
+    return 2;
   }
 
   const auto present = [&](const aa::Settings& settings) {

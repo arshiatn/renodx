@@ -75,8 +75,11 @@ std::array<Float4, 4> Numbers(const Weather& weather, float fog_strength) {
 int main() {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
-                                    nullptr, &immediate)));
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                               &immediate))) {
+    std::printf("no device\n");
+    return 2;
+  }
   mock::Device game_device;
   game_device.native = device;
   mock::CommandList cmd_list;

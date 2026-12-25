@@ -59,7 +59,7 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments) {
   $record = $null
   if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 3 -SettleS 0 -Lock $Lock }
   try {
-    $lines = @(Invoke-Fault (Split-Path -Leaf $Exe) { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault ((Split-Path -Leaf $Exe) -match '_M\d+\.exe$') -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
+    $lines = @(Invoke-Fault (Split-Path -Leaf $Exe) { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault ((Split-Path -Leaf $Exe) -match '_M\d+\.exe$') -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL (?!setup)').Count -ne 0 })
     $code = $LASTEXITCODE
   } finally {
     if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }
@@ -151,6 +151,7 @@ if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
   if ($controlEqual.Count -ne 5 -or $controlEqual -contains 2) { $failed += 'C5: the control does not discriminate' }
 }
 
+$failed  # now: a planted fault that is not judged ends the script
 if ($Mutants) {
   $mirror = Join-Path $OutDir 'mutant_src'
   foreach ($mutant in $mutantList) {
@@ -166,12 +167,12 @@ if ($Mutants) {
     if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($old, $new))
     $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
-    if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; $failed[-1]; continue }
     $run = Invoke-Test $exe @()
     $kills = @($mutant.Kills -split ' ')
     $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
     Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue  # a virus scan may still hold it
-    if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
+    if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))"; $failed[-1] } else { "$($mutant.Name): killed by $($mutant.Kills)" }
   }
 }
 if ($failed.Count) {

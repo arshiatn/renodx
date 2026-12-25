@@ -8,6 +8,7 @@ param([string]$Revision = '', [ValidateSet('', 'pole', 'flag', 'every_draw', 'la
   [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_banners" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))), [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
+trap { if ("$_" -like 'NOT JUDGED*') { Write-Host "$_"; exit 3 }; break }  # neither caught nor missed: the caller judges a -Fault run by its exit code
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twrome2.include' }
 $external = Join-Path $tree 'external'

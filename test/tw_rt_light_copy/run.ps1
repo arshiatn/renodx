@@ -84,9 +84,10 @@ try {
     $output
     $hashes[$name] = ($output | Select-String -Pattern 'FNV-1a ([0-9a-f]+)').Matches | ForEach-Object { $_.Groups[1].Value }
     if ($name -eq 'mutant') {
-      if ($code -eq 1) { 'MUTANT KILLED (the plain store fails)' } else { $failed += "mutant exit $code (expected 1)" }
+      if ($code -eq 1) { 'MUTANT KILLED (the plain store fails)' } else { $failed += "mutant exit $code (expected 1)"; $failed[-1] }
     } elseif ($code -ne 0) {
       $failed += "$name exit $code"
+      $failed[-1]
     }
   }
   $games = @($sources.Keys | Where-Object { $_ -ne 'mutant' } | ForEach-Object { $hashes[$_] } | Select-Object -Unique)

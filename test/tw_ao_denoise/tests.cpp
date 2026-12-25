@@ -85,7 +85,7 @@ void Check(bool passed, const char* format, ...) {
 void Require(HRESULT result, const char* what) {
   if (FAILED(result)) {
     std::printf("FAIL setup: %s (0x%08lX)\n", what, static_cast<unsigned long>(result));
-    std::exit(1);
+    std::exit(2);
   }
 }
 
@@ -181,7 +181,7 @@ std::vector<char> ReadPass(const std::string& path) {
   std::vector<char> code = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
   if (code.empty()) {
     std::printf("FAIL setup: no %s\n", path.c_str());
-    std::exit(1);
+    std::exit(2);
   }
   return code;
 }
@@ -509,7 +509,7 @@ std::vector<std::string> DefinesOf(const std::string& arm) {
     return {std::istream_iterator<std::string>(defines), std::istream_iterator<std::string>()};
   }
   std::printf("FAIL setup: no arm %s in arms.tsv\n", arm.c_str());
-  std::exit(1);
+  std::exit(2);
 }
 
 // Every include from its own file's folder, as fxc finds them (D3DCompile's standard handler loses the nested ones); a
@@ -556,7 +556,7 @@ ComPtr<ID3D11ComputeShader> CompileProbe(const std::string& repository, const ch
   if (FAILED(D3DCompile(source, std::strlen(source), "ao_probe.hlsl", macros.data(), &includes, "main", "cs_5_0",
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
     std::printf("FAIL setup: probe: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
-    std::exit(1);
+    std::exit(2);
   }
   ComPtr<ID3D11ComputeShader> shader;
   Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "probe");
@@ -1813,7 +1813,7 @@ void TestFromEye(const std::string& repository) {
   if (resolve_text.empty() || FAILED(D3DCompile(resolve_text.data(), resolve_text.size(), "ao_resolve.ps_5_0.hlsl", macros.data(), &includes, "main", "ps_5_0",
                                                 D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
     std::printf("FAIL setup: the AO's motion: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "its text not found");
-    std::exit(1);
+    std::exit(2);
   }
   ComPtr<ID3D11PixelShader> ao_motion;
   Require(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ao_motion), "the AO's motion");
@@ -1822,7 +1822,7 @@ void TestFromEye(const std::string& repository) {
   const size_t place_at = ssr_text.find(place_line);
   if (place_at == std::string::npos) {
     std::printf("FAIL setup: the reflections' history place not found in ssr_resolve.cs\n");
-    std::exit(1);
+    std::exit(2);
   }
   ssr_text.insert(place_at + place_line.size(), "\n  t_rw_result[pixel] = float4(history_uv * g_size, 0.f, 1.f);\n  return;");
   const ComPtr<ID3D11ComputeShader> ssr_place = CompileProbe(repository, ssr_text.c_str(), {});

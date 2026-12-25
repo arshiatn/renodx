@@ -4,6 +4,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Con
 # -Real <folder>: that folder's nvngx_dlss.dll and nvngx_dlssd.dll answer and create every mode (amd64; the GPU).
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
+trap { if ("$_" -like 'NOT JUDGED*') { Write-Host "$_"; exit 3 }; break }  # neither caught nor missed: the caller judges a -Fault run by its exit code
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ngx_create_size'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

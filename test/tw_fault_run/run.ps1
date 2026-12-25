@@ -49,5 +49,29 @@ Check ($answers.Count -eq 4 -and $answers[0].Code -eq 1 -and $answers[0].NoVerdi
 Check ($answers[1].Code -eq $crash -and $answers[1].NoVerdict -like '*0xC0000005') "side by side, two crashes: $($answers[1].NoVerdict)"
 Check ($answers[2].Code -eq $crash -and -not $answers[2].NoVerdict) 'side by side, not a fault: its exit code alone'
 Check ($answers[3].Code -eq 1 -and $answers[3].NoVerdict -eq '') 'side by side, a verdict'
+
+# A script with the trap of the ones whose caller judges the exit code: 3 when nothing was judged, also out of try / finally; 1 for a caught fault.
+$script = Join-Path $OutDir 'judged_by_caller.ps1'
+$trap = @(Select-String -LiteralPath (Join-Path $PSScriptRoot '..\tw_battle_fog\run_draw.ps1') -Pattern '^trap ').Line
+Check ($trap.Count -eq 1) 'the trap of tw_battle_fog\run_draw.ps1'
+[IO.File]::WriteAllText($script, @"
+param([int]`$Code)
+`$ErrorActionPreference = 'Stop'
+. '$((Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')).Path)'
+$trap
+function Start-Sleep { }
+function Get-WinEvent { }
+try {
+  Invoke-Fault 'a fault' { & `$env:ComSpec /c exit `$Code }
+  if (`$LASTEXITCODE -ne 0) { throw 'the test failed' }
+} finally { 'the ticket given back' }
+"@)
+foreach ($pair in @(0, 0), @(1, 1), @(2, 3), @($crash, 3)) {
+  $ErrorActionPreference = 'Continue'  # the caught fault's error comes on stderr
+  $lines = @(& powershell -NoProfile -ExecutionPolicy Bypass -File $script -Code $pair[0] 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  Check ($code -eq $pair[1] -and $lines -contains 'the ticket given back' -and ($code -eq 3) -eq (@($lines -like 'NOT JUDGED: a fault,*').Count -eq 1)) "judged by its caller, the program's exit code $($pair[0]): the script's $code"
+}
 if ($failed -ne 0) { throw "tw_fault_run: $failed failed" }
 'tw_fault_run: PASS'

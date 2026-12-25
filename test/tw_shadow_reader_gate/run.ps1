@@ -16,6 +16,7 @@ param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D-
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'))
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
+trap { if ("$_" -like 'NOT JUDGED*') { Write-Host "$_"; exit 3 }; break }  # neither caught nor missed: the caller judges a -Fault run by its exit code
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_shadow_reader_gate'
 $external = Join-Path $repairRoot 'external'

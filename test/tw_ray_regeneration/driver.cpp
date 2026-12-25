@@ -2325,7 +2325,7 @@ int wmain(int argc, wchar_t** argv) {
     auto* card = new Card;  // the libraries' threads outlive main
     if (!passes.Load() || !mock.Load(folder) || !card->Create(true)) {
       std::printf("FAIL the card, the mock or the passes\n");
-      return 1;
+      return 2;
     }
     rrg_test_hooks = Hooks();
     timed(L"words", [&] { WordCells(card); });

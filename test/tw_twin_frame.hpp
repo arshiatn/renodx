@@ -39,7 +39,7 @@ using Microsoft::WRL::ComPtr;
 
 static int failures = 0;
 #define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
-#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(1); } } while (false)
+#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(2); } } while (false)
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;

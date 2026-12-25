@@ -58,12 +58,12 @@ int main() {
       || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0u,
                                   nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL: no D3D11 device%s\n", debug ? " (with the debug layer)" : "");
-    return 1;
+    return 2;
   }
   ComPtr<ID3D11InfoQueue> info_queue;
   if (debug && FAILED(device.As(&info_queue))) {
     std::printf("FAIL: no D3D11 info queue\n");
-    return 1;
+    return 2;
   }
   // The G-buffer, the scene and the camera, bound as Ryse's tiled lighting leaves them.
   const auto channel = [&](DXGI_FORMAT format, const std::array<float, 4>& value) {
@@ -100,7 +100,7 @@ int main() {
       || FAILED(device->CreateUnorderedAccessView(scene.Get(), nullptr, scene_view.GetAddressOf()))
       || FAILED(device->CreateBuffer(&camera_desc, &camera_data, camera.GetAddressOf()))) {
     std::printf("FAIL: the test's G-buffer, scene or camera\n");
-    return 1;
+    return 2;
   }
   const auto scene_hash = [&] {
     D3D11_TEXTURE2D_DESC desc = {};

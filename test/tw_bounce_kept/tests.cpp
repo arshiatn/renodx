@@ -153,12 +153,12 @@ int main() {
       || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0u,
                                   nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL: no D3D11 device%s\n", debug ? " (with the debug layer)" : "");
-    return 1;
+    return 2;
   }
   ComPtr<ID3D11InfoQueue> info_queue;
   if (debug && FAILED(device.As(&info_queue))) {
     std::printf("FAIL: no D3D11 info queue\n");
-    return 1;
+    return 2;
   }
   // After a part: the GPU drained (an event query) and the device not removed; the debug layer's messages so far.
   const auto settle = [&](const char* part) {
@@ -194,7 +194,7 @@ int main() {
   ComPtr<ID3D11Device5> device5;
   if (FAILED(device.As(&device5))) {
     std::printf("FAIL: no D3D11.4 device\n");
-    return 1;
+    return 2;
   }
   const auto make_rtv = [&](ID3D11Texture2D* texture) {
     ComPtr<ID3D11RenderTargetView> view;
@@ -227,7 +227,7 @@ int main() {
       || bridge.process == nullptr || FAILED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()))
       || FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf())))) {
     std::printf("FAIL: the test's textures, fence or events\n");
-    return 1;
+    return 2;
   }
   settle("setup");
   core::host.guides_written = [] { return false; };

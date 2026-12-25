@@ -99,7 +99,7 @@ try {
       $lines = @(Invoke-Fault $fault.Name { Invoke-OnCard $exe @($folder, $GameCso) -NoLock })
       $code = $LASTEXITCODE
       $seen = @($lines | Where-Object { $_ -match '^FAIL (\S+) ' -and ($fault.Bars -split ' ') -contains $Matches[1] })
-      if ($code -ne 1 -or $seen.Count -eq 0) { $failed += "$($fault.Name): NOT SEEN by $($fault.Bars) (exit $code)" } else { "$($fault.Name): seen: $($seen[0])" }
+      if ($code -ne 1 -or $seen.Count -eq 0) { $failed += "$($fault.Name): NOT SEEN by $($fault.Bars) (exit $code)"; $failed[-1] } else { "$($fault.Name): seen: $($seen[0])" }
     }
   }
 } finally {

@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
   std::string error;
   if (!denoiser.Create(device.Get(), nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, SLOTS, WIDTH, HEIGHT, finish_code.data(), finish_code.size(), &error)) {
     std::printf("FAIL setup: %s\n", error.c_str());
-    return 1;
+    return 2;
   }
   denoiser.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
   CHECK(denoiser.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);

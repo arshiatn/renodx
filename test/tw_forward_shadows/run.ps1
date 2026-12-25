@@ -33,6 +33,7 @@ param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golde
       [ValidateRange(0, 17)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_fault_run.ps1')
+trap { if ("$_" -like 'NOT JUDGED*') { Write-Host "$_"; exit 3 }; break }  # neither caught nor missed: the caller judges a -Fault run by its exit code
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null

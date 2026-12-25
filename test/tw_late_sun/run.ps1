@@ -39,9 +39,12 @@ $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
     $ended = $true  # not when it was stopped or judged nothing
-    try { Invoke-Fault $row { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } -IsFault ($row -like '*fault=*') } catch { "$_"; $ended = $false }
-    # A fault's run must fail.
-    if (-not $ended -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+    $said = @()
+    try { $said = @(Invoke-Fault $row { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } -IsFault ($row -like '*fault=*')) } catch { "$_"; $ended = $false }
+    $said
+    # A fault's run must fail, in a check of the picture or the memory, not in its setup.
+    $judged = @($said -match "^FAIL: (traced \(alpha 1\)|the late surface's (rays|soft shadow)|the bed's sun comes|the shadow of the late|nothing traced for|the late light's memory)").Count -ne 0
+    if (-not $ended -or $(if ($row -like '*fault=*') { $LASTEXITCODE -eq 0 -or -not $judged } else { $LASTEXITCODE -ne 0 })) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
       for ($wait = 0; $wait -lt 100; $wait++) {

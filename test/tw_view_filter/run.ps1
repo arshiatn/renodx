@@ -178,6 +178,7 @@ foreach ($name in $arms.Keys) {
     $failed += $name
   }
   $results += "$Architecture $Configuration $name`: $verdict"
+  $results[-1]
 }
 $results
 if ($failed) { throw "View filter arms failed: $($failed -join ', ')" }

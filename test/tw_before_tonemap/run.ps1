@@ -63,7 +63,7 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   try {
     # A mutant's program, or the shader's own faults of the part F.
     $isFault = (Split-Path -Leaf $Exe) -match '_M\d+\.exe$' -or ($Arguments.Count -gt 1 -and $Arguments[0] -eq 'F')
-    $lines = @(Invoke-Fault "$(Split-Path -Leaf $Exe) $Arguments" { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault $isFault -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 })
+    $lines = @(Invoke-Fault "$(Split-Path -Leaf $Exe) $Arguments" { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } -IsFault $isFault -OtherVerdict { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL (?!setup)').Count -ne 0 })
     $code = $LASTEXITCODE
   } finally {
     if ($record) { Exit-GpuLock -Record $record -Lock $Lock | Out-Host }
@@ -165,7 +165,7 @@ if ($Mutants) {
   foreach ($fault in 'factor', 'white') {
     if ($Only -and $Only -notcontains $fault) { continue }
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
-    if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
+    if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)"; $failed[-1] } else { "${fault}: killed by F1" }
   }
   $mirror = Join-Path $OutDir 'mutant_src'
   foreach ($mutant in $mutantList) {
@@ -179,12 +179,12 @@ if ($Mutants) {
     if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
-    if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; $failed[-1]; continue }
     $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
     $kills = @($mutant.Kills -split ' ')
     $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
     Remove-Item -LiteralPath $mutantExe -Force
-    if ($mutantRun.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
+    if ($mutantRun.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))"; $failed[-1] } else { "$($mutant.Name): killed by $($mutant.Kills)" }
   }
 }
 if ($failed.Count) {

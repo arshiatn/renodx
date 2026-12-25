@@ -7,7 +7,7 @@
 # (the caller holds ONE ticket), and on a PC without the lock, they run one after the other. -NoTicket: side by side without any, for
 # compilers in a build slot (at most two). A run's Folder: where it starts (default: its program's). A run's IsFault: a planted fault's program; an end that is
 # no verdict (tw_fault_run.ps1) is repeated once, one that was stopped is not.
-# Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket), NoVerdict (a planted fault's: why
+# Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket), Began, NoVerdict (a planted fault's: why
 # its last run judged nothing either; '' for a verdict).
 function Invoke-SideBySide {
   param([Parameter(Mandatory)][object[]]$Runs, [int]$AtOnce = 6, [double]$VramGb = 1, [double]$RamGb = 1, [double]$Minutes = 5, [string]$Script = $PSCommandPath, [string]$Lock = '', [switch]$NoLock, [switch]$NoTicket)
@@ -26,6 +26,7 @@ function Invoke-SideBySide {
       Import-Module $lockModule -Force
       $record = Enter-GpuLock -Script $script -Note $run.Note -Kind shared -SettleS 0 -NeedVramGb $vram -NeedRamGb $ram -Lock $lock 2>$null
     }
+    $began = Get-Date
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
       $start = New-Object Diagnostics.ProcessStartInfo $run.Exe
@@ -45,7 +46,7 @@ function Invoke-SideBySide {
     }
     $lines = @(($out.Result + $err.Result).TrimEnd() -split "`r?`n")
     if (-not $ended) { $lines += "stopped after $minutes min" }
-    @{ Lines = $lines; Code = $(if ($ended) { $process.ExitCode } else { -1 }); Seconds = $clock.Elapsed.TotalSeconds }
+    @{ Lines = $lines; Code = $(if ($ended) { $process.ExitCode } else { -1 }); Seconds = $clock.Elapsed.TotalSeconds; Began = $began }
   }
   $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max($AtOnce, 1))
   $pool.Open()
@@ -56,24 +57,29 @@ function Invoke-SideBySide {
         foreach ($argument in $one, $run, $lockModule, $Script, $Lock, $VramGb, $RamGb, $Minutes) {
           if ($argument -is [scriptblock]) { $null = $shell.AddScript($argument.ToString()) } else { $null = $shell.AddArgument($argument) }
         }
-        @{ Shell = $shell; Handle = $shell.BeginInvoke(); Note = $run.Note; Run = $run; Began = Get-Date }
+        @{ Shell = $shell; Handle = $shell.BeginInvoke(); Note = $run.Note; Run = $run }
       })
-    foreach ($each in $begun) {
-      $answer = @($each.Shell.EndInvoke($each.Handle)) | Select-Object -Last 1
-      if ($answer -isnot [hashtable]) { throw "$($each.Note): not run" }
-      if ($each.Run.IsFault) {
-        $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
-        if ($answer.NoVerdict -ne '' -and $answer.Code -ne -1 -and (Wait-FaultAgain $each.Note $answer.NoVerdict $each.Began)) {
-          $again = @{} + $each.Run
-          $again.IsFault = $false
-          $answer = Invoke-SideBySide -Runs $again -VramGb $VramGb -RamGb $RamGb -Minutes $Minutes -Script $Script -Lock $Lock -NoLock:$NoLock -NoTicket:$NoTicket
-          $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
-        }
-      }
-      $answer
-    }
+    $answers = @(foreach ($each in $begun) {
+        $answer = @($each.Shell.EndInvoke($each.Handle)) | Select-Object -Last 1
+        if ($answer -isnot [hashtable]) { throw "$($each.Note): not run" }
+        $answer
+      })
   } finally {
     foreach ($each in $begun) { $each.Shell.Dispose() }
     $pool.Close()
+  }
+  # The repeats when all have ended: a program that had no memory gets it.
+  for ($index = 0; $index -lt $begun.Count; ++$index) {
+    $answer, $run = $answers[$index], $begun[$index].Run
+    if ($run.IsFault) {
+      $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+      if ($answer.NoVerdict -ne '' -and $answer.Code -ne -1 -and (Wait-FaultAgain $run.Note $answer.NoVerdict $answer.Began)) {
+        $again = @{} + $run
+        $again.IsFault = $false
+        $answer = Invoke-SideBySide -Runs $again -VramGb $VramGb -RamGb $RamGb -Minutes $Minutes -Script $Script -Lock $Lock -NoLock:$NoLock -NoTicket:$NoTicket
+        $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+      }
+    }
+    $answer
   }
 }

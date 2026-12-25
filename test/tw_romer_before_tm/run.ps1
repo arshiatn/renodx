@@ -26,7 +26,7 @@ try {
     $number, $parts = $one -split ':'
     $env:RENODX_TW_TEST_PLANTED = $number
     Invoke-Fault "planted fault $number" { Invoke-OnCard -Exe $program -Arguments (@("$root\build\twromeremastered.include\embed", $GameShaders, $MoreShaders, $Out) + @($parts -split ' ' | Where-Object { $_ })) -Minutes 2 -VramGb 4 -RamGb 3 -NoLock } -IsFault ($number -ne '0')
-    if (($LASTEXITCODE -eq 0) -ne ($number -eq '0')) { $bad += $(if ($number -eq '0') { 'the frame' } else { "planted fault $number (not seen)" }) }
+    if (($LASTEXITCODE -eq 0) -ne ($number -eq '0')) { $bad += $(if ($number -eq '0') { 'the frame' } else { "planted fault $number (not seen)" }); "FAILS: $($bad[-1])" }
   }
 } finally {
   Remove-Item Env:\RENODX_TW_TEST_PLANTED -ErrorAction SilentlyContinue

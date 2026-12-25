@@ -30,7 +30,7 @@ try {
     $arguments = @($GameShaders, $Out) + @($parts -split ' ' | Where-Object { $_ })
     if ($parts -eq 'old') { $arguments += $Old }
     Invoke-Fault "planted fault $number" { Invoke-OnCard -Exe $program -Arguments $arguments -Minutes 1.5 -VramGb 6 -RamGb 5 -NoLock } -IsFault ($number -ne '0')
-    if (($LASTEXITCODE -eq 0) -ne ($number -eq '0')) { $bad += $(if ($number -eq '0') { "the frame ($parts)" } else { "planted fault $number (not seen)" }) }
+    if (($LASTEXITCODE -eq 0) -ne ($number -eq '0')) { $bad += $(if ($number -eq '0') { "the frame ($parts)" } else { "planted fault $number (not seen)" }); "FAILS: $($bad[-1])" }
   }
 } finally {
   Remove-Item Env:\RENODX_TW_TEST_PLANTED -ErrorAction SilentlyContinue

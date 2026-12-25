@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL setup: no D3D11 device\n");
-    return 1;
+    return 2;
   }
   mock::Device mock_device;
   mock_device.native = device;
@@ -326,7 +326,7 @@ int main(int argc, char** argv) {
   const Depth other = MakeDepth(W, H);
   if (!gbuffer.depth.dsv || !gbuffer.depth.srv || !copy.srv || !other.srv || !camera || !bridge_guides.uavs[3]) {
     std::printf("FAIL setup: the test's textures\n");
-    return 1;
+    return 2;
   }
   auto& runtime = aa::internal::runtime;
   static const twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 0, .camera_slot = 0};
@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
 #endif
   if (!aa::internal::PrepareDevice(device.Get())) {
     std::printf("FAIL setup: anti_aliasing's objects\n");
-    return 1;
+    return 2;
   }
 
   // T5 (both builds): the off path.
