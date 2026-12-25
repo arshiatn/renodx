@@ -17,6 +17,12 @@ float2 DrawRenderShare() {
   return (g_render_scale.x > 0.f && g_render_scale.y > 0.f) ? g_render_scale.xy : float2(1.f, 1.f);
 }
 
+// The frame's render share for a whole-screen pass that may run on either side of the upscaler (the games' own depth of field): after it
+// the draw covers its whole target and what the 3D drew lies in the corner; before it the draw lies in that corner too, texel on texel.
+float2 PassRenderShare() {
+  return any(DrawRenderShare() < 1.f) ? float2(1.f, 1.f) : FrameRenderShare();
+}
+
 // The frame's render share where a camera's view covers that part of its screen texture (DLSS below 100%: the main
 // view's cameras, their viewport the render scale's), else 1: for textures that hold the whole view (the bloom) read at
 // a screen texture's uv, whatever the draw's own viewport (anti_aliasing.hpp ReplaceScene binds cb12 at 1 when the
