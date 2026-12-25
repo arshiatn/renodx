@@ -30,8 +30,9 @@ float WaterGuideRoughness(WaterLobe lobe) {
 }
 
 // The amount of reflection a river's waves have together in a pixel: the game's own (ssr01_0x47D75349: `reflectance` rising with the tenth power)
-// over 5 x 5 slopes, each by the area it shows [NV: WaveWorks 2.2.0 OceanSurfacePS.hlsl:393-407, the amount averaged over the slopes; :509-541, the
-// slopes]. `view`: to the eye.
+// over 5 x 5 slopes, each by the area it shows [NV: WaveWorks 2.2.0 OceanSurfacePS.hlsl:393-407, the amount averaged over the slopes (her closed form
+// is for the fifth power; this curve needs the sum); :509-541, the slopes]. `view`: to the eye. A ray that would go down is folded up at the level
+// water, as the river's shader does before it writes its normal.
 float WaterAmount(WaterLobe lobe, float3 view, float reflectance, float roughness) {
   const float rise = (saturate(60.f * reflectance) - reflectance) * sqrt(cos(1.53938043f * roughness));
   const float2 mean = lobe.normal.xz / lobe.normal.y;

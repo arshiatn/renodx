@@ -62,7 +62,7 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
             total += light(rx, np.abs(ry), rz) * (k * (share(vx, vy, vz, rx, ry, rz) if fixed is None else 1))[..., None]; seen_sum += k
         total /= np.maximum(seen_sum, 1e-9)[..., None]
         return total if fixed is None else total * fixed[..., None]
-    sum_up = np.maximum(own[..., 1], 1e-3); ox, oz = own[..., 0] / sum_up, own[..., 2] / sum_up
+    up = np.sqrt(np.maximum(1 - own[..., 0] ** 2 - own[..., 2] ** 2, 1e-6)); ox, oz = own[..., 0] / up, own[..., 2] / up  # PatchWaveMap writes (x, 0, z, 1)
     lobe = [(mx + a * p, mz + b * p + c * q) for p, q in draws.astype(np.float32)]
     top, bottom = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
     for p in (-1.8, -.9, 0., .9, 1.8):  # WaterAmount's slopes
@@ -71,6 +71,7 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
             top += k * share(vx, vy, vz, rx, ry, rz); bottom += k
     waves_share = top / bottom
     _, gx, gy, gz = mirrored(vx, vy, vz, ox, oz); game_share = share(vx, vy, vz, gx, gy, gz)
+    assert not own[words[..., 0] != 0][:, 1].any()  # the wave's map has no y: rebuilt above
     def facets():
         for part in range(64):
             fx, fz = [(p + e) for p, e in zip(place(X + (part % 4 + rng.random()) / 4, Y + (part + rng.random()) / 64)[::2], eye[::2])]
@@ -87,7 +88,7 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
     level = .35 / np.median(panels['the truth: every wave in the pixel'][water] @ np.float32((.2126, .7152, .0722)))
     sheet = Image.new('RGB', (2 * w + 10, 2 * (h + 40)), 'white')
     grey = {title: colour @ np.float32((.2126, .7152, .0722)) * level for title, colour in panels.items()}
-    away = water & (far > (300 if name == '30m' else 100))
+    away, near = water & (far > (300 if name == '30m' else 100)), water & (far < (100 if name == '30m' else 30))
     pair = Image.new('RGB', (w, 2 * (h + 40)), 'white')
     for at, (title, colour) in enumerate(panels.items()):
         shown = np.where(water[..., None], colour * level + np.float32((.02, .03, .025)), .5)
@@ -96,5 +97,7 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
         for on, (left, top) in [(sheet, where)] + ([(pair, (0, (at // 2) * (h + 40)))] if at in (0, 2) else []):
             on.paste(Image.fromarray((shown * 255 + .5).astype(np.uint8)), (left, top + 40)); ImageDraw.Draw(on).text((left + 10, top + 6), title, fill='black', font_size=24)
         off = np.abs(grey[title] - grey['the truth: every wave in the pixel'])
-        print(name, title, f'light {grey[title][water].mean():.3f}, off the truth {off[water].mean():.3f}; far away {grey[title][away].mean():.3f}, {off[away].mean():.3f};', 'mean', np.round(colour[water].mean(0) * level, 3), 'pixel to pixel', round(float(np.abs(np.diff(colour.mean(-1), axis=1))[water[:, 1:]].mean() * level), 4))
+        print(name, title, f'light {grey[title][water].mean():.3f}, off the truth {off[water].mean():.3f}; far away {grey[title][away].mean():.3f}, {off[away].mean():.3f}; near {grey[title][near].mean():.3f}, {off[near].mean():.3f};', 'mean', np.round(colour[water].mean(0) * level, 3), 'pixel to pixel', round(float(np.abs(np.diff(colour.mean(-1), axis=1))[water[:, 1:]].mean() * level), 4))
+    one, true = (grey[title][near].mean() for title in ('the row off: one wave a pixel', 'the truth: every wave in the pixel'))
+    assert abs(one - true) < .01, (name, one, true)  # near by a pixel holds one wave: the row off is the truth there
     sheet.save(to / f'far_{name}.png'); pair.save(to / f'pair_{name}.png')
