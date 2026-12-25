@@ -351,7 +351,7 @@ class SkyTest {
         gpu_->Fill(map.Get(), (face * MIPS) + mip, texels.data(), 16);
       }
     }
-    std::array<uint32_t, 56> record = {};  // EnvFit
+    std::array<uint32_t, 72> record = {};  // EnvFit
     record[2] = 2;                         // ENV_FORM_NVIDIA
     record[3] = std::bit_cast<uint32_t>(1.f);
     const ComPtr<ID3D12Resource> fit = gpu_->Upload(record.data(), sizeof(record));

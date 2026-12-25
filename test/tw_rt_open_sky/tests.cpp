@@ -1825,9 +1825,12 @@ int main(int argc, char** argv) {
         std::array<float, 4> base = {5.f, 6.f, 7.f, 0.f};
         std::array<std::array<float, 4>, 3> linear_part = {{{1.f, 0.5f, -1.f, 0.f}, {2.f, 2.5f, 3.f, 0.f}, {-0.5f, 1.f, 0.25f, 0.f}}};
         std::array<std::array<float, 4>, 3> quadratic = {{{0.5f, 0.25f, -0.25f, 0.f}, {-1.f, -0.75f, 0.5f, 0.f}, {0.5f, 0.5f, -0.25f, 0.f}}};
+        // + crossed . (xy, yz, zx): 1/4 of it at n. The Game's Look has none; here they are in its row too, so that EnvPlane's are judged.
+        std::array<std::array<float, 4>, 3> crossed = {{{1.5f, -1.f, 0.75f, 0.f}, {-1.f, 1.25f, 1.75f, 0.f}, {1.75f, -0.75f, -1.25f, 0.f}}};
+        std::array<uint32_t, 4> picture = {};
         std::array<std::array<float, 4>, 6> cube = {};
       };
-      static_assert(sizeof(Fit) == 224);
+      static_assert(sizeof(Fit) == 288);
       constexpr uint32_t CUBE = 64;
       const Fit drawn;
       const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -1853,7 +1856,9 @@ int main(int argc, char** argv) {
             const std::array<double, 3> axes = {w.x, w.y, w.z};
             for (int channel = 0; channel < 3; ++channel) {
               double light = drawn.base[channel];
-              for (int axis = 0; axis < 3; ++axis) light += axes[axis] * (drawn.linear_part[axis][channel] + axes[axis] * drawn.quadratic[axis][channel]);
+              for (int axis = 0; axis < 3; ++axis) {
+                light += axes[axis] * (drawn.linear_part[axis][channel] + axes[axis] * drawn.quadratic[axis][channel] + axes[(axis + 1) % 3] * drawn.crossed[axis][channel]);
+              }
               texels[size_t{y} * CUBE + x][channel] = static_cast<float>(light);
             }
           }
@@ -1906,7 +1911,8 @@ int main(int argc, char** argv) {
             if (run.form == 2) {
               expected = drawn.base[channel];
               for (int axis = 0; axis < 3; ++axis) {
-                expected += axes[axis] * (drawn.linear_part[axis][channel] / 1.5 + axes[axis] * drawn.quadratic[axis][channel] / 4.0);
+                expected += axes[axis] * (drawn.linear_part[axis][channel] / 1.5
+                                          + (axes[axis] * drawn.quadratic[axis][channel] + axes[(axis + 1) % 3] * drawn.crossed[axis][channel]) / 4.0);
               }
               expected *= drawn.scale;
             }

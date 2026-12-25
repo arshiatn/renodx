@@ -128,8 +128,11 @@ struct Fit {
   std::array<float, 4> base;  // w: the window's share
   std::array<std::array<float, 4>, 3> linear;
   std::array<std::array<float, 4>, 3> quadratic;
+  std::array<std::array<float, 4>, 3> crossed;
+  std::array<uint32_t, 4> picture;
   std::array<std::array<float, 4>, 6> cube;
 };
+static_assert(sizeof(Fit) == 288);
 
 struct Drawn {
   Colour direction;

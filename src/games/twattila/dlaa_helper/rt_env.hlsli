@@ -20,7 +20,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 
-// The map along w: base + linear_part . w + quadratic . (w x w), a row each per colour.
+// The map along w: base + linear_part . w + quadratic . (w x w) + crossed . (xy, yz, zx), a row each per colour; the quadratic's sum is 0.
 struct EnvFit {
   uint2 changed;  // the bake's predicate, 64 bits: 0: the map stands
   // Written every frame, also when the map stands. Beside the map, as Falcor 2 keeps its environment light's scale in the lights'
@@ -30,7 +30,9 @@ struct EnvFit {
   float4 base;
   float4 linear_part[3];
   float4 quadratic[3];
-  float4 cube[6];  // the game's texels it was made from
+  float4 crossed[3];  // NVIDIA's sky alone: the game's six colours have none
+  uint4 picture;      // NVIDIA's sky: the picture's sum in this frame (xy) and the baked one's (zw), rt_env_bake.hlsl
+  float4 cube[6];     // the game's texels it was made from
 };
 
 TextureCube<float4> env_map : register(t21);      // BC6U, as RTXPT's [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.h:201]
@@ -56,20 +58,30 @@ float3 EnvEval(float3 direction, float mip) {
   return env_map.SampleLevel(alpha_sampler, direction, mip).rgb * env_fit[0].scale;
 }
 
+// What a surface facing `normal` gets from the map with all of its sky open, with the scale: a cosine lobe keeps 1, 2/3 and 1/4 of
+// the map's degrees (rt_env_bake.hlsl). In NVIDIA's form the light of the places that send no ray, by RTXPT's nine numbers
+// (PictureFitMain) [NV: RTXPT 1.9.0 Rtxpt\Shaders\Libraries\LightsBaker\CubemapProcessing.hlsl:184-194 EvaluateSH], summed here at
+// the normal; RTXPT reads the same sum from a 32 x 32 cube of it.
+float3 EnvPlane(float3 normal) {
+  float3 plane = env_fit[0].base.rgb;
+  [unroll]
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    plane += (env_fit[0].linear_part[axis].rgb / 1.5f + env_fit[0].quadratic[axis].rgb * (0.25f * normal[axis])) * normal[axis];
+    plane += env_fit[0].crossed[axis].rgb * (0.25f * normal[axis] * normal[(axis + 1u) % 3u]);
+  }
+  plane *= env_fit[0].scale;
+  return plane;
+}
+
 // Game's Look: what a surface facing `normal` multiplies its cosine rays' sky by, so that with all of it open it gets the
-// game's ambient there, `open_sky` (rt_path.hlsli's OpenSky(normal)): that over what the map alone brings it, both with the
-// game's scale. A cosine lobe keeps 1, 2/3 and 1/4 of the map's degrees (rt_env_bake.hlsl). `normal` is the one the rays
+// game's ambient there, `open_sky` (rt_path.hlsli's OpenSky(normal)): that over what the map alone brings it (EnvPlane), both
+// with the game's scale. `normal` is the one the rays
 // were drawn around. Never stored with a sample's light: another surface that takes the sample over has its own.
 // [OURS: RTXPT has no such factor. No map alone gives the game's ambient (its squared blend has odd degrees, which a cosine
 // lobe leaves nothing of), and ATN wants the look kept.] NVIDIA's form has none: 1.
 float3 EnvReceiver(float3 normal, float3 open_sky) {
   if (env_fit[0].form == ENV_FORM_NVIDIA) return 1.f;
-  float3 plane = env_fit[0].base.rgb;
-  [unroll]
-  for (uint axis = 0u; axis < 3u; ++axis) {
-    plane += (env_fit[0].linear_part[axis].rgb / 1.5f + env_fit[0].quadratic[axis].rgb * (0.25f * normal[axis])) * normal[axis];
-  }
-  plane *= env_fit[0].scale;
+  const float3 plane = EnvPlane(normal);
   return select(plane > 0.f, open_sky / plane, 1.f);
 }
 

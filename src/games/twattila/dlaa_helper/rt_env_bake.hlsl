@@ -12,6 +12,7 @@
 //   bc6u_compress.hlsl each MIP: its side / 32, up, squared, x 6    BC6U blocks, then copied into the map the rays read
 //   ImportanceMain     ENV_IMPORTANCE_SIZE / 16, squared            RTXPT's importance map, from the RGBA16F cube
 //   ImportanceMipMain  each further MIP: its side / 8, up, squared, down to 1 x 1
+//   PictureFitMain     1 group, NVIDIA's sky alone                   the light of the places that send no ray, from the baked cube
 // bc6u_compress.hlsl is RTXPT's own BC6UCompress.hlsl, not a line changed (Krzysztof Narkowicz's GPURealTimeBC6H, MIT, the
 // licence at its top), built as its default, "Fast": QUALITY 0 [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.h:201,
 // EnvMapBaker.cpp:168-187, :642-677]. t0 the RGBA16F MIP, u0 the blocks (R32G32B32A32_UINT), s0 a point sampler: a root
@@ -90,6 +91,7 @@ float3 LowestLight(float3 base, float3 linear_part[3], float3 quadratic[3]) {
 void FitMain() {
   // Without the game's cube there is no map either. Its first side's w, not 0 with one, then makes the next sky a change.
   const uint form = (sun[uint2(3u, 0u)].w != 0.f) ? bake_form : 0u;
+  bool changed = bake_fresh != 0u || fit_out[0].form != form;  // another form is another map
   fit_out[0].form = form;
   fit_out[0].scale = (form == ENV_FORM_GAME_LOOK) ? sun[uint2(4u, 0u)].w : 1.f;
   if (form == 0u) {
@@ -97,9 +99,16 @@ void FitMain() {
     fit_out[0].cube[0] = 0.f;
     return;
   }
+  if (form == ENV_FORM_NVIDIA) {
+    // The picture's sum against the baked one's; the numbers come from the baked map (PictureFitMain).
+    const uint2 seen = fit_out[0].picture.xy;
+    if (any(seen != fit_out[0].picture.zw)) changed = true;
+    fit_out[0].picture = uint4(0u, 0u, seen);
+    fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
+    return;
+  }
 
   float4 cube[6];
-  bool changed = bake_fresh != 0u;
   [unroll]
   for (uint side = 0u; side < 6u; ++side) {
     cube[side] = sun[uint2(3u + side, 0u)];
@@ -154,9 +163,49 @@ void FitMain() {
   for (uint row = 0u; row < 3u; ++row) {
     fit_out[0].linear_part[row] = float4(linear_part[row] * share, 0.f);
     fit_out[0].quadratic[row] = float4(quadratic[row] * (share / (9.f - 8.f * share)), 0.f);
+    fit_out[0].crossed[row] = 0.f;
   }
   [unroll]
   for (uint texel = 0u; texel < 6u; ++texel) fit_out[0].cube[texel] = cube[texel];
+}
+
+// NVIDIA's sky for the places that send no ray (EnvPlane): the map's part up to degree 2, all nine numbers of it, from 1,024 directions of
+// a Fibonacci sphere at MIP 5 (32 x 32 a face) [NV: RTXPT 1.9.0 Rtxpt\Shaders\Libraries\LightsBaker\CubemapProcessing.hlsl:164-182,
+// :211-247 ConvolveIrradianceCS; the number: Rtxpt\Lighting\Distant\EnvMapBaker.cpp:896; the directions: Rtxpt\Shaders\PathTracer\
+// Utils\Geometry.hlsli:57-70]. RTXPT gives that light to a reflection's hit (Rtxpt\Shaders\IntroSample\SSRPasses.hlsl:597) and to a pixel
+// without traced light (DeferredLightingCombine.hlsl:58). Its sums, written new as the map's own terms (15 / 4 of a mean of
+// light x y = 1 / 4 of 15 times it). One thread adds them: RTXPT's wave sums are right with 32 lanes a wave alone (its :225).
+// Behind the bake's predicate, in every frame: an unchanged map keeps its numbers.
+[numthreads(1, 1, 1)]
+void PictureFitMain() {
+  if (fit_out[0].changed.x == 0u) return;
+  static const uint DIRECTIONS = 1024u;
+  float3 base = 0.f;
+  float3 linear_part[3] = {base, base, base};
+  float3 quadratic[3] = {base, base, base};
+  float3 crossed[3] = {base, base, base};
+  [loop]
+  for (uint index = 0u; index < DIRECTIONS; ++index) {
+    const float height = 1.f - 2.f * (float(index) / (DIRECTIONS - 1u));
+    const float around = sqrt(max(1.f - height * height, 0.f));
+    const float angle = 6.28318531f * frac(1.61803399f * index);
+    const float3 way = float3(cos(angle) * around, sin(angle) * around, height);
+    const float3 light = env_map.SampleLevel(alpha_sampler, way, 5.f).rgb;
+    base += light;
+    [unroll]
+    for (uint axis = 0u; axis < 3u; ++axis) {
+      linear_part[axis] += light * way[axis];
+      quadratic[axis] += light * (way[axis] * way[axis] - 0.333333333f);
+      crossed[axis] += light * (way[axis] * way[(axis + 1u) % 3u]);
+    }
+  }
+  fit_out[0].base = float4(base / DIRECTIONS, 1.f);
+  [unroll]
+  for (uint row = 0u; row < 3u; ++row) {
+    fit_out[0].linear_part[row] = float4(linear_part[row] * (3.f / DIRECTIONS), 0.f);
+    fit_out[0].quadratic[row] = float4(quadratic[row] * (7.5f / DIRECTIONS), 0.f);
+    fit_out[0].crossed[row] = float4(crossed[row] * (15.f / DIRECTIONS), 0.f);
+  }
 }
 
 // The solid angles of a cube face's 2 x 2 texels from `texel` on (x across, y down: 00, 10, 01, 11), `side` texels a face:

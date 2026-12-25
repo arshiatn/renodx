@@ -222,6 +222,7 @@
 #include "rt_env_importance.h"                   // dxc -Fh (build.ps1)
 #include "rt_env_importance_mip.h"               // dxc -Fh (build.ps1)
 #include "rt_env_blocks.h"                       // dxc -Fh (build.ps1)
+#include "rt_env_picture_fit.h"                  // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -14377,7 +14378,7 @@ class RtScene12 {
                                                                           .Texture2D = {.MipLevels = ENV_IMPORTANCE_MIPS}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC ENV_FIT_VIEW = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                                   .Buffer = {.NumElements = 1, .StructureByteStride = 224}};
+                                                                   .Buffer = {.NumElements = 1, .StructureByteStride = 288}};
   // The planted faults tw_helper_lifetime -ControlSkyHelper must catch, only in a helper built with CONTROL_SKY_MAP
   // (RENODX_TW_CONTROL_DEFINES): RENODX_TW_CONTROL_SKY_MAP=1 the bake behind the paths, 2 its predicate turned round, 3 the map's view
   // not in its place (t21 null: a view of another kind there is undefined on the card), 4 the blocks not copied into the map, 5 the
@@ -15864,7 +15865,8 @@ class RtScene12 {
         || !signature({.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point}, &sky_bake_.encoder_root)) {
       return false;
     }
-    const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {{RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS}};
+    const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {
+        {RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS, RT_ENV_PICTURE_FIT}};
     OnCompilerThreads(programs.size(), [&](size_t pass) {
       ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
@@ -16032,6 +16034,14 @@ class RtScene12 {
       dispatch(SkyBake::IMPORTANCE_MIP, mip * SkyBake::TABLE, side, side, 1);
     }
     list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+    if (form == 2u) {
+      // NVIDIA's sky for the places that send no ray, from the cube baked above; the pass looks at the record's `changed` itself.
+      D3D12_RESOURCE_BARRIER record = Transition(env_fit_.Get(), SHADER_READ | D3D12_RESOURCE_STATE_PREDICATION, WRITTEN);
+      list->ResourceBarrier(1, &record);
+      dispatch(SkyBake::PICTURE_FIT, 0, 1, 1, 1);
+      std::swap(record.Transition.StateBefore, record.Transition.StateAfter);
+      list->ResourceBarrier(1, &record);
+    }
     barriers = {Transition(env_importance_.Get(), WRITTEN, SHADER_READ), Transition(env_cube_.Get(), SHADER_READ, WRITTEN)};
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     env_fresh_ = false;
@@ -26212,6 +26222,7 @@ class RtScene12 {
                          IMPORTANCE,
                          IMPORTANCE_MIP,
                          BLOCKS,
+                         PICTURE_FIT,
                          PASSES };
     enum Place : UINT { SUN_READ,
                         CUBE_READ,
