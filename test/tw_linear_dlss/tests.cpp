@@ -23,11 +23,15 @@
 // L6 Warhammer III takes the game's upscale over only while the helper answers.
 // L7 Warhammer III learns the share anew when the display changes and the render size does not.
 // L8 FSR's masks in Warhammer III, at 100 and 50 %, over a scene of 0.1: no particle, smoke (T 0.4, no light), fire (T 0.9, light 0.5).
-//    AMD's recipe by hand at the tone mapper's scale of 2: composition 0, 0.6, 0.8 and reactive 0, 0.3, 0.4; in the first frame, with no
-//    scale known, the cover alone: 0.1 and 0.05 for the fire. Each pixel of the render size within one step of 255, nothing written
-//    beside it, whatever the depth of field makes of the colour before the upscaler. Said to be written in just those frames: not
-//    without a composite, nor for a version that takes no mask (both copies given back), nor with DLSS. The composite's state is as
-//    before our hook. Three planted shaders miss: without the 0.8, without the tone mapper's scale, both masks swapped.
+//    AMD's recipe by hand at the tone mapper's scale of 2: composition 0, 0.6, 0.8, the reactive mask half of it; in the first frame,
+//    with no scale known, the cover alone: 0.1 for the fire. In the picture's third quarter a see-through 0.3 between the fog and the
+//    composite (a waterfall), in its last a see-through 0.25 behind the composite (an outline): both marked too, 0.5543 and 0.4157
+//    where no particle covers more. Each pixel of the render size within one step of 255, nothing written beside it, whatever the fog
+//    has before its light and the depth of field makes of the colour before the upscaler. Without the depth of field's pass the
+//    particles alone; with the fog's extinction behind its light the colour before is the composite's. Said to be written in just
+//    those frames: not without a composite, nor for a version that takes no mask (both copies given back), nor with DLSS. The
+//    composite's and the depth of field's state is as before our hooks. Three planted shaders miss: without the 0.8, without the tone
+//    mapper's scale, both masks swapped.
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -560,8 +564,16 @@ static void Masks() {
   constexpr uint32_t TAKES = twattila::dlaa_bridge::FSR_INPUT_REACTIVE | twattila::dlaa_bridge::FSR_INPUT_COMPOSITION;
   bridge.fsr_masks = {Bridged(DXGI_FORMAT_R8_UNORM), Bridged(DXGI_FORMAT_R8_UNORM)};
 
-  // One frame: the composite (with our hook), the depth of field, the TAA's place, the tone mapper's end.
-  const auto play = [&](twattila::anti_aliasing::Method method, bool half, bool composite) {
+  ComPtr<ID3D11DeviceContext1> context1;
+  REQUIRE(SUCCEEDED(context.As(&context1)));
+  struct Passes {
+    bool composite = true;
+    bool extinction_last = false;
+    bool depth_of_field = true;
+  };
+  // One frame, each pass with our hook: the fog, the composite with a see-through thing before and behind it, the depth of field, the
+  // TAA's place, the tone mapper's end.
+  const auto play = [&](twattila::anti_aliasing::Method method, bool half, const Passes& passes = {}) {
     const UINT width = half ? WIDTH / 2 : WIDTH;
     const UINT height = half ? HEIGHT / 2 : HEIGHT;
     state.settings = {};
@@ -585,8 +597,29 @@ static void Masks() {
     bridge.options.fsr_masks = method == twattila::anti_aliasing::Method::FSR;
     for (const auto& mask : bridge.fsr_masks) Fill(mask.uav, .5f);
     Fill(bridge.output.uav, .5f);
-    Fill(scene.colour.uav, .1f);
-    if (composite) {
+    namespace actions = renodx::utils::command_action;
+    const auto cover = [&](UINT top, UINT bottom, float grey) {
+      const std::array<float, 4> value = {grey, grey, grey, 1.f};
+      const D3D11_RECT rows = {.left = 0, .top = static_cast<LONG>(top), .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(bottom)};
+      context1->ClearView(scene.colour.rtv.Get(), value.data(), &rows, 1);
+    };
+    const auto fog = [&](uint32_t shader_hash) {
+      actions::CommandContext<actions::DrawArguments> draw = {.cmd_list = &mock_list, .arguments = {.vertex_count = 4, .instance_count = 1}, .matched_shader_hash = shader_hash};
+      const auto followed = dlss::internal::OnFog(draw);
+      Fill(scene.colour.uav, (shader_hash == dlss::internal::FOG_EXTINCTION ? .05f : .1f));
+      if (followed.post_callback != nullptr) followed.post_callback(draw, nullptr);
+    };
+    context->OMSetRenderTargets(1, scene.colour.rtv.GetAddressOf(), nullptr);
+    Fill(scene.colour.uav, .7f);
+    if (!passes.extinction_last) fog(dlss::internal::FOG_EXTINCTION);
+    fog(dlss::internal::FOG_LIGHTS[0]);
+    if (passes.extinction_last) {
+      fog(dlss::internal::FOG_EXTINCTION);
+      Fill(scene.colour.uav, .1f);
+    }
+    context->ClearState();
+    cover(height / 2, height * 3 / 4, .3f);
+    if (passes.composite) {
       const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
       const auto thirds = constants({viewport.Width, 0.f, 0.f, 0.f});
       const std::array<ID3D11RenderTargetView*, 2> targets = {scene.colour.rtv.Get(), interface_target.rtv.Get()};
@@ -598,7 +631,6 @@ static void Masks() {
       context->PSSetConstantBuffers(0, 1, thirds.GetAddressOf());
       context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
       context->OMSetBlendState(blend.Get(), FACTOR.data(), 0x7FFFFFFFu);
-      namespace actions = renodx::utils::command_action;
       actions::CommandContext<actions::DrawArguments> draw = {.cmd_list = &mock_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = 0x43606BB8u};
       const auto followed = dlss::internal::OnParticleComposite(draw);
       std::array<ComPtr<ID3D11RenderTargetView>, 2> bound;
@@ -616,6 +648,19 @@ static void Masks() {
       context->ClearState();
       CHECK("L8", std::abs(FromHalf(ReadBack(scene.colour.texture.Get(), width, 1)[width - 1][0]) - .59f) < .001f);  // the game's own draw stands
     }
+    cover(height * 3 / 4, height, .25f);
+    if (passes.depth_of_field) {
+      actions::CommandContext<actions::DispatchArguments> dispatch = {.cmd_list = &mock_list, .arguments = {.group_count_x = 1, .group_count_y = 1, .group_count_z = 1},
+                                                                      .matched_shader_hash = 0x2A0D335Cu};
+      context->CSSetShaderResources(3, 1, scene.colour.srv.GetAddressOf());
+      const auto followed = dlss::internal::OnSeeThroughDone(dispatch);
+      ComPtr<ID3D11ShaderResourceView> bound;
+      ComPtr<ID3D11UnorderedAccessView> bound_output;
+      context->CSGetShaderResources(3, 1, bound.GetAddressOf());
+      context->CSGetUnorderedAccessViews(0, 1, bound_output.GetAddressOf());
+      CHECK("L8", followed.post_callback == nullptr && bound == scene.colour.srv && !bound_output);
+      context->ClearState();
+    }
     Fill(scene.colour.uav, .9f);  // what no mask may be made of
     const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
     const std::array<ID3D11UnorderedAccessView*, 3> outputs = {flags.uav.Get(), scene.target.uav.Get(), resolved_depth.uav.Get()};
@@ -630,24 +675,34 @@ static void Masks() {
     context->ClearState();
     return shared.fsr_masks_written != 0;
   };
-  // Values further off than one step of 255 from the three thirds' `want` (composition, then reactive), and any written beside the render size.
-  const auto wrong = [&](bool half, const std::array<std::array<float, 3>, FSR_MASKS>& want) {
+  // Composition by the rows (upper half, third quarter, last quarter) and the thirds of the width; the reactive mask is half of it.
+  using Want = std::array<std::array<float, 3>, 3>;
+  // Values further off than one step of 255 from `want`, and any written beside the render size: not looked at in a size's first frame,
+  // whose masks were first made for the size before (FSR reads none there).
+  const auto wrong = [&](bool half, const Want& want, bool first_frame = false) {
     const UINT width = half ? WIDTH / 2 : WIDTH;
     const UINT height = half ? HEIGHT / 2 : HEIGHT;
     size_t count = 0;
     for (const auto mask : {FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE}) {
       const auto values = ReadBack<uint8_t, DXGI_FORMAT_R8_UNORM>(bridge.fsr_masks[mask].texture.Get(), WIDTH, HEIGHT);
+      const float share = (mask == FSR_MASK_COMPOSITION ? 1.f : .5f);
       for (UINT y = 0; y < HEIGHT; ++y) {
+        const size_t rows = (y < height / 2 ? 0 : (y < height * 3 / 4 ? 1 : 2));
         for (UINT x = 0; x < WIDTH; ++x) {
-          const float expected = (x < width && y < height) ? want[mask][static_cast<UINT>((static_cast<float>(x) + .5f) * 3.f / static_cast<float>(width))] : .5f;
+          if (first_frame && (x >= width || y >= height)) continue;
+          const float expected = (x < width && y < height) ? share * want[rows][static_cast<UINT>((static_cast<float>(x) + .5f) * 3.f / static_cast<float>(width))] : .5f;
           if (std::abs(static_cast<float>(values[(static_cast<size_t>(y) * WIDTH) + x]) - (expected * 255.f)) > 1.01f) ++count;
         }
       }
     }
     return count;
   };
-  constexpr std::array<std::array<float, 3>, FSR_MASKS> COVER = {{{0.f, .6f, .1f}, {0.f, .3f, .05f}}};
-  constexpr std::array<std::array<float, 3>, FSR_MASKS> WANT = {{{0.f, .6f, .8f}, {0.f, .3f, .4f}}};
+  constexpr Want COVER = {{{0.f, .6f, .1f}, {0.f, .6f, .1f}, {0.f, .6f, .1f}}};
+  constexpr Want PARTICLES = {{{0.f, .6f, .8f}, {0.f, .6f, .8f}, {0.f, .6f, .8f}}};
+  // 0.8 x sqrt(3) x: (0.6 - 0.2), (0.5 - 0.2); the fire over the waterfall is cut to 1: 0.8 x 1.
+  constexpr Want WANT = {{{0.f, .6f, .8f}, {.5543f, .6f, .8f}, {.4157f, .6f, .4157f}}};
+  // The waterfall in both pictures: only what covers it is marked, the fire by 0.8 x sqrt(3) x (1 - 0.6).
+  constexpr Want LATE = {{{0.f, .6f, .8f}, {0.f, .6f, .5543f}, {.4157f, .6f, .4157f}}};
   using twattila::anti_aliasing::Method;
   for (const bool half : {false, true}) {
     const char* const scale = half ? "50 %" : "100 %";
@@ -657,20 +712,27 @@ static void Masks() {
     state.objects.rr_particles = {};
     state.objects.rr_before_particles = {};
     shared.fsr_inputs = TAKES;
-    const bool first = play(Method::FSR, half, true);
-    const size_t first_wrong = wrong(half, COVER);
-    const bool second = play(Method::FSR, half, true);
+    const bool first = play(Method::FSR, half);
+    const size_t first_wrong = wrong(half, COVER, true);
+    const bool second = play(Method::FSR, half);
     const size_t second_wrong = wrong(half, WANT);
     std::printf("L8 %s: the first frame's masks written %d, %zu values off; the second's %d, %zu off (want 1 0 1 0)\n", scale, first ? 1 : 0, first_wrong, second ? 1 : 0, second_wrong);
     CHECK("L8", first && first_wrong == 0);
     CHECK("L8", second && second_wrong == 0);
-    const bool without = play(Method::FSR, half, false);
+    const bool no_field = play(Method::FSR, half, {.depth_of_field = false});
+    const size_t no_field_wrong = wrong(half, PARTICLES);
+    const bool late = play(Method::FSR, half, {.extinction_last = true});
+    const size_t late_wrong = wrong(half, LATE);
+    std::printf("L8 %s: without the depth of field's pass written %d, %zu off; with the extinction last %d, %zu off (want 1 0 1 0)\n", scale, no_field ? 1 : 0, no_field_wrong, late ? 1 : 0, late_wrong);
+    CHECK("L8", no_field && no_field_wrong == 0);
+    CHECK("L8", late && late_wrong == 0);
+    const bool without = play(Method::FSR, half, {.composite = false});
     const bool kept = state.objects.rr_particles.texture && state.objects.rr_before_particles.texture;
     shared.fsr_inputs = 0;
-    const bool refused = play(Method::FSR, half, true);
+    const bool refused = play(Method::FSR, half);
     const bool given_back = !state.objects.rr_particles.texture && !state.objects.rr_before_particles.texture;
     shared.fsr_inputs = TAKES;
-    const bool dlss_frame = play(Method::DLAA, half, true);
+    const bool dlss_frame = play(Method::DLAA, half);
     std::printf("L8 %s: written without a composite %d, for a version that takes none %d, with DLSS %d (want 0 0 0); the copies kept %d, given back %d (want 1 1)\n", scale,
                 without ? 1 : 0, refused ? 1 : 0, dlss_frame ? 1 : 0, kept ? 1 : 0, given_back ? 1 : 0);
     CHECK("L8", !without && !refused && !dlss_frame && kept && given_back);
@@ -690,7 +752,7 @@ static void Masks() {
       {"without the tone mapper's scale", "exposure = t_exposure[uint2(0, 0)]", "exposure = 1.f"},
       {"both masks swapped", "register(u0);\nRWTexture2D<float> u_reactive : register(u1)", "register(u1);\nRWTexture2D<float> u_reactive : register(u0)"},
   }};
-  play(Method::FSR, false, true);  // the scale is known again
+  play(Method::FSR, false);  // the scale is known again
   const auto ours = state.objects.fsr_masks;
   for (const auto& [name, from, to] : PLANTED) {
     std::string changed = source;
@@ -699,7 +761,7 @@ static void Masks() {
     changed.replace(place, from.size(), to);
     const auto code = Compile(changed, "cs_5_0");
     REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, state.objects.fsr_masks.ReleaseAndGetAddressOf())));
-    play(Method::FSR, false, true);
+    play(Method::FSR, false);
     const size_t off = wrong(false, WANT);
     std::printf("L8 planted shader, %s: %zu values off (want %s)\n", name, off, from.empty() ? "0" : "many");
     CHECK("L8", from.empty() ? off == 0 : off > size_t{WIDTH} * HEIGHT / 4);

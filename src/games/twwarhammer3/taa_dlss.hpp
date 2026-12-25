@@ -270,6 +270,8 @@ struct State {
   uint64_t rr_particles_frame = UINT64_MAX;
   uint64_t rr_before_particles_frame = UINT64_MAX;
   uint64_t rr_before_dof_frame = UINT64_MAX;
+  uint64_t fsr_masks_frame = UINT64_MAX;  // FSR's masks written, at the depth of field, for this render size
+  std::array<UINT, 2> fsr_masks_size = {};
   uint32_t rr_extra_logged = 0;
   bool rr_composite_logged = false;
   bool rr_dof_logged = false;
@@ -502,6 +504,46 @@ inline bool IsRrColor(const D3D11_TEXTURE2D_DESC& desc, bool after_tone_map) {
   return (reconstruction || FsrMasks()) && state.objects.device && (after_tone_map || !AfterToneMap())
          && desc.Width == bridge.width && desc.Height == bridge.height && desc.SampleDesc.Count == 1
          && desc.MipLevels == 1 && (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS);
+}
+
+// The part of the main view's textures that has a picture (state.mutex held).
+inline std::array<UINT, 2> RenderedSize() {
+  const auto& bridge = twattila::dlaa_bridge::bridge;
+  return (state.scale_proof == ScaleProof::GOOD) ? state.learned_size : std::array<UINT, 2>{bridge.width, bridge.height};
+}
+
+// The scene's colour so far into `rr_before_particles` (state.mutex held); false: not made.
+inline bool KeepColorBefore(ID3D11DeviceContext* native, ID3D11Texture2D* color, const D3D11_TEXTURE2D_DESC& desc) {
+  if (!MakeRrColorCopy(desc, false, &state.objects.rr_before_particles)) return false;
+  const auto [width, height] = RenderedSize();
+  const D3D11_BOX rendered = {.right = width, .bottom = height, .back = 1};
+  native->CopySubresourceRegion(state.objects.rr_before_particles.texture.Get(), 0, 0, 0, 0, color, 0, &rendered);
+  state.rr_before_particles_frame = state.frame;
+  return true;
+}
+
+// FSR's masks from this frame's two copies, on the addon's context state behind BeforeSharedWrites (state.mutex held). `scene`: the
+// picture with everything see-through; null: the particles over the picture before them. The exposure is the last tone mapper's,
+// none before the first: then from the particles' cover alone.
+inline void DispatchFsrMasks(ID3D11DeviceContext1* context1, ID3D11ShaderResourceView* scene, UINT width, UINT height) {
+  using namespace twattila::dlaa_bridge;
+  const std::array<float, 4> shader_settings = {0.f, (scene != nullptr ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height)};
+  context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
+  const std::array<ID3D11ShaderResourceView*, 4> sources = {
+      state.objects.rr_particles.srv.Get(), state.objects.rr_before_particles.srv.Get(),
+      (state.exposure_frame != UINT64_MAX ? state.objects.exposure_srv.Get() : nullptr), scene};
+  const std::array<ID3D11UnorderedAccessView*, FSR_MASKS> masks = {bridge.fsr_masks[FSR_MASK_COMPOSITION].uav.Get(),
+                                                                   bridge.fsr_masks[FSR_MASK_REACTIVE].uav.Get()};
+  context1->CSSetShader(state.objects.fsr_masks.Get(), nullptr, 0);
+  context1->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
+  context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(masks.size()), masks.data(), nullptr);
+  context1->CSSetConstantBuffers(0, 1, state.objects.shader_settings.GetAddressOf());
+  context1->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+  context1->ClearState();
+  if (!std::exchange(state.fsr_masks_logged, true)) {
+    renodx::utils::log::i(std::format("[Warhammer III] First run: FSR's masks for {}.",
+                                      (scene != nullptr ? "everything see-through" : "smoke, fire and the other particles alone")));
+  }
 }
 
 // Whether this frame's evaluation is Ray Reconstruction's (its guides written).
@@ -753,6 +795,8 @@ inline bool Resolve(ID3D11DeviceContext* native) {
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE)) == 0u && !both_copies) state.objects.rr_before_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
   const bool scene_exposure = !after && ReadsSceneExposure(scaled ? state.learned_share : 1.f);
+  // Kept over Prepare: masks made at the depth of field are gone with a new set.
+  const auto masks_made = twattila::dlaa_bridge::bridge.fsr_masks[twattila::dlaa_bridge::FSR_MASK_COMPOSITION].texture;
   if (!Create(device.Get()) || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))
       || !twattila::dlaa_bridge::Prepare(device.Get(), output_desc.Width, output_desc.Height,
                                          state.settings.ray_reconstruction || state.settings.ray_traced_guides,
@@ -883,26 +927,14 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                           rr_extra_written, ColorBeforeNote()));
       }
     }
-    // FSR's masks from both copies of this frame's composite. The exposure is the last tone mapper's, none before the first: then
-    // from the particles' cover alone.
-    const bool fsr_masks = masks_asked && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame
-                           && state.objects.rr_particles.srv && state.objects.rr_before_particles.srv;
-    if (fsr_masks) {
-      using namespace twattila::dlaa_bridge;
-      const std::array<ID3D11ShaderResourceView*, 3> mask_sources = {
-          state.objects.rr_particles.srv.Get(), state.objects.rr_before_particles.srv.Get(),
-          (state.exposure_frame != UINT64_MAX ? state.objects.exposure_srv.Get() : nullptr)};
-      const std::array<ID3D11UnorderedAccessView*, FSR_MASKS> masks = {bridge.fsr_masks[FSR_MASK_COMPOSITION].uav.Get(),
-                                                                       bridge.fsr_masks[FSR_MASK_REACTIVE].uav.Get()};
-      context1->CSSetShader(state.objects.fsr_masks.Get(), nullptr, 0);
-      context1->CSSetShaderResources(0, static_cast<UINT>(mask_sources.size()), mask_sources.data());
-      context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(masks.size()), masks.data(), nullptr);
-      context1->CSSetConstantBuffers(0, 1, state.objects.shader_settings.GetAddressOf());
-      context1->Dispatch((render_width + 7) / 8, (render_height + 7) / 8, 1);
-      context1->ClearState();
-      if (!std::exchange(state.fsr_masks_logged, true)) {
-        renodx::utils::log::i("[Warhammer III] First run: FSR's masks for smoke, fire and the other particles.");
-      }
+    // FSR's masks: made at the depth of field (OnSeeThroughDone); without that pass, or in the first frame of a render size, here, for
+    // the particles alone. The settings stay as they are for what follows: FSR takes no square root.
+    bool fsr_masks = masks_asked && state.fsr_masks_frame == state.frame && state.fsr_masks_size == std::array<UINT, 2>{render_width, render_height}
+                     && bridge.fsr_masks[twattila::dlaa_bridge::FSR_MASK_COMPOSITION].texture == masks_made;
+    if (masks_asked && !fsr_masks && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame
+        && state.objects.rr_particles.srv && state.objects.rr_before_particles.srv) {
+      DispatchFsrMasks(context1.Get(), nullptr, render_width, render_height);
+      fsr_masks = true;
     }
     if (!after) {
       // Last frame's exposure of the scene [NV: RTX Remix, rtx_context.cpp:790-830, 1 before the first].
@@ -1350,12 +1382,43 @@ inline void KeepOutput(reshade::api::command_list* cmd_list) {
 
 namespace internal {
 
+// The fog is the last of what is solid in the scene's colour: its extinction, then its light (78E4CBF2 in 95 of 95 traces; the other
+// four, on the same target, in none). Everything see-through comes behind it: the campaign map's vortex, waterfalls, moving effects and
+// shroud, the battles' deep holes, then the particles' composite. For FSR's masks the colour is kept here, as AMD's sample copies it
+// before the first see-through draw [REF: FidelityFX SDK 2.4.0, fsrapirendermodule.cpp :2014 "Copy the color render target before we
+// apply translucency"].
+constexpr uint32_t FOG_EXTINCTION = 0x34719E09u;
+constexpr std::array<uint32_t, 5> FOG_LIGHTS = {0x78E4CBF2u, 0xC506E37Cu, 0x4347C118u, 0x7998DC13u, 0xC5B0D1F3u};
+constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  const std::unique_lock lock(state.mutex);
+  if (!FsrMasks()) return {};
+  if (command.matched_shader_hash == FOG_EXTINCTION) {
+    // Were it behind a light, it would dim what was kept: then the composite's own place (OnParticleComposite).
+    state.rr_before_particles_frame = UINT64_MAX;
+    return {};
+  }
+  return {.post_callback = [](Context& command, const void*) {
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+    ComPtr<ID3D11RenderTargetView> target;
+    native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+    const auto color = TextureOf(target.Get());
+    if (!color) return;
+    D3D11_TEXTURE2D_DESC desc = {};
+    color->GetDesc(&desc);
+    const std::unique_lock lock(state.mutex);
+    if (IsRrColor(desc, false)) KeepColorBefore(native, color.Get(), desc);
+  }};
+};
+
 // The particles' composite (43606BB8, trace bm_siege lines 1305-1315; two targets, t0-t4 its layers; 1EF17B33, in no trace, brings
 // the half-size layer up by depth and writes the same): the colour as it was before
 // for Colour Before Particles; for the particle layer the same draw into a texture of the addon's without blending (o0: the light,
 // and in alpha the transmittance), which leaves the colour without particles for the depth of field and the upscaler. The layer only
 // while the last evaluation was Ray Reconstruction's: nothing else would put them back. For FSR's masks both, the particles staying in
-// the picture.
+// the picture; the colour before is the fog's then (OnFog), without one this draw's.
 constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -1388,12 +1451,9 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
   if (fsr_masks || AfterToneMap()) {
     if constexpr (requires { command.arguments.vertex_count; }) {
       const bool reconstruction = bridge.reconstructing && (bridge.rr_extra & ((1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_COLOR_BEFORE))) != 0u;
-      if (!(fsr_masks || reconstruction) || !MakeRrColorCopy(desc, false, &state.objects.rr_before_particles) || !MakeRrColorCopy(desc, true, &state.objects.rr_particles)) {
-        return {};
-      }
-      const bool scaled = state.scale_proof == ScaleProof::GOOD;
-      const D3D11_BOX rendered = {.right = (scaled ? state.learned_size[0] : desc.Width), .bottom = (scaled ? state.learned_size[1] : desc.Height), .back = 1};
-      native->CopySubresourceRegion(state.objects.rr_before_particles.texture.Get(), 0, 0, 0, 0, color.Get(), 0, &rendered);
+      if (!(fsr_masks || reconstruction) || !MakeRrColorCopy(desc, true, &state.objects.rr_particles)) return {};
+      const bool kept = fsr_masks && state.rr_before_particles_frame == state.frame;
+      if (!kept && !KeepColorBefore(native, color.Get(), desc)) return {};
       ComPtr<ID3D11BlendState> blend;
       std::array<float, 4> blend_factor = {};
       UINT blend_mask = 0;
@@ -1406,7 +1466,6 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
       native->DrawInstanced(command.arguments.vertex_count, std::max(command.arguments.instance_count, 1u), command.arguments.first_vertex, command.arguments.first_instance);
       native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth.Get());
       native->OMSetBlendState(blend.Get(), blend_factor.data(), blend_mask);
-      state.rr_before_particles_frame = state.frame;
       state.rr_particles_frame = state.frame;
     }
     return {};
@@ -1435,6 +1494,33 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
     state.composite_depth.Reset();
     state.composite_blend.Reset();
   }};
+};
+
+// The depth of field's first pass (fx_depthoffield 2A0D335C; 86E11015, in no trace, with the lights' shapes) reads the scene's colour
+// with everything see-through in it (t3; 95 of 95 traces), behind the outlines of selected units (9F07E68E) and the 3D interface's light
+// (4576DC27): what AMD's sample compares, behind its last see-through draw [REF: ibid. :2023-2053 PostTransCallback]. No blur is in it,
+// which would mark all that is out of focus, and no heat haze (t1, moved by this pass). FSR's masks, before the pass runs.
+constexpr auto OnSeeThroughDone = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+  const std::unique_lock lock(state.mutex);
+  if (!FsrMasks() || state.rr_particles_frame != state.frame || state.rr_before_particles_frame != state.frame) return {};
+  ComPtr<ID3D11ShaderResourceView> scene;
+  native->CSGetShaderResources(3, 1, scene.GetAddressOf());
+  const auto color = TextureOf(scene.Get());
+  ComPtr<ID3D11DeviceContext1> context1;
+  if (!color || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
+  D3D11_TEXTURE2D_DESC desc = {};
+  color->GetDesc(&desc);
+  if (!IsRrColor(desc, false)) return {};
+  twattila::dlaa_bridge::BeforeSharedWrites(native);
+  const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.objects.private_state.Get());
+  state.fsr_masks_size = RenderedSize();
+  DispatchFsrMasks(context1.Get(), scene.Get(), state.fsr_masks_size[0], state.fsr_masks_size[1]);
+  state.fsr_masks_frame = state.frame;
+  return {};
 };
 
 // The depth of field's first pass (fx_depthoffield 2A0D335C; C7EBC4DD then blurs the background into its u3, 6307144B that into the
@@ -1982,8 +2068,15 @@ inline void Install() {
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH,
                                                              });
   }
+  renodx::utils::command_action::Register(internal::OnFog, {.shader_hash = internal::FOG_EXTINCTION, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
+  for (const uint32_t shader_hash : internal::FOG_LIGHTS) {
+    renodx::utils::command_action::Register(internal::OnFog, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
+  }
   for (const uint32_t shader_hash : {0x43606BB8u, 0x1EF17B33u}) {
     renodx::utils::command_action::Register(internal::OnParticleComposite, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
+  }
+  for (const uint32_t shader_hash : {0x2A0D335Cu, 0x86E11015u}) {
+    renodx::utils::command_action::Register(internal::OnSeeThroughDone, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
   }
   renodx::utils::command_action::Register(internal::OnDepthOfField, {.shader_hash = 0x2A0D335Cu, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
   renodx::utils::command_action::Register(internal::OnWholePictureDraw, {.command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
@@ -2007,7 +2100,9 @@ inline void Install() {
 inline void Uninstall() {
   twattila::reflex::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnTaa);
+  renodx::utils::command_action::Unregister(internal::OnFog);
   renodx::utils::command_action::Unregister(internal::OnParticleComposite);
+  renodx::utils::command_action::Unregister(internal::OnSeeThroughDone);
   renodx::utils::command_action::Unregister(internal::OnDepthOfField);
   renodx::utils::command_action::fast::ClearGate(internal::OnWholePictureDraw);
   renodx::utils::command_action::Unregister(internal::OnWholePictureDraw);

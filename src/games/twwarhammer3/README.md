@@ -2,11 +2,14 @@
 
 ### FSR and smoke (2026-12-25; built only, not run in game)
 
-- New: **FSR is told where smoke, fire and dust are**, at every render scale: less smearing and fewer trails behind them. Always on
-  with FSR, as in Attila; nothing changes with DLSS and XeSS. AMD's two masks (reactive; transparency and composition), made as
-  AMD's FSR plugin for Unreal makes them, with its defaults: from the picture before and behind the particles' composite and the
-  share of it they leave. About 150 MB of video memory at 4K while FSR runs. To see it: FSR on, smoke or fire before a wall, the
-  camera moving. The log says "First run: FSR's masks for smoke, fire and the other particles" once. `test/tw_linear_dlss`, L8.
+- New: **FSR is told where smoke, fire and dust are**, and every other see-through thing: the campaign map's waterfalls, vortex, moving
+  effects and shroud, the battles' deep holes, the outlines of selected units. At every render scale: less smearing and fewer trails
+  behind them. Always on with FSR, as in Attila; nothing changes with DLSS and XeSS. AMD's two masks (reactive; transparency and
+  composition), made as AMD's FSR plugin for Unreal makes them, with its defaults: from the picture right behind the fog, the one the
+  depth of field reads, and the share the particles leave. About 150 MB of video memory at 4K while FSR runs. To see it: FSR on, smoke
+  or fire before a wall, the camera moving; on the campaign map the shroud's edge and the waterfalls. The log says "First run: FSR's
+  masks for everything see-through" once. Not marked: heat haze, moving water and lava. `RENODX_TW_TEST_FSR_MASKS=0` leaves the masks
+  out, for measuring. `test/tw_linear_dlss`, L8.
 - Gone: the hidden row FSR Reactive Particles, which did nothing.
 
 ### Fix round (2026-12-24; built only, not run in game)
