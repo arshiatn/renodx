@@ -563,6 +563,7 @@ int main() {
       held = frame != 1;
       traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
                                            {.forgets_rays = route.forgets_rays});
+      CHECK("N2", answer != Answer::TRACE || request_sky.load() == 1);  // `raw` below counts on it
       if (route.resolved) {
         // As light_bounce.hpp takes it: shown as it is, the passes and their history left alone; emptied where the screen-space trace takes over.
         if (answer == Answer::TRACE) last_traced = frame;
