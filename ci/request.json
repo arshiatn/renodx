@@ -1,7 +1,7 @@
 {
- "commit": "330ebe0c2a786ce7214fd8410f9422221504804e",
- "epoch": 1798158159,
- "asked": 1798158214,
+ "commit": "4576459e3a0c6eab49107a0c7660d2a98a9731d7",
+ "epoch": 1798158103,
+ "asked": 1798158234,
  "jobs": [
   {
    "target": "divinity2originalsindefinitive",
@@ -66,8 +66,19 @@
   {
    "target": "twattila",
    "arch": "x64"
+  },
+  {
+   "target": "tests",
+   "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "dlss_rows",
+  "bridge_bits",
+  "bridge_layout",
+  "bridge_old_block",
+  "addon_rows",
+  "sharc_depth_row"
+ ],
  "plants": []
 }
