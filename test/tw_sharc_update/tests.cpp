@@ -1643,7 +1643,8 @@ int main(int argc, char** argv) {
 
     // RTXPT's firefly filter on the sky. A floor alone under a sky of 1: at a training threshold of 1 a path's sky is cut to the filter's
     // part of it for that ray, whose mean over a matt surface's rays is 0.7746 (RTXPT's formula summed). In the open box every path's sky
-    // is cut, so half the threshold is half the light. The other paths' threshold stands at 7 all the while.
+    // is cut, so half the threshold is half the light. The other paths' threshold stands at 7 all the while. SHaRC adds whole counts, each part
+    // rounded down [NV: SharcCommon.h:494]: that dim box is 0.4 % off at 10,000 counts for 1 of light, 0.04 % at 100,000.
     const auto floor = wall(-1.f, 1.f, 1.f, 2.05f);
     const Scene floor_scene = BuildScene(&gpu, {floor.begin(), floor.end()});
     const Scene open_box_scene = BuildScene(&gpu, MakeBox(true));
@@ -1652,7 +1653,7 @@ int main(int argc, char** argv) {
     Cache open_box_cache(&gpu, &open_box_scene, white_sky, true);
     const auto under_sky = [&](Cache* cache, gpu::Pass* update, float training) {
       cache->Start(update, &wide_resolve, {}, numbers);
-      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 10000.f);
+      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 100000.f);
       gpu.Set(update, "Paths", "neeat_firefly_threshold", 7.f);
       gpu.Set(update, "Paths", "neeat_firefly_training", training);
       frame = 128 * 6000;
