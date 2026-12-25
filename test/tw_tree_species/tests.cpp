@@ -640,6 +640,11 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
       for (uint32_t triangle = 0; triangle < head.indices / 3; ++triangle) {
         right = right && (triangle < head.trunk_triangles ? materials[triangle] < head.barks : (materials[triangle] >= head.barks && materials[triangle] < head.barks + head.bands));
       }
+      // Behind them the corners' crown values: none on the trunk, the leaves' least at 0 and their most at 255.
+      const std::span<const uint8_t> crowns(materials + (head.indices / 3), size_t{head.indices / 3} * 3);
+      const auto trunk = crowns.first(size_t{head.trunk_triangles} * 3);
+      const auto leaves = crowns.subspan(trunk.size());
+      right = right && std::ranges::all_of(trunk, [](uint8_t crown) { return crown == 0; }) && (head.bands < 2 || (std::ranges::min(leaves) == 0 && std::ranges::max(leaves) == 255));
       bad_blocks += static_cast<uint32_t>(!right);
       std::atomic_ref(block->states[head.species - 1]).store(trees::STATE_BAKED);
       std::atomic_ref(block->taken).store(block->sent);
