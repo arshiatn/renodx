@@ -126,6 +126,9 @@
 // 34. Torch and Fire Light in the Light Bounce (rt_reuse_lights, its lights alone): a real torch's light is of the very point of its
 //    sphere that the ray goes to, four surfaces against the sphere added up in pieces; the game's light with the sphere's share in
 //    view. Mutant: the light from the lamp's middle.
+// 36. The torches against their tile's box first (rt_lights): every word as with every torch asked by every pixel, in all its builds, also
+//    where the rays start past a hidden sheet. Mutants: the box not grown, too short a reach, half of the torches, places below 0
+//    out of order, a corner left out, one lane's place for the wave's. TW_RT_DI_BEFORE=<repository>: its shader's words beside them.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -153,6 +156,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -3760,6 +3764,210 @@ int main(int argc, char** argv) {
       }
       std::printf("%s 34 the Light Bounce's own torches:%s\n", part34 ? "PASS" : "FAIL", lines.c_str());
       failures += part34 ? 0 : 1;
+    }
+
+    // 36. The torches against their tile's box first (rt_lights.hlsli TileBoxHold, TileNear): every word as with every torch asked by every
+    // pixel. 128 torches, reaches of 0.05 to 20 m; depth edges of 3 m beside 60 m and the sky's edge through tiles, whole tiles of sky, a
+    // place that is no number, and a hidden sheet 0.3 to 1.4 m over the floor, past which the rays start with Rays Start Past Hidden Shapes.
+    {
+      constexpr uint32_t TORCHES = 128;
+      constexpr uint32_t START_PAST = 2147483648u;
+      constexpr uint32_t AMBIENT_HISTORY = 16384;
+      constexpr uint32_t BOUNCE_RATIO = 536870912u | 4194304u;  // LIGHTS_IN_BOUNCE | LIGHT_RATIO
+      constexpr uint32_t TRACES = 3;
+      constexpr uint32_t EDGES_FROM = 2880;  // the pixels right of it: stripes of 44, 17 m over the floor and 40 m under it
+      std::vector<std::array<float, 3>> solid = wall_at(3.f);
+      solid.insert(solid.end(), triangles.begin(), triangles.end());
+      const std::array<std::array<float, 3>, 4> sheet = {{{-10.f, 0.3f, -8.f}, {0.f, 1.4f, -8.f}, {0.f, 1.4f, 8.f}, {-10.f, 0.3f, 8.f}}};
+      for (const size_t corner : {0, 1, 2, 0, 2, 3}) solid.push_back(sheet[corner]);
+      Scene hidden;
+      CHECK(make_scene(solid, &hidden));
+      std::vector<Float4> places(size_t{WIDTH} * HEIGHT);
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const float height = (x < EDGES_FROM) ? 0.f : (((x / 44) & 1) != 0 ? 17.f : -40.f);
+          if (y >= 300 || x >= 1204) places[(size_t{y} * WIDTH) + x] = shown(x, y, height);
+        }
+      }
+      places[(size_t{1500} * WIDTH) + 1002][0] = std::numeric_limits<float>::quiet_NaN();
+      std::mt19937 draw(396);
+      std::uniform_real_distribution<float> unit(0.f, 1.f);
+      for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+        const float side = ((torch & 4) != 0) ? -1.f : 1.f;
+        switch (torch & 3) {
+          case 0:  // over the sheet: the floor itself is out of its reach
+            lights[torch] = {-10.f + (10.f * unit(draw)), 2.f, -8.f + (16.f * unit(draw)), 0.7f + (1.1f * unit(draw))};
+            break;
+          case 1:
+            lights[torch] = {-22.f + (32.f * unit(draw)), side * 0.5f * unit(draw), -12.f + (24.f * unit(draw)), 0.05f + (0.95f * unit(draw))};
+            break;
+          case 2:
+            lights[torch] = {-24.f + (48.f * unit(draw)), side * (0.5f + (2.f * unit(draw))), -14.f + (28.f * unit(draw)), 4.f + (16.f * unit(draw))};
+            break;
+          default: {  // at the depth edges
+            const Float4 at = shown(EDGES_FROM + (draw() % (WIDTH - EDGES_FROM)), draw() % HEIGHT, (side > 0.f) ? 16.5f : -39.f);
+            lights[torch] = {at[0], at[1], at[2], 0.5f + (6.f * unit(draw))};
+          }
+        }
+        colours[torch] = {1.f, 1.f, 1.f, 1.f};
+        previous[torch >> 2] = (previous[torch >> 2] & ~(0xFFu << ((torch & 3) * 8))) | (torch << ((torch & 3) * 8));
+      }
+      std::vector<Float4> ratios(size_t{WIDTH / 2} * (HEIGHT / 2));
+      for (size_t texel = 0; texel < ratios.size(); ++texel) {
+        const Float4& at = places[((texel / (WIDTH / 2)) * 2 * WIDTH) + ((texel % (WIDTH / 2)) * 2)];
+        ratios[texel] = {0.4f + (((texel >> 5) & 1) != 0 ? 0.3f : 0.04f * unit(draw)), 1.f, 1.f, at[3]};
+      }
+      const ComPtr<ID3D12Resource> ratio_texture = texture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> irradiance_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      const std::vector<uint64_t> dark(places.size(), 0u);
+      fill(ratio_texture.Get(), ratios.data(), 16);
+      fill(positions_texture.Get(), places.data(), 16);
+      fill(last_positions_texture.Get(), places.data(), 16);
+      CHECK(execute());
+      staging.clear();
+      // The mask with the tiles' lists, both histories and the torch light after TRACES traces, each with the last one's history.
+      using Written = std::array<std::vector<uint8_t>, 4>;
+      const auto run = [&](const Shader& shader, uint32_t path_flags, Written* written) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        scene_tlas = hidden.tlas.Get();
+        std::map<std::string, Bound> bound = di_bound();
+        bound["torch_irradiance"] = {irradiance_texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+        bound["light_ratio[0]"] = bound["light_ratio[1]"] = {ratio_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT};
+        bind_pass(&pass, bound);
+        fill(mask_texture.Get(), unwritten.data(), 4);
+        fill(history_textures[0].Get(), zero_history.data(), 4);
+        fill(history_textures[1].Get(), zero_history.data(), 4);
+        fill(irradiance_texture.Get(), dark.data(), 8);
+        light_total = TORCHES;
+        light_size = 0.1f;
+        const bool bounce = std::ranges::find(shader.defines, std::wstring(L"TORCHES_IN_BOUNCE")) != shader.defines.end();
+        bool ran = execute();
+        for (uint32_t trace = 0; ran && trace < TRACES; ++trace) {
+          set_constants(&pass, trace + 1, 0, RECONSTRUCTED | (bounce ? BOUNCE_RATIO : 0u));
+          set_view(&pass, path_flags | ((trace > 0) ? LIGHT_HISTORY | AMBIENT_HISTORY : 0u) | (((trace & 1) != 0) ? PARITY : 0u), 0.f);
+          set_uint(&pass, "Paths", "bounce_width", WIDTH / 2);
+          set_uint(&pass, "Paths", "bounce_height", HEIGHT / 2);
+          set_uint(&pass, "Paths", "bounce_scale", 2);
+          set_uint(&pass, "Paths", "lights_in_bounce", bounce ? 32u | 256u : 0u);  // LIGHTS_RATIO_VALID | LIGHTS_RATIO_BITS
+          ran = dispatch(&pass);
+        }
+        light_total = LIGHTS;
+        light_size = 0.f;
+        scene_tlas = floor_scene.tlas.Get();
+        staging.clear();
+        if (!ran) return false;
+        *written = {read_texture(mask_texture.Get(), 4), read_texture(history_textures[0].Get(), 4), read_texture(history_textures[1].Get(), 4),
+                    read_texture(irradiance_texture.Get(), 8)};
+        return true;
+      };
+      const auto others = [](const Written& now, const Written& then) {
+        size_t words = 0;
+        for (size_t plane = 0; plane < now.size(); ++plane) {
+          for (size_t at = 0; at < now[plane].size(); at += 4) words += (std::memcmp(now[plane].data() + at, then[plane].data() + at, 4) != 0) ? 1 : 0;
+        }
+        return words;
+      };
+      // The tiles with a torch in their list from which the box (by the shader's own sums) keeps others away.
+      const auto spared = [&](const Written& written, uint32_t path_flags, double* asked) {
+        size_t tiles = 0;
+        size_t near_torches = 0;
+        for (uint32_t tile = 0; tile < TILES_X * TILES_Y; ++tile) {
+          std::array<float, 3> low = {INFINITY, INFINITY, INFINITY};
+          std::array<float, 3> high = {-INFINITY, -INFINITY, -INFINITY};
+          for (uint32_t pixel = 0; pixel < TILE * TILE; ++pixel) {
+            const Float4& at = places[(((size_t{tile / TILES_X} * TILE) + (pixel / TILE)) * WIDTH) + ((tile % TILES_X) * TILE) + (pixel % TILE)];
+            if (!(at[3] > 0.f)) continue;
+            const float growth = (4.f * (0.0029994224f + (at[3] * 0.001f))) + (((path_flags & START_PAST) != 0) ? 1.5f : 0.f);
+            for (size_t axis = 0; axis < 3; ++axis) {
+              low[axis] = std::fmin(low[axis], at[axis] - growth);
+              high[axis] = std::fmax(high[axis], at[axis] + growth);
+            }
+          }
+          uint32_t in_box = 0;
+          for (uint32_t torch = 0; torch < TORCHES; ++torch) {
+            float squared = 0.f;
+            for (size_t axis = 0; axis < 3; ++axis) {
+              const float away_by = lights[torch][axis] - std::fmin(std::fmax(lights[torch][axis], low[axis]), high[axis]);
+              squared += away_by * away_by;
+            }
+            const float reach = lights[torch][3] * 1.001f;
+            in_box += (squared <= reach * reach) ? 1 : 0;
+          }
+          near_torches += in_box;
+          uint32_t first_slots = 0;
+          std::memcpy(&first_slots, written[0].data() + (((size_t{HEIGHT + ((tile / TILES_X) * 2)} * WIDTH) + ((tile % TILES_X) * 4)) * 4), 4);
+          tiles += ((first_slots & 0xFFu) != 0xFFu && in_box < TORCHES) ? 1 : 0;
+        }
+        *asked = static_cast<double>(near_torches) / (TILES_X * TILES_Y);
+        return tiles;
+      };
+      constexpr const wchar_t* LIGHTS_FILE = L"rt_lights.hlsli";
+      constexpr const char* NEAR_TEST = "if (dot(away, away) <= reach * reach) InterlockedOr(";
+      std::array<char, MAX_PATH> before_folder = {};
+      const DWORD before_length = GetEnvironmentVariableA("TW_RT_DI_BEFORE", before_folder.data(), static_cast<DWORD>(before_folder.size()));
+      bool part36 = true;
+      std::string lines;
+      std::array<Written, 2> shipped_words;  // without a define, by the start
+      const std::array<std::vector<std::wstring>, 8> BUILDS = {{{}, {L"TORCH_IRRADIANCE"}, {L"LIGHTS_DI"}, {L"TORCHES_IN_BOUNCE"}, {L"LIGHTS_DI", L"TORCH_IRRADIANCE"},
+                                                                {L"TORCHES_IN_BOUNCE", L"TORCH_IRRADIANCE"}, {L"LIGHTS_DI", L"TORCHES_IN_BOUNCE"}, {L"LIGHTS_DI", L"TORCHES_IN_BOUNCE", L"TORCH_IRRADIANCE"}}};
+      for (const std::vector<std::wstring>& defines : BUILDS) {
+        const Shader shader = {.file = TORCH_BITS, .defines = defines};
+        std::string name;
+        for (const std::wstring& define : defines) name += std::string(define.begin(), define.end()) + " ";
+        for (const uint32_t path_flags : {0u, START_PAST}) {
+          Written now;
+          Written every;
+          CHECK(run(shader, path_flags, &now));
+          CHECK(run(with_mutant(shader, LIGHTS_FILE, NEAR_TEST, "InterlockedOr("), path_flags, &every));
+          const size_t other = others(now, every);
+          double asked = 0.0;
+          const size_t tiles = spared(now, path_flags, &asked);
+          part36 = part36 && other == 0 && tiles >= 1000;
+          lines += std::format("\n   {}{}: {} words other than with every torch asked (0); {} tiles with a torch and others left out (at least 1000), {:.2f} torches a tile in the box",
+                               name, (path_flags != 0) ? "starts past hidden shapes" : "starts at the place", other, tiles, asked);
+          if (before_length != 0 && before_length < before_folder.size()) {
+            Shader earlier = shader;
+            earlier.repository = before_folder.data();
+            Written then;
+            CHECK(run(earlier, path_flags, &then));
+            lines += std::format("; {} other than the shader before", others(now, then));
+          }
+          if (defines.empty()) shipped_words[(path_flags != 0) ? 1 : 0] = std::move(now);
+        }
+      }
+      const size_t moved = others(shipped_words[0], shipped_words[1]);
+      part36 = part36 && moved > 1000;
+      lines += std::format("\n   the sheet changes {} words (over 1000)", moved);
+      struct BoxFault {
+        const char* what;
+        const char* from;
+        const char* to;
+        bool by_start;  // the starts past the sheet must show it
+      };
+      constexpr std::array<BoxFault, 6> FAULTS = {{
+          {"the box not grown to the rays' starts", "4.f * SurfaceOffset(StartDistance(start_place)) + (((path_flags & PATH_START_PAST) != 0u) ? START_PAST_REACH : 0.f)", "0.f", true},
+          {"nine tenths of the reach", "place.w * 1.001f", "place.w * 0.9f", false},
+          {"the second 64 torches not asked", "index + (pair * 64u)", "index", false},
+          {"places below 0 out of order", "{ return bits ^ ((bits >> 31) & 0x7FFFFFFF); }", "{ return bits; }", false},
+          {"a corner left out", "InterlockedMax(tile_high[0], high.x);", "", false},
+          {"the first lane's place for the wave's", "WaveActiveMax(InOrder(asint(start_place.xyz + growth)))", "InOrder(asint(start_place.xyz + growth))", false},
+      }};
+      for (const BoxFault& fault : FAULTS) {
+        std::array<size_t, 2> other = {};
+        for (const uint32_t path_flags : {0u, START_PAST}) {
+          const size_t start = (path_flags != 0) ? 1 : 0;
+          Written found;
+          CHECK(run(with_mutant(bits_shader, LIGHTS_FILE, fault.from, fault.to), path_flags, &found));
+          other[start] = others(found, shipped_words[start]);
+        }
+        const bool caught = fault.by_start ? (other[1] > 0) : (other[0] + other[1] > 0);
+        part36 = part36 && caught;
+        lines += std::format("\n   mutant ({}): {} and {} words other{}", fault.what, other[0], other[1], caught ? "" : ": NOT CAUGHT");
+      }
+      std::printf("%s 36 the torches against their tile's box:%s\n", part36 ? "PASS" : "FAIL", lines.c_str());
+      failures += part36 ? 0 : 1;
+      previous.fill(0xFFFFFFFFu);
     }
     light_size = 0.1f;
     sun[1] = {camera[0], camera[1], camera[2], 1.f};

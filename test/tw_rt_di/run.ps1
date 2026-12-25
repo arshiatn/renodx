@@ -5,10 +5,11 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_di\<worktree>).
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
 # -Beside: another repository (with this test's di_probe.hlsl), whose torch light's noise part 17 tells too.
+# -Before: a repository before the tiles' box, whose rt_lights part 36 tells beside this one's.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [string]$Beside = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [string]$Beside = '', [string]$Before = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_di'
@@ -37,6 +38,7 @@ if ($NoLock) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
+  if ($Before -ne '') { $env:TW_RT_DI_BEFORE = $Before }
   & (Join-Path $Out 'rt_di.exe') $repairRoot $Bin "$Rtxdi\Include" @(if ($Beside -ne '') { $Beside }) | Tee-Object -FilePath (Join-Path $Out 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'DI test failed' }
 } finally {
