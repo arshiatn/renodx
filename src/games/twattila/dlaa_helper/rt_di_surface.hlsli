@@ -119,7 +119,7 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // `light_point`: the point of the light's sphere that the pass picked, or its centre. The game's light is the same for every
 // point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance.
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-// TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well.
+// TW_POINT_LIGHT_PARTS (the DI passes): in TwPointLight's two parts as well.
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
 #if defined(TW_POINT_LIGHT_PARTS)
                , out float3 matte, out float3 shine

@@ -8,6 +8,7 @@
 // rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_initial.h
 // -Vn RT_DI_INITIAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_INITIAL_OMM.
+#define TW_POINT_LIGHT_PARTS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -37,6 +38,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
   surface.face = DrawnFaceAt(int2(id.xy), start_place);
+  TurnToFace(surface);
   const bool at_place = any(surface.face.normal != 0.f);
   float3 start;
   if (at_place) {

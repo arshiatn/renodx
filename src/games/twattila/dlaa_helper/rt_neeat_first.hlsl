@@ -51,6 +51,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 normal = SurfaceNormal(int2(id.xy), position);
     const float4 start_place = StartPlace(position);
     first.surface.face = DrawnFaceAt(int2(id.xy), start_place);  // di_origin is not this pass's
+    TurnToFace(first.surface);
     float3 origin;
     if (any(first.surface.face.normal != 0.f)) {
       origin = PastHidden(start_place);

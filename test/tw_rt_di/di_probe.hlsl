@@ -11,6 +11,7 @@
 #elif defined(PROBE_MOVED)
 #define LAST_SCENE_PASS
 #endif
+#define TW_POINT_LIGHT_PARTS
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 #else
