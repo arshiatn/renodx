@@ -30,12 +30,12 @@ void main(
   motion_row0 = v11;
   motion_row1 = v12;
   motion_row2 = v13;
-  motion_record = 0u;
+  motion_record = uint4(0u, 0u, 0u, asuint(1.f - v14.y));
 #else
   motion_row0 = v8;
   motion_row1 = v9;
   motion_row2 = v10;
-  motion_record = uint4(motion_unit.x, motion_unit.w, 0u, 0u);
+  motion_record = uint4(motion_unit.x, motion_unit.w, 0u, asuint(1.f - v14.y));
 #endif
   rt_values.words0 = asuint(float4(v14.x, 1.f - v14.y, v14.z, 0.f));
   // The rows along the ground, whichever ones its shape stands by: the game turns a tree's normal by them alone.

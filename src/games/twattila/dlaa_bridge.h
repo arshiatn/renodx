@@ -438,7 +438,7 @@ constexpr uint32_t RT_SMOKE = 32;
 // ambient's rays meet it (a blade blocks the sun), the others (point lights, fog, Light Bounce, path tracing,
 // reflections) pass it (most of a frame's rays crossed whole fields of it, ATN's 2026-10-29 profile).
 constexpr uint32_t RT_GRASS = 64;
-// Met by the sun's rays alone (with RT_DYNAMIC | RT_FOLIAGE | RT_GRASS): sprite soldiers and far trees, in the smoke's BLAS
+// Met by the sun's rays alone (with RT_DYNAMIC | RT_FOLIAGE | RT_GRASS): sprite soldiers and far trees without baked cards (RT_PLACE_CARD), in the smoke's BLAS
 // (among the units every ray crossed them: far trees took bounce from 5.5 to 11 ms, reflections from 1.9 to 3.8).
 constexpr uint32_t RT_SUN_ONLY = 128;
 // Its quads scattered over the map (far trees): a cluster each (85 triangles' boxes reached across whole tiles, trace 2.4 ->

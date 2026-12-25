@@ -1992,6 +1992,9 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
     {.hash = 0xCABCB9D1, .layout = twattila::rt_material::Layout::LEAF, .rest = {__rt_capture_leaf_rest_ground_values, __rt_capture_leaf_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
     {.hash = 0xF3741248, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm5_values, .rows = __rt_rows_grass_values},
     {.hash = 0x01FA9CDE, .layout = twattila::rt_material::Layout::GRASS, .capture = __rt_capture_grass_sm4_values, .rows = __rt_rows_grass_values},
+    {.hash = 0x4D50E1C7, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
+    {.hash = 0x398BD3DF, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
+    {.hash = 0xB2585ABA, .layout = twattila::rt_material::Layout::BILLBOARD, .rows = __rt_rows_far_tree_values},
     {.hash = 0x924D7813, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x819A414C, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x4657DA8A, .layout = twattila::rt_material::Layout::CAMPAIGN_TREE, .capture = __rt_capture_campaign_tree_values, .rows = __rt_rows_campaign_tree_values},
@@ -2074,10 +2077,10 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     // token and dcl_globalFlags differ (tools/tw/attila_gaps/atg_cards_bytes.txt; no trace drew them: level B).
     {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
-    // Far trees' billboards: the same, each showing the tree from the sun.
-    {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
-    {.hash = 0xB2585ABA, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    // Far trees' billboards: the same, each showing the tree from the sun; a tree with baked cards placed (Far Trees in Ray Tracing at Every Ray).
+    {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
+    {.hash = 0xB2585ABA, .capture_shader = __rt_capture_billboard, .card_rows_shader = __rt_rows_far_tree, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
     // The campaign's plants and forests, and its trees: placed like the battle's, no wind.
     {.hash = 0x924D7813, .capture_shader = __rt_capture_campaign_vegetation, .rows_shader = __rt_rows_campaign_vegetation, .foliage = true, .still = true},
     {.hash = 0x819A414C, .capture_shader = __rt_capture_campaign_vegetation, .rows_shader = __rt_rows_campaign_vegetation, .foliage = true, .still = true},
@@ -5373,6 +5376,11 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(17, {"RayTracedPathTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
+    });
+    // 21, Far Tree Shadows became Far Trees in Ray Tracing: a saved On is no choice between Sun Only and Every Ray, a saved Off stays.
+    twattila::graphics_page::ClearSavedRows(21, {"RayTracedFarTreeShadows"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 1.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedFarTreeShadows", saved) && saved == 0.f;
     });
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).

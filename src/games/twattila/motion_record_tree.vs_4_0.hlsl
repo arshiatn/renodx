@@ -28,5 +28,5 @@ void main(
   motion_row0 = v8;
   motion_row1 = v9;
   motion_row2 = v10;
-  motion_record = uint4(motion_unit.x, motion_unit.w, 0u, 0u);
+  motion_record = uint4(motion_unit.x, motion_unit.w, 0u, asuint(1.f - v14.y));  // w: how much of it the game does not show (rt_place PLACE_CARDS)
 }

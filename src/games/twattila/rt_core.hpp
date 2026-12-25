@@ -344,7 +344,9 @@ struct Settings {
   // Sprite Soldier Shadows: the flat far soldiers in the scene (SceneShader::sun_facing).
   bool sprite_shadows = false;
   bool far_tree_shadows = false;
-  bool far_tree_species = false;  // the far cards' trees read from the player's packs and handed to the helper (tree_species.hpp)
+  // Far Trees in Ray Tracing at Every Ray: the far cards' trees read from the player's packs and handed to the helper (tree_species.hpp), which
+  // places them where every ray meets them. Beside far_tree_shadows: a tree without baked cards stays the sun's.
+  bool far_tree_species = false;
   bool terrain_outside_view = false;
   // The tessellated draws' triangle count read when the GPU has it, a frame or more late, in place of waiting for it at the trace.
   bool terrain_count_later = false;
@@ -469,6 +471,9 @@ struct SceneShader {
   // that shader fades out (rt_place: a translation past MAX_TRANSLATION) and gives the fade in the record's w. A new mesh's first rows go
   // through `rows_shader` (its BLAS's build rows are its first instance's, faded or not).
   std::span<const uint8_t> faded_rows_shader;
+  // A far tree's rows version (`far_tree`; Attila's), for a tree whose cards the helper has baked (tree_species.h): the draw is placed by it, as
+  // the mesh CardMeshKey names. Any other far tree's cards are captured, for the sun's rays alone.
+  std::span<const uint8_t> card_rows_shader;
   // Its vertices blend two sets of instance rows (Warhammer III's trees), and its rows version gives in the record how far the second set
   // lies from the first (x: turned and scaled, the difference's size over the first's scale; y: moved, metres). Log Details reads them:
   // a placed mesh is one instance's shape, right at another's place only where both sets differ alike.
@@ -954,6 +959,7 @@ struct DeviceObjects {
     ComPtr<ID3D11VertexShader> shader;
     ComPtr<ID3D11GeometryShader> output;
   };
+  std::vector<StreamedShader> card_rows;  // as the scene shaders (SceneShader::card_rows_shader)
   struct PlantShaders {
     std::array<StreamedShader, 2> rest;
     StreamedShader upright_rows;
@@ -2449,6 +2455,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
     auto& cut_out_output = objects.cut_out_outputs.emplace_back();
     auto& faded_rows_shader = objects.faded_rows_shaders.emplace_back();
     auto& faded_rows_output = objects.faded_rows_outputs.emplace_back();
+    auto& card_rows = objects.card_rows.emplace_back();
     auto& geometry_output = objects.capture_geometry_outputs.emplace_back();
     auto& plant_shaders = objects.plant_shaders.emplace_back();
     const auto vertex = [&](std::span<const uint8_t> code, ComPtr<ID3D11VertexShader>* made_shader, std::string_view name) {
@@ -2467,6 +2474,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
         && (shader.faded_rows_shader.empty()
             || (vertex(shader.faded_rows_shader, &faded_rows_shader, "the faded rows' vertex shader")
                 && streamed(shader.faded_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &faded_rows_output, "the faded rows' stream output")))
+        && (shader.card_rows_shader.empty()
+            || (vertex(shader.card_rows_shader, &card_rows.shader, "the far trees' rows' vertex shader")
+                && streamed(shader.card_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &card_rows.output, "the far trees' rows' stream output")))
         && (shader.upright_rows_shader.empty()
             || (vertex(shader.upright_rows_shader, &plant_shaders.upright_rows.shader, "the upright rows' vertex shader")
                 && streamed(shader.upright_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &plant_shaders.upright_rows.output, "the upright rows' stream output")
@@ -3259,6 +3269,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   const auto& arguments = command.arguments;
   constexpr bool INDEXED = std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>;
+  uint32_t card_species = 0;  // a far tree whose cards the helper has: placed, nothing of the draw but its instances' rows goes
   if constexpr (INDEXED) {
     if (shader.far_tree && runtime.settings.far_tree_species && !cascade_draw) {
       ComPtr<ID3D11ShaderResourceView> picture;
@@ -3276,7 +3287,11 @@ void Capture(Context& command, const SceneShader& shader) {
         card.content = {.hash = hash, .view_format = static_cast<DXGI_FORMAT>(view_format), .size = size, .mips = mips};
       }
       const std::unique_lock lock(runtime.mutex);
-      runtime.trees.OnDraw(native, card);
+      const uint32_t species = runtime.trees.OnDraw(native, card);
+      // Asked at every draw: the helper can let a tree's cards go at any time.
+      if (!shader.card_rows_shader.empty() && runtime.trees.StateOf(species) == tree_species::STATE_BAKED) {
+        card_species = species;
+      }
     }
   }
   if (shader.sun_facing && !(shader.far_tree ? runtime.settings.far_tree_shadows : runtime.settings.sprite_shadows)) return;
@@ -3288,8 +3303,9 @@ void Capture(Context& command, const SceneShader& shader) {
   // with a record version by its first one (by its geometry it was a new mesh again and again; its instances' stream is
   // placed), any other by any (the terrain draws its pieces from a dynamic instance stream refilled in the same places:
   // keyed by it, pieces of earlier views stayed in the scene, black bands, pulsing shadows, ATN 2026-10-28).
-  bool dynamic = shader.dynamic || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
-                 || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty());
+  bool dynamic = card_species == 0
+                 && (shader.dynamic || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
+                     || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty()));
   BoundInput input(native, shader.hash);
   if (StateCheck()) {
     static std::atomic_uint32_t checked = 0;
@@ -3354,7 +3370,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
   }
-  if (!dynamic) {
+  if (!dynamic && card_species == 0) {
     const UINT slots = ((shader.rows_shader.empty() && shader.layout == nullptr) ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
     for (UINT slot = 0; slot < slots; ++slot) {
@@ -3422,7 +3438,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
   }
-  const bool placed = (!shader.rows_shader.empty() || shader.layout != nullptr) && !dynamic;
+  const bool placed = card_species != 0 || ((!shader.rows_shader.empty() || shader.layout != nullptr) && !dynamic);
   // Placed by its rows or not at all: its capture shader isn't the game's, and streamed out every frame is far too much (61 M indices on the replay).
   if (cascade_draw && !shader.rows_shader.empty() && !placed) return;
   const UINT instances = placed ? std::max(arguments.instance_count, 1u) : 1u;
@@ -3493,7 +3509,7 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Rigid objects seen moving stay out (a mesh's shadow where it stood); placed ones go where they are drawn, every frame.
   bool moving = !shader.terrain && !dynamic && shader.moving;
-  if (!shader.terrain && !dynamic && !moving) {
+  if (!shader.terrain && !dynamic && !moving && card_species == 0) {
     if constexpr (INDEXED) {
       if (host.moving_indexed != nullptr) {
         input.ReadIndexBuffer();
@@ -3892,6 +3908,9 @@ void Capture(Context& command, const SceneShader& shader) {
         mix(mask_key);
       }
     }
+    if (card_species != 0) {
+      key = tree_species::CardMeshKey(card_species);
+    }
     if (world_object.read) {
       if (!cascade_draw && host.main_view != nullptr && !host.main_view(native)) return;
       // The shadow maps' draws wait for the main view's camera: where all that it draws is known, no capture tells it.
@@ -4046,8 +4065,10 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
-    // A dynamic draw is never a known mesh: not looked up.
-    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
+    // A dynamic draw is never a known mesh: not looked up. A far tree's cards are the helper's own mesh, placed at every draw.
+    if (card_species != 0) {
+      place = true;
+    } else if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
@@ -4462,7 +4483,7 @@ void Capture(Context& command, const SceneShader& shader) {
   const rt_material::Surfaces::Streamed* corner_values = nullptr;
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    bool corners = known != runtime.known.end() && known->second.held.corners;
+    bool corners = card_species != 0 || (known != runtime.known.end() && known->second.held.corners);  // a far tree's cards have their own
     // Captured for the next trace already: that capture's count, not the mesh's before it.
     if (runtime.captured_keys.contains(key)) {
       const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
@@ -5066,6 +5087,9 @@ void Capture(Context& command, const SceneShader& shader) {
       native->VSSetConstantBuffers(UNREAL_CONSTANTS_SLOT + 1, 1, objects.unreal.rows_constants.GetAddressOf());
       native->VSSetShader(objects.unreal.rows.Get(), nullptr, 0);
       native->GSSetShader(objects.unreal.rows_output.Get(), nullptr, 0);
+    } else if (card_species != 0) {
+      native->VSSetShader(objects.card_rows[index].shader.Get(), nullptr, 0);
+      native->GSSetShader(objects.card_rows[index].output.Get(), nullptr, 0);
     } else if (plant != nullptr && plant->upright) {
       native->VSSetShader(objects.plant_shaders[index].upright_rows.shader.Get(), nullptr, 0);
       native->GSSetShader(objects.plant_shaders[index].upright_rows.output.Get(), nullptr, 0);
@@ -5082,6 +5106,26 @@ void Capture(Context& command, const SceneShader& shader) {
       native->GSSetShader(instance_values->output.Get(), nullptr, 0);
       native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
     }
+    // The Dawnless Days' far trees are cut by their pixel shader where the camera is near: the rows version leaves them out by the same
+    // constants, and by none where another pixel shader draws them.
+    constexpr UINT CARD_CONSTANTS_SLOT = 13;  // rt_rows_far_tree.vs_4_0.hlsl
+    auto* const card_context = (card_species != 0 ? Context1(native, shader.hash) : nullptr);
+    ComPtr<ID3D11Buffer> game_card_constants;
+    UINT game_card_first = 0;
+    UINT game_card_count = 0;
+    if (card_context != nullptr) {
+      const auto map = rt_material::FindMap(
+          renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache));
+      ComPtr<ID3D11Buffer> card_constants;
+      UINT card_first = 0;
+      UINT card_count = 0;
+      if (map && (map->form & MATERIAL_CAMERA_CUT) != 0u) {
+        card_context->PSGetConstantBuffers1(map->constants[static_cast<size_t>(rt_material::Constant::TREE_TINTS)].slot, 1, card_constants.GetAddressOf(), &card_first,
+                                            &card_count);
+      }
+      card_context->VSGetConstantBuffers1(CARD_CONSTANTS_SLOT, 1, game_card_constants.GetAddressOf(), &game_card_first, &game_card_count);
+      card_context->VSSetConstantBuffers1(CARD_CONSTANTS_SLOT, 1, card_constants.GetAddressOf(), &card_first, &card_count);
+    }
 #endif
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     if constexpr (INDEXED) {
@@ -5094,6 +5138,9 @@ void Capture(Context& command, const SceneShader& shader) {
       Context1(native, shader.hash)->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 2, game_row_constants.data(), game_row_firsts.data(), game_row_counts.data());
     }
 #ifdef TWATTILA_HIT_MATERIALS
+    if (card_context != nullptr) {
+      card_context->VSSetConstantBuffers1(CARD_CONSTANTS_SLOT, 1, game_card_constants.GetAddressOf(), &game_card_first, &game_card_count);
+    }
     rt_material::surfaces.WriteConstants(native, surface);
 #endif
     // A plant's facts, once a mesh: streamed out past this draw's own texels (the next draw writes over them) and copied for the CPU.
@@ -5245,7 +5292,7 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     runtime.placements.push_back({.key = key, .first_vertex = rows_vertex, .instances = instances,
                                   .flags = (moving ? dlaa_bridge::RT_PLACE_MOVING : 0u) | (sway ? dlaa_bridge::RT_PLACE_HIDDEN : 0u)
-                                           | (cascade_draw ? dlaa_bridge::RT_PLACE_CASCADE : 0u)});
+                                           | (cascade_draw ? dlaa_bridge::RT_PLACE_CASCADE : 0u) | (card_species != 0 ? dlaa_bridge::RT_PLACE_CARD : 0u)});
 #ifdef TWATTILA_HIT_MATERIALS
     runtime.placements.back().surface = surface.Word();
 #endif
@@ -6612,7 +6659,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
-                     | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u),
+                     | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
+                     | (runtime.settings.far_tree_species ? dlaa_bridge::RT_SCENE_CARDS : 0u),
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)

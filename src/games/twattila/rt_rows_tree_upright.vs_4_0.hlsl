@@ -31,5 +31,5 @@ void main(
   motion_row0 = v11;
   motion_row1 = v12;
   motion_row2 = v13;
-  motion_record = 0u;
+  motion_record = uint4(0u, 0u, 0u, asuint(1.f - v14.y));  // as motion_record_tree's
 }
