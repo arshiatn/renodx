@@ -1,7 +1,7 @@
 # XeSS Frame Generation's switches in the real helper (tests.cpp), Intel's DLLs replaced by a stand-in in -Out only.
 # -Helper: a folder with renodx-tw-dlaa64.exe and nvngx_dlss.dll; -Control: one of a helper before these rules, every part of
-# the test must fail on it. On the card, on a desktop of its own (no window on the screen).
-param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Control = '', [switch]$NoBuild, [switch]$NoLock)
+# the test must fail on it (-ControlBits: the parts, of a helper that lacks only some). On the card, on a desktop of its own (no window on the screen).
+param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Out, [string]$Control = '', [int]$ControlBits = 15, [switch]$NoBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -33,6 +33,6 @@ foreach ($run in @(@('new', $Helper), @('control', $Control))) {
   $codes[$name] = $LASTEXITCODE
 }
 if ($codes.new -ne 0) { "VERDICT FAIL: exit $($codes.new)"; exit 1 }
-if ($Control -ne '' -and $codes.control -ne 15) { "VERDICT FAIL: the control must fail in all four parts (15), got $($codes.control)"; exit 1 }
+if ($Control -ne '' -and $codes.control -ne $ControlBits) { "VERDICT FAIL: the control must fail in the parts $ControlBits (as bits), got $($codes.control)"; exit 1 }
 'VERDICT PASS'
 exit 0

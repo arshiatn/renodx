@@ -354,7 +354,9 @@ class ProxyFrameGeneration12 {
     if (inputs) {
       motion = motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE);
     }
-    const bool reset = std::exchange(after_hidden_, false) || shared->reset != 0;
+    // Kept until a frame with its inputs has said it, as fg_d3d12.hpp's [AMD: frame-interpolation-api.md :48, :126].
+    const bool reset = after_hidden_ || shared->reset != 0;
+    after_hidden_ = !inputs;
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (last_time_ == std::chrono::steady_clock::time_point{} ? 16.699656f : std::chrono::duration<float, std::milli>(now - last_time_).count());
     last_time_ = now;
