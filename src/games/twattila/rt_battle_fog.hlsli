@@ -4,9 +4,15 @@
  */
 
 // Attila's battle fog (shaders/battlefog00) along a light path that is not the camera's straight ray: what the helper's
-// reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli ThroughFog). The curve and the colour are
+// reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli ThroughFog), and what it takes of a real
+// torch's light on the way to what it lights (dlaa_helper/rt_camera.hlsli TorchFogLeft). The curve and the colour are
 // the game's own; its numbers stand in the sun texture's texels 10 to 12 (rt_fog_numbers.cs_5_0.hlsl), texel 12's w the
-// mark. Texel 9 stays 0: helpers before this file read it as "no fog" (rt_leg_fog.hlsli: Warhammer III's form).
+// mark. A reader asks the mark, never the numbers' age: the add-on takes it away when the fog is gone (rt_core.hpp Trace).
+// The sun texture's texels 9 to 15, all the fog's forms:
+//   10 to 13, mark 2 in 12.w: this one. 13.w is free (which game's variant of the curve).
+//   9 to 13, mark 1 in 9.w: Warhammer III's (rt_leg_fog.hlsli). 12.w is the dust's density there: a reader of both forms asks 9.w
+//   first. Texel 9 is 0 in this form, helpers before this file read that as "no fog".
+//   Mark 3 in 12.w is kept for a fog whose density falls with height. 14 and 15 are free.
 //   a  rgb the fog's sun-lit colour, w the height fog's top over its bottom (metres)
 //   b  x the height fog's strength, y 1 / the distance fog's scale in metres, z its start, w its share
 //   c  x 1 / the clear distance, y the colour's blend toward the sky, z the add-on's Fog Strength, w the mark

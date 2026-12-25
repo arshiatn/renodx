@@ -19,7 +19,10 @@
 #endif
 #include FALLOFF_FILE
 #include SCENE_FILE
-#include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
+#if !defined(CAMERA_FILE)
+#define CAMERA_FILE "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
+#endif
+#include CAMERA_FILE
 #include "../../src/games/twattila/dlaa_helper/rt_light_tiles.hlsli"
 #include SURFACE_FILE
 #include POINT_FILE
@@ -91,6 +94,14 @@ void Kinds(uint3 id : SV_DispatchThreadID) {
   const DiLocalLight now = DiLightOf(id.x, false);
   const DiLocalLight last = DiLightOf(id.x, true);
   results[id.x] = float4(now.linear_falloff, now.real, last.linear_falloff, last.real);
+}
+
+// What the game's fog leaves of a real torch's light and of the game's on the way from the case's first place to its second.
+[numthreads(1, 1, 1)]
+void Fog(uint3 id : SV_DispatchThreadID) {
+  const float3 lamp = cases[id.x * 2u].xyz;
+  const float3 place = cases[id.x * 2u + 1u].xyz;
+  results[id.x] = float4(TorchFogLeft(true, lamp, place), TorchFogLeft(false, lamp, place), 0.f, 0.f);
 }
 
 // The share of rays that reach the lamp from a surface behind a wall or before it, and its real light without the wall.

@@ -1805,8 +1805,8 @@ struct Runtime {
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
   uint64_t debug_ambient_frame = UINT64_MAX;  // the frame the game's AO pass drew into objects.debug_ambient
   float debug_ambient_mapping = 1.f;          // where its sun draws read it (KeepDebugAmbient), against a pixel's share of the picture
-  // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). They stay, their mark too, in frames without a fog
-  // draw: a request may ask for them only while this is its own frame or the one before.
+  // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). A whole frame without a fog draw: Trace takes their
+  // mark away, so a reader asks the mark, never the age.
   uint64_t fog_numbers_frame = UINT64_MAX;
   uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of torch light for smoke
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
@@ -6246,6 +6246,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       PlaceObjects(native, camera, kept_cut);
     }
     part_done(1);
+    // No fog draw in the last frame (another battle's weather, no reader any more): the fog's numbers end here, before the frame's
+    // first request, so that no reader has to know their age. Never where the game has other numbers there (Warhammer III).
+    if (runtime.fog_numbers_frame != UINT64_MAX && runtime.fog_numbers_frame + 1 < runtime.frame) {
+      constexpr std::array<float, 4> NONE = {};
+      constexpr D3D11_BOX MARK = {.left = 12, .top = 0, .front = 0, .right = 13, .bottom = 1, .back = 1};
+      dlaa_bridge::BeforeSharedWrites(native);
+      // The game's predicate would skip an update too: this one is not asked for again.
+      const PredicateOff predicate_off(native);
+      native->UpdateSubresource(dlaa_bridge::bridge.rt_sun.texture.Get(), 0, &MARK, NONE.data(), 16, 0);
+      runtime.fog_numbers_frame = UINT64_MAX;
+    }
     runtime.positions = {
         .inverse_view_projection = camera.inverse_view_projection,
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
