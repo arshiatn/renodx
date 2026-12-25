@@ -17,6 +17,9 @@ double MsSince(Clock::time_point start) {
 const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                                       .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
 
+// A camera's, near .1, far 1000: FSR reads its planes and field of view.
+constexpr std::array<float, 16> PROJECTION = {1, 0, 0, 0, 0, 1.7778f, 0, 0, 0, 0, 1.0001f, 1, 0, 0, -.10001f, 0};
+
 void MakeGame(Game* game) {
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     game->device.GetAddressOf(), nullptr, game->context.GetAddressOf()))
@@ -98,13 +101,18 @@ struct Menus {
   bool guides = false;
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
+  uint32_t upscaler = bridge_api::UPSCALER_DLSS;
+  UINT input_percent = 50;
+  uint32_t preset = 12;
+  float exposure = 0.f;
+  bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
 
   void Present() {
     const auto started = Clock::now();
-    bridge_api::WarmAhead(game.device.Get(), features, bridge_api::UPSCALER_DLSS, width, height);
+    bridge_api::WarmAhead(game.device.Get(), features, upscaler, width, height);
     longest_present = std::max(longest_present, MsSince(started));
     Sleep(16);
   }
@@ -133,7 +141,7 @@ struct Menus {
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
   }
   bool Prepare() {
-    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false);
+    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler);
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -149,7 +157,9 @@ struct Menus {
   }
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
-      return bridge_api::Evaluate(game.context.Get(), width / 2, height / 2, 0.f, 0.f, evaluated++ == 0, 12, reconstruct ? &RECONSTRUCTION : nullptr);
+      return bridge_api::Evaluate(game.context.Get(), width * input_percent / 100, height * input_percent / 100, 0.f, 0.f, evaluated++ == 0, preset,
+                                  (reconstruct ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
+                                  {.exposure = exposure});
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -252,25 +262,35 @@ int RunCase(std::string_view name) {
   if (name == "switched_in_battle") {
     // R-2951, R-2956: both of NVIDIA's runtimes made in the menus and kept, Ray Reconstruction switched on and off in a running
     // battle, in a new set and in the same one (the guides stay, as beside path tracing without the Reflection Distance Hint): each
-    // switch makes a feature alone and is waited for as an opening, also with no other request between the two evaluations. Another
-    // anti-aliasing then lets DLSS's runtime go, although its empty set comes before the settings are told (anti_aliasing.hpp Update).
+    // switch makes a feature alone and is waited for as an opening, also with no other request between the two evaluations. So is
+    // everything else a feature is made for: each preset, the input's size, an exposure of the game's. Another anti-aliasing then lets
+    // DLSS's runtime go, although its empty set comes before the settings are told (anti_aliasing.hpp Update).
     menus.Tell(WARM_DLSS | WARM_RECONSTRUCTION, "both runtimes made in the menus");
     menus.EvaluateSoon(false, "the battle with DLSS alone");
     for (const auto started = Clock::now(); MsSince(started) < 12000.0;) Check(menus.Evaluate(false), "DLSS answers");
     Check(Lines(RECONSTRUCTION_RELEASED) == 0, "Ray Reconstruction's runtime stays beside DLSS");
     menus.guides = true;
-    for (unsigned turn = 0; turn < 6; ++turn) {
-      const bool reconstruct = turn % 2 == 0;
+    const auto change = [&](bool reconstruct, const char* waited_for) {
       menus.longest_request = 0.0;
-      Check(menus.Evaluate(reconstruct), "the switch answered");
-      Check(!bridge.pending, "the switch waited for");
-      std::printf("RESULT switched_in_battle: %s in %.1f ms\n", reconstruct ? "Ray Reconstruction" : "DLSS", menus.longest_request);
+      Check(menus.Evaluate(reconstruct), "the change answered");
+      Check(!bridge.pending, waited_for);
+      std::printf("RESULT switched_in_battle: %s, %s, in %.1f ms\n", (reconstruct ? "Ray Reconstruction" : "DLSS"), waited_for, menus.longest_request);
       for (unsigned frame = 0; frame < 30; ++frame) Check(menus.Evaluate(reconstruct), "every frame answered");
       Check(bridge.pending, "steady again");
-    }
+    };
+    for (unsigned turn = 0; turn < 7; ++turn) change(turn % 2 == 0, "the switch waited for");
+    menus.reconstruction.preset = 6;  // F
+    change(true, "Ray Reconstruction's preset waited for");
+    change(false, "the switch waited for");
+    menus.preset = 13;
+    change(false, "DLSS's preset waited for");
+    menus.input_percent = 60;
+    change(false, "the input's size waited for");
+    menus.exposure = 1.f;
+    change(false, "the exposure waited for");
     Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines("Initialized public D3D11 NGX SDK") == 1 && Lines("Opened side by side") == 0,
           "each runtime started once, ahead");
-    Check(Lines("DLSS let go: Ray Reconstruction took over") == 3, "DLSS's feature let go at each switch");
+    Check(Lines("DLSS let go: Ray Reconstruction took over") == 4, "DLSS's feature let go at each switch");
     Release(true);
     Check(menus.PresentUntil([] { return Lines("DLSS let go: another anti-aliasing") == 1; }, 20000), "another anti-aliasing: DLSS's feature let go");
     menus.PresentFor(2500.0);
@@ -471,20 +491,36 @@ int RunCase(std::string_view name) {
     return end();
   }
   if (name == "generation" || name == "generation_loss") {
-    // Frame generation told with the others: Streamline first, the set's open finds it made. `generation_loss`: a removed
+    // Frame generation told with both of NVIDIA's upscaler runtimes, as the add-on does for DLSS and for Ray Reconstruction:
+    // Streamline first, the set's open finds it made. FSR beside it takes DLSS's feature, not its runtime. `generation_loss`: a removed
     // device beside it (RENODX_TW_TEST_DEVICE_REMOVAL=20, Ray Reconstruction's 20th): the helper ends for a fresh one.
     const bool loss = name == "generation_loss";
     menus.guides = loss;
     menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
-    menus.Tell(WARM_FRAME_GENERATION | (loss ? WARM_RECONSTRUCTION : WARM_DLSS), "frame generation and the upscaler made in the menus");
+    constexpr uint32_t WITH_DLSS = WARM_FRAME_GENERATION | WARM_DLSS | WARM_RECONSTRUCTION;
+    menus.Tell(WITH_DLSS, "frame generation and both upscaler runtimes made in the menus");
     const std::string log = HelperLog();
     const size_t streamline = log.find("frame generation's Streamline in");
-    const size_t upscaler = log.find(loss ? RECONSTRUCTION_MADE : std::string_view("DLSS's runtime in"));
-    Check(streamline != std::string::npos && upscaler != std::string::npos && streamline < upscaler, "Streamline first, NGX after it");
+    const size_t super_resolution = log.find("DLSS's runtime in");
+    const size_t reconstruction = log.find(RECONSTRUCTION_MADE);
+    Check(super_resolution != std::string::npos && reconstruction != std::string::npos && streamline < std::min(super_resolution, reconstruction),
+          "Streamline first, NGX after it");
     menus.EvaluateSoon(loss, "the battle's first picture beside frame generation");
     if (!loss) {
       for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(false), "DLSS beside Streamline");
       Check(Lines("Frame generation (DLSS) opened in") == 1, "frame generation's set opened");
+      Check(Lines(RECONSTRUCTION_MADE) == 1 && Lines("Ray Reconstruction created") == 0, "Ray Reconstruction's runtime alone beside them");
+      menus.upscaler = UPSCALER_FSR;
+      menus.features = WARM_FRAME_GENERATION;
+      for (const auto started = Clock::now(); Lines("DLSS let go: FSR / XeSS took over") == 0 && MsSince(started) < 60000.0;) menus.Evaluate(false);
+      Check(Lines("DLSS let go: FSR / XeSS took over") == 1, "FSR: DLSS's feature let go");
+      menus.PresentFor(2500.0);
+      menus.features = WITH_DLSS;
+      menus.PresentFor(2500.0);  // the idle wake that makes what is asked for, not among the frames counted below
+      menus.upscaler = UPSCALER_DLSS;
+      menus.EvaluateSoon(false, "DLSS again");
+      for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(false), "DLSS beside Streamline after FSR");
+      Check(Lines("Initialized public D3D11 NGX SDK") == 1, "DLSS's runtime stays beside Streamline");
       return end();
     }
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
