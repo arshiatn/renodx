@@ -5655,6 +5655,7 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
       {"camera_position", 0, {0.f, 0.f, -3.f}},
       {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
       {"g_screen_size", 0, {pixels, pixels, 1.f / pixels, 1.f / pixels}},
+      {"camera_near_far", 0, {0.5f, 5000.f}},  // the spot lights' shaft ends at the far plane: at 0 it is black everywhere
       {"g_viewport_offset_scale", 0, {nudge[0], nudge[1], 1.f, 1.f}},
       {"g_gamma_output", 0, {gamma}},
       {"g_inv_gamma_output", 0, {1.f / gamma}},
