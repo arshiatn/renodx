@@ -1,10 +1,34 @@
 {
- "commit": "96388781b8d0dfde0a8236959c55851281f3f4f0",
- "epoch": 1798154978,
- "asked": 1798157704,
+ "commit": "67bcafe38cb9e9a457c69d4688216a21edaf6ecd",
+ "epoch": 1798157316,
+ "asked": 1798157705,
  "jobs": [
   {
-   "target": "twattila",
+   "target": "divinity2originalsindefinitive",
+   "arch": "x64"
+  },
+  {
+   "target": "divinityoriginalsinenhanced",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
+   "arch": "x64"
+  },
+  {
+   "target": "ruse",
+   "arch": "x64"
+  },
+  {
+   "target": "rysesonofrome",
+   "arch": "x64"
+  },
+  {
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "twpharaohdynasties",
    "arch": "x64"
   },
   {
@@ -12,7 +36,19 @@
    "arch": "x64"
   },
   {
+   "target": "twromeremastered",
+   "arch": "x64"
+  },
+  {
+   "target": "twshogun2completeedition",
+   "arch": "x64"
+  },
+  {
    "target": "twthronesofbritannia",
+   "arch": "x64"
+  },
+  {
+   "target": "twtroy",
    "arch": "x64"
   },
   {
@@ -24,11 +60,11 @@
    "arch": "x64"
   },
   {
-   "target": "twtroy",
+   "target": "twwarhammer3",
    "arch": "x64"
   },
   {
-   "target": "twpharaohdynasties",
+   "target": "twattila",
    "arch": "x64"
   },
   {
@@ -38,109 +74,12 @@
   {
    "target": "twthronesofbritannia",
    "arch": "x86"
+  },
+  {
+   "target": "tests",
+   "arch": "x64"
   }
  ],
  "rows": [],
- "plants": [
-  {
-   "file": "src/games/twthronesofbritannia/addon.cpp",
-   "old": "  graphics_status = tw::engine_tweaks::StatusLine();\n  // Graphics presets (ATN): Reset (all graphics settings at their defaults), MAX (every\n  // graphics setting at its maximum) and ATN's own settings.\n  std::vector<std::pair<std::string, float>> graphics_defaults = {\n",
-   "new": "  graphics_status = tw::engine_tweaks::StatusLine();\n  // Graphics presets (ATN): Reset (all of this page's settings at their defaults), MAX (every\n  // one at its maximum) and ATN's own settings. Not the reflections (Graphics 1 of 2's: its own buttons reset them).\n  std::vector<std::pair<std::string, float>> graphics_defaults = {\n"
-  },
-  {
-   "file": "src/games/twthronesofbritannia/addon.cpp",
-   "old": "      {\"GraphicsShadowMapSize\", 0.f},\n      {\"ssr_quality\", 1.f},\n      {\"ssr_hierarchical\", 1.f},\n      {\"ssr_rays\", 0.f},\n      {\"SSRDenoiser\", 1.f},\n      {\"GraphicsUnitDetailSmall\", 1.f},\n",
-   "new": "      {\"GraphicsShadowMapSize\", 0.f},\n      {\"GraphicsUnitDetailSmall\", 1.f},\n"
-  },
-  {
-   "file": "src/games/twthronesofbritannia/addon.cpp",
-   "old": "      {\"GraphicsShadowMapSize\", 2.f},\n      {\"ssr_quality\", 8.f},\n      {\"GraphicsUnitDetailSmall\", 8.f},\n",
-   "new": "      {\"GraphicsShadowMapSize\", 2.f},\n      {\"GraphicsUnitDetailSmall\", 8.f},\n"
-  },
-  {
-   "file": "src/games/twthronesofbritannia/addon.cpp",
-   "old": "          .group = \"graphics-presets\",\n          .tooltip = \"Distances, animation, reflections and Shadow Map Size at their maximum; grass and tests stay. Heavy.\",\n          .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },\n",
-   "new": "          .group = \"graphics-presets\",\n          .tooltip = \"Distances, animation and Shadow Map Size at their maximum; grass and tests stay. Heavy.\",\n          .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },\n"
-  },
-  {
-   "file": "src/games/twrome2/addon.cpp",
-   "old": "  // Graphics presets (ATN): MAX (every graphics setting at its maximum) and Reset (all\n  // graphics settings at their defaults; not the ambient occlusion or the Light Bounce).\n  shadow_map.tweaks = {\n",
-   "new": "  // Graphics presets (ATN): MAX (every graphics setting at its maximum) and Reset (all\n  // graphics settings at their defaults; not the ambient occlusion, the Light Bounce or the reflections: Graphics 1 of 2's).\n  shadow_map.tweaks = {\n"
-  },
-  {
-   "file": "src/games/twrome2/addon.cpp",
-   "old": "      {\"GraphicsSpriteSize\", 20.f},\n      {\"ssr_quality\", 1.f},\n  };\n",
-   "new": "      {\"GraphicsSpriteSize\", 20.f},\n  };\n"
-  },
-  {
-   "file": "src/games/twrome2/addon.cpp",
-   "old": "          .group = \"graphics-presets\",\n          .tooltip = \"Every graphics setting back to its default.\",\n          .on_change = [graphics_defaults]() { renodx::utils::settings::UpdateSettings(graphics_defaults); },\n",
-   "new": "          .group = \"graphics-presets\",\n          .tooltip = \"Every setting of this page back to its default.\",\n          .on_change = [graphics_defaults]() { renodx::utils::settings::UpdateSettings(graphics_defaults); },\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twrome2/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twthronesofbritannia/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twwarhammer/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twwarhammer2/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twtroy/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twpharaohdynasties/addon.cpp",
-   "old": "  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;\n",
-   "new": "  // Theirs once they shadow the sun: where the rays can not run, these stay.\n  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "#include \"./device_loss.hpp\"\n",
-   "new": "#include \"./device_loss.hpp\"\n#include \"./display_peak.hpp\"\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "        .tooltip = \"Maximum brightness output in nits.\",\n        .min = 100.f,\n        .max = 10000.f,\n        // .format = \"%.2f\",\n        // .parse = [](float value) { return value / 80.f; },\n        .is_visible = IsHdrOutput,\n",
-   "new": "        .tooltip = \"Maximum brightness output in nits. Starts at your display's own peak.\",\n        .min = 100.f,\n        .max = 10000.f,\n        // .format = \"%.2f\",\n        // .parse = [](float value) { return value / 80.f; },\n        .on_change_value = &twattila::display_peak::OnChange,\n        .is_visible = IsHdrOutput,\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "// Peak's Reset value: the display's. The player's Peak stays as it is.\nvoid SetPeakReset(float peak_nits) {\n  for (auto& setting : settings) {\n    if (setting->binding != &shader_injection.peak_white_nits) continue;\n    setting->default_value = peak_nits;\n    setting->max = std::max(peak_nits, setting->max);\n    setting->can_reset = true;\n    break;\n  }\n}\n\n",
-   "new": ""
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "  SetPeakReset(renodx::utils::swapchain::GetPeakNits(swapchain).value_or(1000.f));\n",
-   "new": "  twattila::display_peak::Follow(renodx::utils::swapchain::GetPeakNits(swapchain));\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "        .display_peak = &SetPeakReset,\n",
-   "new": "        .display_peak = [](float nits) { twattila::display_peak::Follow(nits); },\n        .peak_key = twattila::display_peak::KEY,\n"
-  },
-  {
-   "file": "src/games/twattila/addon.cpp",
-   "old": "  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);\n",
-   "new": "  twattila::display_peak::LoadOwner();\n  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);\n"
-  }
- ]
+ "plants": []
 }
