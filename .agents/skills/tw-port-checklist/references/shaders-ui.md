@@ -5,10 +5,10 @@
 | Mistake or trap | How to avoid | Verify without the game |
 |---|---|---|
 | 3Dmigoto names the wrong constant: campaign's haze gone, UI swapped [e06a18da] | Audit every new replacement, re-read from bytecode | [cb_audit.py](../scripts/cb_audit.py) |
-| 3Dmigoto drops a two-component operand: `add r0.yz, cb0[0].yyyy, -cb2[0].wwzw` came out with one constant for both (WH3 fog height) | Read decompile against disassembly where a line writes two components | `warp_tests/fog_wh3`: the game's shader against the build on random constants, every bit at the neutral setting; the raw decompile fails it |
+| 3Dmigoto names ONE constant where the instruction reads two of a register: `mul r2.xy, r1.yyyy, cb3[0].xwxx` (major, minor) came out as `r2.xy = major * r1.yy`. It compiles, runs, and sways or fogs a little wrong (WH3's fog height, WH2's seaweed, sails, fungi and sand tornado, the old sea's detail UVs in 7 games, last frame's time in WH3's trees) | Read every line that writes two or more components from one bare scalar against the listing; cure = `float2(major, minor)`. Run the tool on every branch that brings decompiled text, before its reader | `tools/tw/shader_map_tool/twice.py <branch> --not-in origin/<base>` (16 games: compiles ours, compares with the game's listing, prints the cure; `--plant` = its planted fault); `warp_tests/fog_wh3` |
 | 3Dmigoto read the bool at cb0[0].x as cb0[0].y (Pharaoh's SSR apply DE4F92CD, its sky lerp) and merged the fog's two heights again [f306ff2d] | Read the asm for every constant a branch or a lerp tests | `warp_tests/pharaoh/ssr_v56`: the raw decompile 165,780 values apart, fixed 0 |
-| `rN.xy = scalar * ...` loses a component; `dot(c, c)` on a scalar drops the 2 (DOF in 7 games) | `dot(c.xx, c.xx)`, compare | `cb_audit` plus 24 random interpreter runs |
-| Generated motion or RT VS: regenerating brings fixed lines back | Fix the decompile input | `cb_audit`'s generated VS part |
+| `dot(c, c)` on a scalar drops the 2 (DOF in 7 games) | `dot(c.xx, c.xx)`, compare | `twice.py`'s `square`; `cb_audit` plus 24 random interpreter runs |
+| A cured line comes back when a generator of motion or RT VS (`make_wind_motion_vs.py`, `b8_trees.py`) starts from the raw decompile, or when a file is copied from one whose faulty line was dead | Cure the decompile input and the dead line too | `twice.py` after every regeneration: `twice` and `dead` both 0; `cb_audit`'s generated VS part |
 | Edits among decompiled lines: `r0.w` written before a line reads `r0.yzw` lost one colour | Keep each register's order; test with the same inputs by another route | WARP: half the rays against half the result |
 | A pass whose result is added has no `max(0, ...)` to hide what another pass's clamp hid (0 / 0 in the cubes' share) | Guard the new output for NaN and infinity. fxc strips `isnan` and `ZeroNaN`: test NaN with a bit test | Read the adding pass's last line |
 | A replacement needed only with a feature on | Keep the game's bytes when off: no `code` on the entry, CSSetShader ours in `on_draw`, the game's back in `on_drawn` | Default state needs no proof then |
@@ -38,6 +38,9 @@ Tone-map and LUT math belongs to `handle-sdr-tonemap-lut`; these are the TW-spec
 | Mistake | Rule | Check |
 |---|---|---|
 | The hand-off from WH2 and WH3's per-map Reinhard broke at mid grey | Match its value and its log-log slope at mid grey | Curve plot |
+| A PsychoV35 fit made on one map's tone numbers | First `tone2.py`'s `tone_<game>.tsv` (the numbers of every weather and lighting file): group the maps by equal numbers, compared as numbers, not as text | One curve check per group |
+| Portraits and 3D UI have a tone mapper of their own (`ps_constant_tone_mapper_with_bloom_and_gamma*`, Rome II `*_3dui_*`), forgotten when the scene's is replaced. Cut in Attila and Thrones (D9123DE1, 83192B6F), WH1 (77B6E6A2), WH2 (1C42B26B), Rome II (151B66CB, 8B2DA6D2); Troy's 596EAF51 is not (two readers said it was), no cut seen in Pharaoh | Decide per game, at the listing's last lines | The ramp test (`handle-sdr-tonemap-lut`'s validation checklist) |
+| `*_gamma_correct_ldr*` builds taken for gaps: they are the game's HDR switch turned off, drawn in none of 678 traces | Not fixed; WH3's builds carry no names, so there a trace decides | `names.tsv` |
 | Per-channel input to the game's SDR curve made white bloom spots | Keep the game's curve as a grade on a max-channel (Neutwo) compressed copy, then undo the scalar (`twattila/tone_mapper.hlsli`) | WARP ramps |
 | Attila's bloom high pass caps luminance at 25: a flat halo in HDR | Extend it logarithmically; WH3 has no cap | Read the bloom PS |
 | Extended's fire came out flat salmon | Its shoulder rolls off per channel above paper white | Fire in a ramp test |
