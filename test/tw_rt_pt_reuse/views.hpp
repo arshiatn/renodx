@@ -103,6 +103,7 @@ struct View {
   std::function<Moment(uint32_t)> at;  // by the frame's number in its play
   uint32_t bounces = 1;                // PtFrame::bounces
   bool shade = true;                   // the light in shade at a path's hits
+  bool sky_first = false;              // PtFrame::sky_first
   bool one_material = false;           // Chain::one_material
   uint32_t sheet = 0;                  // Picture::HangSheet
   bool from_eye = false;               // Picture::scene_eye: the places stand from the camera
@@ -189,6 +190,7 @@ class Stage {
     chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
+    chain.frame.sky_first = view.sky_first;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
@@ -268,6 +270,7 @@ class Stage {
     chain.frame.minimum_throughput = 0.f;
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
+    chain.frame.sky_first = view.sky_first;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
