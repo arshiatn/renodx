@@ -31,7 +31,9 @@
 //    partial_sort by the rays' score, in order, the repeat once. Pharaoh's 64-byte instances: the same light and bits.
 // 6. Light Through Banners' replay: a banner's G-buffer draw drawn again after it: tagged (its depth the scene's) where it
 //    stays in view, not where a later draw covers it, far elsewhere; the depth, targets (one kept at slot 6), shader,
-//    rasterizer, depth and blend states as they were.
+//    rasterizer, depth and blend states as they were. The banners' depth is far again after each present (sss::Update, not
+//    right before a draw: this card then loses 16 x 16 tiles of it) and holds the draws of its own frame alone, all of them,
+//    also once made again (the row off and on).
 // 7. Rows turned off (sss::Update): Coloured Shadows' filter (taken off t50 at the next sun draw), the penumbra, the
 //    lights' objects, the banners' depth let go (their resources' last reference the test's), made again when turned on.
 // 8. Shogun 2's own sun shadow passes (twshogun2completeedition/shaders/sss00 / sss01 / sss02, whose bytes changed since
@@ -93,7 +95,8 @@
 // tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
 // are the default run's, which an x86 process holds); --block-skip-time-small: those rows' code at 480 x 270 (a smoke run).
 // --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner). --block-skip-4k: case 14's 4K forms
-// alone (Attila's and Shogun 2's). --block-skip-before-4k: case 14 alone against 50ba8be34's at 3840 x 2160.
+// alone (Attila's and Shogun 2's). --block-skip-before-4k: case 14 alone against 50ba8be34's at 3840 x 2160. --replay: case 6
+// alone.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1706,6 +1709,64 @@ float4 main(float3 position : POSITION) : SV_Position { return mul(float4(positi
   CHECK(visible > 100 && tagged == visible);
   CHECK(covered > 100 && covered_tagged == 0);
   CHECK(elsewhere_wrong == 0);
+
+  // The frames after it, each behind a present.
+  mock_device.back_buffer.type = reshade::api::resource_type::texture_2d;
+  mock_device.back_buffer.texture.width = W;
+  mock_device.back_buffer.texture.height = H;
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  constexpr UINT BANNER_QUAD = 0;
+  constexpr UINT BOARD_QUAD = 6;
+  const auto draw_frame = [&](const char* name, std::initializer_list<UINT> first_vertices) {
+    context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+    for (const UINT first_vertex : first_vertices) {
+      context->Draw(6, first_vertex);
+      command.arguments.first_vertex = first_vertex;
+      const auto drawn = sss::OnThinDraw.template operator()<sss::ThinShader>(command);
+      REQUIRE(drawn.finalize_callback != nullptr);
+      drawn.finalize_callback(command, nullptr);
+    }
+    const auto frame_depth = ReadTexture<float>(depth.Get());
+    const auto frame_thin = ReadView<float>(runtime.objects.thin_srv.Get());
+    int in_view = 0;
+    int in_view_tagged = 0;
+    int stray = 0;
+    for (size_t pixel = 0; pixel < frame_thin.size(); ++pixel) {
+      if (frame_depth[pixel] < 1.f) {
+        ++in_view;
+        in_view_tagged += matches(frame_thin[pixel], frame_depth[pixel]) ? 1 : 0;
+      } else if (frame_thin[pixel] != 1.f) {
+        ++stray;
+      }
+    }
+    std::printf("   %s: %d pixels in view, %d tagged; elsewhere not far: %d\n", name, in_view, in_view_tagged, stray);
+    CHECK(in_view > 100 && in_view_tagged == in_view);
+    CHECK(stray == 0);
+  };
+  const auto present = [&] {
+    sss::Update(&swapchain, settings);
+    const auto left = ReadView<float>(runtime.objects.thin_srv.Get());
+    const auto left_over = std::ranges::count_if(left, [](float value) { return value != 1.f; });
+    std::printf("   after the present: not far %zu\n", static_cast<size_t>(left_over));
+    CHECK(left_over == 0);
+  };
+  present();
+  draw_frame("the board alone", {BOARD_QUAD});
+  present();
+  draw_frame("the banner alone", {BANNER_QUAD});
+  present();
+  draw_frame("the board, then the banner", {BOARD_QUAD, BANNER_QUAD});
+  present();
+  // Held here, so that the new one is no memory of the one cleared.
+  const ComPtr<ID3D11Texture2D> let_go = runtime.objects.thin_texture;
+  settings.thin_light = 0.f;
+  sss::Update(&swapchain, settings);
+  settings.thin_light = 0.35f;
+  sss::Update(&swapchain, settings);
+  REQUIRE(!runtime.objects.thin_texture);
+  draw_frame("the banner in a depth made again", {BANNER_QUAD});
+  CHECK(runtime.objects.thin_texture != let_go);
 }
 
 static void TestRowsTurnedOff() {
@@ -6682,6 +6743,11 @@ int main(int argc, char** argv) {
     TestLightFormsGpu(argv[1]);
     TestLightFormsCut(3840, 2160);
     TestLitOutput(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--replay") {
+    TestReplay();
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
