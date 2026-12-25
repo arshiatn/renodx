@@ -30,6 +30,9 @@ float SmokeDisc(float2 at)
   return 0.7f * (1.f - smoothstep(0.f, 0.75f, length(at * 2.f - 1.f)));
 }
 
+// A card whose own light is stronger is a flame, a spark or lightning, not smoke. The game's `emissive`, in the running game's table as in
+// its files: 0 to 0.9 in its smoke and dust, 2 in a sand storm, 15 to 90 in its fires.
+static const float SMOKE_FLAME = 4.f;  // [OURS OP-457: a gap in the game's own numbers; its fires share the smoke's blend]
 static const uint SMOKE_WHOLE = 0xFFFFu;  // no hit texture's id (hit_textures.h HIT_TEXTURE_COUNT)
 
 struct SmokeWords

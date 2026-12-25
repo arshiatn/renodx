@@ -130,6 +130,12 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     // The quads' corners are the world's, the ray may start from the eye (rt_d3d12.hpp eye_): the instance's rows say.
     const float3 start = query.CandidateObjectRayOrigin();
     const SmokeWords smoke = SmokeWordsOf(records[record_index], quad);
+#if !defined(SMOKE_LIT)
+    // A torch's ray: a flame is the light itself and takes nothing from it, or a big fire would lose half of its own [NV: RTXDI ends the
+    // ray before its emitter; RTX Remix a437ee8 visibility.slangh:405: no particle casts a shadow, and rtx_instance_manager.cpp:1488-1494
+    // keeps those that shine apart from the rest]. The smoke round it does dim it.
+    if (smoke.own_light > SMOKE_FLAME) continue;
+#endif
     SmokeQuad card = SmokeQuadAt(record_index, quad, smoke, toward_sun);
     const float3 centre = card.middle - SmokeToMiddle(card, smoke.pivot);
     const float3 to = normalize(centre - (viewer + (start - origin)));

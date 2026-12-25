@@ -77,7 +77,7 @@
   little coarser close to it, none past 1 km. Rays are exact, but slower in thick smoke; Rays: Maximum also in the fog. A value
   saved at the old default (Medium, or Ultra from the RT/PT preset) goes to Shadow Map once. (Not run in game.)
 - New (64-bit): at the Rays steps each puff's shadow has the game's own picture of it, not a round disc. **Smoke Shadows** also
-  dim **Path-Traced Torch Light** behind smoke, at every step. (Not run in game.)
+  dim **Path-Traced Torch Light** behind smoke, at every step, but not behind flames. (Not run in game.)
 - Fixed: **Smoke Shadows** without rays, and at the step Shadow Map: a puff darkens what stands inside it bit by bit, as rays do.
   Its shade ended in a straight line where smoke stands on the ground. No lighter seam across the shade with a zoomed camera.
   Campaign map: small smoke casts a shadow too, and the sea takes the shade at the water. **Smoke Shadow Map Quality** also
