@@ -5179,7 +5179,7 @@ class RtScene12 {
     ID3D12Resource* places = nullptr;
     if (playback_.places_count > 1) {
       auto& turn = playback_.places_turn;
-      const bool water_kept = (block->rt_reflection_flags & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0;
+      const bool water_kept = (block->rt_path_flags & dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS) != 0;
       if (!request.has_places) {
         // As the last request had them.
       } else if (request.header.request == 1) {
