@@ -649,6 +649,7 @@ inline void Update(const Sliders& sliders) {
     objects.map_uav.Reset();
     objects.map_srv.Reset();
     objects.width = 0;
+    objects.shade_size = {};
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
     objects.late_uav.Reset();
