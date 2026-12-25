@@ -2,6 +2,7 @@
 // tracing's stream output (rt_core.hpp, SceneShader::sun_facing): the card turned to the sun instead of the camera and
 // showing the tree from there, so its shadow keeps its shape and does not swing with the view. t0: rt_sun, its first
 // texel the direction toward the sun.
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 
 Texture2D<float4> t_rt_sun : register(t0);

@@ -1370,6 +1370,7 @@ int main(int argc, char** argv) {
     double largest = 0.0;
     double largest_turned = 0.0;
     uint64_t uv_off = 0;
+    uint64_t uv_cut_off = 0;
     for (size_t corner = 0; ok && corner < corners; ++corner) {
       for (size_t axis = 0; axis < 3; ++axis) {
         largest = std::max(largest, std::abs(double(world.values[(corner * 4) + axis]) - capture.values[(corner * 4) + axis]));
@@ -1379,17 +1380,19 @@ int main(int argc, char** argv) {
       for (size_t axis = 0; axis < 2; ++axis) {
         const float game_uv = uv.values[(corner * 2) + axis];
         const float captured = HalfValue((packed >> (axis * 16)) & 0xFFFFu);
-        // The capture's half, or the next one down / up (its own float of the UV may round a step apart before the cut).
+        // The nearest half (RT_CAPTURE_UV_NEAREST; its own float of the UV may be a few of a float's last bits apart). The CONTROL: cut off.
         const float step = std::abs(HalfValue(HalfBits(game_uv) + 1u) - HalfValue(HalfBits(game_uv)));
-        if (std::abs(game_uv - captured) > step * 1.01f) ++uv_off;
+        if (std::abs(game_uv - captured) > step * 0.505f) ++uv_off;
+        if (std::abs(game_uv - HalfValue(HalfBits(game_uv))) > step * 0.505f) ++uv_cut_off;
       }
     }
     const bool a = ok && largest <= 2e-4;
     const bool u = ok && uv_off == 0;
     const bool n = capture.primitives == SOLDIERS * 2;
-    const bool c = ok && largest_turned > 0.1;
+    const bool c = ok && largest_turned > 0.1 && uv_cut_off > corners / 2;
     std::printf("  A corners %zu (%u), largest difference %.2e m (<= 2e-4)\n", corners, SOLDIERS * 6, largest);
-    std::printf("  U UVs off by more than a half's step: %llu (0)\n", static_cast<unsigned long long>(uv_off));
+    std::printf("  U UVs off by more than half a half's step: %llu (0); CONTROL cut off: %llu (> %zu)\n", static_cast<unsigned long long>(uv_off),
+                static_cast<unsigned long long>(uv_cut_off), corners / 2);
     std::printf("  N the capture's triangles %llu (%u: 2 a soldier)\n", static_cast<unsigned long long>(capture.primitives), SOLDIERS * 2);
     std::printf("  C CONTROL the camera turned 90 degrees: largest difference %.2f m (> 0.1)\n", largest_turned);
     const bool passed = a && u && n && c;

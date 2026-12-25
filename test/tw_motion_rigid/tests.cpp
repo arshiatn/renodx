@@ -39,6 +39,11 @@
 //   T-RING  5,000 moving draws a frame: no ring taken again within three frames. CONTROL: 8 rings.
 //   T-BAN   a banner at rest, the time advancing: its sway within 1e-3 px of the game's shader at both times.
 //           CONTROL: no past (the camera's motion alone).
+//   T-GRASS the grass's motion where the eye flies towards it (30 m/s at 60 frames a second): a blade is as high as its distance
+//           says, so last frame's place is the game's shader's with last frame's clock AND eye, within T-WORD's 1e-2 px, in the draw
+//           and in the version for drawing it again; on a cut the camera's motion alone (this frame's clock and eye). Printed: how
+//           far this frame's eye would put it off, over 0.1 px or the row says nothing. CONTROLS: this frame's eye in the shader;
+//           last frame's eye kept on a cut (run.ps1 eye_kept_on_cut).
 //   T-WORD  the word as the design's table has it, on a first frame, with a past, on a cut and after it: rigid objects in the draw
 //           and with a refused pixel shader (not drawn again with the word: none of their own, ruling V32), a mover in the draw
 //           behind a transparency pass (unordered access views: the pass not drawn again, the mover's word kept; CONTROL: drawn
@@ -110,6 +115,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -186,21 +192,26 @@ struct Change {
 
 struct FolderInclude : ID3DInclude {
   std::vector<Change>* changes = nullptr;
-  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
-    std::string text = Read(name);
+  std::map<const void*, std::filesystem::path> folders;  // of the files being read: an include's path is from its own file
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID from, LPCVOID* data, UINT* bytes) override {
+    const auto known = folders.find(from);
+    const std::filesystem::path path = (known != folders.end() ? known->second : std::filesystem::path(shader_folder)) / name;
+    std::string text = Read(path);
     if (text.empty()) return E_FAIL;
     auto* copy = new char[text.size()];
     std::memcpy(copy, text.data(), text.size());
     *data = copy;
     *bytes = static_cast<UINT>(text.size());
+    folders[copy] = path.parent_path();
     return S_OK;
   }
   HRESULT __stdcall Close(LPCVOID data) override {
+    folders.erase(data);
     delete[] static_cast<const char*>(data);
     return S_OK;
   }
-  std::string Read(const std::string& name) const {
-    std::ifstream file(shader_folder + "\\" + name, std::ios::binary);
+  std::string Read(const std::filesystem::path& path) const {
+    std::ifstream file(path, std::ios::binary);
     std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     if (changes == nullptr) return text;
     for (Change& change : *changes) {
@@ -235,7 +246,7 @@ static std::vector<uint8_t> CompileText(const std::string& text, const std::stri
 static std::vector<uint8_t> CompileFile(const std::string& stem, std::vector<Change>* changes = nullptr) {
   FolderInclude include;
   include.changes = changes;
-  const std::string text = include.Read(stem + ".hlsl");
+  const std::string text = include.Read(std::filesystem::path(shader_folder) / (stem + ".hlsl"));
   Require(!text.empty(), (stem + " missing").c_str());
   return CompileText(text, stem, stem.substr(stem.find('.') + 1), changes);
 }
@@ -258,6 +269,8 @@ struct Row {
 };
 static const Row RIGID_SM3 = {"rigid_sm3", "vs_4_0", 0x347F3DD9};
 static const Row BANNER = {"rigid_blend_wind_sm3", "vs_4_0", 0x10FE7EBC};
+static const Row GRASS_SM5 = {"grass00", "vs_5_0", 0xF3741248, om::MotionKind::WIND};
+static const Row GRASS_SM4 = {"grass01", "vs_4_0", 0x01FA9CDE, om::MotionKind::WIND};
 static const Row LEAF = {"leaf_sm3", "vs_4_0", 0x46C616F0, om::MotionKind::WIND};
 static const Row SOLDIER = {"unit_sm3", "vs_4_0", 0x5F9CD405, om::MotionKind::UNIT, "motion_unit_point"};
 static const Row SOLDIER_FOUR_BONES = {"unit_4_bones_sm3", "vs_4_0", 0x0ECFE74C, om::MotionKind::UNIT, "motion_unit_point_4_bones"};
@@ -280,6 +293,15 @@ static bool camera_jitters = false;
 static std::array<float, 2> camera_jitter = {};
 static bool camera_eye_left_out = false;  // a control's: the host's view without the eye
 
+// Where a camera's rows put its eye (right, up x 16 / 9 and forward, each with the eye's place along it, negative).
+static std::array<float, 4> EyeOf(const Matrix& camera) {
+  std::array<float, 4> eye = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    eye[axis] = -((camera[3] * camera[axis]) + (camera[7] * camera[4 + axis] * (81.f / 256.f)) + (camera[15] * camera[12 + axis]));
+  }
+  return eye;
+}
+
 static bool MakeView(ID3D11Buffer*, om::View* view) {
   *view = {.frame = frame_number,
            .width = WIDTH,
@@ -290,10 +312,8 @@ static bool MakeView(ID3D11Buffer*, om::View* view) {
                          .game_jitter = {camera_jitter[0], camera_jitter[1], 0.f, 0.f}},
            .camera_cut = camera_cut};
   if (!camera_eye_left_out) {
-    // Where the rows put the eye (right, up x 16 / 9 and forward, each with the eye's place along it, negative).
-    for (size_t axis = 0; axis < 3; ++axis) {
-      view->constants.eye[axis] = -((camera_now[3] * camera_now[axis]) + (camera_now[7] * camera_now[4 + axis] * (81.f / 256.f)) + (camera_now[15] * camera_now[12 + axis]));
-    }
+    view->constants.eye = EyeOf(camera_now);
+    view->constants.previous_eye = EyeOf(camera_before);
   }
   return true;
 }
@@ -498,9 +518,10 @@ static void Start(Host* host, const Row& row, bool follows = true) {
   cut_told = false;
 }
 
-// The game's constants (camera_VS_PS c9-c12, c26.x).
-static void UploadCamera(const Matrix& camera, float time) {
+// The game's constants (camera_VS_PS c0, c9-c12, c26.x). `seen_from`: another camera's eye in c0.
+static void UploadCamera(const Matrix& camera, float time, const Matrix* seen_from = nullptr) {
   std::array<float, 36 * 4> constants = {};
+  std::ranges::copy(EyeOf(seen_from != nullptr ? *seen_from : camera), constants.begin());
   std::ranges::copy(camera, constants.begin() + (9 * 4));
   // As anti_aliasing.hpp JitterCamera.
   for (size_t component = 0; component < 4; ++component) {
@@ -1458,6 +1479,98 @@ static void TestBanner() {
   run(&host, "T-BAN a banner at rest", false);
   Host changed = MakeHost(BANNER, true, true, {{"    MotionSetKnown(past.record != 0u);", "    MotionSetKnown(false);"}});
   run(&changed, "CONTROL T-BAN the camera's motion alone must fail", true);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- T-GRASS
+
+static void TestGrass() {
+  constexpr int FRAMES = 24;
+  constexpr int CUT = 12;
+  const auto run = [](const Row& row, const std::string& name, const std::vector<Change>& changes) {
+    Host host = MakeHost(row, true, true, changes);
+    Start(&host, row);
+    // shared.h's SI (b13): Grass Height Distance 1, the game's.
+    std::array<float, 1024> injected = {};
+    injected.fill(1.f);
+    const auto injection = MakeBuffer(sizeof(injected), D3D11_BIND_CONSTANT_BUFFER, injected.data());
+    context->VSSetConstantBuffers(13, 1, injection.GetAddressOf());
+    // One blade's tip, a metre over its root, that bends in the wind (COLOR0's alpha).
+    std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 3, 1.f);
+    const auto put = [&](const std::string& semantic, std::span<const float, 4> value) {
+      for (size_t of = 0; of < 3; ++of) std::ranges::copy(value, vertex.begin() + static_cast<std::ptrdiff_t>(((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4));
+    };
+    const Rows rows = At(1.0, 0.5, 0.0, 0.4);
+    put("POSITION0", std::array{0.1f, 1.f, 0.05f, 1.f});
+    for (size_t at = 0; at < 3; ++at) put("TEXCOORD" + std::to_string(at + 1), std::span(rows).subspan(at * 4).first<4>());
+    const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+    const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
+    const auto motions = MakeBuffer(32, D3D11_BIND_STREAM_OUTPUT);
+    // The version for drawing it again: its two clip positions, the draw's hold render pixels.
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 2> CLIPS = {{{.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4},
+                                                                 {.SemanticName = "TEXCOORD", .SemanticIndex = 1, .ComponentCount = 4}}};
+    constexpr UINT STRIDE = 32;
+    ComPtr<ID3D11VertexShader> again;
+    ComPtr<ID3D11GeometryShader> again_out;
+    Require(SUCCEEDED(device->CreateVertexShader(host.motion_code.data(), host.motion_code.size(), nullptr, again.GetAddressOf())), "the grass's second version");
+    Require(SUCCEEDED(device->CreateGeometryShaderWithStreamOutput(host.motion_code.data(), host.motion_code.size(), CLIPS.data(), static_cast<UINT>(CLIPS.size()), &STRIDE, 1,
+                                                                   D3D11_SO_NO_RASTERIZED_STREAM, nullptr, again_out.GetAddressOf())), "its stream output");
+    std::array<double, 2> largest = {};  // the draw's, the second version's
+    double eye_apart = 0.0;
+    bool words_right = true;
+    // A frame without the draw, so that the first one with it has a camera before it.
+    BeginFrame(Camera(0.f, 1.5f, -20.5f), 1.f / 60.f);
+    EndFrame();
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(Camera(0.02f * static_cast<float>(frame), 1.5f, -20.f + (0.5f * static_cast<float>(frame))), 1.f / 60.f);
+      cut_told = frame == CUT;
+      const auto game_position = [&](const Matrix& camera, float time, const Matrix* seen_from = nullptr) {
+        UploadCamera(camera, time, seen_from);
+        return GamePosition(host, vertices.Get(), instances.Get());
+      };
+      const auto then = (cut_told ? game_position(camera_before, time_now, &camera_now) : game_position(camera_before, time_before));
+      const auto from_now = game_position(camera_before, time_before, &camera_now);
+      const auto now = game_position(camera_now, time_now);
+      BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+      Command command = MakeCommand(host, 3, 1, 0);
+      bool draw_again = false;
+      Require(om::internal::DrawObjectMotion(command, &draw_again), "the grass's draw");
+      std::array<std::array<float, 8>, 2> written = {};
+      StreamPoints(host.motions_out.Get(), motions.Get(), 1, 0);
+      std::memcpy(written[0].data(), ReadBuffer(motions.Get(), 32).data(), 32);
+      ComPtr<ID3D11VertexShader> drawn;
+      context->VSGetShader(drawn.GetAddressOf(), nullptr, nullptr);
+      context->VSSetShader(again.Get(), nullptr, 0);
+      StreamPoints(again_out.Get(), motions.Get(), 1, 0);
+      std::memcpy(written[1].data(), ReadBuffer(motions.Get(), 32).data(), 32);
+      context->VSSetShader(drawn.Get(), nullptr, 0);
+      EndFrame();
+      for (size_t axis = 0; axis < 2; ++axis) {
+        const double scale = (axis == 0 ? 0.5 * WIDTH : -0.5 * HEIGHT);
+        const auto place = [&](const std::array<float, 4>& clip) { return static_cast<double>(clip[axis]) / clip[3] * scale; };
+        for (size_t version = 0; version < written.size(); ++version) {
+          const auto& motion = written[version];
+          const double moved = ((static_cast<double>(motion[4 + axis]) / motion[7]) - (static_cast<double>(motion[axis]) / motion[3])) * (version == 0 ? 1.0 : scale);
+          const double error = std::abs(moved - (place(then) - place(now)));
+          largest[version] = std::max(largest[version], std::isfinite(error) ? error : 1e9);
+          words_right = words_right && (cut_told ? motion[2] < 0.f : motion[2] > 0.f);
+        }
+        if (!cut_told) eye_apart = std::max(eye_apart, std::abs(place(then) - place(from_now)));
+      }
+    }
+    const bool control = !changes.empty() || !control_header.empty();
+    const bool good = words_right && largest[0] <= 1e-2 && largest[1] <= 1e-2 && eye_apart > 0.1;
+    Check(control ? !good && eye_apart > 0.1 : good, name,
+          std::format("{}: the largest error {:.2e} px in the draw, {:.2e} px in the version for drawing it again (bar 1e-2), known but on the cut {}, this frame's eye would be up to {:.2f} px off",
+                      row.name, largest[0], largest[1], words_right, eye_apart));
+  };
+  for (const Row& row : {GRASS_SM5, GRASS_SM4}) {
+    if (!control_header.empty()) {
+      run(row, "CONTROL T-GRASS " + control_header + " must fail", {});
+      continue;
+    }
+    run(row, "T-GRASS the eye flies towards a blade", {});
+    run(row, "CONTROL T-GRASS this frame's eye must fail", {{"motion_camera = motion_previous_eye.xyz;", "motion_camera = camera_position;"}});
+  }
 }
 
 // ------------------------------------------------------------------------------------------------- T-WORD, T-PIC, T-OLD
@@ -5303,7 +5416,7 @@ int main(int argc, char** argv) try {
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
-      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
+      {"banner", TestBanner}, {"grass", TestGrass}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
       {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},

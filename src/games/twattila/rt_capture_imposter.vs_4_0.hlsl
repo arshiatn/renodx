@@ -1,6 +1,7 @@
 // Attila's sprite soldiers (the game's imposter.hlsl vs30_main, 0x1B9E7692) with their world position and UV for ray
 // tracing's stream output (rt_core.hpp, SceneShader::sun_facing): the card turned to the sun instead of the camera, so its
 // shadow keeps its width and does not swing with the view. t0: rt_sun, its first texel the direction toward the sun.
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 
 cbuffer camera_VS_PS : register(b0)

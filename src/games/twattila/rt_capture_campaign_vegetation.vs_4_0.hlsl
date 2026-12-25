@@ -1,6 +1,7 @@
 // Attila's campaign plants and forests (the game's rigidcampaignvegetation vs30_main, 0x924D7813 and 0x819A414C) with their
 // world position and UV for ray tracing's stream output (rt_core.hpp). Standing: the game leans each plant by the camera's
 // height so that it shows from above; leaning with the camera its shadow would swing and its mesh change every frame.
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 
 void main(
