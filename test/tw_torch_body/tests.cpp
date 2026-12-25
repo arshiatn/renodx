@@ -641,9 +641,11 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
              DrawOurs(&list, pixel_shader, game);
              const Picture ours_constant = draw_arms::ReadPicture(target.Get());
              const Apart constant_apart = draw_arms::Compare(theirs_constant, ours_constant);
-             const Apart rounding = draw_arms::Compare(theirs, theirs_constant);
-             std::printf("  %s: the game's own ball with and without interpolation: %zu texels apart, %u steps at most, %s\n", what.c_str(), rounding.texels, rounding.steps,
-                         Direction(theirs_constant, theirs).c_str());
+             for (const auto& [name, picture] : {std::pair{"the game's own ball", &theirs}, std::pair{"our body", &ours_picture}}) {
+               const Apart rounding = draw_arms::Compare(*picture, theirs_constant);
+               std::printf("  %s: %s with and without interpolation: %zu texels apart, %u steps at most, %s\n", what.c_str(), name, rounding.texels, rounding.steps,
+                           Direction(theirs_constant, *picture).c_str());
+             }
              Check(constant_apart.texels == 0 && draw_arms::Compare(theirs_constant, dark).texels != 0, "T1c " + what + ": without interpolation the light is the game's, bit for bit",
                    std::format("{} texels, {} steps at most, {}", constant_apart.texels, constant_apart.steps, Direction(theirs_constant, ours_constant)));
              if (shaded >= 1'000'000) {

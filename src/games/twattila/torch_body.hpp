@@ -152,7 +152,10 @@ static const float* row = nullptr;  // Install's
       game.depth_state->GetDesc(&desc);
     }
     // The game's: no depth test, and a stencil that is only asked. (Its write mask holds ALL: with the test on, ours must not write.)
-    if (desc.DepthEnable == FALSE && desc.FrontFace.StencilPassOp == D3D11_STENCIL_OP_KEEP && desc.BackFace.StencilPassOp == D3D11_STENCIL_OP_KEEP) {
+    const auto only_asks = [](const D3D11_DEPTH_STENCILOP_DESC& face) {
+      return face.StencilPassOp == D3D11_STENCIL_OP_KEEP && face.StencilFailOp == D3D11_STENCIL_OP_KEEP;
+    };
+    if (desc.DepthEnable == FALSE && only_asks(desc.FrontFace) && only_asks(desc.BackFace)) {
       desc.DepthEnable = TRUE;
       desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
       desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
