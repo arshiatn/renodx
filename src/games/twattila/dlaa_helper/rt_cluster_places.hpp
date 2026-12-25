@@ -146,8 +146,7 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
 
 // What a request asks for, counted before anything grows or is placed [NV: vk_animated_clusters 497b6d0
 // renderer_raytrace_clusters.cpp:836-851, :900-903, the sum of all sizes, then the room, then the addresses]. An upper bound:
-// what a full pool or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit). Captured grass is
-// counted from the first capture on that may find no room for its UVs.
+// what the vertex buffer or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit).
 struct RequestCount {
   struct Blocks {
     uint64_t clusters = 0;
@@ -157,9 +156,8 @@ struct RequestCount {
   uint64_t templated = 0;
   uint64_t built = 0;     // the draws' from triangles
   uint64_t captured = 0;  // the captures', from triangles too
-  uint64_t masked_triangles = 0;  // of the alpha-tested draws, then of the captures up to the one being counted
-  Blocks placed = {};             // the templated draws' without a still copy
-  Blocks swaying = {};            // and those' with one
+  Blocks placed = {};     // the templated draws' without a still copy
+  Blocks swaying = {};    // and those' with one
 
   void AddDraw(const ClusterPlaces& places, uint64_t clusters, uint32_t instances, bool from_templates, bool still_copy) {
     if (!from_templates) {
@@ -176,13 +174,8 @@ struct RequestCount {
     }
   }
 
-  // `grass`: alpha-tested, in no cluster while its UVs find room in the slot's `uvs`; without them it loses its alpha test and
-  // becomes clusters. The UVs go out in the captures' order behind the draws', so what was asked up to it (`masked_triangles`, its own
-  // among them) says whether it can miss them.
-  void AddCapture(uint32_t triangles, uint32_t cluster_triangles, bool grass, uint64_t uvs) {
-    if (grass && masked_triangles * 3 <= uvs) return;
-    captured += (triangles + cluster_triangles - 1) / cluster_triangles;
-  }
+  // Not smoke, the cards only the sun meets or alpha-tested grass: they are in no cluster (rt_d3d12.hpp CapturePart).
+  void AddCapture(uint32_t triangles, uint32_t cluster_triangles) { captured += (triangles + cluster_triangles - 1) / cluster_triangles; }
 };
 
 inline constexpr uint32_t CLUSTER_STEP = 8192;

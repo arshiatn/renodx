@@ -251,7 +251,6 @@ enum class Fault : uint8_t {
   OPENING_BEFORE_POOLS,      // its list runs before the templates' pool is mapped
   OPENING_AT_REQUEST_FENCE,  // its list signals the request's own fence value: what the request frees goes out at once
   COUNTED_BEFORE_ANSWER,     // the count made before the opening's list
-  GRASS_NEVER_COUNTED,       // captured grass that finds no room for its UVs becomes clusters
   GROWN_PAST_LIMIT,          // GrownRoom without the card's limit
   PROMISED_LEFT_OUT,         // a mesh's later draws, once its first one is in
   GRASS_OWED_NOTHING,        // grass without a still copy that comes behind a swaying draw
@@ -300,7 +299,6 @@ constexpr uint32_t TEMPLATE_BUILDS = 16384;
 constexpr uint32_t TEMPLATE_PLACES = 12288;  // few, so that the random requests cut the pool
 constexpr uint32_t CLUSTER_LIMIT = 1u << 20;
 constexpr size_t SLOTS = 3;
-constexpr uint32_t UVS = 30000;          // a slot's, for alpha-tested triangles
 constexpr uint32_t STILL_REQUESTS = 32;  // a plant that stood still sways again after so many requests with room to spare
 
 // The driver's answer for an IMPLICIT batch, more than its parts' (DirectX-Specs Raytracing2.md:542 allows it; an RTX 5090's is
@@ -317,9 +315,7 @@ struct Draw {
 
 struct Frame {
   std::vector<Draw> draws;
-  uint32_t captures = 0;         // their clusters
-  uint32_t grass_triangles = 0;  // a captured grass's, drawn while its UVs find room
-  uint32_t grass_captures = 1;   // so many of them, behind the other captures
+  uint32_t captures = 0;      // their clusters
   bool opening = true;        // the room may grow inside the request
   bool room_held = false;     // where only plants with a still copy need it, its heaps are still on the worker
   bool room_refused = false;  // the card has no memory for a bigger room of clusters
@@ -551,12 +547,7 @@ class Model {
         const Set& set = sets.at(draw.set);
         count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, by_templates(set), draw.still_copy);
       }
-      const uint64_t uvs = (fault_ == Fault::GRASS_NEVER_COUNTED) ? UINT64_MAX : UVS;
-      count.AddCapture(frame.captures, 1, false, uvs);
-      for (uint32_t capture = 0; capture < frame.grass_captures; ++capture) {
-        count.masked_triangles += frame.grass_triangles;
-        count.AddCapture(frame.grass_triangles, 2, true, uvs);
-      }
+      count.AddCapture(frame.captures, 1);
       return count;
     };
     RequestCount count;
@@ -806,16 +797,8 @@ class Model {
         machine.findings.push_back({Rule::PLANTS_LAST, std::format("request {}: set {} sways, {} of {} clusters from triangles have room", request_, key, built_asked, built_wanted)});
       }
     }
-    // The captures behind the draws of their run, the grass among them where its UVs find no room.
-    uint32_t captures = frame.captures;
-    uint32_t uvs_used = 0;
-    for (uint32_t capture = 0; capture < frame.grass_captures; ++capture) {
-      if (uvs_used + (frame.grass_triangles * 3) <= UVS) {
-        uvs_used += frame.grass_triangles * 3;
-      } else {
-        captures += (frame.grass_triangles + 1) / 2;
-      }
-    }
+    // The captures behind the draws of their run.
+    const uint32_t captures = frame.captures;
     if (asked_templated > count.templated || asked_built + captures > built_wanted) {
       machine.findings.push_back({Rule::COUNTED, std::format("{} and {} clusters asked for, {} and {} counted", asked_templated, asked_built + captures, count.templated, built_wanted)});
     }
@@ -1445,12 +1428,9 @@ void TestNumbers() {
   RequestCount refused_count;
   refused_count.AddDraw(refused_places, 2, 1, true, false);
   Check(refused_count.placed.known == 2 * MOST_BLOCKS && refused_count.placed.waiting_clusters == 0, "count: a set whose question was refused waits for nothing");
-  count.AddCapture(129, 128, false, 300);
-  for (uint32_t capture = 0; capture < 100; ++capture) {
-    count.masked_triangles += (capture < 99) ? 1 : 5;
-    count.AddCapture((capture < 99) ? 1 : 5, 2, true, 300);
-  }
-  Check(count.built == 8 && count.captured == 5, "count: of 100 captured grasses only the last one, past the UVs");
+  count.AddCapture(129, 128);
+  count.AddCapture(85, 85);
+  Check(count.built == 8 && count.captured == 3, "count: the captures' clusters, their last ones partial");
 }
 
 // ---- The planted faults ----
@@ -1851,16 +1831,6 @@ const std::vector<Planted> PLANTED = {
           Repeat(model, 2, {.draws = {{1, 4}, {2, 4}}, .captures = 100, .ask_and_wait = true, .refuse_templates = true});
         },
         .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 0; },
-    },
-    {
-        .name = "S5 captured grass never counted (its UVs find no room)",
-        .fault = Fault::GRASS_NEVER_COUNTED,
-        .rule = Rule::COUNTED,
-        .scene = [](Model* model) {
-          model->Send(1, 100);
-          Repeat(model, 2, {.draws = {{1, 4}}, .captures = 100, .grass_triangles = UVS / 3});
-          Repeat(model, 2, {.draws = {{1, 4}}, .captures = 100, .grass_triangles = (UVS / 3) + 1});
-        },
     },
     // A 12 GB card's limit; sea1's clusters.
     {
@@ -2428,8 +2398,6 @@ void TestRandom() {
       }
       Frame frame = {
           .captures = (below(3) == 0) ? 0 : below((below(6) == 0) ? 40000 : 3000),
-          .grass_triangles = below(12000),
-          .grass_captures = 1 + below(3),
           .opening = request < 10 || below(4) == 0,
           .room_held = below(2) == 0,
           .ask_and_wait = below(3) != 0,
