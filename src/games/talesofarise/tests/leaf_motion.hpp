@@ -19,7 +19,7 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -906,21 +906,22 @@ class Shipped {
       }
       // An object that stands has the same rows twice; where a shader keeps the last ones, and which flag says that it has them, its own answer
       // tells: with last frame's View the same as this frame's, its two places are one.
+      const Streamed epics = MakeStreamed(code, "TEXCOORD", {6, 7});
+      if (!epics.output) {
+        others["no TEXCOORD6 and 7"].push_back(name);
+        continue;
+      }
       std::string answer = "its two places differ on a still picture";
       for (uint32_t variant = 0; variant < 8 && answer.starts_with("its two"); ++variant) {
-        const auto epic = Stream(code, code, layout, true, variant, {"TEXCOORD", "TEXCOORD"}, {6, 7});
-        if (epic.empty()) {
-          answer = "no TEXCOORD6 and 7";
-          break;
-        }
+        const auto epic = Stream(epics, code, layout, true, variant);
         size_t finite = 0;
         if (Apart(epic, epic, true, &finite) > 1e-4f) continue;
         if (finite < POINTS / 2) {
           answer = "no finite places";
           break;
         }
-        const auto moved = Stream(code, code, layout, false, variant, {"TEXCOORD", "TEXCOORD"}, {6, 7});
-        const auto ours = Stream(patched, code, layout, false, variant, {"MOTION", "MOTION"}, {0, 1});
+        const auto moved = Stream(epics, code, layout, false, variant);
+        const auto ours = Stream(MakeStreamed(patched, "MOTION", {0, 1}), code, layout, false, variant);
         const float off = Apart(moved, ours, false, &finite);
         const float way = Apart(moved, moved, true, &finite);
         if (off > 1e-4f) {
@@ -1014,6 +1015,11 @@ class Shipped {
     std::array<std::array<uint32_t, 4>, ATTRIBUTES> integers;
   };
   using Places = std::array<Row, 2>;
+  // A vertex shader whose two places are streamed out.
+  struct Streamed {
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    ComPtr<ID3D11GeometryShader> output;
+  };
 
   static std::string Name(uint32_t hash) { return std::format("{:08X}", hash); }
 
@@ -1091,20 +1097,23 @@ class Shipped {
     }
   }
 
-  // The two places `shader` gives the first points; empty: it has no such outputs. `game`: the game's shader it was made from.
-  std::vector<Places> Stream(const Code& shader, const Code& game, const twattila::unreal_meshes::Layout& layout, bool same_view, uint32_t variant,
-                             const std::array<const char*, 2>& names, const std::array<UINT, 2>& indices) const {
+  // No `output`: it has no such outputs.
+  Streamed MakeStreamed(const Code& shader, const char* name, const std::array<UINT, 2>& indices) const {
     const std::array<D3D11_SO_DECLARATION_ENTRY, 3> entries = {{
-        {.SemanticName = names[0], .SemanticIndex = indices[0], .ComponentCount = 4},
-        {.SemanticName = names[1], .SemanticIndex = indices[1], .ComponentCount = 2},
-        {.SemanticName = names[1], .SemanticIndex = indices[1], .StartComponent = 3, .ComponentCount = 1},
+        {.SemanticName = name, .SemanticIndex = indices[0], .ComponentCount = 4},
+        {.SemanticName = name, .SemanticIndex = indices[1], .ComponentCount = 2},
+        {.SemanticName = name, .SemanticIndex = indices[1], .StartComponent = 3, .ComponentCount = 1},
     }};
     constexpr UINT STRIDE = 7 * sizeof(float);
-    ComPtr<ID3D11GeometryShader> streamed;
+    Streamed made;
     if (FAILED(stage_.Native()->CreateGeometryShaderWithStreamOutput(shader.data(), shader.size(), entries.data(), static_cast<UINT>(entries.size()), &STRIDE, 1,
-                                                                     D3D11_SO_NO_RASTERIZED_STREAM, nullptr, streamed.GetAddressOf()))) return {};
-    ComPtr<ID3D11VertexShader> vertex_shader;
-    warp::Check(stage_.Native()->CreateVertexShader(shader.data(), shader.size(), nullptr, vertex_shader.GetAddressOf()));
+                                                                     D3D11_SO_NO_RASTERIZED_STREAM, nullptr, made.output.GetAddressOf()))) return {};
+    warp::Check(stage_.Native()->CreateVertexShader(shader.data(), shader.size(), nullptr, made.vertex_shader.GetAddressOf()));
+    return made;
+  }
+
+  // The two places a shader gives the first points. `game`: the game's shader it was made from.
+  std::vector<Places> Stream(const Streamed& shader, const Code& game, const twattila::unreal_meshes::Layout& layout, bool same_view, uint32_t variant) const {
     std::vector<Row> view = view_;
     Moment now = {.camera = {.place = {5.f, 2.f, -603.f}, .yaw = 0.02f}, .time = 3.7f};
     Moment last = {.camera = {.place = {1.f, 0.f, -600.f}, .yaw = 0.01f}, .time = 3.5f};
@@ -1132,8 +1141,8 @@ class Shipped {
     Bind(game, layout, stage_.Buffer(view, D3D11_BIND_CONSTANT_BUFFER).Get(), stage_.Buffer(rows, D3D11_BIND_CONSTANT_BUFFER).Get(),
          stage_.Buffer(first_rows, D3D11_BIND_CONSTANT_BUFFER).Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-    context->GSSetShader(streamed.Get(), nullptr, 0);
+    context->VSSetShader(shader.vertex_shader.Get(), nullptr, 0);
+    context->GSSetShader(shader.output.Get(), nullptr, 0);
     const auto output = stage_.Buffer(std::vector<std::array<float, 7>>(POINTS), D3D11_BIND_STREAM_OUTPUT);
     constexpr UINT OFFSET = 0;
     context->SOSetTargets(1, output.GetAddressOf(), &OFFSET);
@@ -1293,19 +1302,28 @@ Texture2D<float> depth : register(t0); Texture2D<uint2> stamps : register(t1); R
 // `arguments`: the add-on's source folder; then, for the games' own shaders, their folder and the three lists.
 inline int Run(const Game& game, std::span<wchar_t* const> arguments) {
   try {
+    std::cout << std::unitbuf;
+    const auto began = std::chrono::steady_clock::now();
+    const auto told = [&](const char* part) {
+      std::cout << "  " << part << " after " << std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - began).count() << " s\n";
+    };
     game.set_active(true);
     motion::Install(game.host);
     {
       Stage stage(game);
       OwnLeaf(game, &stage);
+      told("our own leaf");
       motion::Release(stage.Native());
       Expect(motion::internal::state.device == nullptr, game.name + ": the device is let go");
       if (arguments.size() >= 6) {
         Shipped shipped(game, &stage, arguments[2]);
         const auto moving = Words(arguments[3]);
         shipped.MovingBase(moving);
+        told("the moving shaders");
         shipped.Velocity(Words(arguments[4]));
+        told("the velocity shaders");
         shipped.Depth(Words(arguments[5]), moving);
+        told("the depth");
         Expect(!shipped.Failed(), game.name + ": the game's own shaders");
       } else {
         std::cout << "SKIP: " << game.name << ", the game's own shaders: no folder given\n";

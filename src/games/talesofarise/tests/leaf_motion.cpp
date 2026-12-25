@@ -13,7 +13,10 @@
 
 #include "./leaf_motion.hpp"
 
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  std::printf("  log: %s\n", message);
+  std::fflush(stdout);
+}
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return false; }
 extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 
