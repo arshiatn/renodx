@@ -141,9 +141,10 @@ int main(int argc, char** argv) {
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
   // Tests 1 to 5 (the set-up H2 needs), 7 and 12 alone: nothing paced, a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
   const bool anti_aliasing_alone = argc > 3 && (std::string(argv[3]) == "aa" || std::string(argv[3]) == "cut");
-  // Tests 1 to 5, 7 and 12f alone (run.ps1 -Cut); argv[4] short: without 12f's long still time.
+  // Tests 1 to 5, 7 and 12f alone (run.ps1 -Cut); argv[4] short: without 12f's long still time; bench: 12f's CPU steps alone (-Bench).
   const bool cut_outs_alone = argc > 3 && std::string(argv[3]) == "cut";
   const bool cut_outs_short = argc > 4 && std::string(argv[4]) == "short";
+  const bool cut_outs_bench = argc > 4 && std::string(argv[4]) == "bench";
   // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
   const char preset = (argc > 4 && !cut_outs_alone) ? argv[4][0] : 'L';
   Devices devices = MakeDevices();
@@ -2628,9 +2629,8 @@ int main(int argc, char** argv) {
           ruse::replay::OnBindPipelineStates(&command_list, STATES.size(), STATES.data(), values.data());
         };
         const Matrix camera_rows = ToDouble(VIEW_PROJECTION);
-        const auto draw_card = [&](size_t index, uint32_t vertex_shader, float scroll = 0.f) {
+        const auto draw_card = [&](size_t index, uint32_t vertex_shader, const std::array<double, 2>& at, float scroll = 0.f) {
           const Card& card = list[index];
-          const std::array<double, 2> at = corner_of(index);
           const Matrix world = {CARD_SIZE, 0, 0, at[0], 0, CARD_SIZE, 0, at[1], 0, 0, 1, ground.height + CARD_HEIGHT, 0, 0, 0, 1};
           std::array<float, 1024> constants = {};
           const std::array<float, 16> world_rows = ToFloat(world);
@@ -2666,7 +2666,7 @@ int main(int argc, char** argv) {
           bind_card_buffers();
           set_states(true);
           for (size_t index = 0; index < list.size(); ++index) {
-            draw_card(index, list[index].vertex_shader);
+            draw_card(index, list[index].vertex_shader, corner_of(index));
           }
           set_states(false);
           state.pixel_texture_0 = bound;
@@ -2776,6 +2776,50 @@ int main(int argc, char** argv) {
         };
         const auto card_of = [&](std::string_view row) -> Card& { return *std::ranges::find_if(list, [&](const Card& card) { return row == card.row; }); };
 
+        // The CPU's steps at the game's scene draw count (12b's 1,654 still and 152 moving draws), solid and cut out: alone on the PC, no bar.
+        if (cut_outs_bench) {
+          const size_t card = static_cast<size_t>(&card_of("a") - list.data());
+          twattila::rt_scene::StartProfile();
+          LARGE_INTEGER frequency;
+          QueryPerformanceFrequency(&frequency);
+          float moved = 0.f;
+          int64_t record_ticks = 0;
+          for (const uint32_t pixel_shader : {0x9153A643u, 0x15FAE7FAu, 0x9153A643u, 0x15FAE7FAu}) {
+            cards = [&] {
+              LARGE_INTEGER began;
+              QueryPerformanceCounter(&began);
+              const uint64_t bound = state.pixel_texture_0;
+              bind_card_buffers();
+              set_states(true);
+              const std::array<IDirect3DTexture9*, 4> masks = {sheet.Get(), whole.Get(), refilled.Get(), nothing.Get()};
+              moved += 40.f;
+              for (size_t draw = 0; draw < 1654 + 152; ++draw) {
+                list[card].pixel_shader = pixel_shader;
+                list[card].texture = masks[draw % masks.size()];
+                draw_card(card, CELL_VS, {ground.box_min[0] + (static_cast<double>(draw % 43) * 380.0) + (draw < 1654 ? 0.f : moved),
+                                          ground.box_min[1] + (static_cast<double>(draw / 43) * 380.0)});
+              }
+              set_states(false);
+              state.pixel_texture_0 = bound;
+              LARGE_INTEGER ended;
+              QueryPerformanceCounter(&ended);
+              record_ticks += ended.QuadPart - began.QuadPart;
+            };
+            play_traced(40);
+            rays.steps = {};
+            record_ticks = 0;
+            play_traced(300);
+            const ruse::ray_tracing::State::Steps& steps = rays.steps;
+            const auto step_ms = [&](int64_t ticks) {
+              return 1000.0 * static_cast<double>(ticks) / static_cast<double>(frequency.QuadPart) / static_cast<double>(std::max(steps.frames, 1u));
+            };
+            std::printf("BENCH %s: %u frames, %u cut out, ms a frame: frame %.3f, record %.3f, replay %.3f, ground passes %.3f (capture %.3f, trace request %.3f)\n",
+                        pixel_shader == 0x15FAE7FAu ? "cut out" : "solid", steps.frames, replay.previous_counts.cut_outs, step_ms(steps.frame),
+                        step_ms(record_ticks), step_ms(steps.replay), step_ms(steps.ground), step_ms(steps.capture), step_ms(steps.trace));
+          }
+          std::exit(failures == 0 ? 0 : 1);
+        }
+
         play_traced(1);
         std::printf("12f: %zu cards, %u cut out, %u solid instead, %zu masks\n", list.size(), replay.previous_counts.cut_outs, replay.previous_counts.solid_masks,
                     replay.masks.size());
@@ -2838,7 +2882,7 @@ int main(int argc, char** argv) {
           bind_card_buffers();
           set_states(true);
           const auto replay_tile = [&](float scroll) {
-            draw_card(tile, 0x0B75F4CA, scroll);
+            draw_card(tile, 0x0B75F4CA, corner_of(tile), scroll);
             ruse::replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
             REQUIRE(replay.previous.size() == 1);
             const auto& draw = replay.previous[0];

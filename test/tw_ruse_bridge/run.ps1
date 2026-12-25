@@ -34,6 +34,8 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Cut,
+  # With -Cut: the CPU's steps alone, solid beside cut out (a quiet PC, no bar).
+  [switch]$Bench,
   [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic',
       'cut_block', 'cut_limit', 'cut_factor', 'cut_hash', 'cut_serial', 'cut_slot', 'cut_constants', 'cut_limit_look', 'cut_object', 'cut_uv_look',
       'cut_one', 'cut_every_one', 'cut_cell', 'cut_swapped', 'cut_release', 'cut_sampler', 'cut_refill')][string]$Fault = '',
@@ -268,7 +270,7 @@ if ($Scale) {
 }
 if ($Cut) {
   Invoke-GpuJob "tw_ruse_bridge cut-outs in the rays (GPU) $Fault" shared {
-    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler cut $(if ($Fault) { 'short' } else { 'long' })
+    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler cut $(if ($Bench) { 'bench' } elseif ($Fault) { 'short' } else { 'long' })
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. cut-outs test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   } -NeedVramGb 10 -NeedRamGb 6
   return
