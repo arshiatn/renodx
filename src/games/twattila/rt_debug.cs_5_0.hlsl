@@ -49,7 +49,8 @@ float3 ViewColour(uint view, uint2 render)
     }
     case 4u: {
       const float4 traced = reflection.Load(int3(render, 0));
-      const float3 reflected = traced.rgb * traced.a;
+      // 2: the light with its material in it (rt_reflection.hlsli), the split's share of one frame reads up to 1.63.
+      const float3 reflected = traced.rgb * ((traced.a > 1.75f) ? 1.f : traced.a);
       return reflected / (1.f + reflected);
     }
     case 5u: return 0.8f * specular.Load(int3(render, 0));

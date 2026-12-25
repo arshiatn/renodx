@@ -4601,7 +4601,7 @@ void ReflectPixel(uint2 id) {
 #if defined(CONTROL_REFLECT_MARK_ONE)
   if (whole && guide_normals[id].a >= 1.f) {  // tests: NRD's ids taken for the mark (grass, leaves, cloth, soldiers without a ray)
 #else
-  if (whole && guide_normals[id].a >= NO_SHINE_MARK) {
+  if (whole && GuideHas(guide_normals[id].a, NO_SHINE_MARK)) {
 #endif
     if (whole_outputs) {
       reflection[id] = float4(0.f, 0.f, 0.f, 1.f);

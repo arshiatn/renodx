@@ -23,6 +23,11 @@ static const float GUIDE_SKIN = 4.f;
 // And this where the material does not shine, whose reflections send no ray (dlaa_helper/rt_path.hlsli ReflectPixel).
 static const float NO_SHINE_MARK = 8.f;
 
+// Whether the guides' fourth channel carries `mark` (4, 8 or 16); water's -1: none.
+bool GuideHas(float guide_material, float mark) {
+  return fmod(guide_material, 2.f * mark) >= mark;
+}
+
 // NRD's id out of that channel (-1 on water stays). NRD keeps two bits of it: with a mark left on, such a pixel would read 3.
 float NrdMaterialId(float guide_material) {
   return fmod(guide_material, GUIDE_SKIN);
