@@ -739,14 +739,22 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 // or on the sky.
 // src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface. A mirror's is what it shows, at the point of the
 // pixel's view ray with that depth: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:83-89,
-// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31.
+// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31. But only where the mirror is the surface's one lobe, as RTXPT lets a mirror
+// stand for what it shows (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:131-133, :181-186). Beside
+// a matte lobe the pixel's own draw decides whether there is a record, and a choice may hang only on what no draw changes [Junkins et al.
+// 2026, Compatibility-Guided Neighbor Selection for ReSTIR, 4.3]: with every record, FullSample's, polished stone lost a tenth of its
+// shine to its matte part (test\tw_rt_pt shine).
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
   world_position = RAB_GetSurfaceWorldPos(surface);
   view_depth = surface.view_depth;
   if (!RAB_IsSurfaceValid(surface)) return false;
-  if (PtPsrStands(uint2(pixel))) {
+#if defined(MUTANT_PSR_CHOICE_BY_DRAW)
+  if (PtPsrStands(uint2(pixel))) {  // tests only: FullSample's, every record
+#else
+  if (PtPsrStands(uint2(pixel)) && PtLobesOf(surface).matte <= 1e-5f) {
+#endif
     const float3 eye = EyePlace(PT_EYE);
     world_normal = pt_psr_normal[pixel].xyz;
     view_depth = pt_psr_depth[pixel];
