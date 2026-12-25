@@ -6,7 +6,7 @@
 // Unreal's G-buffer B: metallic, specular, roughness, the shading model in alpha's low 4 bits. Bandai's characters (Tales of Arise: models 11
 // skin, 12 eyes, 13 metal, 14, 15 hair; Unreal's own end before) hold something else in it, read here as the game's lamp and reflection
 // passes read them (0x038D003A, 0x7EF5B0CC, 0xCB0EC552): no metal, roughness z^1.6 (hair 0.7), x the reflection seen head-on (metal: 1,
-// its x is the direction it is brushed in), y half its strength.
+// its x is the direction it is brushed in), 2y x (0.2 + 0.8 x roughness) its strength.
 #ifndef SRC_GAMES_TALESOFARISE_DLSS_UE_MATERIAL_HLSLI_
 #define SRC_GAMES_TALESOFARISE_DLSS_UE_MATERIAL_HLSLI_
 

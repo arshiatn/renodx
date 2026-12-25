@@ -10,10 +10,13 @@
  * 2. Each tile with holes is cut by its own channel, kept below 0.6667, two frames after its first draw at the latest frame 4; until then,
  *    and always without holes, it is there as a solid (never left out).
  * 3. The tiles' cluster sets are three: solid, green, blue. With the leaf's and the soldier's: five.
+ * 4. The lists of leaves go by each shader's own uses, not by its first material's name: in Tales of Arise 63075590 (first name: a particle;
+ *    trees in 89 of 133 uses) is one, E276AFBB (a fish) is not; both games' lists are sorted, as the search in them needs.
  * CONTROL: with an empty list of leaves the soldier is a leaf again, and the tile waits outside the scene as leaves do.
  * Built and run by test/tw_expeditions_unit/run.ps1; -Tests cut_outs.
  */
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -32,6 +35,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include "../../talesofarise/leaf_pixel_shaders.hpp"
 #include "../addon.cpp"
 #include "./reshade_mocks.hpp"
 
@@ -113,6 +117,10 @@ int wmain(int argc, wchar_t** argv) {
       }
       passed = passed && condition;
     };
+
+    const auto& tales_leaves = talesofarise::dlss::ray_tracing::LEAF_PIXEL_SHADERS;
+    expect(std::ranges::is_sorted(tales_leaves) && std::ranges::is_sorted(rays::LEAF_PIXEL_SHADERS), "both lists of leaves are sorted");
+    expect(std::ranges::binary_search(tales_leaves, 0x63075590u) && !std::ranges::binary_search(tales_leaves, 0xE276AFBBu), "Tales: trees by a particle's name are leaves, a fish is none");
 
     ComPtr<ID3DBlob> code;
     Check(D3DCompile(VERTEX_SHADER, sizeof(VERTEX_SHADER) - 1, "cut_outs_vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr));

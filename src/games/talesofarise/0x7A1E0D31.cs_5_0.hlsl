@@ -48,10 +48,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float metallic = UeMetallic(material);
   const float roughness = UeRoughness(material);
   float3 f0 = lerp(0.08f * saturate(material.g), base_colour, metallic);
-  // [OURS OP-430: a character's reflection as a colour. The game adds a light cube's reflection x 2y x (x + (1 - x)(1 - V.H)^5) (0x7EF5B0CC,
-  // 0xCB0EC552); the guide asks for the colour seen head-on (DLSS-RR integration guide 310.9.16, 3.4.2).]
+  // A character's reflection: Schlick's with a strength in front, as the game's passes add their light cube (0x7EF5B0CC, 0xCB0EC552):
+  // 2y x (0.2 + 0.8 x roughness), the strength inside F0 [KHR_materials_specular; NV: vk_gltf_renderer gltf_material_eval.h.slang:634,
+  // gltf_pathtrace.slang:276].
   if (model >= UE_MODEL_CHARACTER) {
-    f0 = saturate(2.f * material.g * ((model == UE_MODEL_CHARACTER_METAL) ? 1.f : material.r));
+    f0 = saturate(2.f * material.g * (0.2f + 0.8f * max(roughness, 0.04f)) * ((model == UE_MODEL_CHARACTER_METAL) ? 1.f : material.r));
   }
   // N.V with the pixel's view ray (view x right, y up, z forward).
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(extent) * float2(2.f, -2.f) + float2(-1.f, 1.f);

@@ -348,8 +348,8 @@ int main(int argc, char** argv) {
         const float strength = STRENGTHS[(index / EDGE) % STRENGTHS.size()];
         // The flags in the high 4 bits, a character's model's number among them.
         materials[index] = {X, strength, Z, static_cast<float>((13u << 4) | model) / 255.f};
-        const float head_on = std::min(2.f * strength * (model == 13u ? 1.f : X), 1.f);
         const float roughness = (model == 1u) ? Z : ((model == 15u) ? 0.7f : std::pow(Z, 1.6f));
+        const float head_on = std::min(2.f * strength * (0.2f + (0.8f * std::max(roughness, 0.04f))) * (model == 13u ? 1.f : X), 1.f);
         plain_materials[index] = {1.f, 0.f, roughness, 1.f / 255.f};
         for (size_t channel = 0; channel < 3; ++channel) {
           plain_colours[index][channel] = (model == 1u) ? std::lerp(0.08f * strength, COLOUR[channel], X) : head_on;
