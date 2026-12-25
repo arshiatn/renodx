@@ -656,7 +656,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   // some steps of the 24-bit depth off (t^2 / 2^24 at Attila's near plane of 1 m; night1's far water 2.7 behind its plane, 99 % within 5.2).
   const float window = max(0.5f, distance_to * distance_to * (8.f / 16777216.f));
   const float before = min(distance_to, window);
-  const uint instances = RefInstances((RefMask() == REF_MASK_NO_GRASS) ? GRASS_ONCE : NO_GRASS_SMOKE);
+  const uint instances = RefInstances((RefMask() == REF_MASK_NO_GRASS) ? GRASS_ONCE : NO_GRASS_SMOKE) & ~CARDS;
   const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, instances, hit_distance, record_index,
                               hit_normal, surface_point, inside, overflow);
 #if defined(REF_GRASS_HITS)

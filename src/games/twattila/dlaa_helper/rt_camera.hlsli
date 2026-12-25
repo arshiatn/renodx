@@ -398,7 +398,7 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   shown.TMax = 4.f * SurfaceOffset(position.w);
   if (all(StartPast(shown.Origin, position) == shown.Origin)) {  // no hidden shape around the place
     SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
-    first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
+    first.TraceRayInline(scene, RAY_FLAG_NONE, (NO_GRASS_SMOKE & ~CARDS) | GRASS, shown);
     while (first.Proceed()) {
       if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
     }

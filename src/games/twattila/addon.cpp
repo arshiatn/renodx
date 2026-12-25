@@ -5280,7 +5280,8 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). A later port default change takes the next number, its line after the last one's: a lower number
+  // and 16 were never used). 21, Far Trees in Ray Tracing (its line; 19 and 20 are other branches' and come into a build before it or with it,
+  // or they never run where 21 has). A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
   // and Faster Soldier Part Copy on.

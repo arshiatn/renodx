@@ -1578,8 +1578,10 @@ static void CheckStanding() {
 // ---------------------------------------------------------------- V1f
 
 static void CheckFarTrees() {
-  constexpr float CUT = 1.9f;  // metres from the origin, the constants' camera: some of the instances' places are nearer
+  constexpr float CUT = 1.9f;                                // metres from the constants' camera: some of the instances' places (2 m about the origin) are nearer
+  constexpr std::array<float, 3> CAMERA = {1.f, -0.75f, 0.5f};  // not the origin, which a camera read from another place of the constants would be
   std::array<float, 20> cut = {};
+  std::ranges::copy(CAMERA, cut.begin() + 13);
   cut[17] = CUT;
   const auto cut_constants = MakeBuffer(cut.data(), sizeof(cut), D3D11_BIND_CONSTANT_BUFFER);
   for (const uint32_t game : {0x4D50E1C7u, 0x398BD3DFu, 0xB2585ABAu}) {
@@ -1607,6 +1609,7 @@ static void CheckFarTrees() {
       }
       double off = 0.;
       size_t wrong = 0;
+      size_t by_camera = 0;              // whose answer the origin would turn round
       std::array<size_t, 2> count = {};  // left out, placed
       for (UINT instance = 0; instance < INSTANCES; ++instance) {
         const auto word = [&](size_t at) { return std::bit_cast<float>(rows[(instance * 16) + at]); };
@@ -1618,7 +1621,9 @@ static void CheckFarTrees() {
         const double across = std::hypot(number(instance, 2, 0), number(instance, 2, 2));
         const double sine = number(instance, 2, 0) / across;
         const double cosine = number(instance, 2, 2) / across;
-        const bool there = share > 0.f && !(with_cut && std::hypot(x, y, z) < CUT);
+        const bool near_camera = std::hypot(x - CAMERA[0], y - CAMERA[1], z - CAMERA[2]) < CUT;
+        const bool there = share > 0.f && !(with_cut && near_camera);
+        by_camera += near_camera != (std::hypot(x, y, z) < CUT) ? 1 : 0;
         ++count[there ? 1 : 0];
         if (!there) {
           wrong += std::isnan(word(0)) ? 0 : 1;
@@ -1630,9 +1635,9 @@ static void CheckFarTrees() {
         for (size_t at = 0; at < leaf.size(); ++at) Worst(&off, std::abs(std::bit_cast<float>(values[(instance * 16) + at]) - leaf[at]));
         for (size_t at = 0; at < 12; ++at) wrong += values[(instance * 16) + 4 + at] == rows[(instance * 16) + at] ? 0 : 1;
       }
-      Check(plain == rows && wrong == 0 && off <= 1e-5 && count[0] != 0 && count[1] != 0,
-            std::format("V1f 0x{:08X}{}: {} placed, {} left out, {} wrong, {:.1e} off at most, both versions {}", game, with_cut ? " with a cut" : "", count[1], count[0], wrong,
-                        off, plain == rows ? "alike" : "APART"));
+      Check(plain == rows && wrong == 0 && off <= 1e-5 && count[0] != 0 && count[1] != 0 && by_camera != 0,
+            std::format("V1f 0x{:08X}{}: {} placed, {} left out, {} wrong, {:.1e} off at most, both versions {}; {} would answer otherwise from the origin", game,
+                        with_cut ? " with a cut" : "", count[1], count[0], wrong, off, plain == rows ? "alike" : "APART", by_camera));
     }
   }
 }

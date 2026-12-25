@@ -13,6 +13,10 @@
 //   undrawn Baked, then 4,000 requests with rt_kept_frames 3,600 in which nothing places a card: the states say BAKED and the cards stand. Then
 //           one request that places the leafy tree's cards sunward of the camera: its shadow is in that same request's picture (the mean sun
 //           falls by 0.2 at least), and gone in the next one without RT_SCENE_CARDS (within 0.02 of before).
+//   record  Two frames with the leafy tree's cards placed are recorded (RENODX_TW_RECORD, renodx_record_now) and played by the same program with
+//           no game: the play ends with exit 0, its log says that both trees' cards stand, and the last frame's sun and AO are the live
+//           helper's, byte for byte. VOID unless the placed cards darken the ground (as in `undrawn`). Planted in the take, each must end the play
+//           with "far trees could not be baked again": the leafy tree's data 16 bytes shorter; its leaves under a number that was not recorded.
 //   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture and scene in run.ps1).
 // Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
 // `fault=sweep` (undrawn: the cards go with the unseen meshes).
@@ -24,14 +28,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,6 +48,7 @@
 #include <vector>
 
 #include "src/games/twattila/dlaa_bridge.hpp"
+#include "src/games/twattila/dlaa_helper/rt_recording.h"
 #include "src/games/twattila/hit_texture_pages.hpp"
 #include "src/games/twattila/tree_species.h"
 
@@ -49,6 +59,7 @@ namespace {
 namespace bridge_api = twattila::dlaa_bridge;
 namespace hit = twattila::hit_textures;
 namespace trees = twattila::tree_species;
+namespace recording = twattila::dlaa_helper::recording;
 using Microsoft::WRL::ComPtr;
 
 constexpr UINT WIDTH = 640;
@@ -320,19 +331,150 @@ std::vector<std::string> Lines(const std::string& path) {
   for (std::string line; std::getline(file, line);) lines.push_back(line);
   return lines;
 }
+
+// ---- a recording with trees --------------------------------------------------------------------------------------------------------------
+constexpr uint32_t RECORDED_FRAMES = 2;  // RENODX_TW_RECORD_FRAMES' default
+struct Chunk {
+  std::string name;
+  uint32_t kind = 0;
+  uint64_t header_at = 0;
+  uint64_t at = 0;  // of its bytes
+  uint64_t bytes = 0;
+};
+std::vector<Chunk> Chunks(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  file.seekg(sizeof(recording::FileHeader));
+  std::vector<Chunk> chunks;
+  for (recording::ChunkHeader header; file.read(reinterpret_cast<char*>(&header), sizeof(header)) && header.kind != recording::CHUNK_END;) {
+    std::string name(header.name_bytes, '\0');
+    file.read(name.data(), header.name_bytes);
+    const auto at = static_cast<uint64_t>(file.tellg());
+    chunks.push_back({.name = std::move(name), .kind = header.kind, .header_at = at - header.name_bytes - sizeof(header), .at = at, .bytes = header.bytes});
+    file.seekg(static_cast<std::streamoff>(header.bytes), std::ios::cur);
+  }
+  return chunks;
+}
+// The sun's and the AO's chunks of `frame` as a recorder or a player left them.
+std::map<std::string, std::vector<char>> Pictures(const std::filesystem::path& folder, uint32_t frame) {
+  std::map<std::string, std::vector<char>> pictures;
+  std::error_code none;
+  for (const auto& entry : std::filesystem::directory_iterator(folder, none)) {
+    if (!entry.path().filename().string().starts_with(std::format("output_{}_", frame))) continue;
+    for (const Chunk& chunk : Chunks(entry.path())) {
+      if ((chunk.name != "visibility" && chunk.name != "ambient") || chunk.kind != recording::CHUNK_TEXTURE) continue;
+      std::vector<char>& bytes = pictures[chunk.name];
+      bytes.resize(chunk.bytes);
+      std::ifstream file(entry.path(), std::ios::binary);
+      file.seekg(static_cast<std::streamoff>(chunk.at));
+      file.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+  }
+  return pictures;
+}
+// Puts `bytes` into a file; what stood there.
+std::vector<char> Swap(const std::filesystem::path& path, uint64_t at, const std::vector<char>& bytes) {
+  std::vector<char> before(bytes.size());
+  std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+  file.seekg(static_cast<std::streamoff>(at));
+  file.read(before.data(), static_cast<std::streamsize>(before.size()));
+  file.seekp(static_cast<std::streamoff>(at));
+  file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  if (!file.flush()) End("the take could not be changed");
+  return before;
+}
+template <typename T>
+std::vector<char> CharsOf(const T& value) {
+  const auto bytes = std::bit_cast<std::array<char, sizeof(T)>>(value);
+  return {bytes.begin(), bytes.end()};
+}
+
+struct Played {
+  DWORD code = 0;
+  std::vector<std::string> log;
+  [[nodiscard]] bool Says(std::string_view words) const {
+    return std::ranges::any_of(log, [&](const std::string& line) { return line.find(words) != std::string::npos; });
+  }
+};
+Played Play(const std::filesystem::path& take, const std::filesystem::path& dump) {
+  const std::filesystem::path folder = HelperFolder();
+  const std::filesystem::path program = folder / "renodx-tw-dlaa64.exe";
+  std::error_code none;
+  std::filesystem::remove_all(dump, none);
+  std::wstring line = std::format(L"\"{}\" 0 play \"{}\" \"{}\"", program.wstring(), take.wstring(), dump.wstring());
+  STARTUPINFOW startup = {.cb = sizeof(startup)};
+  PROCESS_INFORMATION process = {};
+  if (CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, folder.c_str(), &startup, &process) == 0) End("the player did not start");
+  if (WaitForSingleObject(process.hProcess, 150000) != WAIT_OBJECT_0) {
+    TerminateProcess(process.hProcess, 99);
+    WaitForSingleObject(process.hProcess, 10000);
+  }
+  Played played;
+  GetExitCodeProcess(process.hProcess, &played.code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  played.log = Lines((dump / "renodx-tw-play.log").string());
+  for (const std::string& said : played.log) {
+    if (said.find("Far trees: ") != std::string::npos || said.find("[TW player] Played") != std::string::npos || said.find("[TW player] FAILED") != std::string::npos) std::printf("  play: %s\n", said.c_str());
+  }
+  return played;
+}
+
+void JudgeTake(const std::filesystem::path& take) {
+  SetEnvironmentVariableA("RENODX_TW_RECORD", nullptr);  // the player keeps no journal
+  SetEnvironmentVariableA("RENODX_TW_PLAY_OUTPUTS", "1");
+  const auto last = static_cast<uint32_t>(std::strtoul(take.filename().string().substr(std::string_view("frame_").size()).c_str(), nullptr, 10)) + RECORDED_FRAMES - 1;
+  const std::filesystem::path dump = take.parent_path() / "play";
+  const Played right = Play(take, dump);
+  Check(right.code == 0 && right.Says("Far trees: 2 cards stand"), std::format("the take plays to its end with both trees' cards (exit {})", right.code));
+  const auto live = Pictures(take, last);
+  const auto played = Pictures(dump, last);
+  Check(live.size() == 2 && live == played, std::format("frame {}: the play's sun and AO are the live ones ({} and {} pictures)", last, live.size(), played.size()));
+
+  const std::filesystem::path state = take / "state.bin";
+  const std::vector<Chunk> chunks = Chunks(state);
+  const auto tree = std::ranges::find(chunks, "tree_2", &Chunk::name);
+  constexpr uint64_t TREE_RECORD = 12;  // rt_d3d12.hpp TreeRecord, before the tree's head
+  constexpr uint32_t NOT_RECORDED = 4000;
+  static_assert(sizeof(recording::ChunkHeader) == 16);
+  if (tree == chunks.end() || tree->bytes < TREE_RECORD + sizeof(trees::Head) + sizeof(recording::ChunkHeader)) {
+    Check(false, "the leafy tree stands in the take");
+    return;
+  }
+  const auto refused = [&](const char* fault) {
+    const Played faulty = Play(take, dump);
+    Check(faulty.code != 0 && faulty.Says("far trees could not be baked again"), std::format("planted fault, {}: refused by name (exit {})", fault, faulty.code));
+  };
+  // Its last 16 bytes become a chunk that nobody reads, so the file stays whole.
+  const recording::ChunkHeader shorter = {.kind = tree->kind, .name_bytes = static_cast<uint32_t>(tree->name.size()), .bytes = tree->bytes - sizeof(recording::ChunkHeader)};
+  const std::vector<char> header = Swap(state, tree->header_at, CharsOf(shorter));
+  const std::vector<char> tail = Swap(state, tree->at + shorter.bytes, CharsOf(recording::ChunkHeader{.kind = recording::CHUNK_NOTE}));
+  refused("the leafy tree's data 16 bytes shorter");
+  Swap(state, tree->header_at, header);
+  Swap(state, tree->at + shorter.bytes, tail);
+  Swap(state, tree->at + TREE_RECORD + offsetof(trees::Head, leaf_texture), CharsOf(NOT_RECORDED));
+  refused("the leaves under a number that was not recorded");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::string cell = (argc > 1 ? argv[1] : "");
   const std::string word = (argc > 2 ? argv[2] : "");
-  if ((cell != "picture" && cell != "scene" && cell != "undrawn") || (cell == "picture" && word != "a" && word != "b" && word != "block")) {
-    std::printf("helper picture <a|b|block> | scene [fault=states] | undrawn [fault=sweep]\n");
+  if ((cell != "picture" && cell != "scene" && cell != "undrawn" && cell != "record") || (cell == "picture" && word != "a" && word != "b" && word != "block")) {
+    std::printf("helper picture <a|b|block> | scene [fault=states] | undrawn [fault=sweep] | record\n");
     return 2;
   }
   // The helper takes this process's environment.
   SetEnvironmentVariableA("RENODX_TW_TEST_TREE_CARDS", word.starts_with("fault=") ? word.substr(6).c_str() : "count");
   const std::string folder = HelperFolder();
   std::remove((folder + "renodx-tw-dlaa64.log").c_str());
+  const std::filesystem::path takes = std::filesystem::path(folder) / "takes";
+  std::filesystem::path take;
+  if (cell == "record") {
+    std::error_code none;
+    std::filesystem::remove_all(takes, none);
+    SetEnvironmentVariableW(L"RENODX_TW_RECORD", takes.c_str());
+    SetEnvironmentVariableA("RENODX_TW_RECORD_CROP", "0");
+  }
   static Host host;  // never taken down: the helper's end is asked for below
   host.Create();
   bool baked = false;  // what a planted fault needs first
@@ -396,6 +538,25 @@ int main(int argc, char** argv) {
       Check(before > 0.5 && shaded <= before - 0.2, std::format("the cards shade the ground in the request that places them: mean sun {:.3f}, {:.3f} before", shaded, before));
       Check(std::abs(after - before) <= 0.02, std::format("and are gone in the next without them: {:.3f}", after));
     }
+    if (baked && cell == "record") {
+      const double before = host.Sun();
+      host.Request(KEPT_FRAMES, true);
+      const double shaded = host.Sun();
+      Check(before > 0.5 && shaded <= before - 0.2, std::format("{}the placed cards shade the ground: mean sun {:.3f}, {:.3f} before", (shaded <= before - 0.2 ? "" : "VOID, "), shaded, before));
+      std::ofstream(folder + "renodx_record_now").close();
+      for (const ULONGLONG until = GetTickCount64() + 60000; take.empty() && GetTickCount64() < until;) {
+        host.Request(KEPT_FRAMES, true);
+        host.Look();
+        std::error_code none;
+        for (const auto& entry : std::filesystem::directory_iterator(takes, none)) {
+          if (std::filesystem::exists(entry.path() / "complete.txt")) {
+            take = entry.path();
+          }
+        }
+      }
+      for (const std::string& line : Lines((takes / "recorder.log").string())) std::printf("  %s\n", line.c_str());
+      Check(!take.empty(), "two frames with placed cards are recorded");
+    }
   }
   // The helper writes a request's lines after its work is sent, and is ended below: with one more run, the judged one's are in the log.
   host.Request(KEPT_FRAMES);
@@ -422,10 +583,15 @@ int main(int argc, char** argv) {
                      || std::ranges::any_of(log, [](const std::string& line) { return line.find("D3D12 debug layer on") != std::string::npos; });
   Check(layer, "the debug layer is on where it is asked for");
   Check(!log.empty() && messages == 0, std::format("the debug layer has nothing to say ({} of {} lines)", messages, log.size()));
-  if (cell == "scene" || cell == "undrawn") {
+  if (cell == "scene" || cell == "undrawn" || cell == "record") {
     Check(!stood.empty() && stood.back() == "2", std::format("both trees' cards stand at the end ({})", stood.empty() ? "none ever" : stood.back()));
   }
   if (cell == "scene") Check(std::ranges::find(stood, "0") != stood.end(), "none stood in between");
+  if (!take.empty()) {
+    JudgeTake(take);
+    std::error_code none;
+    std::filesystem::remove_all(takes, none);  // the pictures and the scene of two frames: judged
+  }
   std::printf("%s %s: %s\n", cell.c_str(), word.c_str(), (failures == 0 ? "PASS" : "FAIL"));
   std::fflush(stdout);
   // A planted fault is asked only after a good bake.

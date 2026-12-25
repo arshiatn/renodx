@@ -3752,6 +3752,11 @@ class RtScene12 {
       snapshot_waited_ = std::max<uint64_t>(own_value_, 1);
       return false;
     }
+    if (const uint32_t species = tree_cards_.Unwhole(); species != 0) {
+      *why = std::format("waiting for far tree {}'s leaves at their finest size", species);
+      snapshot_waited_ = std::max<uint64_t>(own_value_, 1);
+      return false;
+    }
     *refused = true;
     for (const auto& [key, mesh] : meshes_) {
       if (mesh.card != 0) continue;  // its tree goes in, not its corners (below)
@@ -5069,6 +5074,7 @@ class RtScene12 {
         return state != tree_species::STATE_BAKED && state != tree_species::STATE_REFUSED;
       };
       std::string missing;
+      const auto lost = [&missing](uint32_t species) { missing += std::format("{}{}", missing.empty() ? "" : ", ", species); };
       for (const std::vector<uint8_t>& tree : playback_.trees) {
         if (!open) break;
         TreeRecord record;
@@ -5076,10 +5082,15 @@ class RtScene12 {
         std::memcpy(&block->head, tree.data() + sizeof(record), sizeof(block->head));
         const uint32_t species = block->head.species;
         const std::span data = std::span(tree).subspan(sizeof(record) + sizeof(block->head));
-        if (species == 0 || species > tree_species::MAX_SPECIES || data.size() > block->data.size()) continue;
+        // A broken chunk is never baked from what the last tree left in the block.
+        if (species == 0 || species > tree_species::MAX_SPECIES || data.size() > block->data.size()
+            || data.size() != tree_species::DataBytes(block->head.vertices, block->head.indices)) {
+          lost(species);
+          continue;
+        }
         std::ranges::copy(data, block->data.begin());
         std::atomic_ref(block->sent).fetch_add(1, std::memory_order_release);
-        // Its record and its triangles' place are the recording's: the kept instances name them.
+        // Its record is the recording's: the kept instances name it. Its triangles' place is the first that fits (nobody names it).
         free_triangles_.Give(record.normal_offset, TreeCards::CARDS);
         free_records_.push_back(record.record);
         constexpr uint32_t ROUNDS = 16;  // the pipeline's, then four a tree
@@ -5095,7 +5106,7 @@ class RtScene12 {
         if (const auto card = meshes_.find(tree_species::CardMeshKey(species)); card != meshes_.end()) {
           card->second.drawn_frame = record.drawn_frame;
         } else {
-          missing += std::format("{}{}", missing.empty() ? "" : ", ", species);
+          lost(species);
         }
       }
       if (block != nullptr) UnmapViewOfFile(block);

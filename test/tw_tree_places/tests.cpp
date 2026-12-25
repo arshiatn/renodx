@@ -12,6 +12,10 @@
 //         forest_6_write_instances.comp.hlsl:259).
 // head    every one of those frames: the cards counted by the shader and its largest radius are the processor's; a frame without trees says 0, 0.
 // room    the longest way to a key of the trees in the table, and the keys that found no room: none.
+// sways   547 swaying trees fading back and forth over 60 frames, their meshes drawn every frame and hidden, as the helper hides them behind their
+//         swaying copies. At every place, every frame: a whole tree has its still copy once, hidden, and no card; one with less than half of its
+//         share on the card its still copy once, shown (its swaying copy is left out: tw_rt_bodies), and no card; every other exactly its card.
+//         More than 1,000 of each, else VOID.
 // hosts   without RT_SCENE_CARDS, and with numbers where the shares stand (Warhammer III's fade of 1000): the same bytes as before the cards.
 // A guard before every verdict: trees stood there as cards and as meshes, else VOID. Each cell has a planted fault it must fail with.
 #include <windows.h>
@@ -38,6 +42,7 @@
 #include "place_kept_mute.h"
 #include "place_share_always.h"
 #include "place_share_lost.h"
+#include "place_still_hidden.h"
 
 using namespace place_card;
 
@@ -127,6 +132,23 @@ std::array<uint32_t, 2> TreeKey(uint32_t kind, const std::array<int32_t, 3>& cel
   return {(key ^ (key >> 15)) | 1u, (check ^ (check >> 15)) | 1u};
 }
 
+// The tree a desc stands for, by its place, its mesh and its mask (none: the trees' count).
+size_t TreeAt(const Forest& forest, const Desc& desc) {
+  const Mesh& mesh = forest.meshes[desc.Record()];
+  std::array<double, 3> foot;
+  for (size_t row = 0; row < 3; ++row) {
+    const float* values = &desc.rows[row * 4];
+    foot[row] = (double{values[0]} * mesh.build[3]) + (double{values[1]} * mesh.build[7]) + (double{values[2]} * mesh.build[11]) + values[3];
+  }
+  size_t nearest = forest.trees.size();
+  for (size_t index = 0; index < forest.trees.size(); ++index) {
+    const Rows& place = forest.trees[index].place;
+    if (std::abs(foot[0] - place[3]) < 0.05 && std::abs(foot[1] - place[7]) < 0.05 && std::abs(foot[2] - place[11]) < 0.05) nearest = index;
+  }
+  if (nearest == forest.trees.size() || ((desc.id_and_mask >> 24) == CARD_MASK) != mesh.card || desc.Record() % SPECIES != forest.trees[nearest].species) return forest.trees.size();
+  return nearest;
+}
+
 // A frame's scene against the forest. `wanted` (a tree each, or none): 1 its card, 0 its mesh.
 void Judge(Card* card, const Forest& forest, std::span<const uint8_t> wanted, Seen* seen) {
   std::vector<std::array<uint32_t, 2>> at(forest.trees.size());
@@ -134,23 +156,13 @@ void Judge(Card* card, const Forest& forest, std::span<const uint8_t> wanted, Se
   float radius = 0.f;
   for (const Desc& desc : card->Scene()) {
     const Mesh& mesh = forest.meshes[desc.Record()];
-    const bool is_card = (desc.id_and_mask >> 24) == CARD_MASK;
-    std::array<double, 3> foot;
-    for (size_t row = 0; row < 3; ++row) {
-      const float* values = &desc.rows[row * 4];
-      foot[row] = (double{values[0]} * mesh.build[3]) + (double{values[1]} * mesh.build[7]) + (double{values[2]} * mesh.build[11]) + values[3];
-    }
-    size_t nearest = forest.trees.size();
-    for (size_t index = 0; index < forest.trees.size(); ++index) {
-      const Rows& place = forest.trees[index].place;
-      if (std::abs(foot[0] - place[3]) < 0.05 && std::abs(foot[1] - place[7]) < 0.05 && std::abs(foot[2] - place[11]) < 0.05) nearest = index;
-    }
-    if (nearest == forest.trees.size() || is_card != mesh.card || desc.Record() % SPECIES != forest.trees[nearest].species) {
+    const size_t nearest = TreeAt(forest, desc);
+    if (nearest == forest.trees.size()) {
       ++seen->strangers;
       continue;
     }
-    ++at[nearest][is_card ? 1 : 0];
-    if (is_card) {
+    ++at[nearest][mesh.card ? 1 : 0];
+    if (mesh.card) {
       ++cards;
       seen->flags += (desc.frame_and_flags >> 24) == CARD_FLAGS ? 0 : 1;
       const std::array<float, 3> size = {mesh.box.high[0] - mesh.box.low[0], mesh.box.high[1] - mesh.box.low[1], mesh.box.high[2] - mesh.box.low[2]};
@@ -169,15 +181,16 @@ void Judge(Card* card, const Forest& forest, std::span<const uint8_t> wanted, Se
   if (head[0] != cards || std::abs(std::bit_cast<float>(head[1]) - radius) > radius * 1e-5f) seen->head = false;
 }
 
-// The draws of a frame: the trees' cards of which something shows, and the meshes whose turn it is or whose drawn trees changed.
+// The draws of a frame: the trees' cards of which something shows, and the meshes whose turn it is or whose drawn trees changed. `sways`: the
+// meshes sway, so they are drawn every frame and hidden.
 class Game {
  public:
-  explicit Game(const Forest* forest) : forest_(forest), drawn_(SPECIES) {}
+  explicit Game(const Forest* forest, bool sways = false) : forest_(forest), sways_(sways), drawn_(SPECIES) {}
   std::vector<Draw> Frame(uint32_t frame, const std::vector<double>& card_shares) {
     std::vector<Draw> draws;
     strong_.clear();
     for (size_t species = 0; species < SPECIES; ++species) {
-      Draw mesh = {.mesh = &forest_->meshes[species], .job_flags = FOLIAGE};
+      Draw mesh = {.mesh = &forest_->meshes[species], .job_flags = FOLIAGE | (sways_ ? HIDDEN : 0u)};
       Draw card = {.mesh = &forest_->meshes[SPECIES + species], .job_flags = FOLIAGE | FAR_TREE};
       std::vector<size_t> drawn;
       for (size_t index = 0; index < forest_->trees.size(); ++index) {
@@ -196,7 +209,7 @@ class Game {
         }
       }
       if (!drawn.empty()) {
-        if ((frame + species) % 4 != 0 && drawn == drawn_[species]) {
+        if (!sways_ && (frame + species) % 4 != 0 && drawn == drawn_[species]) {
           mesh.places.clear();
           mesh.gone.clear();
           mesh.bits = DRAWN | RESTED;
@@ -233,6 +246,7 @@ class Game {
     strong_.push_back({kind, {along(place[3]), along(place[7]), along(place[11])}});
   }
   const Forest* forest_;
+  bool sways_;
   std::vector<std::vector<size_t>> drawn_;  // a species' trees drawn as meshes last frame
   std::vector<std::pair<uint32_t, std::array<int32_t, 3>>> strong_;
 };
@@ -279,6 +293,47 @@ Seen Walk(Card* card, ID3D12PipelineState* boxes, ID3D12PipelineState* place, bo
   // Nothing drawn and nothing kept: no cards any more.
   card->Frame(place, 1240 + KEPT_FRAMES + 10, {}, nullptr, 0, flags);
   if (card->Cards() != std::array<uint32_t, 2>{}) seen.head = false;
+  return seen;
+}
+
+struct Swaying {
+  size_t hidden = 0;  // trees that must have their still copy hidden, shown, and their card
+  size_t shown = 0;
+  size_t cards = 0;
+  size_t wrong = 0;
+  size_t strangers = 0;
+};
+Swaying Sways(Card* card, ID3D12PipelineState* boxes, ID3D12PipelineState* place) {
+  const Forest forest = MakeForest(547, 24);
+  Build(card, forest, boxes);
+  Game game(&forest, true);
+  Swaying seen;
+  for (uint32_t step = 0; step < 60; ++step) {
+    const double walked = 25. * std::sin(std::min(step, 40u) / 40. * 6.2831853 * 1.3);
+    std::vector<double> shares;
+    for (const Tree& tree : forest.trees) shares.push_back(std::clamp((tree.distance + walked - 200.) / 40., 0., 1.));
+    card->Frame(place, 1000 + step, game.Frame(1000 + step, shares), nullptr, KEPT_FRAMES, CARDS | SWAY_CUT);
+    std::vector<std::array<uint32_t, 3>> at(forest.trees.size());  // the still copy hidden, shown, the card
+    for (const Desc& desc : card->Scene()) {
+      const size_t tree = TreeAt(forest, desc);
+      if (tree == forest.trees.size()) {
+        ++seen.strangers;
+        continue;
+      }
+      const size_t still = ((desc.id_and_mask >> 24) == 0 ? 0 : 1);
+      ++at[tree][forest.meshes[desc.Record()].card ? 2 : still];
+    }
+    for (size_t tree = 0; tree < at.size(); ++tree) {
+      const auto share = static_cast<float>(shares[tree]);
+      // As the shader reads them: 1 - what the rows' 4th texel holds.
+      const bool by_card = 1.f - (1.f - share) >= 0.5f;
+      const bool whole = 1.f - share == 1.f;
+      seen.cards += by_card ? 1 : 0;
+      seen.hidden += whole ? 1 : 0;
+      seen.shown += (!by_card && !whole) ? 1 : 0;
+      seen.wrong += (at[tree] == std::array<uint32_t, 3>{whole ? 1u : 0u, (!by_card && !whole) ? 1u : 0u, by_card ? 1u : 0u}) ? 0 : 1;
+    }
+  }
   return seen;
 }
 
@@ -355,6 +410,15 @@ int main() {
 
   const Seen asked = Walk(&card, boxes.Get(), card.Pipeline(PLACE_CARD_ASKED).Get(), false, 0);
   Report("fault, the cards not forced opaque", OneEach(asked) && asked.flags == asked.cards && asked.cards != 0, Text(asked));
+
+  const auto say = [](const Swaying& seen) {
+    return std::format("{} whole trees, {} fading ones, {} cards; {} places wrong, {} strangers", seen.hidden, seen.shown, seen.cards, seen.wrong, seen.strangers);
+  };
+  const Swaying sways = Sways(&card, boxes.Get(), place.Get());
+  const bool all_there = sways.hidden > 1000 && sways.shown > 1000 && sways.cards > 1000;
+  Report("sways", all_there && sways.wrong == 0 && sways.strangers == 0, (all_there ? "" : "VOID, ") + say(sways));
+  const Swaying still = Sways(&card, boxes.Get(), card.Pipeline(PLACE_STILL_HIDDEN).Get());
+  Report("fault, a fading swaying tree's still copy stays hidden", still.wrong > 1000 && still.strangers == 0, say(still));
 
   const auto before = Hosts(&card, boxes.Get(), card.Pipeline(PLACE_BASE).Get());
   size_t descs = 0;

@@ -10,6 +10,9 @@
 // processor's meshes: one that stays, one of three instances, one new, one gone, one of other triangles. Frame 3 comes after a frame that no trace saw, frame 4 repeats it.
 // Each planted fault has to change the table of the last frame it plays: frame 2, or 5 for the table's reset, whose lines in the
 // helper are looked at too.
+// And rt_compact as a player's helper has it, on a tree drawn three times (whole, fading, all but gone to its card) and a grass: with far trees'
+// cards in the rays the swaying copies of the two that fade are left out, their still ones stand or go by their share (tw_tree_places, `sways`);
+// without cards none is, and grass, whose number there means something else, never.
 // tests.exe <repository> <dxc folder>
 
 #include <algorithm>
@@ -511,6 +514,43 @@ inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fa
   Check(different != 0, std::format("planted fault '{}' is seen: {} pairs differ", name, different));
 }
 
+// The last words of the clusters' arguments (1: left out): a tree of one triangle at three places, their rows' 4th texels saying 0, 0.3 and 1 of
+// it are gone, then a grass that says 0.3.
+inline std::optional<std::array<uint32_t, 4>> LeftOut(Gpu* gpu, const Kernel& compact, uint32_t sway_flags) {
+  constexpr uint32_t CORNERS = 12;  // three an instance, the rows behind them
+  constexpr uint32_t NO_UVS = 0xFFFFFFFF;
+  constexpr uint32_t GRASS = 64;  // dlaa_bridge.h RT_GRASS
+  constexpr std::array<uint32_t, 6> SET = {0, 3, 0, 1, 0x00020100, 0};
+  constexpr std::array<std::array<uint32_t, 16>, 2> DRAWS = {{{0, 0, 0, 1, 3, 1, 0, NO_UVS, 0, 0, 0, 0, CORNERS, 0, BODY_NONE, 0},
+                                                              {3, 9, 0, 1, 3, 1, 0, NO_UVS, 0, 1, GRASS, 0, CORNERS + 12, 0, BODY_NONE, 0}}};
+  std::vector<std::array<float, 4>> texels;
+  for (uint32_t corner = 0; corner < CORNERS; ++corner) texels.push_back({static_cast<float>(corner % 3), static_cast<float>(corner % 2), 0.f, 0.f});
+  for (const float gone : {0.f, 0.3f, 1.f, 0.3f}) texels.insert(texels.end(), {{1.f, 0.f, 0.f, 5.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 5.f}, {0.f, 0.f, 0.f, gone}});
+  const ComPtr<ID3D12Resource> set = gpu->Upload(SET.data(), sizeof(SET));
+  const ComPtr<ID3D12Resource> draws = gpu->Upload(DRAWS.data(), sizeof(DRAWS));
+  const ComPtr<ID3D12Resource> rows = gpu->Upload(texels.data(), texels.size() * 16);
+  const ComPtr<ID3D12Resource> vertices = gpu->Writable(texels.size() * 16);
+  const ComPtr<ID3D12Resource> arguments = gpu->Writable(uint64_t{4} * 64);
+  gpu->List()->CopyBufferRegion(vertices.Get(), 0, rows.Get(), 0, texels.size() * 16);
+  gpu->Execute();
+  const std::array<uint32_t, 8> dispatch = {static_cast<uint32_t>(DRAWS.size()), 4, FIRST_RECORD};
+  std::array<uint32_t, 20> templates = {};
+  templates[5] = sway_flags;
+  if (!gpu->Run(compact,
+                {{"sets", {.resource = set.Get(), .elements = static_cast<UINT>(SET.size())}},
+                 {"draws", {.resource = draws.Get(), .elements = static_cast<UINT>(DRAWS.size() * 4), .stride = 16}},
+                 {"vertices_written", {.resource = vertices.Get(), .elements = static_cast<UINT>(texels.size() * 4)}},
+                 {"cluster_args", {.resource = arguments.Get(), .elements = 4 * 16}}},
+                {{"Dispatch", Bytes(dispatch)}, {"Templates", Bytes(templates)}}, {4, 1, 1})) {
+    return {};
+  }
+  const std::vector<uint8_t> bytes = gpu->ReadBuffer(arguments.Get(), uint64_t{4} * 64);
+  if (bytes.empty()) return {};
+  std::array<uint32_t, 4> left_out;
+  for (size_t cluster = 0; cluster < left_out.size(); ++cluster) std::memcpy(&left_out[cluster], bytes.data() + (cluster * 64) + 60, 4);
+  return left_out;
+}
+
 // The helper's lines that give the table a new value: all of them, and those that lose the count of the scenes.
 inline std::array<uint32_t, 2> Resets(const std::string& host) {
   constexpr std::string_view RESET = "body_table_ = {";
@@ -585,6 +625,23 @@ int main(int count, char** arguments) {
       continue;
     }
     Faulty(&gpu, changed, name + " not looked at", Fault::NONE);
+  }
+  {
+    constexpr uint32_t SWAY = 1;    // rt_sway.hlsli SWAY_CUT
+    constexpr uint32_t CARDS = 64;  // rt_compact's PLACE_CARDS
+    constexpr std::array<uint32_t, 4> NONE_OUT = {0, 0, 0, 0};
+    constexpr std::array<uint32_t, 4> FADING_OUT = {0, 1, 1, 0};
+    const auto compile = [&](const std::string& folder, Kernel* kernel) { return !folder.empty() && gpu.Compile(folder + "\\rt_compact.cs_6_5.hlsl", folder, {}, kernel); };
+    Kernel compact;
+    Kernel changed;
+    if (!compile(sources.string(), &compact)
+        || !compile(Changed(sources, "swaying_copy", "rt_compact.cs_6_5.hlsl", "(sway_flags & PLACE_CARDS) != 0u && (kind.z & DRAW_GRASS) == 0u", "false && (kind.z & DRAW_GRASS) == 0u"), &changed)) {
+      Check(false, "rt_compact as a player's helper has it compiles, and with its planted fault");
+    } else {
+      Check(LeftOut(&gpu, compact, SWAY | CARDS) == FADING_OUT, "with cards in the rays the swaying copies of the two fading trees are left out, the whole one's and the grass's are not");
+      Check(LeftOut(&gpu, compact, SWAY) == NONE_OUT, "without cards none is left out");
+      Check(LeftOut(&gpu, changed, SWAY | CARDS) == NONE_OUT, "planted fault 'a fading tree keeps its swaying copy' is seen");
+    }
   }
   gpu.PrintMessages();
   std::printf("%s: %d failures\n", (failures == 0) ? "PASS" : "FAIL", failures);

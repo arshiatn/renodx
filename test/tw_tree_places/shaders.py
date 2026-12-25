@@ -19,6 +19,8 @@ BUILDS = [
     ("PLACE_HEAD_KEPT", "rt_place", "scratch.Store2(ScratchCards(), uint2(0u, 0u));", ""),
     # A card without the flag NVIDIA gives her cards.
     ("PLACE_CARD_ASKED", "rt_place", "(((job.w & PLACE_CARD) != 0u)      ? INSTANCE_FORCE_OPAQUE", "(((job.w & PLACE_CARD) != 0u)      ? 0u"),
+    # A swaying tree's still copy stays hidden while the tree fades: its swaying copy is left out then, so nothing stands there.
+    ("PLACE_STILL_HIDDEN", "rt_place", " && !((sway_flags & SWAY_CUT) != 0u && share < 1.f)", ""),
     # Another host's frames hear the shares.
     ("PLACE_SHARE_ALWAYS", "rt_place", "(sway_flags & PLACE_CARDS) != 0u", "true"),
 ]

@@ -291,6 +291,11 @@ class TreeCards {
     const Tree& tree = *standing_.at(species);
     return {&tree.head, tree.data};
   }
+  // A standing tree whose leaves' picture is not whole now (0: none): a player could not bake it again from the recorded one.
+  [[nodiscard]] uint32_t Unwhole() const {
+    const auto found = std::ranges::find_if(standing_, [this](const auto& entry) { return !LeavesWhole(*entry.second); });
+    return (found != standing_.end() ? found->first : 0);
+  }
 #endif
   // Both in D3D12_RESOURCE_STATE_COMMON between lists.
   [[nodiscard]] ID3D12Resource* Rows() const { return rows_.Get(); }

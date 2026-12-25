@@ -79,6 +79,7 @@ if ($Helper) {
   $cells += @(
     @('debug scene', 'h\helper', @('scene'), 'pass'), @('debug picture a', 'h\helper', @('picture', 'a'), 'pass'), @('debug picture b', 'h\helper', @('picture', 'b'), 'pass'),
     @('debug picture block', 'h\helper', @('picture', 'block'), 'pass'), @('undrawn', 'h\helper', @('undrawn'), 'pass'),
+    @('record', 'h\helper', @('record'), 'pass'),
     @('states not told', 'h\helper', @('scene', 'fault=states'), 'fail', 'both states are NONE after'), @('cards swept', 'h\helper', @('undrawn', 'fault=sweep'), 'fail', "both trees' cards stand at the end"))
 }
 if ($cells.Count -eq 0) { throw '-Step helper needs -Helper' }
@@ -89,7 +90,7 @@ foreach ($cell in $cells) {
   $arguments = $cell[2]
   if (-not $ours) { $arguments = @($cell[2] | Where-Object { $_ -notlike 'fault=*' }) + $Packs + @($cell[2] | Where-Object { $_ -like 'fault=*' }) }
   $global:LASTEXITCODE = 0
-  try { $lines = @(Invoke-OnCard -Exe "$out\$($cell[1]).exe" -Arguments $arguments -Minutes $(if ($ours) { 6 } else { 3 }) -VramGb $(if ($ours) { 5 } else { 2 }) -RamGb 3) } catch { $lines = @("$_"); $global:LASTEXITCODE = 9 }
+  try { $lines = @(Invoke-OnCard -Exe "$out\$($cell[1]).exe" -Arguments $arguments -Minutes $(if ($cell[0] -eq 'record') { 9 } elseif ($ours) { 6 } else { 3 }) -VramGb $(if ($ours) { 5 } else { 2 }) -RamGb 3) } catch { $lines = @("$_"); $global:LASTEXITCODE = 9 }
   $code = $LASTEXITCODE
   $lines
   $right = ($cell[3] -eq 'pass' -and $code -eq 0) -or ($cell[3] -eq 'tell' -and $code -in 0, 1) -or ($cell[3] -eq 'fail' -and $code -eq 1 -and @($lines | Where-Object { $_ -like 'FAIL*' -and $_.Contains($cell[4]) }).Count -ne 0)
