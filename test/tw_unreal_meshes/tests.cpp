@@ -568,6 +568,7 @@ class Game {
   }
   Sent Trace(const place_card::View& view, const Vector& position) {
     auto& runtime = core::internal::runtime;
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     core::Trace(context_.Get(), nullptr, CameraOf(view, position));
     {
       const std::unique_lock lock(runtime.mutex);

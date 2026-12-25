@@ -262,6 +262,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
     if (in.all || (in.store && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     if (in.traced) {
+      runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
       core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
       out.kinds.assign(bridge.shared->rt_light_kinds, bridge.shared->rt_light_kinds + bridge.shared->rt_light_count);
       if (bridge.light_data != nullptr) out.all.assign(mapping.begin(), mapping.begin() + bridge.shared->rt_light_total);

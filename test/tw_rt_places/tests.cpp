@@ -334,6 +334,7 @@ std::string FogMark(Scene* scene) {
       const std::unique_lock lock(runtime.mutex);
       const uint64_t drawn = (age == NEVER ? NEVER : runtime.frame - age);
       runtime.fog_numbers_frame = drawn;
+      runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
       if (predicated) context->SetPredication(skips.Get(), FALSE);
       core::internal::Trace(context, scene->depth.Get(), scene->camera.Get());
       context->SetPredication(nullptr, FALSE);

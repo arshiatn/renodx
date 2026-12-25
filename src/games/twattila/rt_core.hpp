@@ -1818,8 +1818,11 @@ struct Runtime {
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
-  bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
-  uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
+  uint32_t sets_on_way = 0;               // the frame's draws in the scene as triangles though they can be small: no cluster set yet, or no room to send it
+  bool sets_wait = true;                  // from a new scene to its first traced frame without one: its draws keep the game's light (Trace)
+  uint32_t sets_wait_frames = 0;          // its traced frames so far
+  bool masks_wait = false;                // hit_textures' MasksOnTheirWay or `sets_wait` at the present: this frame's draws keep the game's light
+  uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced in such a wait: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
@@ -2099,7 +2102,7 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// The rays traced this frame or the last; the last alone not while this frame's picture will wait for masks. Under the lock.
+// The rays traced this frame or the last; the last alone not while this frame's picture will wait (masks_wait). Under the lock.
 inline bool TracedLately() {
   return runtime.traced_frame == runtime.frame
          || (!runtime.masks_wait && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame);
@@ -3806,7 +3809,11 @@ void Capture(Context& command, const SceneShader& shader) {
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
-    if (!runtime.timed || answer == SCENE_NOT_ASKED) return;
+    if (answer == SCENE_NOT_ASKED) return;
+    if (set_state == SET_NOT_YET || (set_state == SET_MADE && !blocks)) {
+      ++runtime.sets_on_way;
+    }
+    if (!runtime.timed) return;
     SceneSum sum = {.draws = 1};
     if (!shader.tessellated) {
       sum.triangles = (placed ? block_triangles : triangles);
@@ -6737,7 +6744,20 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
   // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
   // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
-  const bool counts = traced && (!hit_textures::pages.MasksOnTheirWay() || TracedLately());
+  // The same until every mesh of a new scene is in its small form: rays through loose triangles cost many times as much [NV: donut
+  // ApplicationBase.cpp:54-68, no RenderScene before everything is ready; RTXPT Sample.cpp:1543-1570, every BLAS before the first
+  // picture]. Once over it stays over: a new kind of soldier later in the battle takes no rays away.
+  if (traced && runtime.sets_wait) {
+    ++runtime.sets_wait_frames;
+    // Without compact draws (an older card or helper) no set is ever made: known by its answer to the second request. Whatever never
+    // gets its set holds the rays back no longer than a mask does [OURS OP-345: its limit; NVIDIA waits without one].
+    const bool ready = (dlaa_bridge::CompactState() != 0) ? runtime.sets_on_way == 0 : runtime.sets_wait_frames >= 3;
+    if (ready || runtime.sets_wait_frames >= hit_textures::PROBE_LISTS) {
+      runtime.sets_wait = false;
+    }
+  }
+  const bool masks_wait = hit_textures::pages.MasksOnTheirWay();
+  const bool counts = traced && ((!masks_wait && !runtime.sets_wait) || TracedLately());
   runtime.smoke_light_frame = ((counts && smoke_light_ask) ? runtime.frame : UINT64_MAX);
   if (counts && smoke_light_ask) {
     struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
@@ -6795,7 +6815,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!counts) {
     runtime.refused_frame = runtime.frame;
     if (traced) {
-      NotTraced("the cut-outs' masks are on their way to the helper");
+      NotTraced(masks_wait ? "the cut-outs' masks are on their way to the helper" : "the meshes' small forms are being made");
     } else if (dlaa_bridge::TraceStarting()) {
       // The wait for the masks begins with the scene: its lists are not used up while the helper makes its programs.
       hit_textures::pages.NewScene();
@@ -7376,6 +7396,8 @@ inline void ForgetScene() {
   runtime.limit_reads.clear();
   runtime.first_set_frame = 0;
   runtime.all_small_frame = 0;
+  runtime.sets_wait = true;
+  runtime.sets_wait_frames = 0;
 }
 
 // The game's process's video memory as Windows counts it, and the add-on's own part of it by its descriptions (the captured
@@ -8087,7 +8109,7 @@ inline void Update(const Settings& settings) {
       }
     }
   }
-  runtime.masks_wait = hit_textures::pages.MasksOnTheirWay();
+  runtime.masks_wait = hit_textures::pages.MasksOnTheirWay() || runtime.sets_wait;
   // Path-Traced Ambient's answer for this frame (PathsReplaceAmbientNow), after a new helper scene's reset; then the
   // published one.
   runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
@@ -8568,6 +8590,7 @@ inline void Update(const Settings& settings) {
   runtime.trunk_vertices = 0;
   runtime.set_builds = 0;
   runtime.set_main_ticks = 0;
+  runtime.sets_on_way = 0;
   runtime.scene = {};
   runtime.plant_reads = 0;
   runtime.drawn.clear();
@@ -8801,7 +8824,7 @@ inline std::string Status() {
 }
 
 // This frame's trace from the main view's `depth` (null: the addon wrote the bridge's positions) and `camera` at a pass
-// of the game's (the addons' own hooks); false: not traced (off, already traced this frame), or MasksOnTheirWay.
+// of the game's (the addons' own hooks); false: not traced (off, already traced this frame), or its picture waits (MasksOnTheirWay).
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::active.load(std::memory_order_relaxed)) return false;

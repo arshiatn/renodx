@@ -396,6 +396,7 @@ int main(int argc, char** argv) {
     for (const auto& map : sun_maps) {
       for (const auto& caster : casters) draw_object(caster, map.Get());
     }
+    core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     traced_all = core::Trace(context, nullptr, camera) && traced_all;
     std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
     still_ever += test_scene.still_captures;

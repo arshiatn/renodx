@@ -341,6 +341,7 @@ int main(int argc, char** arguments) {
     return captures() - before;
   };
   const auto trace = [&] {
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     core::Trace(context.Get(), nullptr, core::Camera{});
     const std::unique_lock lock(runtime.mutex);
     REQUIRE(runtime.traced_frame == runtime.frame);
