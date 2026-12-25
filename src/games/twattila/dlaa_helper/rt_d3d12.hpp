@@ -17093,6 +17093,13 @@ class RtScene12 {
       return !once_spent.exchange(true);
     };
 #endif
+    // Each draw's set, null: not here. From here on the request neither adds a set nor drops one, and a set stays where it is.
+    std::vector<ClusterSet*> draw_sets(compact_count);
+    for (uint32_t index = 0; index < compact_count; ++index) {
+      if (const auto found = sets_.find(shared.rt_compact[index].set); found != sets_.end()) {
+        draw_sets[index] = std::addressof(found->second);
+      }
+    }
 #if defined(RENODX_NVAPI_CLUSTERS)
     // The templates given out before anything is counted, in the draws' order below (the grass's last), so that the count knows each
     // draw's run and a new set's worst size.
@@ -17100,9 +17107,8 @@ class RtScene12 {
       if (templates_off) break;
       for (uint32_t index = 0; index < compact_count; ++index) {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-        const auto found = sets_.find(draw.set);
-        if (found == sets_.end() || draw.instances == 0) continue;
-        ClusterSet& set = found->second;
+        if (draw_sets[index] == nullptr || draw.instances == 0) continue;
+        ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
@@ -17286,9 +17292,8 @@ class RtScene12 {
       RequestCount count;
       for (uint32_t index = 0; index < compact_count; ++index) {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-        const auto found = sets_.find(draw.set);
-        if (found == sets_.end()) continue;
-        const ClusterSet& set = found->second;
+        if (draw_sets[index] == nullptr) continue;
+        const ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
         count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, asked), has_still_copy(draw, set));
@@ -17341,9 +17346,8 @@ class RtScene12 {
     uint64_t owed_known_blocks = 0;
     for (uint32_t index = 0; index < compact_count; ++index) {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-      const auto found = sets_.find(draw.set);
-      if (found == sets_.end()) continue;
-      const ClusterSet& set = found->second;
+      if (draw_sets[index] == nullptr) continue;
+      const ClusterSet& set = *draw_sets[index];
       const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
       const bool templated = from_templates(set, asked);
       const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
@@ -17390,9 +17394,8 @@ class RtScene12 {
         const uint64_t left = room - std::min(room, taken);
         for (uint32_t index = 0; index < compact_count; ++index) {
           const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-          const auto found = sets_.find(draw.set);
-          if (found == sets_.end()) continue;
-          const ClusterSet& set = found->second;
+          if (draw_sets[index] == nullptr) continue;
+          const ClusterSet& set = *draw_sets[index];
           const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
           const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
           if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
@@ -17453,10 +17456,10 @@ class RtScene12 {
         uint64_t vertices = vertex_end;
         for (uint32_t index = 0; index < compact_count; ++index) {
           const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-          const auto found = sets_.find(draw.set);
-          if (found == sets_.end()) continue;
-          triangles += uint64_t{found->second.triangles} * draw.instances;
-          vertices = std::max(vertices, uint64_t{draw.first_vertex} + (uint64_t{found->second.vertices} * draw.instances));
+          if (draw_sets[index] == nullptr) continue;
+          const ClusterSet& set = *draw_sets[index];
+          triangles += uint64_t{set.triangles} * draw.instances;
+          vertices = std::max(vertices, uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances));
         }
         for (uint32_t index = 0; index < capture_count; ++index) {
           const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
@@ -17589,8 +17592,7 @@ class RtScene12 {
       if (templated_run && grass_run) grass_first = compact_clusters;
       for (uint32_t index = 0; index < compact_count; ++index) {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-        const auto found = sets_.find(draw.set);
-        if (found == sets_.end() || draw.instances == 0) {
+        if (draw_sets[index] == nullptr || draw.instances == 0) {
           if (templated_run && !grass_run && draw.instances != 0) {  // once, not in each of the four runs
             const NeedSum unknown = {.draws = 1};
             need_.asked[need_kind(draw.flags)] += unknown;
@@ -17598,7 +17600,7 @@ class RtScene12 {
           }
           continue;
         }
-        ClusterSet& set = found->second;
+        ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
         const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
