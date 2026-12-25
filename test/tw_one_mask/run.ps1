@@ -3,6 +3,7 @@
 # -Faults: the one march with each planted fault of tests.cpp's FAULTS (its shaders alone changed); exit: how many were not seen in their row.
 # -Frames <folder> -Takes a,b: recorded frames beside the made scenes (<take>\camera.bin, depth.bin, normal.bin).
 # RENODX_TW_TEST_STEP=build: compiled, not run. -SkipBuild: the built one again.
+# Needs NVIDIA's NRD, its shader headers alone (build\downloads\nrd), for the trace the Denoiser NRD has of its own.
 param([string]$OutDir = '', [string]$Frames = '', [string[]]$Takes = @(), [switch]$SkipBuild, [switch]$NoLock, [switch]$One, [switch]$Faults)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
@@ -23,12 +24,19 @@ if (-not $SkipBuild) {
   if ($LASTEXITCODE -ne 0) { throw 'One mask test compile failed' }
   & $exe --compile (Join-Path $repairRoot 'src\games\twattila') $shaders 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw 'One mask test: the shaders were not compiled' }
+  $games = Join-Path $repairRoot 'src\games\twattila'
+  $nrd = Join-Path $repairRoot 'build\downloads\nrd'
+  $nrdTrace = Join-Path $shaders 'light_bounce_nrd_trace.ps_5_0.cso'
+  # As the build's line (CMakeLists.txt).
+  & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /O3 /WX /T ps_5_0 /E main /I "$nrd\NRD_d3d11\Shaders" /I "$nrd\NRD\_Build\_deps\mathlib-src" /Fo $nrdTrace "$games\nrd\light_bounce_nrd_trace.hlsl" 2>&1 | ForEach-Object { "$_" }
+  if ($LASTEXITCODE -ne 0) { throw 'One mask test: NRD''s trace was not compiled' }
   if ($Faults) {
     foreach ($line in @(& $exe --faults)) {
       $name = ($line -split ' ')[0]
       New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "cso_$name") | Out-Null
       & $exe --compile (Join-Path $repairRoot 'src\games\twattila') (Join-Path $OutDir "cso_$name") $name 2>&1 | ForEach-Object { "$_" }
       if ($LASTEXITCODE -ne 0) { throw "One mask test: fault $name was not compiled" }
+      Copy-Item -Force -LiteralPath $nrdTrace -Destination (Join-Path $OutDir "cso_$name")  # the faults are the one march's
     }
   }
   $ErrorActionPreference = 'Stop'

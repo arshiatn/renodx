@@ -10,8 +10,9 @@
 //      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3; W3t one frame without the clamp: <= .01 on 99.9 %;
 //      W3c the build before: whole >= 10 %, the front third >= 15 % (the control: else the scene shows nothing). W3g, W3r, W10: reported.
 //  W4  counts: his texels' = the frames since he came, the uncovered wall's = the frames since he left, on 99 %.
-//  W5  ground at facing .04 to .12, the camera 5 m/s forward: count 32 on 99 % after 40 frames. (Below .08 the next row of texels lies further
-//      than the limit of a surface seen at a right angle.)
+//  W5  ground at facing .04 to .12, the camera 5 m/s forward, tilting by half a texel a frame: count 32 on 99 % after 40 frames. (The history then
+//      lies between two rows of texels, and below .08 both lie further than the limit of a surface seen at a right angle. Without the tilt a texel
+//      finds its own old one whatever the limit: 0 % off with M93 too, 54 % with the tilt, by two calculations.)
 //  W6  the kept surfaces: the G-buffer's world normal within 4e-3, the material exactly, also with a history of 0.
 //  W7  a depth step of 5 % each second frame: plants, branches keep their history, solids and units do not; another material starts new.
 //      W7b a step of .15 of the view's height: grass that moves 2 texels a frame loses its history, still grass keeps it.
@@ -944,10 +945,10 @@ void NothingMoves() {
 }
 
 // ---- W4, W5: the counts ----
-// Flat ground from 3 m above, the camera 5 m/s forward.
+// Flat ground from 3 m above, the camera 5 m/s forward, tilting down by 2 render pixels a frame, half a texel at Quarter.
 Shot Grazing(size_t frame) {
   Shot shot;
-  shot.eye.pitch = 0.1;
+  shot.eye.pitch = 0.1 + 2. * static_cast<double>(frame) / 2600.;
   shot.eye.place = {0., 3., 5. * static_cast<double>(frame) / 60.};
   shot.things = {{1, uint8_t{0x01}}};
   return shot;
@@ -1032,7 +1033,7 @@ void CountsGoOn(bool one_march) {
     ++judged;
     off += Un(counts[index]) != 32.f ? 1 : 0;
   }
-  Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward: %zu of %zu texels without a count of 32", name, off, judged));
+  Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward, tilting: %zu of %zu texels without a count of 32", name, off, judged));
   march = {};
   module::one_mask = 0;
 }
@@ -1776,10 +1777,16 @@ void Blades(bool one_march) {
 
 // ---- Bar 25: the one march for GT-VBAO and this bounce (R-745, RENODX_TW_ONE_MASK), its host ----
 // Bars written before any number (N's gtv1.md, section 4):
+//  T1o near grass, marked, light 1 on every surface, no history, Back-Face Rejection off: the bounce + the open share of the trace = 1 within
+//      1 / 32 (a sector) on 99 % of the blades' texels and of the ground's: what covers a direction sends its light, or it is not asked at all.
 //  T4  the kept light at its right place within .04 render pixel on 99.9 % of his inner texels, none of them without light; no history asked for.
 //  T5  one mask against its test arm of two marches, still camera: the bounce within .5 % a texel from the third frame on.
 //  T6  a camera cut: V and the bounce of that frame a first frame's, bit for bit, the bounce there; the next frame: a count of 2 everywhere.
 //  T8  the Denoiser NRD, or rays: no shared march. T9 the rays' hook installed, the rays off: shared.
+//  T8m (RENODX_TW_ONE_MASK 3) the mask alone runs beside NRD's bounce, by the bounce's reach; beside the rays', with NRD saved and Global
+//      Illumination off, and with no bounce at all, by the ambient occlusion's own.
+//  T8n (bar 18, the same switch) with NRD's bounce drawn: its light at every pixel and its texels' are the ones without that march, bit for bit,
+//      and the march ran.
 //  T10 no march before the sun draws: today's passes after two frames, a bounce in every frame, no texture made again after that.
 //  T11 Ray Reconstruction at Half: V = V without it for the same noise, bit for bit; at Full: V = the trace's own texel within a step.
 //      At Full too: the frame after the first finds its light on 99 % of the surface (the resolve keeps the places also without a history); and
@@ -1874,6 +1881,103 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     Bar(25, !by_nrd && !by_rays, Text("T8: a shared march with NRD: %d, with rays: %d", by_nrd, by_rays));
     Bar(25, shared(false, false), "T9: the rays' hook installed and the rays off: one march");
   }
+  if (asked({"T8m"})) {
+    module::one_mask = 3;
+    Open(3840, 2160, 4);
+    runtime.settings.radius = 20.f;
+    // Whether the mask runs alone, `beside` a bounce with the bounce's reach (20), else with its own (12.5).
+    const auto alone = [&](bool nrd, bool rays, float strength, bool beside) {
+      runtime.settings.strength = strength;
+      runtime.nrd = nrd;
+      runtime.rays = rays;
+      bounce::Share(true, {.resolution = 2.f, .strength = 1.f, .radius = 12.5f});
+      runtime.nrd = false;
+      runtime.rays = false;
+      return runtime.mask_alone && !runtime.shares && !bounce::SharesBounce() && bounce::SharesReach() == beside
+             && runtime.mask_settings.radius == (beside ? 20.f : 12.5f * runtime.sliders.units_per_metre);
+    };
+    const bool beside_nrd = alone(true, false, 1.f, true);
+    const bool beside_rays = alone(false, true, 1.f, false);
+    const bool nrd_saved = alone(true, false, 0.f, false);
+    const bool no_bounce = alone(false, false, 0.f, false);
+    Bar(25, beside_nrd && beside_rays && nrd_saved && no_bounce,
+        Text("T8m: the mask alone beside NRD's bounce: %d, beside the rays': %d, NRD saved and no bounce: %d, no bounce: %d", beside_nrd, beside_rays, nrd_saved, no_bounce));
+    module::one_mask = 2;
+  }
+#if defined(RENODX_NRD_D3D11)
+  if (asked({"T8n"})) {
+    // No cameras told: NRD itself does not run, its trace's own light is resolved (W16).
+    const auto texels_of = [](ID3D11ShaderResourceView* view) {
+      Need(view != nullptr, "NRD's light");
+      ComPtr<ID3D11Resource> resource;
+      view->GetResource(&resource);
+      ComPtr<ID3D11Texture2D> texture;
+      Need(SUCCEEDED(resource.As(&texture)), "its texture");
+      return Read<Half4>(texture.Get());
+    };
+    std::array<std::vector<Half4>, 2> resolved;
+    std::array<std::vector<Half4>, 2> texels;
+    bool marched = false;
+    ptrdiff_t covered = 0;
+    march.resolution = 2.f;
+    runtime.nrd = true;
+    for (size_t arm = 0; arm < 2; ++arm) {
+      module::one_mask = (arm == 0 ? 0 : 3);
+      runtime.mask = {};
+      Open(3840, 2160, 4);
+      runtime.frame = 9000;  // NRD's white noise is the frame's number
+      for (size_t frame = 0; frame < 3; ++frame) {
+        Shot shot = Before(frame);
+        shot.traced = true;
+        shot.bounces = 1.f;
+        Show(shot);
+      }
+      if (runtime.objects.nrd == nullptr) break;  // that march took the bounce's own objects: no picture of this arm, the bar falls
+      resolved[arm] = texels_of(runtime.objects.nrd->Resolved().Get());
+      texels[arm] = texels_of(runtime.objects.nrd->Texels());
+      if (arm == 0) continue;
+      marched = runtime.mask.before_frame == runtime.frame;
+      covered = std::ranges::count_if(Read<uint16_t>(march.open.texture.Get()), [](uint16_t value) { return Un(value) < 0.9f; });
+    }
+    runtime.nrd = false;
+    runtime.mask = {};
+    march.resolution = 3.f;
+    module::one_mask = 2;
+    Bar(18, resolved[0] == resolved[1] && texels[0] == texels[1] && LitTexels(resolved[0]) > 10000 && marched && covered > 10000,
+        Text("T8n: NRD's light at the pixels %s, its texels' %s the one without the mask's march beside it (%zu lit); that march ran: %d (%td pixels under .9)",
+             resolved[0] == resolved[1] ? "is" : "is NOT", texels[0] == texels[1] ? "is" : "is NOT", LitTexels(resolved[0]), marched, covered));
+  }
+#endif
+  if (asked({"T1o"})) {
+    march.resolution = 2.f;
+    march.noise = 7.f;
+    Open(3840, 2160, 2);
+    Shot shot = Meadow(0, 0x51);
+    shot.history = 0.f;
+    Show(shot);
+    constexpr Float4 WHITE = {1.f, 1.f, 1.f, 1.f};
+    context->ClearRenderTargetView(runtime.objects.kept_light.rtv.Get(), WHITE.data());
+    Show(shot);
+    march.noise.reset();
+    march.resolution = 3.f;
+    const auto told = Told();
+    const auto traced = Read<Half4>(runtime.objects.traced.texture.Get());
+    const auto share = Read<uint16_t>(runtime.objects.traced_open.texture.Get());
+    std::array<size_t, 2> judged = {};  // the blades', the ground's
+    std::array<size_t, 2> off = {};
+    double least = 1.;
+    for (size_t index = 0; index < told.size(); ++index) {
+      if (told[index][0] == 0.f) continue;
+      const size_t thing = (told[index][0] == 5.f ? 0 : 1);
+      const double sum = double{Un(traced[index][1])} + double{Un(share[index])};
+      ++judged[thing];
+      off[thing] += std::abs(sum - 1.) <= 1. / 32. ? 0 : 1;
+      least = std::min(least, sum);
+    }
+    Bar(25, judged[0] > 20000 && judged[1] > 20000 && off[0] * 100 <= judged[0] && off[1] * 100 <= judged[1],
+        Text("T1o: light 1 everywhere: the bounce + the open share are not 1 on %zu of %zu texels of blades and %zu of %zu of the ground (least %.3f)", off[0], judged[0],
+             off[1], judged[1], least));
+  }
   if (asked({"T10"})) {
     Open(3840, 2160, 4);
     march.left_out = true;
@@ -1958,6 +2062,7 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
   march = {};
   module::one_mask = 0;
   runtime.shares = false;
+  runtime.mask_alone = false;
   module::mask_of.store(module::MaskOf::NONE);
 }
 
@@ -1987,7 +2092,7 @@ void Run(const std::string& row) {
   if (asked({"W15o"})) Callers(true);
   if (asked({"T13o"})) Blades(true);
   if (asked({"T4"})) Places(true);
-  if (asked({"T5", "T6", "T8", "T9", "T10", "T11", "T14"})) OneMarch(asked);
+  if (asked({"T1o", "T5", "T6", "T8", "T8m", "T8n", "T9", "T10", "T11", "T14"})) OneMarch(asked);
   if (asked({"W9", "debug"})) SlotsAgain(row == "debug");
 #if defined(RENODX_NRD_D3D11)
   if (asked({"W16"})) NrdBorders(false);

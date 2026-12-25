@@ -1,6 +1,6 @@
 // One march for GT-VBAO and the drawn Light Bounce through the add-on's own hooks (light_bounce.hpp SharesMask, ao_pass.hpp, ao_at_sun.hpp,
 // rt_scene.hpp, in the order of Attila's addon.cpp), on the recorded frames at 3840 x 2160 (run.ps1 -Part one_mask): <frames.txt> <addon.cpp>
-// [pictures | small | plants | alone] (one part of the rows, a planted fault's: O1 to O4 and O7, O5, O6, O8 to O12).
+// [pictures | small | plants | alone] (one part of the rows, a planted fault's: O1 to O4 and O7, O5, O6, O8 to O12 and O14).
 // Each bar bit for bit, twice: "shared" (RENODX_TW_ONE_MASK 2 with the Light Bounce drawn) and "alone" (3, Global Illumination off).
 // O1 four frames with the in-game SSAO on and off: the sun draw reads the open share, its light is the same with both, and with the pass
 //    there the pass and both blurs are left out, the AO target and the blurs' are white.
@@ -22,11 +22,12 @@
 //    byte for byte that of a frame without the march.
 // O10 (alone) the factor of the game's ambient light runs (t51), Global Illumination off alone.
 // O11 (alone) no march before the sun draws in two frames, or one frame with a multisampled depth: today's passes from the next present on,
-//    until a row changes. GT-VBAO off: its memory back.
+//    until a row changes; with the game's MSAA also after a row changed, until a frame comes without it. GT-VBAO off: its memory back.
 // O12 (alone) under Ray Reconstruction at Half: the open share is that without it; at Full: another noise in each frame, and a step of 64
 //    texels aside or 64 frames on finds the same value on at most 5 % more of the texels that are not all open than the next frame does (by
 //    chance: a texel has 33 values).
 // O13 every binding of the sun draws as before them, and not one message of the D3D11 debug layer.
+// O14 (alone) a camera cut, Temporal Smoothing on: that frame's open share is a first frame's; without the cut it is not (CONTROL).
 namespace one_mask {
 
 namespace bounce = twattila::light_bounce;
@@ -139,6 +140,7 @@ void NewBattle() {
   runtime.mask = {};
   runtime.share_refusal = {};
   runtime.mask_refusal = {};
+  runtime.mask_light = {};
   runtime.frame = 6000;
   marks::state = {};
 }
@@ -562,6 +564,12 @@ void TestAlone(const View& view) {
     context->ClearState();
     NextFrame(alone);
     Check(!bounce::SharesMask(), "O11 alone: after one frame with the game's MSAA: on %d (bar 0)", bounce::SharesMask() ? 1 : 0);
+    NextFrame(changed);
+    const bool after_row = bounce::SharesMask();
+    SunLight(view, false, &seen);
+    NextFrame(changed);
+    Check(!after_row && bounce::SharesMask(), "O11 alone: another row while the game's MSAA stays: on %d (bar 0); after a frame without it: on again %d", after_row ? 1 : 0,
+          bounce::SharesMask() ? 1 : 0);
 
     NewBattle();
     OneFrame(view, alone);
@@ -609,6 +617,25 @@ void TestAlone(const View& view) {
     Check(shaded > size_t{WIDTH} * HEIGHT / 20 && Differing(first, next) > shaded / 4 && std::max(frames_on, texels_on) <= by_chance + 0.05,
           "O12 alone: under Ray Reconstruction at Full %zu texels apart from the next frame's (bar a quarter of %zu); the same value 64 frames on %.1f %%, 64 texels aside %.1f %% (bar 5 above the next frame's %.1f)",
           Differing(first, next), shaded, 100. * frames_on, 100. * texels_on, 100. * by_chance);
+  }
+  // O14: the same frame number each time; no hook tells a cut here (no camera is watched), so the word stays.
+  {
+    std::array<std::vector<uint16_t>, 3> open;  // a first frame; behind three others with the cut told, and without
+    for (size_t arm = 0; arm < open.size(); ++arm) {
+      NewBattle();
+      for (UINT frame = 0; frame < 3; ++frame) {
+        if (arm == 0) {
+          NextFrame(alone);
+        } else {
+          OneFrame(view, alone);
+        }
+      }
+      twattila::camera_cut::frame_cut.store(arm == 1);
+      open[arm] = OneFrame(view, alone).open;
+      twattila::camera_cut::frame_cut.store(false);
+    }
+    Check(Differing(open[0], open[1]) == 0 && Differing(open[0], open[2]) > size_t{WIDTH} * HEIGHT / 100,
+          "O14 alone: a camera cut: %zu texels apart from a first frame's (bar 0), without the cut %zu (CONTROL)", Differing(open[0], open[1]), Differing(open[0], open[2]));
   }
 }
 

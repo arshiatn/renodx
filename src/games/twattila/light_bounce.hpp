@@ -1269,7 +1269,10 @@ inline D3D11_TEXTURE2D_DESC TargetDesc(ID3D11RenderTargetView* target) {
 // a refusal of that hangs on (Share). With the game's MSAA at once: nothing is drawn before those (ao_at_sun.hpp). Under the lock.
 inline void SeeMask(ID3D11DeviceContext* native, const SunDraw& sun_draw) {
   auto& refusal = runtime.mask_refusal;
-  if (!sun_draw.standard || runtime.mask_seen_frame == runtime.frame || (!runtime.mask_alone && !refusal.refused)) return;
+  if (!sun_draw.standard || runtime.mask_seen_frame == runtime.frame
+      || (!runtime.mask_alone && !refusal.refused && runtime.mask_light[3] <= 1u)) {
+    return;
+  }
   ComPtr<ID3D11RenderTargetView> light;
   native->OMGetRenderTargets(1, light.GetAddressOf(), nullptr);
   const D3D11_TEXTURE2D_DESC desc = TargetDesc(light.Get());
@@ -1824,7 +1827,9 @@ inline void Share(bool ao, const OcclusionRows& rows) {
       refused("One march for GT-VBAO and the Light Bounce", objects.device.Get(),
               {objects.light_desc.Width, objects.light_desc.Height, static_cast<UINT>(objects.light_desc.Format), objects.light_desc.SampleDesc.Count},
               &runtime.share_refusal);
-  const bool mask_refused = refused("The Light Bounce's march for GT-VBAO alone", runtime.mask_device, runtime.mask_light, &runtime.mask_refusal);
+  // The game's MSAA whatever row changed: a refusal let go for that would leave one frame without any ambient occlusion.
+  const bool mask_refused = refused("The Light Bounce's march for GT-VBAO alone", runtime.mask_device, runtime.mask_light, &runtime.mask_refusal)
+                            || runtime.mask_light[3] > 1u;
   runtime.shares = internal::OPEN_BUILT && internal::one_mask >= 1 && settings.strength > 0.f && ao && !runtime.rays && !runtime.nrd && !shared_refused
                    && objects.light_desc.SampleDesc.Count <= 1u;
   runtime.mask_alone = internal::MASK_BUILT && internal::one_mask >= 3 && ao && !runtime.shares && !mask_refused;

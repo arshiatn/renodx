@@ -34,6 +34,10 @@
 //   FLAT   open flat ground: no texel's open share under 30 / 32, their mean at least .995
 //   MASK   the open share is the same with Back-Face Rejection on, to the bit
 //   OPEN   as above, by the march's own open share
+//   NRD    beside the Light Bounce of the Denoiser NRD (a march of its own, light_bounce_nrd_trace): on the street's ground the mean of its light +
+//          the march's open share lies nearer to 1 than with today's ambient occlusion by .05 at least. Its light is the trace's, over 64
+//          frames, before NRD: what NVIDIA's resolve then takes for its direction is .01 there (calculated), what NRD itself loses is not
+//          in it, and both sums have the same light. Control: with half of that light it fails (none or half of it is seen, too much is not).
 // Printed, no bar (T12, "TILT"): the open share of one place, the ground 8 m before the 15 m wall, with the camera 0, 10 and 25 degrees down: how
 // much it hangs on what the picture shows (the tilted camera sees 5 m of the wall).
 // Its planted faults (FAULTS; run.ps1 -Faults): each fails in the row named there.
@@ -152,6 +156,7 @@ const std::vector<Fault> FAULTS = {
     {"F3", "SUM", {{"light_bounce_trace.hlsli", "o0.rgb = bounce;", "\n#if defined(LIGHT_BOUNCE_OPEN)\no0.rgb = bounce * o3;\n#else\no0.rgb = bounce;\n#endif\n"}}},  // the bounce x the open share
     {"F5", "OPEN",  // an empty mask: open 1, bounce 0
      {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}, {"light_bounce_trace.hlsli", "o0.rgb = bounce;", "o0.rgb = 0.f;"}}},
+    {"N1", "NRD", {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}}},  // nothing covers beside NRD's light
     {"W29", "PIXEL", {{"light_bounce_apply.hlsli", "kept = float4(t_open.Load(int3(nearest, 0)).xxx, 1.f);", "kept = 0.f;"}}},  // open where no texel fits
 };
 
@@ -405,6 +410,7 @@ void SetConstants(UINT slot, const void* data, UINT bytes) {
 struct Passes {
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare, planes, levels, trace, ao, add;
+  ComPtr<ID3D11PixelShader> trace_for_nrd;  // run.ps1 compiles it, with NRD's own shader headers
   std::array<ComPtr<ID3D11PixelShader>, MARCH_SHADERS> march;
   ComPtr<ID3D11ComputeShader> depth_levels;
   ComPtr<ID3D11BlendState> adding;
@@ -447,6 +453,8 @@ Passes LoadPasses(const std::string& folder) {
   passes.trace = pixel(4);
   passes.ao = pixel(5);
   for (size_t index = 0; index < passes.march.size(); ++index) passes.march[index] = pixel(FIRST_MARCH_SHADER + index);
+  const auto nrd = ReadFile<char>(folder + "\\light_bounce_nrd_trace.ps_5_0.cso");
+  Require(SUCCEEDED(device->CreatePixelShader(nrd.data(), nrd.size(), nullptr, &passes.trace_for_nrd)), "NRD's trace");
   const auto compute = code(6);
   Require(SUCCEEDED(device->CreateComputeShader(compute.data(), compute.size(), nullptr, &passes.depth_levels)), "the depth levels' shader");
   // A bounce texel's value: its own, or of a full-size texture its top-left pixel's.
@@ -475,6 +483,7 @@ struct Shares {
   std::vector<double> open_one_direction;  // one of its tile's 16 alone
   std::vector<double> covered;         // the bounce of light 1, Back-Face Rejection off
   std::vector<double> covered_facing;  // on, as players have it
+  std::vector<double> covered_by_nrd;  // the light NRD's own trace hands to it, Back-Face Rejection off; the street alone
   std::vector<uint8_t> surface;        // 1 where the trace found a surface
 };
 
@@ -539,6 +548,20 @@ Shares TwoPasses(const Frame& frame, const Passes& passes) {
       (facing ? shares.covered_facing : shares.covered) = mean(1, BOUNCE_FRAMES);
     }
     for (const double distance : mean(3, BOUNCE_FRAMES)) shares.surface.push_back((distance > 0) ? 1 : 0);
+    if (!frame.exact_open.empty()) {
+      const std::array<Texture, 2> packed = {Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+      settings.backface = 0.f;
+      context->ClearRenderTargetView(sum.rtvs[0].Get(), ZERO);
+      for (UINT draw = 0; draw < BOUNCE_FRAMES; ++draw) {
+        settings.frame = static_cast<float>(draw);
+        SetConstants(12, &settings, sizeof(settings));
+        Draw(passes, passes.trace_for_nrd.Get(), {packed[0].rtvs[0].Get(), packed[1].rtvs[0].Get()},
+             {{46, prepared_light.srv.Get()}, {47, surfaces.srv.Get()}, {48, geometry.srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT);
+        Draw(passes, passes.add.Get(), {sum.rtvs[0].Get()}, {{0, packed[0].srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT, true);
+        context->Flush();
+      }
+      shares.covered_by_nrd = mean(0, BOUNCE_FRAMES);  // SH0's x: the light's Y [NV: NRD.hlsli REBLUR_FrontEnd_PackSh], 1 for a white 1
+    }
     // The traced light: 1 wherever a surface lies.
     const auto light_read = ReadBack<uint32_t>(prepared_light);
     size_t apart = 0;
@@ -673,8 +696,8 @@ bool MarchedSum(const std::string& row, const Marched& found, bool mean_alone) {
 }
 
 // The one march over `frame`, as light_bounce.hpp's March orders its passes. `today`: the mean open share of today's ambient occlusion on the
-// street's ground.
-bool OneMarch(const Frame& frame, const Passes& passes, double today, bool flat) {
+// street's ground, `by_nrd` the mean light of NRD's own trace there.
+bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_nrd, bool flat) {
   constexpr float ZERO[4] = {};
   constexpr UINT FRAMES = 8;
   const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, frame.depth.data(), 4);
@@ -886,6 +909,11 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, bool flat)
       const bool nearer = NearerThanToday(ground, today, exact);
       std::printf("OPEN one, %s: %s open share: exact %.3f, today's ambient occlusion %.3f, the one march %.3f\n", where.c_str(), nearer ? "PASS" : "FAIL", exact, today, ground);
       all = nearer && all;
+      const bool nearer_to_one = NearerThanToday(ground + by_nrd, today + by_nrd, 1.0);
+      std::printf("NRD one, %s: %s NRD's light %.3f + the open share (right: 1): today's ambient occlusion %.3f, the one march %.3f\n", where.c_str(), nearer_to_one ? "PASS" : "FAIL",
+                  by_nrd, today + by_nrd, ground + by_nrd);
+      all = nearer_to_one && all;
+      Control(!NearerThanToday(ground + (by_nrd / 2), today + (by_nrd / 2), 1.0), where + ", half of NRD's light fails NRD");
     }
   }
   return all;
@@ -950,7 +978,8 @@ int main(int argc, char** argv) {
     }
     const Shares found = TwoPasses(frame, passes);
     if (one_march) {
-      all_pass = OneMarch(frame, passes, frame.exact_open.empty() ? 0.0 : GroundMean(found.open, frame.exact_open), false) && all_pass;
+      const bool street = !frame.exact_open.empty();
+      all_pass = OneMarch(frame, passes, street ? GroundMean(found.open, frame.exact_open) : 0.0, street ? GroundMean(found.covered_by_nrd, frame.exact_open) : 0.0, false) && all_pass;
       continue;
     }
     all_pass = SumIsOne("today", frame.name, found.open, found.covered, found.surface) && all_pass;
@@ -991,12 +1020,12 @@ int main(int argc, char** argv) {
     Control(SumIsOne("", "", all_open, nothing, found.surface, true) && !NearerThanToday(1.0, today, exact), frame.name + ", an empty mask passes SUM and fails OPEN");
   }
   if (one_march) {
-    all_pass = OneMarch(MakeFrame("open flat ground", ground, false), passes, 0.0, true) && all_pass;
+    all_pass = OneMarch(MakeFrame("open flat ground", ground, false), passes, 0.0, 0.0, true) && all_pass;
     for (const int degrees : {0, 10, 25}) {
       Frame tilted = MakeFrame("a wall 15 m high, the camera " + std::to_string(degrees) + " degrees down", {ground[0], {.axis = 2, .at = 24, .low = 0, .high = 15}}, false,
                                degrees * std::numbers::pi / 180.0);
       tilted.told_place = 16;
-      OneMarch(tilted, passes, 0.0, false);
+      OneMarch(tilted, passes, 0.0, 0.0, false);
     }
   }
   Require(SUCCEEDED(device->GetDeviceRemovedReason()), "the device was removed");

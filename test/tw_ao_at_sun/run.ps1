@@ -12,7 +12,7 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise')][string]$Fault = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -65,6 +65,9 @@ $faults = @{
   radius = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\.radius = \(beside_bounce \? settings\.radius : \(rows\.radius \* runtime\.sliders\.units_per_metre\)\),'; New = '.radius = settings.radius,'; Fails = 'O8 ' }
   objects = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'light_bounce.hpp'; Old = 'auto& objects = \(mask \? runtime\.mask : runtime\.objects\);'; New = 'auto& objects = runtime.objects;'; Fails = 'O(4|9) alone' }
   noise = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\.frame = \(white \? white_noise : \('; New = '.frame = (false ? white_noise : ('; Fails = 'O12 alone: under Ray Reconstruction at Full' }
+  # The game's MSAA forgotten when a row changes; the history kept through a camera cut.
+  msaa = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\r?\n\s+\|\| runtime\.mask_light\[3\] > 1u;'; New = ';'; Fails = 'O11 alone: another row while' }
+  cut = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '(// In both of the frame''s marches\.\r?\n)\s+settings\.history = 0\.f;'; New = '$1'; Fails = 'O14 ' }
 }
 if (($Fault -or $Part) -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults and -Part are for Attila alone' }
 if ($Fault -and "$($faults[$Fault].Part)" -ne $Part) { throw "tw_ao_at_sun: the fault '$Fault' is of -Part '$($faults[$Fault].Part)'" }
