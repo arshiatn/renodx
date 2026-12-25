@@ -1538,7 +1538,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     reconstruction_live = true;
     const auto started = std::chrono::steady_clock::now();
     reconstruction_open = reconstruction->Initialize(adapter.Get(), folder)
-                          && reconstruction->Open({shared->color, shared->depth, shared->motion, shared->output, shared->diffuse_albedo,
+                          && reconstruction->Open({shared->color, shared->depth, shared->motion, shared->output,
+                                                   (version >= 81 && shared->rr_diffuse_albedo != 0) ? shared->rr_diffuse_albedo : shared->diffuse_albedo,
                                                    shared->specular_albedo, shared->normals, shared->roughness},
                                                   shared->fence, (version >= 17) ? shared->rr_hit_distance : 0u,
                                                   (version >= 25) ? std::array{shared->rr_extra[0], shared->rr_extra[1], shared->rr_extra[2]}
@@ -2462,6 +2463,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
       }
       if (version >= 71) keep({shared->fg_haze});
+      if (version >= 81) keep({shared->rr_diffuse_albedo});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
       if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {

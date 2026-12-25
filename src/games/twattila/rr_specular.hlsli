@@ -89,4 +89,18 @@ float3 RrDiffuseAlbedo(float3 diffuse, float3 specular) {
   return (dot(diffuse + specular, 1.f / 3.f) < least_albedo) ? diffuse + least_albedo : diffuse;
 }
 
+// Ray Reconstruction's diffuse albedo guide where a surface gives off `light` of its own: its diffuse albedo pulled toward the
+// brightness it shows [NV: RTXPT 303b408 DenoisingGuidesBaker.hlsl:350-357, :475-480 MIX_STABLE_RADIANCE, "stable radiance comes from
+// emitters including sky; it is good to have it as guidance"; ReinhardMax: its PathTracer/Utils/Utils.hlsli:97-102]. `light`: the scene's,
+// before exposure and tone mapper, as there (Pharaoh's Ray Reconstruction still runs behind its tone mapper: R-2499). Before
+// RrDiffuseAlbedo, as there; the specular albedo is not mixed, as there. For Ray Reconstruction alone (dlaa_bridge.h
+// rr_diffuse_albedo): the rays take the surface's own colour.
+float3 RrGlowAlbedo(float3 diffuse, float3 light) {
+  light = clamp(light, 0.f, 65504.f);  // [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:381]; not a number: 0
+  const float brightest = max(1.0e-7f, max(light.r, max(light.g, light.b)));
+  const float3 shown = sqrt(light * ((brightest / (brightest + 1.f)) / brightest));
+  const float shown_mean = dot(shown, 1.f / 3.f);
+  return lerp(diffuse, lerp(shown, 0.5f, 0.2f), shown_mean / (dot(diffuse, 1.f / 3.f) + sqrt(shown_mean) + 1.0e-7f));
+}
+
 #endif  // SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_

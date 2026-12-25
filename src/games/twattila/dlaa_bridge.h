@@ -46,7 +46,8 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
 // would read them through views of the old format.
-constexpr uint32_t VERSION = 80;
+// v81 (R-3078): Ray Reconstruction's own diffuse albedo guide where surfaces glow, at the block's end (rr_diffuse_albedo).
+constexpr uint32_t VERSION = 81;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -1153,6 +1154,9 @@ struct Shared {
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
   uint32_t rt_volume_fill = 0;
+  // v81. The addon's: Ray Reconstruction's diffuse albedo guide with what glows in it (rr_specular.hlsli RrGlowAlbedo;
+  // R11G11B10_FLOAT, written with the other guides), or 0: it takes `diffuse_albedo`, which stays the rays' base colour.
+  uint64_t rr_diffuse_albedo = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1164,7 +1168,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 75) return sizeof(Shared);
+  if (version >= 81) return sizeof(Shared);
+  if (version >= 75) return offsetof(Shared, rr_diffuse_albedo);  // the newest version before v81 with bytes of its own
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
   if (version >= 72) return offsetof(Shared, rt_bodies_texture);
@@ -1244,7 +1249,9 @@ static_assert(SharedBytes(73) == offsetof(Shared, rt_bodies_end) + sizeof(uint32
               "v74 starts right after v73's block in both builds");
 static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
               "v75 starts right after v74's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+              "v81 starts right after v75's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rr_diffuse_albedo) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

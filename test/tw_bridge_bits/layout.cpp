@@ -28,6 +28,8 @@ static_assert(offsetof(Shared, rt_bodies_texture) == 965184 && offsetof(Shared, 
 static_assert(SharedBytes(74) == 1170016);
 static_assert(offsetof(Shared, rt_capture_cutoffs) == 1100384 && offsetof(Shared, rt_compact_cutoffs) == 1104480);
 static_assert(SharedBytes(75) == 1170064);
+static_assert(SharedBytes(80) == 1170064);
+static_assert(SharedBytes(81) == 1170072 && offsetof(Shared, rr_diffuse_albedo) == 1170064);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);
 static_assert(offsetof(Shared, rt_smoke_map) == 965024 && offsetof(Shared, rt_smoke_views) == 965032);
