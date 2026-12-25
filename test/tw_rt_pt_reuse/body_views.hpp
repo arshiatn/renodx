@@ -391,13 +391,11 @@ class BodyPlays {
     }
     return true;
   }
-  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts, its paths
-  // leaving the surface point as form A's do.
+  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts.
   bool LastSceneMissing() {
     const View walk = Walking("body_walk", WALK);
     const View wall = Wall();
-    Form off = Anew(false);
-    off.module_defines.emplace_back("CONTROL_SURFACE_PLACE");
+    const Form off = Anew(false);
     bool ran = Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, off, {36}, BESIDE);
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(wall, frame, 0., -1.);
     return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, off, WALL_FRAMES, BESIDE);

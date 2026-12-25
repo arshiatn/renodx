@@ -918,7 +918,7 @@ float RefTransmittance(uint record_index) {
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
 // emission, as the game's model gives it (`full`): its base colour (HitColour, frozen) x the sun's light (from behind it
-// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E. Its
+// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's alike; the furnace's a x E. Its
 // rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
 float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
   if (furnace) return albedo * ref_parameters[0].y;
@@ -928,11 +928,14 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, u, true, overflow);
+    emitted = RefSunLight() * (n_dot_l * (1.f - transmittance)) * RefSunVisibility(front, normal, u, true, overflow);
   } else if (transmittance > 0.f) {
     emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, true, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, true, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+    emitted += (1.f - transmittance) * RefLights(front, normal, true, true, u, overflow);
+    if (transmittance > 0.f) emitted += transmittance * RefLights(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, true, true, u, overflow);
+  }
   return albedo * emitted;
 }
 
@@ -1111,11 +1114,13 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #endif
     const float transmittance = RefTransmittance(record_index);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
-    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), SHADING_NORMAL(normal), albedo, transmittance, -1.f,
+    const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
+    float3 emitted = SunLit(front, behind, SHADING_NORMAL(normal), albedo, transmittance, -1.f,
                             float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(front, SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
+      emitted += (1.f - transmittance) * albedo * RefLights(front, SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
+      if (transmittance > 0.f) emitted += transmittance * albedo * RefLights(behind, -SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
