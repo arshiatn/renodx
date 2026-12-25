@@ -7,12 +7,17 @@
 // B5 the game's bits: row off: not taken, nothing bound or written; row on: >= 99.9 % of the pixels have in all four targets the bits of one of two own
 //    drawings, and every binding stands after it. Five shaders.
 // B8 a hull and a sea (2BD86A89) drawn over the river after it: no lobe there, Ray Reconstruction's guides there and off the water byte for byte what they
-//    are without the lobe (with <parent's guides>: what the parent's shader writes); the river's have the mean's normal and the waves' width.
+//    are without the lobe (with <parent's guides>: what the parent's shader writes); the river's have the mean's normal and the waves' width, and
+//    where no ray is traced the hit distance of the water as the player set it (the sky's, 65504), however wide the waves.
 // B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples.
+// B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Own ReSTIR beside them, and
+//    the bridge's six slices are the cube's mip 0, every texel's bits. A refusal: split in the same frame, not asked again until the textures are made
+//    again. Row off, a cube over 512, or no depth of the water: split; without that depth its lobe is not asked either.
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
 // (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
 // Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
-// (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone (B8) | P9 Softer Water alone asked (B9).
+// (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone, P14 the hit distance by the waves' width (B8) | P9 Softer Water alone
+// asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
 #include "../tw_water_light/scene.hpp"
 
@@ -543,6 +548,8 @@ struct Guides {
   std::vector<uint32_t> diffuse, specular;
   std::vector<uint64_t> normals;
   std::vector<uint8_t> roughness;
+  std::vector<uint16_t> hit_distance;
+  bool operator==(const Guides&) const = default;
 };
 
 void GuidesTests(const fs::path& parents_guides) {
@@ -554,11 +561,13 @@ void GuidesTests(const fs::path& parents_guides) {
   bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
   bridge.normals = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.roughness = Storage(DXGI_FORMAT_R8_UNORM);
+  bridge.rr_hit_distance = Storage(DXGI_FORMAT_R16_FLOAT);
+  bridge.hit_distance_fill = true;
   auto& runtime = aa::internal::runtime;
   runtime.objects.device = device;
   const aa::internal::GuidesCamera no_camera;
   runtime.objects.guides_camera = Constants(&no_camera, sizeof(no_camera));
-  const auto now_guides = ComputeShader(__aa_rr_guides_models.data(), __aa_rr_guides_models.size());
+  auto now_guides = ComputeShader(__aa_rr_guides_models.data(), __aa_rr_guides_models.size());
   auto before_guides = now_guides;
   if (!parents_guides.empty()) {
     const auto code = Load<uint8_t>(parents_guides);
@@ -606,34 +615,35 @@ void GuidesTests(const fs::path& parents_guides) {
   };
   const auto guides = [&](const ComPtr<ID3D11ComputeShader>& shader) {
     runtime.objects.rr_guides = shader;
-    for (const auto* texture : {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness}) {
+    for (const auto* texture : {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness, &bridge.rr_hit_distance}) {
       constexpr std::array<float, 4> NONE = {0.25f, 0.25f, 0.25f, 0.25f};
       context->ClearUnorderedAccessViewFloat(texture->uav.Get(), NONE.data());
     }
     aa::RewriteGuidesFrom(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr);
     return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.uav.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.uav.Get()),
-                  .normals = Read<uint64_t>(bridge.normals.uav.Get()), .roughness = Read<uint8_t>(bridge.roughness.uav.Get())};
+                  .normals = Read<uint64_t>(bridge.normals.uav.Get()), .roughness = Read<uint8_t>(bridge.roughness.uav.Get()),
+                  .hit_distance = Read<uint16_t>(bridge.rr_hit_distance.uav.Get())};
   };
   draw();
   aa::internal::water_lobe = nullptr;
   aa::internal::clean_water_lobe = nullptr;
   const Guides before = guides(before_guides);
   const Guides unbound = guides(now_guides);
-  Bar(before.diffuse == unbound.diffuse && before.specular == unbound.specular && before.normals == unbound.normals && before.roughness == unbound.roughness,
+  Bar(before == unbound,
       std::format("B5 no lobe: the guides are {}'s, every byte", parents_guides.empty() ? "this shader (NO PARENT GIVEN)" : "the parent"));
 
   const auto judge = [&] {
     draw();
     const Guides now = guides(now_guides);
     const auto words = Read<Words>(lobe_view.Get());
-    size_t river = 0, changed = 0, left = 0, other = 0, moved = 0, sea = 0, hulls = 0;
+    size_t river = 0, changed = 0, left = 0, other = 0, moved = 0, sea = 0, hulls = 0, wide_river = 0, no_sky = 0;
     double off = 0.;
     double width_off = 0.;
     for (size_t at = 0; at < words.size(); ++at) {
       const bool in_hull = inside(HULL, at);
       const bool in_sea = inside(SEA_RECT, at);
       const bool same = now.diffuse[at] == before.diffuse[at] && now.specular[at] == before.specular[at] && now.normals[at] == before.normals[at]
-                        && now.roughness[at] == before.roughness[at];
+                        && now.roughness[at] == before.roughness[at] && now.hit_distance[at] == before.hit_distance[at];
       hulls += in_hull ? 1 : 0;
       sea += in_sea ? 1 : 0;
       if (in_hull || in_sea || words[at][0] == 0) {
@@ -644,6 +654,8 @@ void GuidesTests(const fs::path& parents_guides) {
       }
       ++river;
       changed += same ? 0 : 1;
+      wide_river += (now.roughness[at] >= 0.26f * 255.f) ? 1 : 0;
+      no_sky += (Half(now.hit_distance[at]) != 65504.f) ? 1 : 0;
       if (at % 97 != 0) continue;
       const Lobe lobe = Unpack(words[at]);
       const double wide = std::pow(2. * std::max(lobe.spread[0] * lobe.spread[0], (lobe.spread[1] * lobe.spread[1]) + (lobe.spread[2] * lobe.spread[2])), 0.25);
@@ -661,9 +673,10 @@ void GuidesTests(const fs::path& parents_guides) {
       const double length = std::sqrt(Dot(half, half));
       for (size_t axis = 0; axis < 3; ++axis) off = std::max(off, std::abs((half[axis] / length) - Half(parts[axis])));
     }
-    return std::pair{left == 0 && moved == 0 && hulls > 100000 && sea > 100000 && river > 1000000 && changed * 100 >= river * 99 && off <= 0.002 && width_off <= 1.01 / 255.,
-                     std::format("{} pixels of hull, sea and sky: {} with a lobe, {} with other guides; {} of the river, {} changed: normal at most {:.5f} off, width {:.4f}", other,
-                                 left, moved, river, changed, off, width_off)};
+    return std::pair{left == 0 && moved == 0 && hulls > 100000 && sea > 100000 && river > 1000000 && changed * 100 >= river * 99 && off <= 0.002 && width_off <= 1.01 / 255.
+                         && wide_river > 100000 && no_sky == 0,
+                     std::format("{} pixels of hull, sea and sky: {} with a lobe, {} with other guides; {} of the river, {} changed: normal at most {:.5f} off, width {:.4f}, {} wider than .26, {} "
+                                 "without the sky's hit distance", other, left, moved, river, changed, off, width_off, wide_river, no_sky)};
   };
   aa::internal::water_lobe = &builds::Lobe;
   aa::internal::clean_water_lobe = &builds::Clean;
@@ -673,6 +686,20 @@ void GuidesTests(const fs::path& parents_guides) {
   const auto [uncleaned, uncleaned_text] = judge();
   Bar(!uncleaned, "B8 planted fault P8 the clean dispatch left out, must be red: " + uncleaned_text);
   aa::internal::clean_water_lobe = &builds::Clean;
+  const fs::path guides_path = source_folder / "aa_rr_guides.cs_5_0.hlsl";
+  const auto guides_text = Load<char>(guides_path);
+  std::string guides_source = "#define TW_RR_MODELS\n" + std::string(guides_text.begin(), guides_text.end());
+  const std::string as_set = "far_water ? max(0.0300061f, g_water_roughness) : given_roughness";
+  if (const size_t found = guides_source.find(as_set); found == std::string::npos) {
+    Bar(false, "B8 P14's text is not there");
+  } else {
+    guides_source.replace(found, as_set.size(), "given_roughness");
+    const auto by_width = Compile(guides_source, "cs_5_0", guides_path.string().c_str());
+    const auto kept_guides = std::exchange(now_guides, ComputeShader(by_width->GetBufferPointer(), by_width->GetBufferSize()));
+    const auto [width_right, width_text] = judge();
+    Bar(!width_right, "B8 planted fault P14 the hit distance by the waves' width, must be red: " + width_text);
+    now_guides = kept_guides;
+  }
   const fs::path clean_path = source_folder / "water_lobe_clean.cs_5_0.hlsl";
   const auto clean_text = Load<char>(clean_path);
   std::string source(clean_text.begin(), clean_text.end());
@@ -753,6 +780,115 @@ void RequestTests() {
   Bar(dry_positions && !dry_lobe && dry_samples == SAMPLES, "B9 row on, no river in the frame: " + dry_text);
   const auto [off_positions, off_lobe, off_samples, off_text] = ask(false, true);
   Bar(!off_positions && !off_lobe, "B9 row off (and planted fault P9, Softer Water alone asked: these flags with the row on): " + off_text);
+
+  constexpr UINT SIDE = 256;
+  constexpr UINT MIPS = 9;
+  // An R11G11B10F texel of its own for each place of each face, `level` in the lowest mantissa bits of blue: every one fits a half float.
+  const auto texel = [](UINT x, UINT y, UINT face, UINT level) {
+    return ((((12 + (x >> 6)) << 6) | (x & 63)) | ((((12 + (y >> 6)) << 6) | (y & 63)) << 11) | (((14u << 5) | (face << 2) | std::min(level, 3u)) << 22));
+  };
+  std::vector<std::vector<uint32_t>> texels;
+  std::vector<D3D11_SUBRESOURCE_DATA> initial;
+  for (UINT face = 0; face < 6; ++face) {
+    for (UINT level = 0; level < MIPS; ++level) {
+      const UINT side = SIDE >> level;
+      auto& of = texels.emplace_back();
+      for (UINT at = 0; at < side * side; ++at) of.push_back(texel(at % side, at / side, face, level));
+      initial.push_back({.pSysMem = of.data(), .SysMemPitch = side * 4});
+    }
+  }
+  const auto cube_of = [&](UINT side, UINT mips, const D3D11_SUBRESOURCE_DATA* data) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = mips, .ArraySize = 6, .Format = DXGI_FORMAT_R11G11B10_FLOAT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+    ComPtr<ID3D11Texture2D> cube;
+    Must(device->CreateTexture2D(&desc, data, cube.GetAddressOf()), "a cube");
+    return ViewOf(cube.Get());
+  };
+  const auto sky = cube_of(SIDE, MIPS, initial.data());
+  const auto large_sky = cube_of(1024, 1, nullptr);
+  const auto make_slices = [&] {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = bridge_ns::RT_ENVIRONMENT_SIZE, .Height = bridge_ns::RT_ENVIRONMENT_SIZE, .MipLevels = 1, .ArraySize = 6,
+                                       .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+    bridge.rt_environment = {};
+    Must(device->CreateTexture2D(&desc, nullptr, bridge.rt_environment.texture.GetAddressOf()), "the cube's slices");
+    bridge.rt_environment.srv = ViewOf(bridge.rt_environment.texture.Get());
+    Must(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, bridge.rt_environment.uav.GetAddressOf()), "the slices' view for writing");
+  };
+  make_slices();
+  rt::internal::host.environment_copy = __rt_environment_copy;
+  struct Asked {
+    bool whole, own, lobe, taken;
+    uint32_t size, count;
+    std::string text;
+  };
+  // `refused`: the helper's answer (Shared::rt_nrd_off).
+  const auto ask_whole = [&](bool on, ID3D11ShaderResourceView* cube, bool with_depth = true, uint32_t refused = 0) {
+    NextFrame();
+    ClearTargets();
+    DrawRiver(PLANE);
+    context->ClearState();
+    runtime.frame = runtime.traced_frame = frame.number;
+    runtime.settings.far_water = true;
+    runtime.settings.reflections_whole = on;
+    runtime.settings.reflection_own = true;
+    shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_environment_size = shared.rt_environment_count = 0;
+    shared.rt_nrd_off = refused;
+    rt::Reflections(context.Get(), with_depth ? scene.bed_depth.Get() : nullptr, nullptr, cube);
+    Asked asked = {.whole = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WHOLE) != 0, .own = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_OWN) != 0,
+                   .lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0, .taken = rt::ReflectionsWhole(), .size = shared.rt_environment_size,
+                   .count = shared.rt_environment_count};
+    asked.text = std::format("whole {}, Own ReSTIR {}, a cube of {}, count {}, the passes take them as {}", asked.whole ? "asked" : "not asked", asked.own ? "asked" : "not asked",
+                             asked.size, asked.count, asked.taken ? "whole" : "split");
+    return asked;
+  };
+  const auto split = [](const Asked& asked) { return !asked.whole && asked.own && !asked.taken && asked.size == 0 && asked.count == 0; };
+  const auto judge = [&](ID3D11ShaderResourceView* cube) {
+    const Asked first = ask_whole(true, cube);
+    const Asked second = ask_whole(true, cube);
+    size_t wrong = 0;
+    for (UINT face = 0; face < 6; ++face) {
+      const auto slice = Read<Half4>(bridge.rt_environment.uav.Get(), face);
+      for (UINT at = 0; at < SIDE * SIDE; ++at) {
+        const uint32_t given = texel(at % SIDE, at / SIDE, face, 0);
+        const Half4 as_half = {static_cast<uint16_t>((given & 0x7FF) << 4), static_cast<uint16_t>(((given >> 11) & 0x7FF) << 4), static_cast<uint16_t>((given >> 22) << 5), 0x3C00};
+        wrong += (slice[(size_t{at / SIDE} * bridge_ns::RT_ENVIRONMENT_SIZE) + (at % SIDE)] != as_half) ? 1 : 0;
+      }
+    }
+    return std::pair{first.whole && second.whole && !second.own && second.lobe && second.taken && second.size == SIDE && first.count != 0 && second.count > first.count && wrong == 0,
+                     std::format("{}; {} texels of the six slices are not the cube's", second.text, wrong)};
+  };
+  const auto [sky_right, sky_text] = judge(sky.Get());
+  Bar(sky_right, "B13 row on: " + sky_text);
+  make_slices();
+  const auto [no_cube_right, no_cube_text] = judge(nullptr);
+  Bar(!no_cube_right, "B13 planted fault P15 the pass's cube not handed over, must be red: " + no_cube_text);
+  const fs::path copy_path = source_folder / "rt_environment_copy.cs_5_0.hlsl";
+  const auto copy_text = Load<char>(copy_path);
+  std::string copy_source(copy_text.begin(), copy_text.end());
+  const std::string each_face = "int4(id, 0)";
+  if (const size_t found = copy_source.find(each_face); found == std::string::npos) {
+    Bar(false, "B13 P16's text is not there");
+  } else {
+    copy_source.replace(found, each_face.size(), "int4(id.xy, 0, 0)");
+    const auto one_face = Compile(copy_source, "cs_5_0", copy_path.string().c_str());
+    const auto kept_copy = std::exchange(runtime.objects.environment_copy_shader, ComputeShader(one_face->GetBufferPointer(), one_face->GetBufferSize()));
+    const auto [face_right, face_text] = judge(sky.Get());
+    Bar(!face_right, "B13 planted fault P16 one face in all six slices, must be red: " + face_text);
+    runtime.objects.environment_copy_shader = kept_copy;
+  }
+  const Asked refused = ask_whole(true, sky.Get(), true, bridge_ns::RT_NRD_OFF_REFLECT_WHOLE);
+  const Asked after = ask_whole(true, sky.Get());
+  make_slices();
+  const Asked made_again = ask_whole(true, sky.Get());
+  Bar(refused.whole && !refused.taken && split(after) && made_again.whole && !made_again.own && made_again.taken,
+      std::format("B13 refused: {} | the next frame: {} | the textures made again: {}", refused.text, after.text, made_again.text));
+  const Asked large = ask_whole(true, large_sky.Get());
+  Bar(split(large) && large.lobe, "B13 a cube of 1024: " + large.text);
+  const Asked dry = ask_whole(true, sky.Get(), false);
+  Bar(split(dry) && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
+  const Asked off = ask_whole(false, sky.Get());
+  Bar(split(off) && off.lobe, "B13 the sky along the rays off: " + off.text);
   stop = true;
   helper.join();
   bridge.shared = nullptr;

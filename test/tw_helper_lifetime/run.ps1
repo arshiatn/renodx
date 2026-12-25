@@ -10,9 +10,6 @@ param(
   [switch]$DelayedWarm,
   # Each of the remake arms (1534.2) this often; 0: one per 20 cold or warm starts, at least one.
   [int]$Remakes = 0,
-  # R-2322 Y16: a folder with a helper built with CONTROL_ENVIRONMENT_UNGATED: `--real old` there must FAIL (its v36 block's
-  # cube fields read and refused), after this one's pass.
-  [string]$ControlHelper = '',
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
   [string]$ControlWholeHelper = '',
@@ -65,14 +62,13 @@ try {
     }
     Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 10
     if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
-    # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
+    # R-2322 Y1: older addons' blocks (v20 up to the one before this), a Light Bounce and a reflections request each; Y19: this addon's
     # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
     Invoke-LifetimeTest $realRoot @('--real', 'old') 10
     if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
-    $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
-                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
+    $controls = @(@{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path

@@ -169,6 +169,8 @@ struct Settings {
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
+  // The game's sky cube for whole reflections in the set (dlaa_bridge PrepareOptions::environment; rt_scene.hpp Configure).
+  bool reflection_environment = false;
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 2> volume_cells = {};
@@ -1954,6 +1956,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
+       .environment = settings.reflection_environment,
        .torch_di = settings.torch_di,
        .geo_normal = object_motion::KnowsPast(),
        .fog_smoke = settings.fog_smoke,

@@ -102,6 +102,7 @@ struct Runtime {
   uint32_t steps = 0;
   uint32_t frame = 0;
   uint32_t idle_frames = 0;     // since the last chain
+  bool whole = false;           // this frame's reflections are the rays' alone (OnWholeReflections)
   bool built = false;           // this frame's chain is there, of the depth and into the target below
   ComPtr<ID3D11ShaderResourceView> built_depth;
   ComPtr<ID3D11RenderTargetView> built_target;
@@ -131,6 +132,7 @@ static Runtime runtime;
 
 // The game's views of the frame: held longer they would keep its textures over a resize.
 inline void ReleaseFrame() {
+  runtime.whole = false;
   runtime.built = false;
   runtime.built_depth.Reset();
   runtime.built_target.Reset();
@@ -306,10 +308,11 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
   }
 }
 
-// One of the game's reflection blurs in a frame with the chain: our build of it, with the chain, the mark and the flags.
+// One of the game's reflection blurs in a frame with the chain, or with the rays' whole reflections: our build of it, with the flags,
+// the chain and its mark (both read only where the flags say so).
 constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.built) return {};
+  if (!runtime.built && !runtime.whole) return {};
   auto* native = ssr_hiz::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   auto& objects = runtime.objects;
@@ -346,6 +349,28 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
 };
 
 }  // namespace internal
+
+// Whether our builds of the blurs are there for the rays' whole reflections: without them the game's would mix the rays' samples.
+inline bool BlursReady(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::PrepareDevice(device.Get());
+}
+
+// The game's reflection draw with the rays' whole reflections bound (rt_core.hpp BindReflections; BlursReady before them): this
+// frame's blurs leave them alone (rt_reflection_blur.hlsli).
+inline void OnWholeReflections(reshade::api::command_list* cmd_list) {
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
+  native->PSGetShaderResources(2, 1, runtime.material_view.ReleaseAndGetAddressOf());
+  constexpr std::array<uint32_t, 4> WHOLE = {1u, 1u, 0u, 0u};
+  native->UpdateSubresource(runtime.objects.flags.Get(), 0, nullptr, WHOLE.data(), 0, 0);
+  runtime.whole = true;
+}
 
 // The game's reflection draw (ssr00, ssr01: the Shader Model 5 builds), after the rays' bindings (rt_scene.hpp
 // BindReflections) and where something is left to march: this frame's chain (once), and the draw's flags and third target.

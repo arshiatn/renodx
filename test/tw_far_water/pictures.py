@@ -1,6 +1,7 @@
 # Far rivers as the reflections see them, out of the test's drawings: pictures.py <river folder with sky.bin> <test's out> <pictures folder>
-# Four panels a view: the game's one wave a pixel | the waves' whole spread (Far Water From Waves) | the same with the game's Fresnel at the mean
-# normal | every wave in the pixel, the truth. The recorded day's sky, a made dark bank; no ground, sun or men: the reflection alone over a dark water.
+# far_<view>.png, five panels: the game's one wave a pixel | only what the rays hit by the waves' spread, the sky by the one wave (the split reflections) |
+# the sky by the spread too (Far Water From Waves) | the same with the game's Fresnel at the mean normal | every wave in the pixel, the truth.
+# pair_<view>.png: the second over the third. The recorded day's sky, a made dark bank; no ground, sun or men: the reflection alone over a dark water.
 import json, sys
 from pathlib import Path
 import numpy as np
@@ -15,16 +16,17 @@ def small(bits, mantissa):
 face = np.stack([packed[LEVELS * index:LEVELS * index + 65536].reshape(256, 256) for index in range(6)])
 sky = np.stack([small(face & 0x7FF, 6), small((face >> 11) & 0x7FF, 6), small(face >> 22, 5)], -1)
 sky = np.minimum(sky, 20 * np.median(sky))
-def light(x, y, z):  # `y` already folded up
+def cube(x, y, z):  # `y` already folded up
     a, b, c = np.abs(x), np.abs(y), np.abs(z)
     axis = np.where((a >= b) & (a >= c), 0, np.where(b >= c, 1, 2))
     big = np.maximum(np.choose(axis, (a, b, c)), 1e-9)
     side = axis * 2 + (np.choose(axis, (x, y, z)) < 0)
     u = np.choose(side, (-z, z, x, x, x, -x)) / big; v = np.choose(side, (-y, -y, z, -z, -y, -y)) / big
-    seen = sky[side, np.clip(((v + 1) * 128).astype(np.int32), 0, 255), np.clip(((u + 1) * 128).astype(np.int32), 0, 255)]
+    return sky[side, np.clip(((v + 1) * 128).astype(np.int32), 0, 255), np.clip(((u + 1) * 128).astype(np.int32), 0, 255)]
+def light(x, y, z, past=None):  # `past`: what a ray sees that meets nothing (the cube along it)
     way = np.arctan2(z, x)
     bank = np.radians(4 + 1.2 * np.sin(way * 23) + .7 * np.sin(way * 61 + 1) + .4 * np.sin(way * 173 + 2))  # a tree line
-    return np.where((y < np.sin(bank))[..., None], np.float32((.035, .05, .025)) * float(np.median(sky)) * 2, seen)
+    return np.where((y < np.sin(bank))[..., None], np.float32((.035, .05, .025)) * float(np.median(sky)) * 2, cube(x, y, z) if past is None else past)
 def share(vx, vy, vz, rx, ry, rz):  # 2E9F5935's Fresnel of a mirrored ray, before its fold
     c = np.maximum(-(vx * rx + vy * np.abs(ry) + vz * rz), 1e-4)
     return (.15 + .25 * c ** 5) * np.clip(1 + ry, 0, 1)
@@ -52,11 +54,11 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
     nx, nz = ((words[..., 0] & 0xFFFF) - 32768.) / 32767, ((words[..., 0] >> 16) - 32768.) / 32767
     ny = np.sqrt(np.maximum(1 - nx * nx - nz * nz, 1e-6)); mx, mz = np.float32(nx / ny), np.float32(nz / ny)
     a = np.float32((words[..., 1] & 0x7FF) / 4094.); b = np.float32((((words[..., 1] >> 11) & 0x7FF) - 1024.) / 2046); c = np.float32((words[..., 1] >> 22) / 2046.)
-    def gathered(tilts, weight_of=lambda seen: np.maximum(seen, .001), fixed=None):
+    def gathered(tilts, weight_of=lambda seen: np.maximum(seen, .001), fixed=None, past=None):
         total, seen_sum = np.zeros((h, w, 3), np.float32), np.zeros((h, w), np.float32)
         for tx, tz in tilts:
             seen, rx, ry, rz = mirrored(vx, vy, vz, tx, tz); k = weight_of(seen)
-            total += light(rx, np.abs(ry), rz) * (k * (share(vx, vy, vz, rx, ry, rz) if fixed is None else 1))[..., None]; seen_sum += k
+            total += light(rx, np.abs(ry), rz, past) * (k * (share(vx, vy, vz, rx, ry, rz) if fixed is None else 1))[..., None]; seen_sum += k
         total /= np.maximum(seen_sum, 1e-9)[..., None]
         return total if fixed is None else total * fixed[..., None]
     sum_up = np.maximum(own[..., 1], 1e-3); ox, oz = own[..., 0] / sum_up, own[..., 2] / sum_up
@@ -72,15 +74,19 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
                 sx, sy, sz = sx + k * t[..., 0], sy + k * np.sqrt(np.maximum(1 - t[..., 0] ** 2 - t[..., 1] ** 2, 0)), sz + k * t[..., 1]
             yield np.float32(sx / sy), np.float32(sz / sy)
     # The add-on today: the rays draw the whole spread, the amount stays the game's (its own wave's Fresnel).
-    panels = {'the game: one wave a pixel': light(gx, np.abs(gy), gz) * game_share[..., None], 'on: the waves\' whole spread': gathered(lobe, fixed=game_share),
-              'on + Fresnel at the mean normal': gathered(lobe, fixed=mean_share), 'the truth: every wave in the pixel': gathered(facets(), lambda seen: np.maximum(seen, 0))}
+    panels = {'the game: one wave a pixel': light(gx, np.abs(gy), gz) * game_share[..., None],
+              'before: the sky from one wave a pixel': gathered(lobe, fixed=game_share, past=cube(gx, np.abs(gy), gz)),
+              'now: the sky from all the waves in the pixel': gathered(lobe, fixed=game_share),
+              'now + the Fresnel at the mean normal': gathered(lobe, fixed=mean_share), 'the truth: every wave in the pixel': gathered(facets(), lambda seen: np.maximum(seen, 0))}
     water = words[..., 0] != 0
     level = .35 / np.median(panels['the truth: every wave in the pixel'][water] @ np.float32((.2126, .7152, .0722)))
-    sheet = Image.new('RGB', (2 * w + 10, 2 * (h + 40)), 'white')
+    sheet = Image.new('RGB', (2 * w + 10, 3 * (h + 40)), 'white')
+    pair = Image.new('RGB', (w, 2 * (h + 40)), 'white')
     for at, (title, colour) in enumerate(panels.items()):
         shown = np.where(water[..., None], colour * level + np.float32((.02, .03, .025)), .5)
         shown = np.clip(shown / (1 + shown) * 1.4, 0, 1); shown = np.where(shown <= .0031308, shown * 12.92, 1.055 * shown ** (1 / 2.4) - .055)
         where = ((at % 2) * (w + 10), (at // 2) * (h + 40))
-        sheet.paste(Image.fromarray((shown * 255 + .5).astype(np.uint8)), (where[0], where[1] + 40)); ImageDraw.Draw(sheet).text((where[0] + 10, where[1] + 6), title, fill='black', font_size=24)
+        for on, (left, top) in [(sheet, where)] + ([(pair, (0, (at - 1) * (h + 40)))] if at in (1, 2) else []):
+            on.paste(Image.fromarray((shown * 255 + .5).astype(np.uint8)), (left, top + 40)); ImageDraw.Draw(on).text((left + 10, top + 6), title, fill='black', font_size=24)
         print(name, title, 'mean', np.round(colour[water].mean(0) * level, 3), 'pixel to pixel', round(float(np.abs(np.diff(colour.mean(-1), axis=1))[water[:, 1:]].mean() * level), 4))
-    sheet.save(to / f'far_{name}.png')
+    sheet.save(to / f'far_{name}.png'); pair.save(to / f'pair_{name}.png')

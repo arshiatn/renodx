@@ -7446,6 +7446,9 @@ class RtScene12 {
       const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      if (whole_asked && environment_size_count[1] != 0) {
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
+      }
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness), with the game's environment also on the specular occlusion. Both or
       // neither: where one is refused the own history and filter clean both.
@@ -11452,13 +11455,8 @@ class RtScene12 {
   static constexpr uint32_t PATH_PERMUTE = 65536;
   static constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;  // rt_camera.hlsli, a reflections request's (PATH_PERMUTE: another request's word)
   // The bridge version of the game's environment and of RT_REFLECTION_WHOLE: the cube's fields read and the lobes' mean
-  // weight made from it on (an older host's mapped block ends before the fields). CONTROL_ENVIRONMENT_UNGATED (tests,
-  // R-2322 Y16): from any version (tw_helper_lifetime's v36 block must tell it apart).
-#if defined(CONTROL_ENVIRONMENT_UNGATED)
-  static constexpr uint32_t ENVIRONMENT_VERSION = 0;
-#else
+  // weight made from it on (an older host's mapped block ends before the fields).
   static constexpr uint32_t ENVIRONMENT_VERSION = 37;
-#endif
   static constexpr uint32_t PATH_AMBIENT = 262144;  // rt_path.hlsli
   static constexpr uint32_t PATH_KEEP_LIGHT = 524288;
   static constexpr uint32_t PATH_KEEP_CUBE = 1073741824;

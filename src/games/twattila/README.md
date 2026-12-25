@@ -127,7 +127,8 @@
 - New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
   waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
-  About 66 MB of video memory at 4K while it is on.
+  All ray-traced reflections then see the sky along their own rays too, as in NVIDIA's RTXPT, and Reflection Reuse rests meanwhile.
+  About 87 MB of video memory at 4K while it is on.
 - Seas and lakes keep their look.
 - Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
 

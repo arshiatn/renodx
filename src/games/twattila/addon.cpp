@@ -2496,7 +2496,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::ssr_nvidia::Update(nvidia_reflections, shader_injection.ssr_quality);
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = nvidia_reflections && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
-  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
+  // The rays' whole reflections: NVIDIA's lobe, the roughness squared [NV: RTXPT BxDF.hlsli:739], from the frame after the first on
+  // that had them (its guides and its request then hold the same lobe).
+  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain
+                                        || (rt_settings.reflections_whole && twattila::rt_scene::ReflectionsWhole());
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
@@ -5388,6 +5391,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
     host.fog_strength = &shader_injection.fog_strength;
+    host.environment_copy = __rt_environment_copy;  // the sky cube for whole reflections
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;

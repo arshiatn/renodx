@@ -311,6 +311,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .far_water = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified,
+      // The split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
+      .reflections_whole = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified,
       .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
@@ -420,6 +422,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   aa->water_lobe = settings.far_water;
+  aa->reflection_environment = settings.reflections_whole;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
@@ -482,14 +485,31 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
+  ComPtr<ID3D11ShaderResourceView> environment;
   if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
     ComPtr<ID3D11ShaderResourceView> depth;
     native->PSGetShaderResources(ssr_hiz::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     anti_aliasing::KeepReflectionDepth(depth.Get());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Whole reflections only where the pass's blurs can leave them alone: the Shader Model 5 passes, our builds of the blurs made.
+    bool whole = false;
+    {
+      const std::shared_lock lock(internal::runtime.mutex);
+      whole = screen_chain && internal::runtime.settings.reflections_whole;
+    }
+    if (whole && ssr_nvidia::BlursReady(native)) {
+      native->PSGetShaderResources(4, 1, environment.GetAddressOf());
+    }
+#endif
   }
-  const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get());
+  const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (reflected && ReflectionsWhole()) {
+    ssr_nvidia::OnWholeReflections(cmd_list);
+  }
+#endif
   bool water_traced = false;
   {
     const std::unique_lock lock(internal::runtime.mutex);
@@ -3850,10 +3870,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Far Water From Waves (Experimental)",
             .section = section,
-            .tooltip = "Far rivers reflect as rough water, not as glitter. Heavier.",
+            .tooltip = "Far rivers reflect as rough water, not as glitter.\n"
+                       "All reflections then see the sky along their own rays, and Reuse rests.\nHeavier.",
             .labels = {"Off", "On"},
             .is_enabled = [sliders, aa] {
-              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
+                     && !SettingsOf(*sliders, *aa, 1.f).unified;
             },
             .is_visible = [] { return internal::water_lobe_written != nullptr; },
         },

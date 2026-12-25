@@ -363,9 +363,8 @@ inline void OnDestroyWaterReflectionsDevice(reshade::api::device* device) {
 inline void GateSettings(rt_scene::Settings* settings) {
   settings->reflections = settings->reflections && settings->water_reflections;
   settings->specular_occlusion = settings->specular_occlusion && settings->reflections;
-  // Calm water is a mirror to the rays (one ray, no reuse): Samples and Reuse act, and show, only with Softer Water Reflections or Far Water
-  // From Waves.
-  if (!settings->water_soft && !settings->far_water) {
+  // Calm water is a mirror to the rays (one ray, no reuse): Samples and Reuse act, and show, only with Softer Water Reflections.
+  if (!settings->water_soft) {
     settings->reflection_samples = 1;
     settings->reflection_reuse = false;
     settings->reflection_own = false;
@@ -385,13 +384,13 @@ inline void SetRows(std::vector<renodx::utils::settings::Setting*>* settings, co
       setting->tooltip = "The sky's reflection on the water dimmed where something blocks it. Needs Water Reflections.";
       setting->is_visible = [sliders] { return sliders->reflections != 0.f && sliders->water_reflections != 0.f; };
     } else if (setting->key == "RayTracedReflectionSamples" || setting->key == "RayTracedReflectionReuse") {
-      // Calm water is a mirror to the rays (one ray, no reuse): these act on it with Softer Water Reflections or Far Water From Waves alone.
+      // Calm water is a mirror to the rays (one ray, no reuse): these act on it with Softer Water Reflections alone.
       setting->tooltip = (setting->key == "RayTracedReflectionSamples")
                              ? "More rays per pixel in the water's softer reflections. Heavier."
                              : "Less noise in the water's softer reflections.\n"
                                "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
                                "Own ReSTIR: their own samples, reused over frames and between neighbours.";
-      setting->is_visible = [sliders] { return sliders->water_reflections != 0.f && (sliders->water_soft != 0.f || sliders->far_water != 0.f); };
+      setting->is_visible = [sliders] { return sliders->water_reflections != 0.f && sliders->water_soft != 0.f; };
     }
   }
 }
