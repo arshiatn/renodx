@@ -2,6 +2,9 @@
 
 ## Next release: notes draft
 
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS can only work with Upscaler
+  on Game's DLSS or FSR and our Frame Generation off. With one that repaints the finished picture, turn our Frame Generation
+  off. Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
@@ -736,7 +739,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
   renodx-twshogun2.addon64. Settings are kept (ReShade.ini [renodx]).
 - General: yellow note "Use these in-game settings: Gamma 22 and Brightness 10."
 - About: NexusMods button next to ATN's Ko-fi; every section title green (settings.hpp default_section_tint).
-- Not yet: the Visibility Bitmask AO (cs50_new_sweep / new_collect with the DLSS addon's render scale).
+- The Visibility Bitmask AO came later (the versions above).
 
 ## v45: Highlight Hue Shift 0.46, Nexus label, AO trace
 

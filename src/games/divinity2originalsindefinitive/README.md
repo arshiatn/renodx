@@ -4,6 +4,12 @@ One add-on, `renodx-divinity2originalsindefinitive.addon64` (target
 `divinity2originalsindefinitive`). t00 and t01 talk through the LUT's metadata:
 never mix its shaders with another build's.
 
+## Next release: notes draft
+
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
+
 ## Modes
 
 | Mode | Rendering | Neutral gray at Paper White 203 |

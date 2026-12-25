@@ -2,6 +2,9 @@
 
 ## Next release: notes draft
 
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to

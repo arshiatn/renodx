@@ -74,6 +74,9 @@ camera; the same at the second highest Shadows setting.
 
 ## Next release: notes draft
 
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

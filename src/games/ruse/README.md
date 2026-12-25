@@ -8,6 +8,12 @@ tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips a
 If a GPU reset removes the proxy's DX11 device, the proxy stays off for the rest of the session: one error line in
 ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Restart the game for HDR.
 
+## Next release: notes draft
+
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
+
 ## Rendering modes
 
 | Mode | Behaviour |

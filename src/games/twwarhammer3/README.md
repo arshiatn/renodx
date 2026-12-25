@@ -71,6 +71,9 @@
 
 ## Next release: notes draft
 
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
@@ -898,8 +901,7 @@ v29 is used twice: the zip twwarhammer3_v29.zip (2026-10-28, its README ends at 
   Shogun 2's) with DLSS's depth, motion and jitter and the game's camera (twattila/fg_camera.hpp), the HUD-less frame
   after the tone mapper (t00); output HDR10 with it (it takes no scRGB). Needs sl.*.dll and nvngx_dlssg.dll next to
   the game. Checked in game: generating 2x with the HUD-less frame.
-- Not yet: DLSS below 100% (the post chain after the TAA would have to run at the display's size), Ray Reconstruction
-  (its guides from WH3's G-buffer) and ray tracing (Attila's rt_scene needs WH3's scene shaders and camera layout).
+- DLSS below 100%, Ray Reconstruction and ray tracing came later (the versions above).
 - Debug: renodx_trace_now next to Warhammer3.exe traces the next frame into tw_frame_trace.txt (checked each second, the
   file removed), direct and indirect draws, with the tone mapper's overscan and the camera's near, far and depth direction;
   [renodx] FrameTrace=1 traces after 600 presents with the 3D view's camera or TAA. The log says when each hook first ran.
@@ -1055,8 +1057,7 @@ v29 is used twice: the zip twwarhammer3_v29.zip (2026-10-28, its README ends at 
 - Presets: both Recommended: Reset, then PsychoV31 at its defaults and Video AutoHDR 0.20 (2000+ nits: Bloom 0.25);
   Reset turns Video AutoHDR off.
 - Extra: Video AutoHDR / Video Dithering (cutscene00 and the blurred videos, cutscene01_0x6613007D).
-- Not yet: the Visibility Bitmask AO (its line sweep, fx_ssao, works with an overscan the AO's mapping depends on:
-  needs a trace) and engine sliders (Warhammer3.exe registers its tweaks another way).
+- The Visibility Bitmask AO and engine sliders came later (the versions above).
 - About: NexusMods button next to ATN's Ko-fi; every section title green, Graphics (Experimental) pink
   (settings.hpp default_section_tint / section_tints).
 

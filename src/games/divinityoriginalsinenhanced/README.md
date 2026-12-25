@@ -20,6 +20,12 @@ Without an HDR monitor the first start already gives the SDR picture.
 The D3D11 game (`EoCApp.exe`, 64-bit). Build target `divinityoriginalsinenhanced` (amd64): the add-on and every shader are
 built together, the shader-data layout (`shared.h`) is shared by all of them.
 
+## Next release: notes draft
+
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
+
 ## The picture
 
 One shader tone maps the game, 0x30A1D40D (`shaders/tonemap00_0x30A1D40D.ps_5_0.hlsl`, `tone_mapper.hlsli`): Hable's curve with the

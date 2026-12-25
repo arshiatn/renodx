@@ -2,6 +2,9 @@
 
 ## Next release: notes draft
 
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Changed: settings saved at an old standard value move to the new one once: Texture LOD Bias on All Textures and
   NVIDIA Reflex on, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -223,7 +226,7 @@ Not done (the Upscaling Debug View, Softer Away from the Caster and Bend's Debug
   with fire.
 - GT-VBAO, Global Illumination, reflections, the Warscape engine pages: not in this game (proof in the table).
 
-## v13 (2026-11-14, ATN's 67% / 50% runs; built only, not run in game; installed: INSTALLED_PLACEHOLDER)
+## v13 (2026-11-14, ATN's 67% / 50% runs; built only, not run in game)
 
 - Fixed (safe side): ATN's 67% run reset the TW helper's ray tracing device twice within seconds of a battle's start
   (0x887A0006, sun shadows + AO on; then off until a restart), none in 1.5 min of the campaign map before. Not Ray
@@ -249,7 +252,7 @@ Test (ATN): a battle with Ray-Traced Sun Shadows + AO at Battle Objects Tested: 
 Solid, then All (one each, a restart after a reset): which one resets. DLAA (rays off) at 67% and 50%: sharp at 4K, no
 shake; the log's DLSS line; the helper's "Upscaling: DLSS ... to 3840 x 2160".
 
-## v12 (2026-11-14, crash fix; built only, not run in game; installed: INSTALLED_PLACEHOLDER)
+## v12 (2026-11-14, crash fix; built only, not run in game)
 
 - Fixed: changing Resolution Scale in game crashed (ATN 10:22, crash_1022.dmp: exe + 0x6ee594, an AddRef on a null
   view). The game rebuilds its swap chain in the format its back buffer's view reports, which the HDR upgrade made
