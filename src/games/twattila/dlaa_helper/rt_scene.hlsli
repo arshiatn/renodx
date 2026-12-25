@@ -124,7 +124,7 @@ static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog t
 static const uint FAST_LEAVES = 8192u;
 // The level holds the flat far soldiers' boxes and every ray may meet them (the row Sprite Soldiers in Ray Tracing: Every Ray;
 // rt_d3d12.hpp TRACE_CARDS_MET).
-static const uint CARDS_MET = 2048u;
+static const uint CARDS_MET = 1024u;
 // The leaves have their opacity micromaps (dlaa_bridge.h RT_MICROMAPS, the player's Opacity Micromaps (Leaves), while the
 // helper bakes them: rt_d3d12.hpp leaf_micromaps_). No kernel asks since R-2609 (TraceSurface); the bit stays the host's.
 static const uint LEAF_MICROMAPS = 128u;

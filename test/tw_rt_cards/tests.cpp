@@ -341,7 +341,7 @@ class Cards {
     std::vector<std::string> defines;
     if (!caller.empty()) defines.push_back(caller);
     if (caller == "ASK_PT") defines.insert(defines.end(), {"UNIFIED_PT", "PATH_REGIR"});
-    std::array<uint32_t, 12> settings = {0, (cards_met ? 2048u : 0u) | (sun_cards ? 262144u : 0u)};
+    std::array<uint32_t, 12> settings = {0, (cards_met ? 1024u : 0u) | (sun_cards ? 262144u : 0u)};
     settings[4] = PIXELS_ACROSS;
     settings[5] = rows_;
     // The camera's rows: any with this near plane; the places' w is their distance.

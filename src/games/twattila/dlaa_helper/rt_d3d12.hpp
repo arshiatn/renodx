@@ -11336,8 +11336,8 @@ class RtScene12 {
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
   // rt_scene.hlsli CARDS_MET: the sprite soldiers' boxes are in the level, and the pixels' faces name them.
-  static constexpr uint32_t TRACE_CARDS_MET = 2048;
-  static_assert(TRACE_CARDS_MET == dlaa_bridge::RT_GPU_MICROMAPS);  // its bit, masked out of the trace's flags
+  static constexpr uint32_t TRACE_CARDS_MET = 1024;
+  static_assert(TRACE_CARDS_MET == dlaa_bridge::RT_PROFILE);  // its bit, masked out of the trace's flags
   // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, R-876's fix 1a arm) / GRASS_BLOCKER_FIRST (Grass
   // Shadow Fix): bits masked out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own
   // constants).
@@ -20196,7 +20196,7 @@ class RtScene12 {
     const std::array<uint32_t, 12> settings = {
         frame,
         (rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_GPU_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_GPU_MICROMAPS | dlaa_bridge::RT_PROFILE | dlaa_bridge::RT_ONE_AT_A_PLACE
                              | (ao_checkerboard ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)))
             | grass_blocker_cap
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
