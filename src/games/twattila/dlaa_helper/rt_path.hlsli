@@ -2037,7 +2037,8 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 // 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
 // 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
 // (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
-// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 [NV: Rtxpt/SampleUI.cpp:55-76:
+// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 (3 and 4 as 2: the last vertex / L stays
+// under 0.4, so L does not act) [NV: Rtxpt/SampleUI.cpp:55-76:
 // Performance 10, Balanced 14, Quality 24]. dev: the boost stays fp32 (RTXPT packs it fp16); a white number of its own
 // (RTXPT draws it from its path's sequence).
 bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out float boost) {

@@ -407,6 +407,15 @@ static bool WhatIsShown() {
     game.Set(wanted.key, kept);
     EXPECT(game.Shown() == "Low");
   }
+  // Path Tracing Bounces' 3 and 4 are no level's: Custom, and the helper is asked for them.
+  for (const float bounces : {3.f, 4.f}) {
+    const float kept = game.Value(BOUNCES);
+    game.Set(BOUNCES, bounces);
+    EXPECT(game.Shown() == "Custom" && game.Value(BOUNCES) == bounces);
+    EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).path_bounces == static_cast<uint32_t>(bounces));
+    game.Set(BOUNCES, kept);
+    EXPECT(game.Shown() == "Low");
+  }
   // From a Low changed by hand up to High: the reflections are rays again, also with a restart between.
   for (const bool restart : {false, true}) {
     NewFile(NVIDIA);

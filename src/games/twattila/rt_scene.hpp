@@ -310,10 +310,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_range = sliders.light_bounce_range,
       .light_bounce_resolution = sliders.light_bounce_resolution,
       .path_tracing = sliders.light_bounce == 2.f && bounce,
-      // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
-      // 3 and 4 (the row's until v144) measured as 2: within half a percent in a room wholly out of sight.
+      // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths' 3 is
+      // RTX Remix's Ultra, 4 indirect bounces [NV: dxvk-remix rtx_options.cpp:491]; 4 is no program's step [NV: up to 15, rtx_options.h:806].
       .path_bounces = unified ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
-                              : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u),
+                              : static_cast<uint32_t>(std::clamp(sliders.path_bounces, 0.f, 4.f)),
       .path_ambient = path_ambient,
       .path_sky_apart = sliders.path_sky_apart != 0.f,
       .path_kept_cube = sliders.path_kept_cube != 0.f,
@@ -3811,9 +3811,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How many more surfaces a light path follows where the camera sees nothing (behind you, behind walls).\n"
                      "What is on screen already carries every bounce, so there is little to see: at 2, a little more light\n"
                      "under roofs and in closed-in places.\n"
-                     "0: the light ends at the first surface, fastest.",
+                     "0: the light ends at the first surface, fastest.\n"
+                     "3 and 4: slower, and seen at most with the Radiance Cache off, which holds these bounces already.",
           .min = 0.f,
-          .max = 2.f,
+          .max = 4.f,
           .format = "%d",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

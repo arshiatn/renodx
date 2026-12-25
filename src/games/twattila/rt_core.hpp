@@ -7624,8 +7624,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                                    ? dlaa_bridge::RT_REFLECTION_WATER_LOBE
                                    : 0u),
         .samples = runtime.settings.reflection_samples,
-        // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
-        .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,
+        // ReSTIR PT's 3 is its own paths' alone (rt_scene.hpp SettingsOf).
+        .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, runtime.settings.unified ? 2u : 4u) : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         // NVIDIA's reach with NVIDIA's ray [NV: RTXPT v1.9.0 SampleUI.h:365].
         .reflection_range = (internal::host.occlusion_round_normal ? 50.f : 10.f) * internal::RangeScale(),

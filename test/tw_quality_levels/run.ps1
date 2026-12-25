@@ -74,8 +74,8 @@ $mutants = @(
      Edit = 'if (tw_level_mutant != 23) values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));' },
   @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW; };'
      Edit = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW || tw_level_mutant == 24; };' },
-  @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "at the first surface, fastest.`",`n          .min = 0.f,"
-     Edit = "at the first surface, fastest.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," },
+  @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "which holds these bounces already.`",`n          .min = 0.f,"
+     Edit = "which holds these bounces already.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," },
   @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
   @{ N = 27; Gate = 1; File = 'graphics_page.hpp'; What = 'the light cache''s row taken to act without the cache'; Anchor = 'rt_scene::SHARC_READY && b.rt->sharc != 0.f'
      Edit = 'rt_scene::SHARC_READY && (b.rt->sharc != 0.f || tw_level_mutant == 27)' },

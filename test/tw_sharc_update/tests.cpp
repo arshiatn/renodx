@@ -1130,13 +1130,13 @@ int main(int argc, char** argv) {
     };
     // Light 1 at every hit, a voxel's later light 1 at a share g of them, walls of 0.5, the ball's hole with a sky of 2.
     constexpr double G = 0.6;
-    const auto known_light = [&](uint32_t bounces, bool ambient) {
+    const auto known_light = [&](uint32_t bounces, bool ambient, double answered = G) {
       double light = 0.0;
       double alive = 1.0;
       for (uint32_t vertex = 0; vertex <= bounces + 1; ++vertex) {
-        const double met = (vertex <= bounces) ? 1.0 + G : 2.0 * G;
+        const double met = (vertex <= bounces) ? 1.0 + answered : 2.0 * answered;
         light += alive * (((vertex == 0 && !ambient) ? 0.0 : s * 2.0) + ((1.0 - s) * met));
-        alive *= (1.0 - s) * (1.0 - G) * 0.5;
+        alive *= (1.0 - s) * (1.0 - answered) * 0.5;
       }
       return light;
     };
@@ -1170,6 +1170,16 @@ int main(int argc, char** argv) {
       // Bounces 0 (R-3238) is a number, not "not asked": no light made fresh at the second surface, the voxel's still counts there.
       gpu::Pass raised = reader_of(coin, false, false, {{"#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES max(path_bounces, 1u)"}});
       judge(&open_cache, &raised, {}, known_light(0, true), 0.005, "0 bounces taken as 1", "0 bounces, first colour 1");
+    }
+    {
+      // Bounces 3 and 4 (R-1995) each add their own surface's light where no voxel answers.
+      const Changes unanswered = {{own_call, "1.f"}, {cache_call, "false"}};
+      gpu::Pass whole_paths = reader_of(unanswered, false);
+      gpu::Pass capped = reader_of(unanswered, false, false, {{"#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES min(path_bounces, 2u)"}});
+      for (uint32_t bounces = 2; bounces < 5; ++bounces) {
+        judge(&open_cache, &whole_paths, {.bounces = bounces}, known_light(bounces, true, 0.0), 0.005, "", std::format("{} bounces, no voxel answers", bounces));
+        if (bounces > 2) judge(&open_cache, &capped, {.bounces = bounces}, known_light(bounces, true, 0.0), 0.005, "bounces capped at 2", std::format("{} bounces, no voxel answers", bounces));
+      }
     }
     const auto coin_fault = [&](const std::string& name, const Changes& changes, const Read& read) {
       gpu::Pass reader = reader_of(also(coin, changes), false);
@@ -1313,12 +1323,12 @@ int main(int argc, char** argv) {
         const bool still = std::all_of(result.blocks.begin() + from + 150, result.blocks.begin() + from + 200, [&](const Blocks& blocks) { return blocks == result.blocks[from + 199]; });
         return std::pair{still && share >= 1.0 && share <= 1.04, share};
       };
-      for (const auto& [target, start, small] : {std::tuple{65536u, Blocks{279, 157}, Blocks{160, 90}}, {32768u, Blocks{198, 111}, Blocks{160, 90}}}) {
+      for (const auto& [target, start, at_640] : {std::tuple{65536u, Blocks{279, 157}, Blocks{160, 90}}, {32768u, Blocks{198, 111}, Blocks{160, 90}}}) {
         const Play full = play({3840, 2160}, target, 3.0, 1.6, late);
         const auto [first, first_share] = settled(full, 0, target);
         const auto [second, second_share] = settled(full, 200, target);
         const bool inside = std::ranges::all_of(full.blocks, [&](const Blocks& blocks) { return blocks[0] <= start[0] && blocks[1] <= start[1]; });
-        Report(first && second && inside && full.blocks[0] == start && play({160, 90}, target, 3.0, 3.0, [](uint32_t, const Play&) { return 0u; }).blocks[0] == small,
+        Report(first && second && inside && full.blocks[0] == start && play({160, 90}, target, 3.0, 3.0, [](uint32_t, const Play&) { return 0u; }).blocks[0] == at_640,
                std::format("{} records a frame from {} x {} paths on: {:.4f} of them at 3 a path, {:.4f} at 1.6", target, full.blocks[0][0], full.blocks[0][1], first_share, second_share));
         const Play sky = play({3840, 2160}, target, 1.2, 1.2, late);
         Report(std::ranges::all_of(sky.blocks, [&](const Blocks& blocks) { return blocks == start; }) && sky.records.back() < target,

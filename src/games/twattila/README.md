@@ -7,7 +7,8 @@
   (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
   rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
   (Not run in game.)
-- New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. (Not run in game.)
+- New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
+  slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
@@ -2368,7 +2369,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 ## v77 (2026-10-27, untested in game; the helper GPU-tested)
 
 - **Path Tracing** (Experimental, Anti-Aliasing section, with DLAA / DLSS): the ray-traced Light Bounce's rays become
-  paths (Path Tracing Bounces 1-4): a ray that meets a surface the camera does not see takes its light from a world
+  paths (Path Tracing Bounces 0-4): a ray that meets a surface the camera does not see takes its light from a world
   radiance cache (filled from the screen every frame), else from the sun and the game's own lighting learned from the
   screen times the surface's colour, and goes on from there. The Light Bounce's resolve, denoiser and apply follow.
 - **Ray-Traced Reflections** and **Ray-Traced Specular Occlusion** (Experimental, with DLAA / DLSS and in-game Screen
