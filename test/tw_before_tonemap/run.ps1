@@ -179,7 +179,7 @@ if ($Mutants) {
     if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
-    if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; $failed[-1]; continue }
+    if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
     $kills = @($mutant.Kills -split ' ')
     $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
