@@ -13,13 +13,13 @@ $testRoot = Join-Path $repairRoot 'test\tw_ao_ssr_passes'
 $external = Join-Path $repairRoot 'external'
 if (-not $Include) { $Include = Join-Path $repairRoot 'build\twattila.include' }
 # Name, the part that must fail, file, the text (once in it), its replacement: the textures of the target's size, kept under Ray
-# Reconstruction, made again at each view's draw; a level's texel past the view taken as it is (a shader file: ao_bitmask built from it).
+# Reconstruction, made again at each view's draw; the levels held on the whole depth, not on the view (a shader file: ao_bitmask built from it).
 $faults = @(
   @('T1', 8, 'ao_pass.hpp', 'const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);',
     'const std::array<UINT, 2> render_size = {target_desc.Width, target_desc.Height};'),
   @('T2', 8, 'ao_pass.hpp', 'if (had_targets && !runtime.own_targets) {', 'if (false) {'),
   @('T3', 8, 'ao_pass.hpp', 'std::max({objects.width, objects.main_size[0], ', 'std::max({objects.main_size[0], '),
-  @('T4', 8, 'bitmask_ssao.hlsli', 'if (any(source_uv * AoViewScale() >= 1.f))', 'if (false)', 'ao_bitmask'))
+  @('T4', 8, 'bitmask_ssao.hlsli', 'DepthLevelsBound(uint2(round(depth_size / AoViewScale())))', 'DepthLevelsBound(depth_size)', 'ao_bitmask'))
 $programs = @(if ($Mutants) { $faults } else { , @('', 0, '', '', '') })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

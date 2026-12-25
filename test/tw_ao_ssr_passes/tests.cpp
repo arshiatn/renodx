@@ -40,9 +40,11 @@
 //    same textures over the next two frames of both views; another 3D size makes them that size again. Temporal Smoothing off lets the
 //    histories go, Ray Reconstruction at Full all of them, in Update, before any draw. And the AO of the view is bit for bit the same over
 //    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there).
-// 9. (12-25, OLD50 S1's other half; written before its data) The same edge in twwarhammer2/bitmask_ao.hlsli (Warhammer I to III, Troy, Pharaoh,
-//    Shogun 2): a 5 x 5 picture in an 8 x 8 depth, Level 1 with texels kept past the picture: the sample's own texel and depth; one kept
-//    inside: that one. Within 1e-4. CONTROL: without the test of the kept texel both edge samples fail.
+// 9. (12-25, OLD50 S1's other half, OP-425; written before its data) The same edge in twwarhammer2/bitmask_ao.hlsli (Warhammer I to III, Troy,
+//    Pharaoh, Shogun 2) and depth_levels.hlsli's clamp (RTXPT's, rounded down). A 5 x 5 picture in an 8 x 8 depth, Level 1 with texels kept
+//    past the picture: a sample at the edge gets the level's last texel inside, that one's own place and depth, within 1e-4. And
+//    BitmaskVisibility of a 333 x 333 picture in a 512 x 512 depth is bit for bit the same over two depths that differ past the picture
+//    alone. CONTROL: the clamp rounded up as RTXPT's half size fails both; the whole depth's size handed over fails the second.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1031,70 +1033,126 @@ void TestTargets(mock::CommandList* cmd_list) {
   runtime.settings = nullptr;
 }
 
-// 9. AoSamplePosition where a level kept a texel past the picture.
+// 9. A level's texel across the picture's edge: AoSamplePosition over hand-made levels, then BitmaskVisibility over depth_levels.hpp's.
 void TestLevelEdge() {
-  const std::filesystem::path header = std::filesystem::path(__FILE__).parent_path() / ".." / ".." / "src" / "games" / "twwarhammer2" / "bitmask_ao.hlsli";
-  std::ifstream file(header, std::ios::binary);
-  const std::string shipped((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  constexpr std::string_view TEST = "if (any(texel > last))";
-  const size_t place = shipped.find(TEST);
-  Check(place != std::string::npos && shipped.find(TEST, place + 1) == std::string::npos, "9 bitmask_ao.hlsli tests the texel a level kept, once");
-  if (place == std::string::npos) return;
+  const std::filesystem::path games = std::filesystem::path(__FILE__).parent_path() / ".." / ".." / "src" / "games";
+  const auto text = [](const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  };
+  const auto replace = [](std::string* source, std::string_view from, std::string_view to) {
+    const size_t place = source->find(from);
+    const bool once = place != std::string::npos && source->find(from, place + 1) == std::string::npos;
+    Check(once, "9 `%.*s` stands in the shader once", static_cast<int>(from.size()), from.data());
+    if (once) source->replace(place, from.size(), to);
+  };
+  const std::filesystem::path header = games / "twwarhammer2" / "bitmask_ao.hlsli";
+  std::string shipped = text(header);
+  replace(&shipped, "#include \"../twattila/depth_levels.hlsli\"", text(games / "twattila" / "depth_levels.hlsli"));
   constexpr const char* BEFORE = R"(
 struct Settings { float ssao_thickness, units_per_metre, ssao_quality, ssao_directions, ssao_auto_thickness, ssao_exact_depth; };
 static const Settings SI = {0.1f, 1.f, 1.f, 1.f, 0.f, 0.f};
 Texture2D<float> t_depth : register(t0);
-RWTexture2D<float> t_rw_positions : register(u0);
-float AoDepth(float2 uv) { return t_depth.Load(int3(min(uint2(saturate(uv) * 5.f), 4u), 0)); }
-float3 AoViewPosition(float2 uv, float depth) { return float3(uv * 5.f, depth); }
+RWTexture2D<float> t_rw_values : register(u0);
+float AoDepth(float2 uv) { return t_depth.Load(int3(min(uint2(saturate(uv) * PICTURE), PICTURE - 1u), 0)); }
+#ifdef PLACES_ONLY
+float3 AoViewPosition(float2 uv, float depth) { return float3(uv * PICTURE, depth); }
+#else
+float3 AoViewPosition(float2 uv, float depth) { return float3((uv * 2.f - 1.f) * depth, depth); }
+#endif
 #line 1
 )";
   constexpr const char* AFTER = R"(
+#ifdef PLACES_ONLY
 [numthreads(3, 1, 1)]
 void main(uint place : SV_DispatchThreadID) {
-  static const float2 PLACES[3] = {float2(4.5f, 4.5f), float2(4.5f, 2.5f), float2(2.5f, 2.5f)};
-  const float3 position = AoSamplePosition(PLACES[place] / 5.f, 1.f / 5.f, DepthLevelsBound(), 1u);
-  for (uint part = 0; part < 3; ++part) t_rw_positions[uint2(place, part)] = position[part];
+  static const float2 PLACES[3] = {float2(4.5f, 4.5f), float2(4.5f, 1.5f), float2(2.5f, 2.5f)};
+  const float3 position = AoSamplePosition(PLACES[place] / PICTURE, 1.f / PICTURE, DepthLevelsBound(PICTURE), 1u);
+  for (uint part = 0; part < 3; ++part) t_rw_values[uint2(place, part)] = position[part];
 }
+#else
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  if (any(pixel >= PICTURE)) return;
+  t_rw_values[pixel] = BitmaskVisibility((pixel + 0.5f) / PICTURE, pixel, 1.f / PICTURE, 1.f / PICTURE, 8.f);
+}
+#endif
 )";
-  // The picture's depths in its 5 x 5 texels, 0.75 past it (stale); the level's texels: (2, 2) and (2, 1) kept one past, (1, 1) one inside.
+  // The shader's values (size x size) over `depth` and `levels`.
+  const auto run = [&](const std::string& source, bool places_only, UINT picture, const Texture& depth, ID3D11ShaderResourceView* levels, UINT size) {
+    const std::string whole = (places_only ? "#define PLACES_ONLY\n" : "") + ("#define PICTURE " + std::to_string(picture) + "u\n") + BEFORE + source + AFTER;
+    ComPtr<ID3DBlob> code, errors;
+    const HRESULT compiled = D3DCompile(whole.data(), whole.size(), header.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0, &code, &errors);
+    if (FAILED(compiled) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    Require(compiled, "bitmask_ao.hlsli's row");
+    ComPtr<ID3D11ComputeShader> shader;
+    Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "bitmask_ao.hlsli's row");
+    const Texture values = Make(size, size, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+    context->ClearState();
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, depth.srv.GetAddressOf());
+    context->CSSetShaderResources(twattila::depth_levels::SLOT, 1, &levels);
+    context->CSSetUnorderedAccessViews(0, 1, values.uav.GetAddressOf(), nullptr);
+    context->Dispatch((size + 7) / 8, (size + 7) / 8, 1);
+    context->ClearState();
+    return ReadTexels<float>(values.texture.Get());
+  };
+  // The planted faults: the picture's size rounded up to whole texels (RTXPT's half size); the whole depth's size handed over.
+  std::string up = shipped, wiring = shipped;
+  replace(&up, "max(levels.picture >> level, 1u)", "((levels.picture + (1u << level) - 1u) >> level)");
+  replace(&wiring, "DepthLevelsBound(uint2(round(1.f / depth_texel)))", "DepthLevelsBound(512u)");
+
+  // The picture's depths in its 5 x 5 texels, 0.75 past it (stale); the level's texels: (2, 2) and (2, 0) kept one past it, (1, 1) and
+  // (1, 0) one inside.
   constexpr float STALE = 0.75f;
   std::array<float, 64> depths = {};
   for (size_t index = 0; index < depths.size(); ++index) depths[index] = (index % 8 < 5 && index / 8 < 5) ? static_cast<float>(index + 1) / 128.f : STALE;
   const Texture depth = Make(8, 8, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
   std::array<std::array<uint32_t, 2>, 16> level = {};
   level[(2 * 4) + 2] = {std::bit_cast<uint32_t>(STALE), 5u | (5u << 16)};
-  level[(1 * 4) + 2] = {std::bit_cast<uint32_t>(STALE), 5u | (2u << 16)};
+  level[(0 * 4) + 2] = {std::bit_cast<uint32_t>(STALE), 5u | (1u << 16)};
   level[(1 * 4) + 1] = {std::bit_cast<uint32_t>(depths[(2 * 8) + 3]), 3u | (2u << 16)};
+  level[(0 * 4) + 1] = {std::bit_cast<uint32_t>(depths[(1 * 8) + 2]), 2u | (1u << 16)};
   const Texture levels = Make(4, 4, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_SHADER_RESOURCE);
   context->UpdateSubresource(levels.texture.Get(), 0, nullptr, level.data(), 4 * sizeof(level[0]), 0);
-  const std::array<std::array<float, 3>, 3> wanted = {{{4.5f, 4.5f, depths[(4 * 8) + 4]}, {4.5f, 2.5f, depths[(2 * 8) + 4]}, {3.5f, 2.5f, depths[(2 * 8) + 3]}}};
+  const std::array<std::array<float, 3>, 3> wanted = {{{3.5f, 2.5f, depths[(2 * 8) + 3]}, {2.5f, 1.5f, depths[(1 * 8) + 2]}, {3.5f, 2.5f, depths[(2 * 8) + 3]}}};
   for (const bool planted : {false, true}) {
-    std::string source = shipped;
-    if (planted) source.replace(place, TEST.size(), "if (false)");
-    source = BEFORE + source + AFTER;
-    ComPtr<ID3DBlob> code, errors;
-    const HRESULT compiled = D3DCompile(source.data(), source.size(), header.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0, &code, &errors);
-    if (FAILED(compiled) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
-    Require(compiled, "bitmask_ao.hlsli's row");
-    ComPtr<ID3D11ComputeShader> shader;
-    Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "bitmask_ao.hlsli's row");
-    const Texture positions = Make(3, 3, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
-    context->ClearState();
-    context->CSSetShader(shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 1, depth.srv.GetAddressOf());
-    context->CSSetShaderResources(41, 1, levels.srv.GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, 1, positions.uav.GetAddressOf(), nullptr);
-    context->Dispatch(1, 1, 1);
-    context->ClearState();
-    const std::vector<float> read = ReadTexels<float>(positions.texture.Get());
+    const std::vector<float> read = run((planted ? up : shipped), true, 5, depth, levels.srv.Get(), 3);
     std::array<bool, 3> right = {};
     for (size_t sample = 0; sample < right.size(); ++sample) {
       right[sample] = std::ranges::all_of(std::array{0, 1, 2}, [&](int part) { return std::abs(read[(part * 3) + sample] - wanted[sample][part]) <= 1e-4f; });
     }
-    Check(right == std::array{!planted, !planted, true}, "9 %s: the corner's sample %s, the right edge's %s, one inside %s", planted ? "CONTROL, the test taken out" : "a level's texel past the picture",
+    Check(right == std::array{!planted, !planted, true}, "9 %s: the corner's sample %s, the right edge's %s, one inside %s", planted ? "CONTROL, rounded up" : "a level's texel across the picture's edge",
           right[0] ? "right" : "wrong", right[1] ? "right" : "wrong", right[2] ? "right" : "wrong");
   }
+
+  // Boxes of 16 x 16 pixels, 9 to 11 m away, in the picture; past it one wall, then a nearer one.
+  constexpr UINT WHOLE = 512, PICTURE = 333;
+  const auto apart = [&](const std::string& source, size_t* dark) {
+    std::array<std::vector<float>, 2> pictures;
+    for (size_t picture = 0; picture < pictures.size(); ++picture) {
+      std::vector<float> boxes(size_t{WHOLE} * WHOLE, (picture == 0) ? 10.f : 9.2f);
+      for (size_t index = 0; index < boxes.size(); ++index) {
+        const size_t x = index % WHOLE, y = index / WHOLE;
+        if (x < PICTURE && y < PICTURE) boxes[index] = 9.f + (0.25f * static_cast<float>(((x / 16) * 5 + (y / 16) * 3) % 9));
+      }
+      const Texture box_depth = Make(WHOLE, WHOLE, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, boxes.data());
+      constexpr float SHARE = static_cast<float>(PICTURE) / static_cast<float>(WHOLE);
+      const auto built = twattila::depth_levels::Build(context.Get(), box_depth.srv.Get(), {SHARE, SHARE});
+      Check(built != nullptr, "9 the levels are built");
+      pictures[picture] = run(source, false, PICTURE, box_depth, built.Get(), PICTURE);
+    }
+    *dark = static_cast<size_t>(std::ranges::count_if(pictures[0], [](float value) { return value < 0.95f; }));
+    size_t others = 0;
+    for (size_t index = 0; index < pictures[0].size(); ++index) others += std::memcmp(&pictures[0][index], &pictures[1][index], 4) != 0;
+    return others;
+  };
+  size_t dark = 0, unused = 0;
+  const size_t shipped_apart = apart(shipped, &dark);
+  Check(shipped_apart == 0 && dark > size_t{PICTURE} * PICTURE / 10, "9 two depths that differ past the picture alone: %zu of its %u pixels differ (bar 0), %zu are below 0.95 (bar a tenth)",
+        shipped_apart, PICTURE * PICTURE, dark);
+  const size_t up_apart = apart(up, &unused), wiring_apart = apart(wiring, &unused);
+  Check(up_apart > 0 && wiring_apart > 0, "CONTROL 9 rounded up %zu pixels differ, the whole depth's size handed over %zu (each above 0)", up_apart, wiring_apart);
 }
 
 // B4's table: the rows Update gets, what 3.1 says, and what the raw shader's own test does with the same settings.

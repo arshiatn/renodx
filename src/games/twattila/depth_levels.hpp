@@ -155,8 +155,8 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
 
   const ComputeBindings<2, 0> game_bindings(context);
   context->CSSetShader(objects.shader.Get(), nullptr, 0);
-  // Up to whole texels of the last level: each texel a reader asks for, the last, partly covered one too, and each one a level
-  // takes from the level above is this build's.
+  // Up to whole texels of the last level: each one a level takes from the level above is this build's (the readers stay on the
+  // texels inside the picture: depth_levels.hlsli DepthLevelLoad).
   constexpr UINT WHOLE = 1u << internal::LEVELS;
   const auto built = [](UINT used, float share, UINT size) {
     const UINT pixels = (used != 0 ? used : static_cast<UINT>(std::ceil(share * static_cast<float>(size))));

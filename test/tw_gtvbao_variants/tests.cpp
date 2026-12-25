@@ -88,7 +88,7 @@ struct Change {
   std::string file, from, to;
 };
 
-// The tree's includes, with bitmask.hlsli / bitmask_ssao.hlsli from `base` when set, and `change`.
+// The tree's includes, with bitmask.hlsli / bitmask_ssao.hlsli / depth_levels.hlsli from `base` when set, and `change`.
 class Includes : public ID3DInclude {
  public:
   Includes(std::filesystem::path root, std::filesystem::path base, Change change) : root_(std::move(root)), base_(std::move(base)), change_(std::move(change)) {}
@@ -96,7 +96,7 @@ class Includes : public ID3DInclude {
     const auto from = (parent != nullptr && folders_.contains(parent)) ? folders_[parent] : root_;
     auto path = (from / name).lexically_normal();
     const auto file = path.filename().string();
-    if (!base_.empty() && (file == "bitmask.hlsli" || file == "bitmask_ssao.hlsli")) path = base_ / file;
+    if (!base_.empty() && (file == "bitmask.hlsli" || file == "bitmask_ssao.hlsli" || file == "depth_levels.hlsli")) path = base_ / file;
     auto text = std::make_unique<std::vector<char>>(ReadAll(path));
     if (text->empty()) return E_FAIL;
     if (file == change_.file) {
