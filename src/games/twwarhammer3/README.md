@@ -4,7 +4,7 @@
 
 - Fixed: the **Light Bounce** and **Path-Traced Ambient** follow the fog of war: hidden land is as dark and grey in their light as in the
   sun's. They also take the game's colour matrix.
-- Fixed: they no longer shine through the painted rivers and borders.
+- Fixed: they no longer shine through the painted borders.
 
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 

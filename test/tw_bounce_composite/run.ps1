@@ -95,7 +95,9 @@ $faults = @(
   # The painted overlay. WIRING, a value from the wrong place: the composite without its texture, with the frame's last draw's read mode, with the
   # game's constants as they are at the run's end, with it on the wrong entry; an empty slot taken for an overlay; the view's part not told.
   @('M56', 19, $bounce, 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = run.overlay.view.Get();', 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = nullptr;'),
-  @('M57', 19, $bounce, 'runtime.settings.last_steps = run.overlay.read;', ''),
+  @('M57', 19, $bounce, '  settings.last_steps = run.overlay.read;', ''),
+  # The composite's read mode left in the settings of the sun draw that ended its run.
+  @('M66', 19, $bounce, 'LightBounceConstants settings = runtime.settings;', 'LightBounceConstants& settings = runtime.settings;'),
   @('M58', 19, $bounce, 'OVERLAY_CONSTANTS_SLOT, 1, objects.run_overlay.GetAddressOf());', 'OVERLAY_CONSTANTS_SLOT, 1, run.overlay.constants.GetAddressOf());'),
   @('M59', 19, $bounce, 'run.constants.overlay_entries = 1u << index;', 'run.constants.overlay_entries = 1u;'),
   @('M60', 19, $bounce, ' && !(run.overlay.view && overlay.view)', ''),

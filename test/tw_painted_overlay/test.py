@@ -38,7 +38,7 @@ GAMES = {'twattila': 'light_bounce_apply{}_models', **GAMES}
 FAULTS = [
     ('alpha the other way round', 'twattila', OVERLAY, 'weight * (1.f - alpha)', 'weight * alpha'),
     ('WIRING: every pixel is ground', 'twattila', OVERLAY, '(bits & 1u) != 0u && ', ''),
-    ('WIRING: the gate at 0, not 0.001', 'twattila', OVERLAY, 'world.y > 0.001f', 'world.y > -0.05f'),
+    ('WIRING: the gate at -0.05, not 0.001', 'twattila', OVERLAY, 'world.y > 0.001f', 'world.y > -0.05f'),
     ('the level of detail 0', 'twattila', OVERLAY, 'uv * share, uv.y)', 'uv * share, 0.f)'),
     ('WIRING: the view\'s part left out', 'twattila', OVERLAY, 'if (BOUNCE_OVERLAY_READ == 2.f) share', 'if (false) share'),
     ('WIRING: Attila\'s ground bit', 'twrome2', OVERLAY, 'flags > 0.f && ', '(bits & 1u) != 0u && '),

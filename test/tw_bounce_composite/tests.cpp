@@ -74,7 +74,8 @@
 //     ground (flag bit 0) above height 0.001, within 1e-5 of it, and x 1 at every other pixel and on the other draw's; at least a tenth
 //     of the lit pixels change. The same with an overlay of the display's size at half the render scale, its view's part read. An alpha
 //     of 1 everywhere, a 1 x 1 texture, an empty slot or no constants: the bytes without an overlay. Its constants written after the
-//     run's last draw change nothing. A second draw with an overlay ends the run, each takes its own. After a sun draw the pixel
+//     run's last draw change nothing. A second draw with an overlay ends the run, each takes its own; so does one that ends a run
+//     without any. After a sun draw the pixel
 //     stage's t53, s15 and b8, after the composite the compute stage's, are the game's. (The game's own shaders as the truth:
 //     test/tw_painted_overlay.)
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
@@ -2499,8 +2500,13 @@ void PaintedOverlays() {
     display_width.store(scene.width);
     display_height.store(scene.height);
     // Ground at random, and a world whose x and z are the view's plane, its height the depth's: below 0 in the picture's upper third.
+    // Three of four pixels are ground (chosen before the first run, by the count): at half the render scale only 23 of the view's 72 rows
+    // lie above 0 and one of the two draws has the overlay, so with half of the pixels ground 8 % of the lit ones could change at all.
     std::vector<uint32_t> flags(size_t{scene.width} * scene.height);
-    for (uint32_t& texel : flags) texel = static_cast<uint32_t>(random());
+    for (uint32_t& texel : flags) {
+      texel = static_cast<uint32_t>(random());
+      texel |= (texel >> 1) & (1u << 24);
+    }
     scene.gbuffer[2] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, flags.data(), 4);
     scene.camera_values[21 * 4 + 0] = 1.f;
     scene.camera_values[22 * 4 + 2] = 1.f;
@@ -2556,11 +2562,11 @@ void PaintedOverlays() {
     struct Case {
       const char* name;
       std::vector<Sun> suns;
-      int composites = 1;
     };
     const std::vector<Case> cases = {{"on the run's first draw", {slm_painted, SKINLM}},
                                      {"on its second", {SKINLM, slm_painted}},
-                                     {"on both", {slm_painted, skin_painted}, 2}};
+                                     {"on both", {slm_painted, skin_painted}},
+                                     {"on one that ends a run without any", {SLM, slm_painted, SKINLM}}};
     for (const Case& one : cases) {
       for (const int form : {module::FORM_TWIN, module::FORM_COMPOSITE}) {
         // RunFrame ends the last run itself: a run ended by a draw is not counted there, the light says it.

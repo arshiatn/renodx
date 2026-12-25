@@ -881,7 +881,9 @@ inline bool EndRun(ID3D11DeviceContext* native) {
   inputs[PREPARED_VIEW + 1] = shown.geometry;
   std::ranges::copy(shown.sh, inputs.begin() + (SH_VIEWS_SLOT - VIEWS_SLOT));
   inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = run.overlay.view.Get();
-  runtime.settings.last_steps = run.overlay.read;  // the later draws' own none (the next sun draw sets its own)
+  // The composite's own: a sun draw that ends this run is applied after it, by runtime.settings, which hold that draw's already.
+  LightBounceConstants settings = runtime.settings;
+  settings.last_steps = run.overlay.read;
   const std::array<ID3D11Buffer*, 3> constants = {objects.run_camera.Get(), objects.constants.Get(), objects.run_constants.Get()};
 
   const PredicateOff predicate_off(native);
@@ -909,9 +911,9 @@ inline bool EndRun(ID3D11DeviceContext* native) {
     constexpr std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> NO_WRITES = {};
     native->CSSetUnorderedAccessViews(0, write_slots, NO_WRITES.data(), nullptr);
 
-    if (std::memcmp(&objects.uploaded, &runtime.settings, sizeof(LightBounceConstants)) != 0) {
-      native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &runtime.settings, 0, 0);
-      objects.uploaded = runtime.settings;
+    if (std::memcmp(&objects.uploaded, &settings, sizeof(LightBounceConstants)) != 0) {
+      native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &settings, 0, 0);
+      objects.uploaded = settings;
     }
     native->UpdateSubresource(objects.run_constants.Get(), 0, nullptr, &run.constants, 0, 0);
     native->CSSetShaderResources(VIEWS_SLOT, VIEW_SLOTS, inputs.data());
