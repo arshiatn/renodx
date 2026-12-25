@@ -5337,6 +5337,10 @@ class RtScene12 {
     std::optional<uint32_t> planted_f0;
     if (!ReadWholeNumber("RENODX_TW_PLAY_SPECULAR_F0", &planted_f0, report)) return false;
     if (planted_f0.has_value() && !PlantGuide(*planted_f0, std::addressof(specular_f0_), SPECULAR_F0, "RENODX_TW_PLAY_SPECULAR_F0", report)) return false;
+    if (specular_albedo.has_value() && planted_f0.has_value()) {
+      specular_albedo_writable_ = true;  // as Prepare with both shared
+      Written(guide_specular_albedo_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
+    }
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
     // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
     // rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags / rt_reflection_flags / rt_scene_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
@@ -5359,6 +5363,11 @@ class RtScene12 {
     // not sent in the take's frames from to to - 1 (counted from its first), the reflections' form switched there and back.
     if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) {
       planted_off_ = {first_frame + from, first_frame + to};
+    }
+    // RENODX_TW_PLAY_MATERIAL_OFF=<from>,<to> (tests; with RT_REFLECTION_MATERIAL in the play's flags): that bit not sent in those
+    // frames, as Shine on Rough Surfaces moved while playing.
+    if (const auto [from, to] = masks(L"RENODX_TW_PLAY_MATERIAL_OFF"); to > from) {
+      planted_material_off_ = {first_frame + from, first_frame + to};
     }
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
@@ -7500,7 +7509,8 @@ class RtScene12 {
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     // NVIDIA's material on the light (RT_REFLECTION_MATERIAL) needs the surfaces' F0: without it the whole form is refused, not shown
     // over the game's strength twice or not at all.
-    const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
+    const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0
+                               && !(frame >= planted_material_off_[0] && frame < planted_material_off_[1]);
     const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0 && (!material_sent || specular_f0_);
     // (Not in a scene built from another eye: this frame's trace was refused.)
     const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
@@ -10381,7 +10391,12 @@ class RtScene12 {
                                          std::max(shared.rt_bounce_scale, 1u));
         } else if (nrd_light_ran) {
           if (reflections) {
-            nrd_signal->denoiser->FinishReflection(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), guide_roughness_.Get(), specular_f0_.Get(), reflection_.Get(),
+#if defined(CONTROL_REFLECT_FINISH_NO_F0)  // tests only (test\tw_reflect_material_play): the light not multiplied by its own F0
+            ID3D12Resource* const finish_f0 = nullptr;
+#else
+            ID3D12Resource* const finish_f0 = specular_f0_.Get();
+#endif
+            nrd_signal->denoiser->FinishReflection(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), guide_roughness_.Get(), finish_f0, reflection_.Get(),
                                                    (((reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0) ? 1u : 0u)
                                                        | (((requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) ? 2u : 0u));
           } else {
@@ -25633,9 +25648,11 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
   uint32_t planted_environment_ = 0;  // PlantEnvironment's side (tests; 0: none): a take older than v33 then keeps its reflection flags too
   std::array<uint32_t, 2> planted_off_ = {};  // RENODX_TW_PLAY_ENVIRONMENT_OFF's frames [from, to): the planted cube not sent
+  std::array<uint32_t, 2> planted_material_off_ = {};  // RENODX_TW_PLAY_MATERIAL_OFF's: RT_REFLECTION_MATERIAL not sent
 #else
   static constexpr uint32_t planted_environment_ = 0;
   static constexpr std::array<uint32_t, 2> planted_off_ = {};
+  static constexpr std::array<uint32_t, 2> planted_material_off_ = {};
 #endif
   // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
   // RT_RESERVOIR_COMPACT).
