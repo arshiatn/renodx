@@ -47,7 +47,8 @@ struct Value {
 struct Shader {
   std::array<uint32_t, 4> checksum = {};
   size_t token = 0;
-  uint32_t normal = 0;  // xyz
+  uint32_t normal = 0;
+  uint32_t normal_first = 0;  // the component its x is in (y and z after it)
   uint32_t albedo = 0;
   uint32_t albedo_blue = 2;  // the component its blue is in (red and green x and y)
   uint32_t specular = 0;
@@ -56,8 +57,9 @@ struct Shader {
 };
 // 0xDF98CBDF, ropes and nets: drawn without blending, with depth, into a texture the game then lays over the lit scene.
 // At the token: `add r4.xyz, v1.xyzx, -cb0[0].xyzx`, its first instruction of the lighting (the way to the eye).
-// After it its Shader Model 4.1 twin 0xB9B8931C (the same registers) and 4.0 twin 0x330D72E3 (its own).
-constexpr std::array<Shader, 3> SHADERS = {{
+// After it its Shader Model 4.1 twin 0xB9B8931C (the same registers) and 4.0 twin 0x330D72E3 (its own), then The Dawnless Days'
+// builds of the three (0x6C661E5D, 0x4EEF7085, 0x6C704B8B) at the same instruction.
+constexpr std::array<Shader, 6> SHADERS = {{
     {.checksum = {0x2C36AE43u, 0x6E5EBF16u, 0x97806E45u, 0xB9FA7988u},
      .token = 1324,
      .normal = 3,
@@ -79,6 +81,29 @@ constexpr std::array<Shader, 3> SHADERS = {{
      .albedo_blue = 3,
      .specular = 2,
      .gloss = {.reg = 3, .first_component = 0},
+     .reflectance = {.reg = 0, .first_component = 2}},
+    {.checksum = {0x7BB056F8u, 0x89DA229Cu, 0x70E56FFDu, 0x9DEA59DFu},
+     .token = 1281,
+     .normal = 3,
+     .albedo = 1,
+     .specular = 2,
+     .gloss = {.reg = 0, .first_component = 0},
+     .reflectance = {.reg = 0, .first_component = 1}},
+    {.checksum = {0x92F5CB0Eu, 0xC0E2048Eu, 0xCF81376Cu, 0xDC6188B5u},
+     .token = 1267,
+     .normal = 3,
+     .albedo = 1,
+     .specular = 2,
+     .gloss = {.reg = 0, .first_component = 0},
+     .reflectance = {.reg = 0, .first_component = 1}},
+    {.checksum = {0x15DA2BEBu, 0x8F53DDECu, 0x46031F07u, 0xBB88B79Au},
+     .token = 1266,
+     .normal = 2,
+     .normal_first = 1,
+     .albedo = 0,
+     .albedo_blue = 3,
+     .specular = 1,
+     .gloss = {.reg = 2, .first_component = 0},
      .reflectance = {.reg = 0, .first_component = 2}},
 }};
 
@@ -127,7 +152,7 @@ inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code) {
   };
   const auto colour = swizzled(TEMP, 0, 1, 2, 0);
   const auto single = [&](uint32_t component) { return swizzled(TEMP, component, component, component, component); };
-  move(NORMAL, 0x7, colour, shader->normal);
+  move(NORMAL, 0x7, swizzled(TEMP, shader->normal_first, shader->normal_first + 1, shader->normal_first + 2, shader->normal_first), shader->normal);
   move(NORMAL, 0x8, single(shader->gloss.first_component), shader->gloss.reg);
   move(ALBEDO, 0x7, swizzled(TEMP, 0, 1, shader->albedo_blue, 0), shader->albedo);
   move(ALBEDO, 0x8, single(shader->reflectance.first_component), shader->reflectance.reg);

@@ -1,6 +1,6 @@
 # Rigid objects' motion by place and the word "known / not known" (tests.cpp: the bars), through object_motion.hpp and this
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
-# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
+# not in the repository; $Rope: the .cso and decompiled .hlsl of tests.cpp's ROPE_SHADERS). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
 # header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
@@ -88,7 +88,10 @@ $Controls = @(
   @{ Name = 'numbers_gone_unasked'; Part = 'numbers'; From = '!by_primitive_id && gone != nullptr && '; To = 'false && gone != nullptr && ' },
   @{ Name = 'numbers_vertex_first'; Part = 'numbers'; From = 'if (state.shaders.soldiers->primitive_id_first && !own_number'; To = 'if (false && !own_number' },
   @{ Name = 'numbers_first_unsaid'; Part = 'numbers'; From = "        own_number = true;`n"; To = '' },
-  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
+  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'shader->normal_first + 2, shader->normal_first), shader->normal);'; To = 'shader->normal_first + 2, shader->normal_first), shader->albedo);' },
+  @{ Name = 'surface_tdd_sm5_early'; Part = 'surface'; File = 'surface_export.hpp'; From = '.token = 1281,'; To = '.token = 1274,' },
+  @{ Name = 'surface_tdd_sm41_early'; Part = 'surface'; File = 'surface_export.hpp'; From = '.token = 1267,'; To = '.token = 1260,' },
+  @{ Name = 'surface_tdd_sm4_first'; Part = 'surface'; File = 'surface_export.hpp'; From = '.normal_first = 1,'; To = '.normal_first = 0,' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },
   @{ Name = 'motion_cleared_late'; Part = 'surface'; From = "  if (!objects.motion_cleared) {`n    ClearMotion"; To = "  {`n    ClearMotion" },

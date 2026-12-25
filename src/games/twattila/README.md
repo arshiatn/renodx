@@ -424,7 +424,7 @@
 ## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
-  surface.
+  surface. The Dawnless Days' own rope shaders too (2026-12-25).
 
 ## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
 
