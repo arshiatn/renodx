@@ -818,8 +818,8 @@ float3 transformPoint(float3x4 m, float3 p)
       // RenoDX: the material in bits 0 to 7, the corners' crown values above it (rt_tree_cards.hpp).
       const uint32_t material = ommlodLoad<uint32_t>(matIdxOffset, sampleInstanceOffset + uint32_t(samplePrimitiveId));
       sampleMaterialOffset    = (material & 0xFF) - ommParams.baseMaterialIndex;
-      // RenoDX [OURS TEMP: the crown value is a corner's, and NVIDIA's record carries no corner's value but UV and normal]: a leaf's number is
-      // the band of its value at the hit, by the weights of the UV below.
+      // RenoDX [OURS OP-463: a leaf's crown value as a band in the material's 4 bits; the value itself is mixed at the hit, as the UV is
+      // (NVIDIA, :738-760)].
       const TreeLeaves leaves = g_constants.Load<TreeLeaves>(sizeof(ommlod_GpuOmmBakeConstants));
       if(uint32_t(samplePrimitiveId) >= leaves.trunkTriangles)
       {
