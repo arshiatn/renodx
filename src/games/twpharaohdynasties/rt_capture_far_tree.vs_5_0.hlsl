@@ -5,10 +5,10 @@
 
 // Pharaoh's far trees (rigidtreebillboard vs40_main, 0x97C53219) with their world position and UV for ray tracing's stream
 // output (rt_core.hpp, SceneShader::sun_facing): the game's card turned to the sun instead of the camera, showing the tree from
-// there, so its shadow keeps its shape and does not swing with the view. With the camera level with the tree the game's own card
-// is this one (no tilt, no push toward the camera). t0: rt_sun, its first texel the direction toward the sun.
+// there, so its shadow keeps its shape and does not swing with the view. It leans and comes forward under a high sun as the game's
+// does under a high camera (97C53219; its shadow pass EB2A56A1 under the shadow camera). t0: rt_sun, its first texel the direction toward the sun.
 // RT_FAR_TREE_NO_CONSTANTS (Warhammer II: its card vertex shaders bind no tree constants, b1 holds another draw's): every card
-// the game draws, its view's face.
+// the game draws, its view's face, upright as those games' cards are.
 #include "../twattila/rt_capture.hlsli"
 
 Texture2D<float4> t_rt_sun : register(t0);
@@ -39,7 +39,15 @@ void main(
   const float across = length(toward_sun.xz);
   const float2 from_tree = (across > 1e-3f) ? toward_sun.xz / across : float2(0.f, 1.f);
   const float3 right = float3(from_tree.y, 0.f, -from_tree.x);
+#ifdef RT_FAR_TREE_NO_CONSTANTS
   const float3 world = (right * v0.x + float3(0.f, v0.y, 0.f)) * v3.w + v2.xyz;
+#else
+  const float2 level = from_tree * (across + 1.3f * toward_sun.y);
+  const float3 toward = normalize(float3(level.x, toward_sun.y, level.y));
+  const float3 up = cross(toward, right);
+  const float shrink = up.y * 0.4f + 0.6f;
+  const float3 world = (right * v0.x + up * (shrink * (v0.y - 3.f * (1.f - up.y))) + toward * ((1.f - up.y * shrink) * 10.f)) * v3.w + v2.xyz;
+#endif
 
   // The game's four views: its pixel shader blends the two around the angle to the tree's facing, the nearest here; or the
   // tree's one face.
