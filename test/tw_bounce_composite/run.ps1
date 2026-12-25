@@ -101,6 +101,8 @@ $faults = @(
   @('M60', 19, 'light_bounce_levels.ps_5_0.hlsl', '  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));',
     "  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));`n  o1.x &= 0x7FFFFFFFu;", 'light_bounce_levels_texel'),
   @('M61', 19, 'light_bounce_trace.hlsli', 'if (dot(front, source.normal) > 0.f) source.normal = -source.normal;', '', 'light_bounce_trace_screen_reach'),
+  # The sky with a plant's mark: no sky any more for the trace.
+  @('M77', 19, 'light_bounce_planes.hlsli', '(depth != BOUNCE_SKY_DEPTH && BOUNCE_LIT_ALIKE(texel))', '(BOUNCE_LIT_ALIKE(texel))', 'light_bounce_planes'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

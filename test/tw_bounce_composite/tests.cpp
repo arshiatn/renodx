@@ -78,6 +78,7 @@
 //     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
+//     Where nothing is drawn (12-25) the planes hold the sky's own depth value whatever the mark, by which the trace leaves it out.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1940,6 +1941,22 @@ void Plants() {
       Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark (138 and 150 +- 28), of all under another:%s", count, judged, told.c_str()));
     }
   }
+  // The marks over a picture with holes: 3 of 10 pixels are the sky.
+  const Scene open = MakeScene({.width = 1024, .height = 768, .scale = 2, .sky = true, .stencils = MARKED_STENCILS});
+  TraceFrame(open, Make(open.width, open.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), ReachingCamera(open).Get(), 0.4f, 4.f, true);
+  const auto planes = LevelOf(objects.prepared_planes, 0);
+  const auto depths = Read<uint32_t>(open.depth.texture.Get());
+  std::array<size_t, 2> marked = {};  // under a plant's mark: surfaces, sky
+  std::array<size_t, 2> wrong = {};
+  for (size_t index = 0; index < planes.size(); ++index) {
+    const size_t pixel = ((index / (open.width / 2)) * 2 * open.width) + ((index % (open.width / 2)) * 2);
+    if (open.stencil[pixel] != 0x11 && open.stencil[pixel] != 0x51) continue;
+    const bool sky = (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu;
+    ++marked[sky ? 1 : 0];
+    wrong[sky ? 1 : 0] += (sky ? planes[index][0] == std::bit_cast<uint32_t>(1.f) : (planes[index][0] & 0x80000000u) != 0) ? 0 : 1;
+  }
+  Bar(19, marked[0] > 10000 && marked[1] > 10000 && wrong[0] == 0 && wrong[1] == 0,
+      Text("under a plant's mark: %zu of %zu surfaces without the sign, %zu of %zu sky texels without the sky's own value", wrong[0], marked[0], wrong[1], marked[1]));
   module::runtime.settings.backface = 0.f;
 }
 
