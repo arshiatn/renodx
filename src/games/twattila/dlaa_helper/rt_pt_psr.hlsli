@@ -24,6 +24,8 @@ RWTexture2D<float4> pt_psr_normal : register(u149);    // the normal as the mirr
 RWTexture2D<uint> pt_psr_albedo : register(u150);      // the base colour, linear, 11, 11 and 10 bits
 RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same
 RWTexture2D<float> pt_psr_depth : register(u183);      // Matched ReSTIR Neighbours alone (else null): the picture's view depth
+// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, the water's own specular
+// albedo in the normal's place, and what it mirrors in the others.
 #define PT_PSR_STAMP float((g_Const.runtime.frameIndex & 0x7FFFFFu) + 1u)
 
 struct PtPsr {
