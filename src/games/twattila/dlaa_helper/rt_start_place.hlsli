@@ -143,8 +143,9 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
 // Which flat soldier a pixel shows that the draw marked as one (TEXEL_FLAT_SOLDIER): the raster says that it is one, not which, for one draw holds
 // hundreds [NV: vk_lod_clusters render_hybridpath_hit.glsl:87-127 has her raster name the instance]. A short ray along `way`, its camera's, through
 // the drawn place `position` asks the boxes: the nearest card whose picture is solid there, else the nearest, else NO_CARD; of two within a step of
-// the 24-bit depth of the place, which it can't tell apart, the one the depth test took: the first. It commits nothing.
-// [OURS OP-464: its length, twice the depth's error and 5 cm to each side.]
+// the 24-bit depth of the place, which it can't tell apart, the first: a solid card before the drawn one would have been drawn (in the very same
+// step the order of the draws decided, which nobody knows here). It commits nothing.
+// [OURS OP-464: its length, twice the depth's error and 5 cm to each side, and that the first of two within a step counts.]
 uint SoldierCardAt(float4 position, float3 way) {
 #if defined(PT_LAST_SCENE_BUILD)
   if (pt_asks_last) return NO_CARD;  // no box is met there

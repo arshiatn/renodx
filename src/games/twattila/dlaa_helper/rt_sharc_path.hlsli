@@ -90,7 +90,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
 #if defined(GI_RTXDI)
       first_position = position;
 #endif
-      if (bounce) first_normal = normal;
+      if (KeepsHitNormal(bounce)) first_normal = normal;
     }
 #if defined(GI_RTXDI)
     const bool relit = false;

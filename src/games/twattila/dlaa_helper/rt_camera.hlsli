@@ -334,6 +334,7 @@ void KnowSoldier(inout DrawnFace face) {
     const float4 clip = ClipOf(position.xyz, previous_view_projection);
     way = cross(previous_view_projection[0].xyz - clip.x / clip.w * previous_view_projection[3].xyz,
                 previous_view_projection[1].xyz - clip.y / clip.w * previous_view_projection[3].xyz);
+    if (dot(way, previous_view_projection[3].xyz) < 0.f) way = -way;  // away from the camera: SoldierCardAt takes the first along it
   }
   face.soldier = SoldierCardAt(position, way) + 1u;
 }

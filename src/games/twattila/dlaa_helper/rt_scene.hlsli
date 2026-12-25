@@ -505,8 +505,8 @@ uint CardRayFlags() {
   return (sun_cards_only || (flags & CARDS_MET) == 0u) ? RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES : RAY_FLAG_NONE;
 }
 
-// The card's right side for a ray, in the box's space (x, z): square to the ray's flat way, on the side the soldier is drawn (z is his front's
-// way there). Of the line, not of the ray's sense: there and back meet one picture. 0 straight up or down.
+// The card's right side for a ray, in the box's space (x, z): square to the ray's flat way, on the side the soldier is drawn (z is the way
+// from the camera to him there). Of the line, not of the ray's sense: there and back meet one picture. 0 straight up or down.
 float2 CardSide(float3x4 object_to_world, float3 direction) {
   const float2 way = float2(direction.x * object_to_world[0].x + direction.z * object_to_world[2].x,
                             direction.x * object_to_world[0].z + direction.z * object_to_world[2].z);
@@ -556,6 +556,9 @@ void EndOn(float3 place, float3 normal) {
   end_normal = normal;
   ends_on_card = dot(normal, normal) > 0.25f && abs(normal.y) < 0.02f;
 }
+// Whether a path's first hit keeps its normal where the screen or a cache answers its light: the Light Bounce's (`bounce`), and a flat soldier's
+// in the reflections too, for EndOn knows him by it alone. `start_card` is the hit's by now.
+bool KeepsHitNormal(bool bounce) { return bounce || start_card != NO_CARD; }
 bool CardHoldsEnd(float3x4 object_to_world, float3x4 world_to_object) {
 #if defined(MUTANT_CARD_END_RULE_OFF)
   return false;  // tests only

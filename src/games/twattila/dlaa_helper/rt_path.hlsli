@@ -2140,8 +2140,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_
     const bool relearn = may_relearn && RELEARN_VERTEX_AND Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
-    // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
-    if (vertex == 0u && may_relearn) first_normal = normal;
+    // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them), but on a flat soldier.
+    if (vertex == 0u && KeepsHitNormal(may_relearn)) first_normal = normal;
     // KnownLight: the screen's or the own cache's (from a cell's size away) light.
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
@@ -2674,7 +2674,7 @@ float Validate(inout Reservoir previous, float3 origin, DrawnFace face, bool con
   if (SHORT_RANGE_ASKED && contact && any(previous.hit_normal != 0.f) && hit_distance < SHORT_RANGE) return 0.f;
 #endif
   // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
-  // answered stored none: no face to look up).
+  // answered stored none, but on a flat soldier: no face to look up).
   float3 light_now;
   const bool cached = (REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CACHE) == 0u && dot(previous.hit_normal, previous.hit_normal) > 0.f
                       && hit_distance >= CacheCellSize(hit);

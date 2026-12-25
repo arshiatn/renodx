@@ -53,6 +53,7 @@ static const uint KIND_BLOCKED = 1u;
 static const uint KIND_TOWARD = 2u;
 static const uint KIND_SUN = 4u;    // the sun's own cards alone (smoke_scene)
 static const uint KIND_AGAIN = 3u;  // the nearest hit, then from it toward `stored_normal` (a direction here) to the open
+static const uint KIND_REFLECTED = 5u;  // the nearest hit as a reflection keeps it, then asked from `stored_normal` (a way from it here): 2 seen
 static const uint KNOWN = 0xFFFFFFFEu;
 
 StructuredBuffer<Ask> asks : register(t0, space9);
@@ -117,7 +118,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
   ray.Direction = ask.direction;
   ray.TMin = 0.f;
   ray.TMax = ask.reach;
-  if (ask.kind == KIND_NEAREST || ask.kind == KIND_AGAIN) {
+  if (ask.kind == KIND_NEAREST || ask.kind == KIND_AGAIN || ask.kind == KIND_REFLECTED) {
 #if defined(ASK_REFERENCE)
     uint overflow = 0u;
     uint record_index;
@@ -151,6 +152,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
         const float3 start = LeavingOrigin(hit_point.position, (dot(ask.stored_normal, hit_point.face_normal) >= 0.f) ? hit_point.face_normal : -hit_point.face_normal,
                                            hit_point.error_scale);
         answer.status = SURFACE_OCCLUDED(start, ask.stored_normal, 1e5f) ? 1u : 2u;
+      } else if (ask.kind == KIND_REFLECTED) {
+        start_card = hit.card;  // as PathRadiance at its hit
+        const float3 kept_normal = KeepsHitNormal(false) ? hit_point.face_normal : 0.f;
+        answer.status = KeptPointSeen(hit_point.position + ask.stored_normal, face, hit_point.position, kept_normal) ? 2u : 1u;
       }
     }
 #endif
