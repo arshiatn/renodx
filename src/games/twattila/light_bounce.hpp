@@ -522,8 +522,9 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> constants;
   LightBounceConstants uploaded = {};
   ComPtr<ID3D11Buffer> previous_camera;
-  // The light buffer's copy (its size); the prepared light and geometry and the two histories (1 / scale of it).
+  // The light buffer's copy (its size); the prepared light and geometry and the two histories (1 / scale of `covered`).
   D3D11_TEXTURE2D_DESC light_desc = {};
+  std::array<UINT, 2> covered = {};
   DXGI_FORMAT light_view_format = DXGI_FORMAT_UNKNOWN;
   UINT bounce_scale = 0;
   ComPtr<ID3D11Texture2D> light_copy;
@@ -761,7 +762,12 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
-  if (objects.made && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
+  // What the passes fill. SharesMask's forms: the 3D image alone, as NVIDIA makes its ambient occlusion's textures by the render size [NV: RTXPT
+  // 1.9.0 AORenderer.cpp:186-209]: at 4K and 50 % the light buffer's size takes 719 MB for 180. Another render size is a first frame, as
+  // there. The Light Bounce's own keeps the light buffer's: the rays' last bounce in it outlives such a change (rt_core.hpp TraceLightBounce).
+  const std::array<UINT, 2> covered = (form == Form::BOUNCE ? std::array<UINT, 2>{light_desc.Width, light_desc.Height}
+                                                            : frame_history::RenderSize(light_desc.Width, light_desc.Height));
+  if (objects.made && objects.covered == covered && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
@@ -814,6 +820,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.step_copied = {UINT64_MAX, UINT64_MAX};
   objects.traced_rays = false;
   objects.light_desc = light_desc;
+  objects.covered = covered;
   objects.light_view_format = light_view_format;
   objects.bounce_scale = scale;
   const Passes& passes = (directional ? DIRECTIONAL_PASSES : PASSES);
@@ -868,8 +875,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
       .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1},
   };
-  const UINT width = (light_desc.Width + scale - 1) / scale;
-  const UINT height = (light_desc.Height + scale - 1) / scale;
+  const UINT width = (covered[0] + scale - 1) / scale;
+  const UINT height = (covered[1] + scale - 1) / scale;
   // The published reach's samples cover their level's texel (light_bounce_trace.hlsli), which grows with the distance to the last level:
   // NVIDIA's own ends at 32 pixels at 1920 x 1080 (Mara, McGuire, Nowrouzezahrai and Luebke 2016, section 3.4, its MAX_MIP_LEVEL 5), so 64
   // at 3840 x 2160. Six levels have that at Half and more at Quarter; at Full they end at 32, and the far samples left gaps between them (a

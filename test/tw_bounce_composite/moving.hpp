@@ -318,6 +318,8 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   }
   rig.width = width;
   rig.height = height;
+  twattila::frame_history::render_width = width;
+  twattila::frame_history::render_height = height;
   rig.stencilled = stencilled;
   rig.old = old;
   rig.frame = 0;
@@ -1500,10 +1502,11 @@ void Compare(const std::vector<uint8_t>& materials, const std::function<Wanted(s
 }
 struct CallersSeen {
   std::array<Tally, 6> scenes = {};  // the place, the flat angle, the step, the step in motion, the last view's size, its edge
+  bool one_march = false;  // whose textures are the view's: none of the last two (T17)
   bool Good() const {
     constexpr std::array<size_t, 4> LEAST = {5000, 500, 2000, 200};
     bool good = true;
-    for (size_t scene = 0; scene < scenes.size(); ++scene) {
+    for (size_t scene = 0; scene < (one_march ? size_t{4} : scenes.size()); ++scene) {
       for (size_t part = 0; part < 4; ++part) {
         const auto& [judged, off] = scenes[scene][part];
         // Only the first scene has a border.
@@ -1524,7 +1527,7 @@ struct CallersSeen {
   }
 };
 CallersSeen EveryCaller() {
-  CallersSeen seen;
+  CallersSeen seen = {.one_march = march.on};
   const std::vector<std::pair<int, uint8_t>> columns = {{5, uint8_t{0x11}}, {6, uint8_t{0x31}}, {7, uint8_t{0x01}}, {8, uint8_t{0x21}}};
   constexpr std::array<uint8_t, 4> MATERIALS = {2, 2, 0, 3};  // W6's
   const auto materials_of = [&](const std::vector<Float4>& told) {
@@ -1592,7 +1595,7 @@ CallersSeen EveryCaller() {
     }, &seen.scenes[moves ? 3 : 2]);
   }
   // A view half as large reads the large one's picture at the same place, the next one nothing past its own edge.
-  {
+  if (!seen.one_march) {
     Open(3840, 2160, 4);
     const auto ball = [](bool half_size) {
       Shot shot;
@@ -1649,6 +1652,8 @@ int FaultyCallers(const std::string& folder) {
     const std::string fault = name.substr(0, name.find('.'));
     const auto caller = std::ranges::find_if(CALLERS, [&](const Caller& one) { return name == fault + "." + one.entry; });
     Need(caller != CALLERS.end(), ("a caller for " + name).c_str());
+    // The last view's edge and its size: the one march keeps no history of another size.
+    if (caller->one_march && (fault == "M107" || fault == "M108")) continue;
     std::ifstream stream(file.path(), std::ios::binary);
     const std::vector<char> code{std::istreambuf_iterator<char>(stream), {}};
     planted.place = caller->place;
@@ -1792,6 +1797,11 @@ void Blades(bool one_march) {
 //      At Full too: the frame after the first finds its light on 99 % of the surface (the resolve keeps the places also without a history); and
 //      without Ray Reconstruction, the Denoiser on: V = the denoised texel within a step.
 //  T14 blades of grass: V with Back-Face Rejection on is V with it off, bit for bit, and another one than with the blades as solids.
+//  T17 a view of 1920 x 1080 in a light buffer of 3840 x 2160, behind two frames of 3840 x 2160: the march's textures are the view's, V and the
+//      bounce those of the same view in a light buffer of its own size without a frame before it, bit for bit.
+//  T18 a man stands before the wall for 60 frames and is gone, Checkerboard on, Half: 8 frames later at most a quarter of his shade on the ground
+//      and the wall, where that was .2 deep or more, is left in V (the model of 12-25, by the depth of the shade: this form .07 to .24, a window
+//      of single slices .31 to .80, none .82).
 //  W3o, W4o, W5o, W15o, T13o: bar 24's rows with the march's own bindings and its own builds, by the same limits.
 Shot Before(size_t frame, double yaw = 0.) {
   Shot shot = Walk(frame, 12., 0., false, false);
@@ -2062,6 +2072,61 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t index = 0; index < open[0].size(); ++index) as_solids += open[0][index] != open[2][index] ? 1 : 0;
     Bar(25, open[0] == open[1] && as_solids > 10000, Text("T14: blades of grass: V with Back-Face Rejection on %s the one with it off; %zu pixels other than with the blades as solids", open[0] == open[1] ? "is" : "is NOT", as_solids));
   }
+  if (asked({"T17"})) {
+    std::array<std::vector<uint16_t>, 2> open;
+    std::array<std::vector<Half4>, 2> traced;
+    std::array<UINT, 2> wide = {};
+    march.resolution = 0.f;
+    for (size_t arm = 0; arm < 2; ++arm) {
+      Open(3840u >> arm, 2160u >> arm, 1);
+      for (size_t frame = 0; arm == 0 && frame < 2; ++frame) Show(Before(frame));
+      rig.frame = 0;
+      for (size_t frame = 0; frame < 3; ++frame) {
+        Shot shot = Before(frame);
+        shot.eye.width = 1920;
+        shot.eye.height = 1080;
+        Show(shot);
+      }
+      D3D11_TEXTURE2D_DESC desc = {};
+      runtime.objects.traced_open.texture->GetDesc(&desc);
+      wide[arm] = desc.Width;
+      open[arm] = Read<uint16_t>(runtime.objects.history_open[runtime.objects.history_index].texture.Get());
+      traced[arm] = Read<Half4>(runtime.objects.traced.texture.Get());
+    }
+    Bar(25, wide == std::array<UINT, 2>{1920, 1920} && open[0] == open[1] && traced[0] == traced[1] && LitTexels(traced[0]) > 10000,
+        Text("T17: a view of 1920 pixels in a light buffer of 3840: the march's textures are %u wide; the open share %s, the bounce %s that of a light buffer of its size", wide[0],
+             open[0] == open[1] ? "is" : "is NOT", traced[0] == traced[1] ? "is" : "is NOT"));
+  }
+  if (asked({"T18"})) {
+    constexpr size_t STANDS = 60;
+    std::array<std::array<std::vector<uint16_t>, 2>, 2> open;  // without him, with him: his last frame, the 8th without him
+    std::array<std::vector<Float4>, 2> told;                   // in his last frame
+    march.resolution = 2.f;
+    for (size_t arm = 0; arm < 2; ++arm) {
+      Open(3840, 2160, 2);
+      for (size_t frame = 0; frame < STANDS + 8; ++frame) {
+        Shot shot = Before(frame);
+        shot.checkerboard = 1.f;
+        shot.men_there = (arm == 1 && frame < STANDS) ? 1 : 0;
+        Show(shot);
+        if (frame + 1 != STANDS && frame + 1 != STANDS + 8) continue;
+        open[arm][frame < STANDS ? 0 : 1] = Read<uint16_t>(runtime.objects.history_open[runtime.objects.history_index].texture.Get());
+        if (frame < STANDS) told[arm] = Told();
+      }
+    }
+    double shade = 0.;
+    double left = 0.;
+    size_t judged = 0;
+    for (size_t index = 0; index < told[0].size(); ++index) {
+      const auto dark = [&](size_t when) { return (int{open[0][when][index]} - int{open[1][when][index]}) / 65535.; };
+      if (told[0][index][0] == 0.f || told[0][index][0] != told[1][index][0] || dark(0) < 0.2) continue;
+      ++judged;
+      shade += dark(0);
+      left += dark(1);
+    }
+    Bar(25, judged > 300 && left <= 0.25 * shade,
+        Text("T18: 8 frames after a man is gone %.3f of his shade is left on %zu texels (%.3f deep)", shade > 0. ? left / shade : 1., judged, shade / static_cast<double>(std::max<size_t>(judged, 1))));
+  }
   march = {};
   module::one_mask = 0;
   runtime.shares = false;
@@ -2095,7 +2160,7 @@ void Run(const std::string& row) {
   if (asked({"W15o"})) Callers(true);
   if (asked({"T13o"})) Blades(true);
   if (asked({"T4"})) Places(true);
-  if (asked({"T1o", "T5", "T6", "T8", "T8m", "T8n", "T9", "T10", "T11", "T14"})) OneMarch(asked);
+  if (asked({"T1o", "T5", "T6", "T8", "T8m", "T8n", "T9", "T10", "T11", "T14", "T17", "T18"})) OneMarch(asked);
   if (asked({"W9", "debug"})) SlotsAgain(row == "debug");
 #if defined(RENODX_NRD_D3D11)
   if (asked({"W16"})) NrdBorders(false);

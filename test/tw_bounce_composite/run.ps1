@@ -175,6 +175,8 @@ $faults = @(
   @('M140', 25, $bounce, '&& ao && !runtime.shares && !mask_refused;', '&& ao && !runtime.shares && !mask_refused && !runtime.nrd;', '', 'T8m'),
   @('M141', 25, $bounce, '.radius = (beside_bounce ? settings.radius : (rows.radius * runtime.sliders.units_per_metre)),', '.radius = rows.radius * runtime.sliders.units_per_metre,', '', 'T8m'),
   @('M142', 18, $bounce, 'auto& objects = (mask ? runtime.mask : runtime.objects);', 'auto& objects = runtime.objects;', '', 'T8n'),
+  @('M143', 25, $bounce, ': frame_history::RenderSize(light_desc.Width, light_desc.Height));', ': std::array<UINT, 2>{light_desc.Width, light_desc.Height});', '', 'T17'),
+  @('M144', 25, 'light_bounce_resolve.hlsli', '(count >= 5.f) ? max(1.1f * sqrt(', '(count >= 99.f) ? max(1.1f * sqrt(', 'light_bounce_resolve_open', 'T18'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

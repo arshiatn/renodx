@@ -34,7 +34,7 @@ Texture2D<float> t_traced_zonal : register(t57);    // the trace's zonal amplitu
 
 #if defined(LIGHT_BOUNCE_OPEN)
 // The open share (light_bounce_trace.hlsli) beside the bounce, with its history, its weights and its count: one filter for all four
-// channels, as SSRT3's (SSRT_HDRP.cs:218-255), so open + covered stays 1.
+// channels, as SSRT3's (SSRT_HDRP.cs:218-255), so open + covered stays 1; on average alone where a window holds a history (its own: below).
 Texture2D<float> t_history_open : register(t65);
 Texture2D<float> t_traced_open : register(t66);
 #endif
@@ -152,20 +152,38 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     o0.rgb = lerp(traced.rgb, held, kept);
     o1 = min(trusted + 1.f, 32.f);
 #if defined(LIGHT_BOUNCE_OPEN)
-    float2 open_sums = 0.f;
-    float history_open = 0.f;
+    // The window of GT-VBAO's own pass (ao_denoise.hlsli AoHistoryClamp, OP-078, OP-079): the 3 x 3's mean +- 1.1 spreads, at least 0.05, of
+    // this frame's share filtered 4 x 4 [NV: the filter is RTXPT 1.9.0's AOSpatialPass.hlsl:49-81, 1.1 NRD's, NRDSettings.h:298-301 "a safe value
+    // for occlusion denoising"; RTXPT's history has no window]. Of one slice a texel it was wider than what a man shades: his shade stayed on
+    // the ground for half a second after him. What goes into the history is the slice itself, as the bounce's: filtered, the two would not add up.
+    float2 across[6][3];  // four texels side by side: the sum on this surface, how many
     [unroll]
-    for (int tap = 0; tap < 9; ++tap) {
-      const int3 near = int3(texel + int2(tap % 3, tap / 3) - 1, 0);
-      const float open = t_traced_open.Load(near);
+    for (int row = 0; row < 6; ++row) {
+      float2 beside[6];
+      [unroll]
+      for (int column = 0; column < 6; ++column) {
+        const int3 near = int3(texel + int2(column, row) - 2, 0);
+        const bool same = abs(abs(t_traced.Load(near).a) - traced.a) < 0.049988326f * traced.a;
+        beside[column] = same ? float2(t_traced_open.Load(near), 1.f) : 0.f;
+      }
+      [unroll]
+      for (int start = 0; start < 3; ++start) across[row][start] = beside[start] + beside[start + 1] + beside[start + 2] + beside[start + 3];
+    }
+    float2 open_sums = 0.f;  // of the nine on this surface: `count`
+    [unroll]
+    for (int place = 0; place < 9; ++place) {
+      const int3 near = int3(texel + int2(place % 3, place / 3) - 1, 0);
+      const float2 filtered = across[place / 3][place % 3] + across[place / 3 + 1][place % 3] + across[place / 3 + 2][place % 3] + across[place / 3 + 3][place % 3];
+      const float open = filtered.x / max(filtered.y, 1.f);
       if (abs(abs(t_traced.Load(near).a) - traced.a) < 0.049988326f * traced.a) open_sums += float2(open, open * open);
     }
+    float history_open = 0.f;
     [unroll]
     for (uint last = 0u; last < 4u; ++last) {
       history_open += t_history_open.Load(int3(taps.base + int2(last & 1u, last >> 1), 0)) * taps.weights[last] / taps.sum;
     }
     const float open_mean = open_sums.x / count;
-    const float open_width = (count >= 5.f) ? max(1.5f * sqrt(max(open_sums.y / count - open_mean * open_mean, 0.f)), 0.1f * open_mean) : 1.f;
+    const float open_width = (count >= 5.f) ? max(1.1f * sqrt(max(open_sums.y / count - open_mean * open_mean, 0.f)), 0.05f) : 1.f;
     o5 = lerp(o5, clamp(history_open, open_mean - open_width, open_mean + open_width), kept);
 #endif
     // Directional: the history's direction and zonal amplitude as its light was clipped (at most 4 x), its g then held
