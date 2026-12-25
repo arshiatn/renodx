@@ -36,8 +36,8 @@ constexpr uint32_t VERTICES = 1u << 18;
 constexpr uint32_t CAPTURES = 1024;
 constexpr uint32_t JOBS = 16384;
 constexpr uint32_t FOREVER = 0xFFFFFF;
-// Behind the table: the cards placed and the largest one's radius.
-constexpr uint64_t CARDS_AT = 16 + (uint64_t{ENTRIES} * 4);
+// Behind the scratch's parts (rt_place ScratchCards): the cards placed and the largest one's radius.
+constexpr uint64_t CARDS_AT = (uint64_t{ENTRIES} * 13) + 32;
 // rt_place's sway_flags and the table's bits.
 constexpr uint32_t ONE_AT_A_PLACE = 4;
 constexpr uint32_t OWN_MOTION = 8;
@@ -209,7 +209,7 @@ class Card {
     Need(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "fence");
     MakeRoots();
     descs_ = {Buffer(uint64_t{CAPACITY} * 64), Buffer(uint64_t{CAPACITY} * 64)};
-    state_ = Buffer(CARDS_AT + 16);
+    state_ = Buffer(16 + (uint64_t{ENTRIES} * 4));
     scratch_ = Buffer((uint64_t{ENTRIES} * 13) + 4096);
     build_rows_ = Buffer(uint64_t{RECORDS} * 48);
     boxes_ = Buffer(uint64_t{RECORDS} * 32);
@@ -334,16 +334,21 @@ class Card {
     return scene;
   }
 
-  // The counters, the table and behind it (CARDS_AT) what rt_place says of the cards; then the table's second halves, a word each.
+  // The counters and the table; the table's second halves, a word each; what rt_place says of the cards.
   [[nodiscard]] std::vector<uint32_t> State() {
-    std::vector<uint32_t> words((CARDS_AT + 16) / 4);
-    std::memcpy(words.data(), Read(state_.Get(), CARDS_AT + 16).data(), CARDS_AT + 16);
+    std::vector<uint32_t> words(4 + size_t{ENTRIES});
+    std::memcpy(words.data(), Read(state_.Get(), words.size() * 4).data(), words.size() * 4);
     return words;
   }
   [[nodiscard]] std::vector<uint32_t> Checks() {
     std::vector<uint32_t> words(size_t{ENTRIES} * 3);
     std::memcpy(words.data(), Read(scratch_.Get(), words.size() * 4).data(), words.size() * 4);
     return {words.begin() + (size_t{ENTRIES} * 2), words.end()};
+  }
+  [[nodiscard]] std::array<uint32_t, 2> Cards() {
+    std::array<uint32_t, 2> cards = {};
+    std::memcpy(cards.data(), Read(scratch_.Get(), CARDS_AT + sizeof(cards)).data() + CARDS_AT, sizeof(cards));
+    return cards;
   }
 
   [[nodiscard]] std::vector<uint8_t> Boxes(uint32_t records) { return Read(boxes_.Get(), uint64_t{records} * 32); }

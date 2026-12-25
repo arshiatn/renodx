@@ -16,7 +16,9 @@ BUILDS = [
     # Every tree is whole.
     ("PLACE_SHARE_LOST", "rt_place", "share = 1.f - vertex_positions[job.z + instance * 4u + 3u].w;", "share = 1.f;"),
     # What the last frame said of the cards stays.
-    ("PLACE_HEAD_KEPT", "rt_place", "state.Store2(StateCards(), uint2(0u, 0u));", ""),
+    ("PLACE_HEAD_KEPT", "rt_place", "scratch.Store2(ScratchCards(), uint2(0u, 0u));", ""),
+    # A card without the flag NVIDIA gives her cards.
+    ("PLACE_CARD_ASKED", "rt_place", "(((job.w & PLACE_CARD) != 0u)      ? INSTANCE_FORCE_OPAQUE", "(((job.w & PLACE_CARD) != 0u)      ? 0u"),
     # Another host's frames hear the shares.
     ("PLACE_SHARE_ALWAYS", "rt_place", "(sway_flags & PLACE_CARDS) != 0u", "true"),
 ]

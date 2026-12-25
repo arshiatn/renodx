@@ -112,7 +112,7 @@ static const uint PLACE_CARDS = 64u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
 static const uint INSTANCE_FORCE_NON_OPAQUE = 8u;  // cloth's: its geometry is not opaque anyway, a kept instance is known by it
-static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_OPAQUE;  // either: SOLID_INSTANCE's
+static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_OPAQUE;  // either: SOLID_INSTANCE's (and a card's)
 // Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested),
 // grass's.
 static const uint SOLID_INSTANCE = 0x01u;
@@ -145,10 +145,11 @@ static const float MAX_TRANSLATION = 2.0e5f;  // metres from the BLAS's place (b
 static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
 static const float GRASS_VIEW_MARGIN = 16.f;
-// Behind the table: the cards this dispatch placed and the largest one's radius (half its box's diagonal by its size; a positive float's bits
-// order as the float does). The host copies both to the head of the trees' rows (t24 of space 5).
-uint StateCards() {
-  return STATE_TABLE + table_entries * 4u;
+// Behind the scratch's parts (rt_d3d12.hpp MakePlacedRoom): the cards this dispatch placed and the largest one's radius (half its box's
+// diagonal by its size; a positive float's bits order as the float does). The host copies both to the head of the trees' rows (t24 of
+// space 5). Not in `state`: a recording holds that buffer at its size.
+uint ScratchCards() {
+  return table_entries * 13u + 32u;
 }
 // The scratch's parts (bytes from 0: a table entry's owner, an item's slot, a table entry's check, then the groups' and
 // blocks' uint4s and the blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the
@@ -373,8 +374,12 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   key = PlaceKey(record, translation, (job.w & PLACE_GRASS) != 0u);
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
+  // A card's too [NV: dx12_forest_ray_tracing forest_6_write_instances.comp.hlsl:259]: its micromaps' open parts stay open under it.
   const uint flags = INSTANCE_CULL_DISABLE
-                     | (((job.w & (PLACE_FOLIAGE | PLACE_CARD)) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
+                     | (((job.w & PLACE_CARD) != 0u)      ? INSTANCE_FORCE_OPAQUE
+                        : ((job.w & PLACE_FOLIAGE) != 0u) ? 0u
+                        : ((job.w & PLACE_THIN) != 0u)    ? INSTANCE_FORCE_NON_OPAQUE
+                                                          : INSTANCE_FORCE_OPAQUE);
   // A fading tree's swaying copy is left out (rt_compact), this one stands or goes by its share.
   const bool hidden = (job.w & PLACE_HIDDEN) != 0u && !((sway_flags & SWAY_CUT) != 0u && share < 1.f)
                       && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
@@ -517,7 +522,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       state.Store(STATE_WRITTEN, first_instance);
       state.Store(STATE_CPU, first_instance);
       scratch.Store(ScratchBlocks() + block_count * 16u, 0u);
-      state.Store2(StateCards(), uint2(0u, 0u));
+      scratch.Store2(ScratchCards(), uint2(0u, 0u));
     }
     if (index < table_entries / 4u) {
       state.Store4(STATE_TABLE + index * 16u, uint4(0u, 0u, 0u, 0u));
@@ -631,7 +636,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (InTable(ThingKey(cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)))) owner = false;
         }
       }
-      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
+      if (owner && MovedByNeighbours() && !grass && !card && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
           && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]
@@ -755,8 +760,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   if ((tail.x >> 24) == CARD_INSTANCE) {
     const uint record = tail.x & FRAME_MASK;
-    state.InterlockedAdd(StateCards(), 1u);
-    state.InterlockedMax(StateCards() + 4u, asuint(0.5f * length(kept_boxes[record * 2u + 1u].xyz - kept_boxes[record * 2u].xyz) * length(asfloat(row1.xyz))));
+    scratch.InterlockedAdd(ScratchCards(), 1u);
+    scratch.InterlockedMax(ScratchCards() + 4u, asuint(0.5f * length(kept_boxes[record * 2u + 1u].xyz - kept_boxes[record * 2u].xyz) * length(asfloat(row1.xyz))));
   }
   instances_written.Store4(written * 64u, row0);
   instances_written.Store4(written * 64u + 16u, row1);

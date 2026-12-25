@@ -8,6 +8,8 @@
 // shares  50 trees each whose card has 0.1, 0.4, 0.6 and 0.9 of the tree, the mesh the rest: mesh, mesh, card, card, one a place.
 // walk    547 trees fading back and forth over 40 frames, then 200 still ones; cards placed every frame, meshes every 4th or when what is drawn
 //         of them changes, as the add-on does. At every place, every frame, exactly one. With and without a view, with and without RT_SCENE_OWN_MOTION.
+// flags   every one of those frames: a card, drawn or kept, is forced opaque and never culled by its side, as NVIDIA's (dx12_forest_ray_tracing
+//         forest_6_write_instances.comp.hlsl:259).
 // head    every one of those frames: the cards counted by the shader and its largest radius are the processor's; a frame without trees says 0, 0.
 // room    the longest way to a key of the trees in the table, and the keys that found no room: none.
 // hosts   without RT_SCENE_CARDS, and with numbers where the shares stand (Warhammer III's fade of 1000): the same bytes as before the cards.
@@ -31,6 +33,7 @@
 #include "kept_boxes.h"
 #include "place.h"
 #include "place_base.h"
+#include "place_card_asked.h"
 #include "place_head_kept.h"
 #include "place_kept_mute.h"
 #include "place_share_always.h"
@@ -48,6 +51,7 @@ constexpr uint32_t FAR_TREE = 32;
 constexpr uint32_t SWAY_CUT = 1;
 constexpr uint32_t CARDS = 64;
 constexpr uint32_t CARD_MASK = 0x80;
+constexpr uint32_t CARD_FLAGS = 1 | 4;  // D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, _FORCE_OPAQUE
 constexpr size_t SPECIES = 8;
 constexpr uint32_t KEPT_FRAMES = 300;
 
@@ -102,6 +106,7 @@ struct Seen {
   size_t two = 0;
   size_t wrong = 0;     // the other one than `wanted`
   size_t strangers = 0;  // descs at no tree
+  size_t flags = 0;      // cards without CARD_FLAGS
   bool head = true;
   size_t longest = 0;  // probes
   size_t no_room = 0;
@@ -147,6 +152,7 @@ void Judge(Card* card, const Forest& forest, std::span<const uint8_t> wanted, Se
     ++at[nearest][is_card ? 1 : 0];
     if (is_card) {
       ++cards;
+      seen->flags += (desc.frame_and_flags >> 24) == CARD_FLAGS ? 0 : 1;
       const std::array<float, 3> size = {mesh.box.high[0] - mesh.box.low[0], mesh.box.high[1] - mesh.box.low[1], mesh.box.high[2] - mesh.box.low[2]};
       radius = std::max(radius, 0.5f * std::hypot(size[0], size[1], size[2]) * std::hypot(desc.rows[4], desc.rows[5], desc.rows[6]));
     }
@@ -159,8 +165,7 @@ void Judge(Card* card, const Forest& forest, std::span<const uint8_t> wanted, Se
     seen->meshes += at[index][0];
     if (!wanted.empty() && there == 1 && at[index][1] != wanted[index]) ++seen->wrong;
   }
-  const std::vector<uint32_t> state = card->State();
-  const uint32_t* head = &state[CARDS_AT / 4];
+  const std::array<uint32_t, 2> head = card->Cards();
   if (head[0] != cards || std::abs(std::bit_cast<float>(head[1]) - radius) > radius * 1e-5f) seen->head = false;
 }
 
@@ -273,14 +278,13 @@ Seen Walk(Card* card, ID3D12PipelineState* boxes, ID3D12PipelineState* place, bo
   }
   // Nothing drawn and nothing kept: no cards any more.
   card->Frame(place, 1240 + KEPT_FRAMES + 10, {}, nullptr, 0, flags);
-  const std::vector<uint32_t> state = card->State();
-  if (state[CARDS_AT / 4] != 0 || state[(CARDS_AT / 4) + 1] != 0) seen.head = false;
+  if (card->Cards() != std::array<uint32_t, 2>{}) seen.head = false;
   return seen;
 }
 
 std::string Text(const Seen& seen) {
-  return std::format("{} cards, {} meshes; {} places with none, {} with both, {} with the wrong one, {} strangers; head {}; longest way {}, {} keys without room", seen.cards,
-                     seen.meshes, seen.none, seen.two, seen.wrong, seen.strangers, seen.head ? "right" : "WRONG", seen.longest, seen.no_room);
+  return std::format("{} cards, {} meshes; {} places with none, {} with both, {} with the wrong one, {} strangers; {} cards with other flags; head {}; longest way {}, {} keys without room", seen.cards,
+                     seen.meshes, seen.none, seen.two, seen.wrong, seen.strangers, seen.flags, seen.head ? "right" : "WRONG", seen.longest, seen.no_room);
 }
 bool OneEach(const Seen& seen) { return seen.none == 0 && seen.two == 0 && seen.wrong == 0 && seen.strangers == 0; }
 
@@ -331,7 +335,7 @@ int main() {
   if (shares.cards == 0 || shares.meshes == 0) {
     Report("shares", false, "VOID, " + Text(shares));
   } else {
-    Report("shares", OneEach(shares) && shares.head && shares.cards == 100 && shares.meshes == 100 && shares.no_room == 0, Text(shares));
+    Report("shares", OneEach(shares) && shares.flags == 0 && shares.head && shares.cards == 100 && shares.meshes == 100 && shares.no_room == 0, Text(shares));
   }
   const Seen lost = Shares(&card, boxes.Get(), share_lost.Get());
   Report("fault, the share not handed over", lost.two == 200, std::format("{} of 200 places with both", lost.two));
@@ -340,7 +344,7 @@ int main() {
     for (const uint32_t flags : {0u, OWN_MOTION}) {
       const Seen walk = Walk(&card, boxes.Get(), place.Get(), view, flags);
       const bool there = walk.cards > 10000 && walk.meshes > 10000;
-      Report("walk", there && OneEach(walk) && walk.head && walk.no_room == 0,
+      Report("walk", there && OneEach(walk) && walk.flags == 0 && walk.head && walk.no_room == 0,
              std::format("{}{}{}", there ? "" : "VOID, ", view ? "in view" : "no view", flags != 0 ? ", own motion: " : ": ") + Text(walk));
     }
   }
@@ -348,6 +352,9 @@ int main() {
   Report("fault, a kept mesh's key left out", mute.two > 1000, Text(mute));
   const Seen head = Walk(&card, boxes.Get(), head_kept.Get(), false, 0);
   Report("fault, the head not cleared", OneEach(head) && !head.head, Text(head));
+
+  const Seen asked = Walk(&card, boxes.Get(), card.Pipeline(PLACE_CARD_ASKED).Get(), false, 0);
+  Report("fault, the cards not forced opaque", OneEach(asked) && asked.flags == asked.cards && asked.cards != 0, Text(asked));
 
   const auto before = Hosts(&card, boxes.Get(), card.Pipeline(PLACE_BASE).Get());
   size_t descs = 0;

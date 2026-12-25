@@ -13815,13 +13815,13 @@ class RtScene12 {
       placed = Buffer(uint64_t{capacity} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_DEFAULT,
                       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     }
-    // The counters, the dedupe table, the far trees' cards placed and their largest radius (rt_place StateCards).
-    made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4) + 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    // The counters, the dedupe table (a recording holds it at this size).
+    made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
     // rt_place's dedupe scratch: a table entry's owner, an item's slot and an entry's check (12 bytes) and their share of the
     // groups' and blocks' 16 bytes (one a 64 and a 4096 items) under 13 bytes an entry; a block's rounding and the blocks'
-    // counter in 32.
-    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 13), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    // counter in 32. Then the far trees' cards placed and their largest radius (rt_place ScratchCards).
+    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 13) + 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                            D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
@@ -19347,7 +19347,7 @@ class RtScene12 {
         if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) {
           record_blas_[mesh.record] |= 8u;
         }
-        const uint32_t surface = (brings_materials && (mesh.has_corner_values || mesh.card != 0)) ? hit_materials_.SurfaceNumber(draw.surface, mesh.record, &no_blend) : 0u;
+        const uint32_t surface = (brings_materials && mesh.has_corner_values) ? hit_materials_.SurfaceNumber(draw.surface, mesh.record, &no_blend) : 0u;
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
@@ -19483,11 +19483,15 @@ class RtScene12 {
       const auto to_read = Transition(placed_state_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_read);
       list->CopyBufferRegion(slot->left_out_readback.Get(), LEFT_OUT_BYTES, placed_state_.Get(), 0, sizeof(uint32_t));
-      if (cards_placed) {
-        tree_cards_.Head(list, placed_state_.Get(), 16 + (uint64_t{placed_capacity_} * 2 * 4));  // rt_place StateCards
-      }
       const auto read_done = Transition(placed_state_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->ResourceBarrier(1, &read_done);
+      if (cards_placed) {
+        const auto cards_to_read = Transition(placed_scratch_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &cards_to_read);
+        tree_cards_.Head(list, placed_scratch_.Get(), 32 + (uint64_t{placed_capacity_} * 2 * 13));  // rt_place ScratchCards
+        const auto cards_read = Transition(placed_scratch_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &cards_read);
+      }
       placed_recorded_ = true;
       if (hit_materials_.Made()) {
         hit_materials_.EntriesWritten(list, false);

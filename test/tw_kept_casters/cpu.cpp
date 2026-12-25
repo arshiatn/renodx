@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
     const auto helper_once = [&](const char* line) { return helper_text.find(line) != std::string::npos && helper_text.find(line) == helper_text.rfind(line); };
     constexpr std::array HELPER_WIRES = {
         "mesh->second.rested_frame = scene_frame;", "mesh->second.drawn_again = mesh->second.drawn_again || mesh->second.drawn_frame != scene_frame;",
-        "(mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);", "          mesh.drawn_again = true;", "record_blas_[mesh.record] &= ~uint64_t{64};",
+        "(mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u)", "          mesh.drawn_again = true;", "record_blas_[mesh.record] &= ~uint64_t{64};",
         "(((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u)",
         "const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;",
         "camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames),",

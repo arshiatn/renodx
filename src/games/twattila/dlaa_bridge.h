@@ -369,7 +369,8 @@ constexpr uint32_t RT_PLACE_WHOLE = 4;
 // Rows from the shadow pass: rt_place takes them after every other draw's, so an instance both passes drew is the main
 // pass's (its swaying copy's hidden one), the same every frame.
 constexpr uint32_t RT_PLACE_CASCADE = 8;
-// A far tree's cards (RT_SCENE_CARDS; the key is tree_species.h CardMeshKey): no corners come with it, the helper baked them.
+// A far tree's cards (RT_SCENE_CARDS; the key is tree_species.h CardMeshKey): no corners come with it, the helper baked them. The helper
+// knows them by the key's mesh and does not read this.
 constexpr uint32_t RT_PLACE_CARD = 16;
 // The add-on's list says where all instances of this mesh are, in every request: none is kept from an earlier one, and two whose rows
 // put the mesh's first copy at one place (one turned round the world's origin) are two things [NV: dxvk-remix builds the scene from its
