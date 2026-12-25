@@ -26,6 +26,10 @@
 //            ones on, shader, map, samplers, t42 and b9 stay the game's; with them our shader over the game's map and samplers, the
 //            game's shader back after the draw.
 //   pick     the camera beside the light farthest east: Trace's 128 are the best 128 of all the frame's lights.
+//   score    NVIDIA's (her Godot fork 49a825d, render_raytracing.cpp:5443-5530, :5258-5267), its answers written out: of two lights and a list
+//            of one the second is taken when it is 2 % brighter than what makes both equal, the first when it is 2 % darker: by
+//            channel, by distance down to 0.1 m, behind the camera; in a battle, on the campaign maps (0.1 and 0.04 units a metre)
+//            and with a view matrix 100 times as long.
 //   all      Torch and Fire Lights "All" (R-2536): the whole list through the turn before the trace, the trace and the light
 //            draws: the last torch put out in view is gone with its frame's readback though nothing draws a light any more; one
 //            behind the camera stays, till a cut; other views' torches stay out; the range row leaves it alone; the row off: empty.
@@ -730,13 +734,13 @@ int main(int argc, char** argv) {
     const auto lights = DifferentLights(largest);
     const Light east = *lights.rbegin();
     const std::array<float, 3> place = {east[0], east[1], east[2]};
-    // Trace's score (rt_core.hpp): the colour's brightest channel x reach^2 / distance^2 (1 m at least).
+    // Trace's score (rt_core.hpp): the colour's luminance x reach^2 / distance^2 (0.1 m at least); no view: none is behind.
     const auto score = [&](const Light& light) {
       const float x = light[0] - place[0];
       const float y = light[1] - place[1];
       const float z = light[2] - place[2];
       const auto colour = InstanceOf(light).colour;
-      return std::max({colour[0], colour[1], colour[2]}) * light[3] * light[3] / std::max((x * x) + (y * y) + (z * z), 1.f);
+      return ((colour[0] * 0.2126f) + (colour[1] * 0.7152f) + (colour[2] * 0.0722f)) * light[3] * light[3] / std::max((x * x) + (y * y) + (z * z), 0.01f);
     };
     std::vector<float> best;
     for (const Light& light : lights) best.push_back(score(light));
@@ -750,6 +754,74 @@ int main(int argc, char** argv) {
     row(picked == best && std::ranges::find(runtime.lights, east) != runtime.lights.end(),
         "pick: the camera beside the light farthest east (x " + std::to_string(static_cast<int>(east[0])) + "): " + std::to_string(picked.size())
             + " picked, " + std::to_string(past_the_cut) + " of them past the first 8192 by x");
+  }
+  {
+    // `ahead`: metres along the view, `equal`: how many times the first's strength the second needs for the same score.
+    struct Pair {
+      const char* name;
+      std::array<float, 3> first_colour;
+      float first_ahead;
+      std::array<float, 3> second_colour;
+      float second_ahead;
+      float equal;
+    };
+    constexpr std::array<float, 3> WHITE = {1.f, 1.f, 1.f};
+    constexpr std::array<Pair, 9> PAIRS = {{
+        {"green, red", {0.f, 1.f, 0.f}, 10.f, {1.f, 0.f, 0.f}, 10.f, 0.7152f / 0.2126f},
+        {"green, blue", {0.f, 1.f, 0.f}, 10.f, {0.f, 0.f, 1.f}, 10.f, 0.7152f / 0.0722f},
+        {"0.3 m, 0.9 m", WHITE, 0.3f, WHITE, 0.9f, 9.f},
+        {"0.05 m, 0.1 m", WHITE, 0.05f, WHITE, 0.1f, 1.f},
+        {"5 m behind, 5 m ahead", WHITE, -5.f, WHITE, 5.f, 0.7625f},
+        {"10 m behind, 10 m ahead", WHITE, -10.f, WHITE, 10.f, 0.525f},
+        {"20 m behind, 20 m ahead", WHITE, -20.f, WHITE, 20.f, 0.05f},
+        {"30 m behind, 30 m ahead", WHITE, -30.f, WHITE, 30.f, 0.05f},
+        {"30 m behind, 60 m ahead", WHITE, -30.f, WHITE, 60.f, 0.2f},
+    }};
+    struct World {
+      const char* name;
+      float campaign_metre;  // 0: a battle
+      float view_length;
+    };
+    constexpr std::array<World, 4> WORLDS = {{{"battle", 0.f, 1.f}, {"campaign 0.1", 0.1f, 1.f}, {"campaign 0.04", 0.04f, 1.f}, {"battle, a long view", 0.f, 100.f}}};
+    constexpr std::array<float, 3> FORWARD = {0.48f, -0.6f, 0.64f};
+    const std::array<float, 3> place = {8.f, 2.f, -4.f};
+    size_t asked = 0;
+    std::string wrong;
+    runtime.settings.light_count = 1;
+    for (const World& world : WORLDS) {
+      twattila::frame_history::campaign_frames.store(world.campaign_metre != 0.f ? 2 : 0);
+      core::internal::host.campaign_metre = world.campaign_metre;
+      const float metre = (world.campaign_metre != 0.f ? world.campaign_metre : 1.f);
+      core::Camera camera;
+      camera.position = place;
+      for (size_t axis = 0; axis < 3; ++axis) camera.view_projection[12 + axis] = FORWARD[axis] * world.view_length;
+      const auto light_at = [&](float ahead, const std::array<float, 3>& colour, float strength) {
+        core::LocalLight light = {.light = {0.f, 0.f, 0.f, 10.f * metre}};
+        for (size_t axis = 0; axis < 3; ++axis) {
+          light.light[axis] = place[axis] + (FORWARD[axis] * ahead * metre);
+          light.colour[axis] = colour[axis] * strength;
+        }
+        return light;
+      };
+      for (const Pair& pair : PAIRS) {
+        for (const float share : {0.98f, 1.02f}) {
+          std::vector<core::LocalLight> lights = {light_at(pair.first_ahead, pair.first_colour, 1.f), light_at(pair.second_ahead, pair.second_colour, pair.equal * share)};
+          const auto meant = lights[share > 1.f ? 1 : 0].light;
+          for (int turned = 0; turned < 2; ++turned) {
+            ++runtime.frame;
+            runtime.lights_last = lights;
+            core::Trace(immediate.Get(), nullptr, camera);
+            ++asked;
+            if (runtime.lights.size() != 1 || runtime.lights[0] != meant) wrong += std::string(wrong.empty() ? "" : "; ") + world.name + ", " + pair.name + " x " + std::to_string(share);
+            std::ranges::reverse(lights);
+          }
+        }
+      }
+    }
+    twattila::frame_history::campaign_frames.store(0);
+    core::internal::host.campaign_metre = 1.f;
+    runtime.settings.light_count = rt_bridge::RT_ALL_LIGHTS;
+    row(asked == 144 && wrong.empty(), "score: " + std::to_string(asked) + " picks of one of two lights" + (wrong.empty() ? "" : ", wrong: " + wrong));
   }
   {
     // The cameras' registers (clip = (dot(place, [0..3]), ...)): at the origin, looking along +z and along -z.

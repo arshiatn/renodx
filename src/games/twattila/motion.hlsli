@@ -19,8 +19,8 @@ cbuffer motion_VS : register(b12)
   float4 motion_previous[4];  // last frame's
   float4 motion_times;        // x last frame's time_in_sec, y this frame's, zw the render size
   uint4 motion_unit;          // x the draw's mesh key, y 1: last frame's placements recorded (motion_past.hlsli: the
-                              // draw may have a past, for every kind), z 1: the campaign map
-                              // (PlacementScale; last frame's bones unknown), w units: the draw's animation texture (part
+                              // draw may have a past, for every kind), z 0: a battle, else the
+                              // campaign map (PlacementScale; last frame's bones unknown), w units: the draw's animation texture (part
                               // of the bone key), rigid objects and deformed meshes: the draw's slot
   uint4 motion_draw;          // deformed meshes: x the draw's first position, y its positions, z its first vertex;
                               // motion_past.hlsli's rigid objects: x the last of its place cells
@@ -127,12 +127,15 @@ static const uint PLACEMENT_SLOTS = 8u;
 static const float PLACEMENT_REACH = 0.5f;
 static const float PLACEMENT_CELL = 1.f;
 
-// The cells' and reach's scale: the campaign map's world is about a twentieth of the battle's (its camera's near plane 1,
-// far 500; a city's pieces a tenth of a unit wide), else a city shares a cell's slots and its pieces take a neighbour's
-// place (ATN's v120 trace: city walls jittering, ~95 pixels of motion with a still camera) [OURS: no game gives the scale].
+// The cells' and reach's scale, the world's units in a metre: 1 in a battle, on the campaign map the game's own (`campaign`:
+// frame_history.hpp PlacementWord, its bits: the map's, or that of its people and animals, which stand far larger there)
+// [NV: RTX Remix has one such number a game too, dxvk-remix a437ee8 rtx_options.h:306 sceneScale, :1531
+// getMeterToWorldUnitScale; its uniqueObjectDistance, :527, is set in the game's units, apart from it]. With a battle's 1 a city
+// shares a cell's slots there and its pieces take a neighbour's place (ATN's v120 trace: city walls jittering, ~95 pixels of
+// motion with a still camera).
 float PlacementScale(uint campaign)
 {
-  return (campaign != 0u) ? 0.05f : 1.f;
+  return (campaign != 0u) ? asfloat(campaign) : 1.f;
 }
 // The bone pool: a soldier's first BONE_TEXELS texels (96 bones) from its bone base, BONE_SOLDIERS soldiers a frame,
 // found by bone key in a table of BONE_SLOTS.

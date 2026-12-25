@@ -231,7 +231,7 @@ struct FrameDraws {
   const Records* records = nullptr;
   const BonePages* pages = nullptr;
   float time_step = 0.f;  // the game's time since the last frame
-  bool campaign = false;
+  uint32_t campaign = 0;  // frame_history::PlacementWord
   bool cut = false;  // the camera's: nobody has a last frame
 };
 
@@ -368,7 +368,7 @@ inline HRESULT LookUp(ID3D11Device* device, ID3D11DeviceContext* native, const F
   native->ClearUnorderedAccessViewUint(passes->sibling_cells.uav.Get(), ZERO.data());
 
   PastConstants constants = {.block_count = blocks - first_block, .past_block_count = past_blocks, .last_cell = passes->cells.count - 1,
-                             .time_step = std::max(frame.time_step, 0.f), .campaign = (frame.campaign ? 1u : 0u),
+                             .time_step = std::max(frame.time_step, 0.f), .campaign = frame.campaign,
                              .key_slots = static_cast<uint32_t>(table.keys.size()), .key_frame = table.frame,
                              .move_count = static_cast<uint32_t>(table.moves.size()), .last_sibling_cell = passes->sibling_cells.count - 1};
   native->CSSetConstantBuffers(0, 1, passes->past_constants.GetAddressOf());

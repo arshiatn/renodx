@@ -5,8 +5,8 @@
 
 // Torch and fire shadows (screen_space_lights.hpp), one group: of the lights last frame's light draws had (t0 their
 // instances as the draws gave them, t1 one record a draw: its first byte, count, stride, POSITION2's and POSITION1's
-// offsets), the g_sss_lights_wanted best as the rays pick theirs (rt_core.hpp: their brightest channel x reach squared over
-// their distance squared, at least 1 m; each once), then for each its Bend dispatches over the rectangle its reach covers
+// offsets), the g_sss_lights_wanted best (their brightest channel x reach squared over their distance squared, at least 1 m:
+// the rays' pick, rt_core.hpp, before it took NVIDIA's score; each once), then for each its Bend dispatches over the rectangle its reach covers
 // on screen (sss_dispatch.hlsli), all in one list for the extended march's light mode (u0: [0] their count and groups,
 // then two entries each; u1 the lights' coordinates; u2 the indirect arguments: up to 65535 groups a row), and the
 // lights as rt_local_lights.hlsli's b9 holds them (u3: positions and reach, count, colours) for the light draws. Lights

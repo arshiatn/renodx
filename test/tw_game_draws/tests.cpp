@@ -42,7 +42,7 @@
 // that way and, for this one, no equal nearer (grass, stakes); never where another one now stands nearer to that earlier place; or when the shapes tell (a man's pose). It is not when most of
 // its mesh found nobody: faster than --speed (a volley). Over 0.5 m between the frames (12 m/s: 0.04 s) nobody can say who
 // was who, and the add-on's own search errs alike (motion.hlsli PLACEMENT_REACH, "soldiers stand further apart"): such a pair
-// is refused. Campaign map: --speed 0.6 (its world is a twentieth: motion.hlsli PlacementScale).
+// is refused. Campaign map: --speed 0.48 (0.04 units a metre: Host::campaign_metre), 12 for its men (Host::campaign_figure_metre: life size).
 // The self test: a small "game" recorded by the dump's own code (men who walk and bend, in another order each frame; standing
 // and sliding things; a strip; holes; equal tufts of grass in one order; equal posts closer than a step in another each frame), its own motion pass knowing who was who, the add-on's own aa_dlaa_prepare behind it: PASS wanted, the truth
 // within 0.02 px of it; its viewport is a part of its targets, as at a DLSS render scale. CONTROLS, each must fail its bar: the posts not

@@ -137,9 +137,16 @@ static PickedLights PickLights(std::vector<core::LocalLight>* lights_last, const
     const float z = light.light[2] - camera.position[2];
     return (x * x) + (y * y) + (z * z);
   };
+  // The score is now's, NVIDIA's (its known answers: tw_light_records), in the same order of operations: to the bit.
+  const float* w_row = camera.view_projection.data() + 12;
+  const float w_length = std::max(std::hypot(w_row[0], w_row[1], w_row[2]), std::numeric_limits<float>::min());
+  const std::array<float, 3> forward = {w_row[0] / w_length, w_row[1] / w_length, w_row[2] / w_length};
   const auto score = [&](const core::LocalLight& light) {
-    return std::max({light.colour[0], light.colour[1], light.colour[2]}) * light.light[3] * light.light[3]
-           / std::max(distance_squared(light), 1.f);
+    const float luminance = (light.colour[0] * 0.2126f) + (light.colour[1] * 0.7152f) + (light.colour[2] * 0.0722f);
+    const float depth = ((light.light[0] - camera.position[0]) * forward[0]) + ((light.light[1] - camera.position[1]) * forward[1])
+                        + ((light.light[2] - camera.position[2]) * forward[2]);
+    return luminance * light.light[3] * light.light[3] * std::lerp(0.05f, 1.f, std::clamp((depth + 20.f) / 20.f, 0.f, 1.f))
+           / std::max(distance_squared(light), 0.01f);
   };
   auto& candidates = *lights_last;
   if (const float range = settings.light_range; range > 0.f) {
@@ -1377,7 +1384,7 @@ int main() {
     const float signalling_nan = std::bit_cast<float>(0x7FA00001u);
     const float inf = std::numeric_limits<float>::infinity();
     // `coarse`: places a few metres apart in whole metres, reach and colours of a few values (many equal scores, and
-    // the 1 m floor of the distance); else spread over 300 m. 15% an earlier light's place and reach with its colour's
+    // the 0.1 m floor of the distance); else spread over 300 m. 15% an earlier light's place and reach with its colour's
     // channels turned (the same score, another colour), `special` 5% one field zero, -0, NaN, inf, huge, tiny.
     const auto make_lights = [&](size_t light_count, const core::Camera& camera, bool coarse, bool special) {
       std::vector<core::LocalLight> lights;
@@ -1416,6 +1423,7 @@ int main() {
     const auto camera_at = [](std::array<float, 3> position) {
       core::Camera camera;
       camera.position = position;
+      camera.view_projection = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.48f, -0.6f, 0.64f, 0.f};  // it looks along the last row
       return camera;
     };
     const auto trace = [&](const core::Camera& camera) {

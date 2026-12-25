@@ -233,7 +233,7 @@ struct Frame {
   std::vector<std::array<float, 4>> moves;
   uint32_t number = 0;
   float step = 0.f;
-  bool campaign = false;
+  float campaign = 0.f;  // the campaign map's units in a metre, 0: a battle
   bool cut = false;
   std::vector<Instance> instances;
 };
@@ -363,7 +363,7 @@ struct Machine {
     Check(context->Map(constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "constants");
     for (size_t i = 0; i < STEPS; ++i) {
       const Constants values = {.phase = StepAt(i).phase, .block_count = block_count, .past_block_count = last_blocks, .last_cell = cells.count - 1,
-                                .time_step = frame.step, .campaign = frame.campaign ? 1u : 0u, .key_slots = static_cast<uint32_t>(frame.keys.size()),
+                                .time_step = frame.step, .campaign = std::bit_cast<uint32_t>(frame.campaign), .key_slots = static_cast<uint32_t>(frame.keys.size()),
                                 .key_frame = frame.number, .move_count = static_cast<uint32_t>(frame.moves.size()), .last_sibling_cell = sibling_cells.count - 1,
                                 .first_block = StepAt(i).arguments == 12 ? 0u : first_block};
       std::memcpy(static_cast<uint8_t*>(mapped.pData) + (i * 256), &values, sizeof(values));
@@ -603,7 +603,7 @@ struct Case {
   uint32_t seed = 2397;
   bool horses = false;                 // a second part at the soldier's place, a little turned, in another pose
   bool twice = false;                  // every instance drawn twice
-  bool campaign = false;
+  float campaign = 0.f;                // Frame's
   bool cut = false;
   bool first = false;                  // no last frame at all
   bool gap = false;                    // the frame before the test frame had no table
@@ -716,7 +716,7 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
       late[i] = 1;
     }
   }
-  const float scale = test.campaign ? 0.05f : 1.f;
+  const float scale = test.campaign != 0.f ? test.campaign : 1.f;
   std::vector<Place> places = battle.places;
   for (Place& place : places) {
     for (float& value : place) value *= scale;
@@ -790,7 +790,7 @@ void Prepare(const Shaders& shaders, const Battle& battle, const Case& test, Pla
 Score Judge(const Case& test, const Play& play, const Result& result) {
   const Frame& now = play.frames[play.machine.now];
   const Frame& past = play.frames[play.machine.now ^ 1u];
-  const float scale = test.campaign ? 0.05f : 1.f;
+  const float scale = test.campaign != 0.f ? test.campaign : 1.f;
   Score score = {.counts = result.counts};
   std::unordered_map<uint32_t, const Instance*> takers;
   std::unordered_set<uint32_t> shared;
@@ -972,7 +972,7 @@ Battle Larger(const Battle& battle, size_t count) {
 }
 
 enum Fault {
-  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, STEADY_ONLY, SECOND_PART_CLEARS, NOT_CLEAR, SEEN_AS_STANDING, LEAST_MOVE, NO_GUESSES, ENDS_ALONE, REMIX, REMIX_WIDE, NOBODY_FASTER, FAULTS
+  NO_FAULT, NO_PREDICTION, FURTHEST, SAME_MESH_ONLY, NEW_GOES_ON, NO_CLAIMS, PAUSE_FORGETS, HALT_KEEPS, OLD_STEP, STEADY_ONLY, SECOND_PART_CLEARS, NOT_CLEAR, SEEN_AS_STANDING, LEAST_MOVE, NO_GUESSES, ENDS_ALONE, REMIX, REMIX_WIDE, NOBODY_FASTER, YES_OR_NO, FAULTS
 };
 constexpr const char* DOUBTED = "const bool ahead_doubt = OtherWay(ahead_fit, way_fit, tie) < max(clear * ahead_fit.from, own) || !SeenWhole(ahead_fit, scale);";
 const std::vector<Change> NEAREST_ALONE = {{"fit.from < limit && fit.next >= max(times * fit.from, tie);", "fit.from < PLACEMENT_REACH * PlacementScale(soldier_campaign);"},
@@ -1016,6 +1016,7 @@ const std::array<std::pair<const char*, std::vector<Change>>, FAULTS> PLANTED = 
     {"NVIDIA (Remix): the nearest to where it stood, within 0.5 m", REMIX_ALONE},
     {"NVIDIA (Remix): the nearest to where it stood, within 2.5 m", And(REMIX_ALONE, {{"static const float PLACEMENT_REACH = 0.5f;", "static const float PLACEMENT_REACH = 2.5f;"}})},
     {"no guess faster than 18 m/s", {{"static const float SOLDIER_FASTEST = 45.f;", "static const float SOLDIER_FASTEST = 18.f;"}}},
+    {"the map's scale sent as a yes", {{"asfloat(campaign)", "asfloat(1u)"}}},
 }};
 
 // The bars: how many of those that were drawn before must be known and right, how many of all may be wrong. A record has one
@@ -1325,7 +1326,11 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   bars.Row("rows", tight, new_meshes(numbered(horses)), AllOwn);
   bars.Row("rows", tight, new_meshes(horses), Within(99., 0.5));
   bars.Row("rows", tight, With(charge, ", everything drawn twice", [](Case* to) { to->twice = true; }), Within(99., 0.5));
-  bars.Row("rows", tight, With(charge, ", campaign", [](Case* to) { to->campaign = true; }), Within(99., 0.5));
+  const Case small_world = With(charge, ", campaign, 0.1 units a metre", [](Case* to) { to->campaign = 0.1f; });
+  bars.Row("rows", tight, small_world, Within(99., 0.5));
+  bars.Row("rows", tight, small_world, Within(99., 0.5), YES_OR_NO);
+  bars.Row("rows", tight, With(charge, ", campaign, 0.04 units a metre", [](Case* to) { to->campaign = 0.04f; }), Within(99., 0.5));
+  bars.Row("rows", tight, With(charge, ", campaign, figures at life size", [](Case* to) { to->campaign = 1.f; }), Within(99., 0.5));
   bars.Row("rows", tight, With(charge, ", a camera cut", [](Case* to) { to->cut = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, With(charge, ", the first frame", [](Case* to) { to->first = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, With(numbered(charge), ", no table the frame before", [](Case* to) { to->gap = true; }),

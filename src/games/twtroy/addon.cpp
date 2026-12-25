@@ -2268,6 +2268,8 @@ bool AttachAddon() {
   // The campaign map's scale: the game's own. Its ambient occlusion takes every length at a tenth there (radii 1 and 3.4,
   // distance 10; a battle's 9.96, 33.9 and 99.6; all 10 of ATN's campaign traces), as Pharaoh's (the map has no one scale).
   rt_host.campaign_metre = 0.1f;
+  // Its people and animals are drawn far larger than its houses: 0.66 of life size, Pharaoh's.
+  rt_host.campaign_figure_metre = 0.66f;
   rt_host.campaign_sea_level = false;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
   reshade::get_config_value(nullptr, "renodx", "RayTracedCutOutsTest", twtroy::rt_cut_outs::soldiers_and_branches_row);

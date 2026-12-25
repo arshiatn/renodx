@@ -3074,6 +3074,8 @@ bool AttachAddon() {
   // places each at they stand at 0.043 units a metre (3,286 placed, the median; 10 to 90 %: 0.008 to 0.077; the map has no
   // one scale). Its trees, drawn at about a third of their model, agree.
   rt_host.campaign_metre = 0.04f;
+  // Its people and animals are drawn far larger than its houses: the program's own scale for them is 0.66 of life size.
+  rt_host.campaign_figure_metre = 0.66f;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(
