@@ -262,7 +262,8 @@ static State state;
 // Any thread: the game's writes are listened to (Listen, Begin), the buffers of `ranges`, a bit each by its address; what the thread pool's jobs say.
 static std::atomic_bool listening = false;
 static std::atomic<uint64_t> asked_buffers = 0;
-static std::atomic_bool cancelled = false;
+static std::atomic_bool cancelled = false;  // from a refusal (or a Release's start) until everything is gone
+static std::atomic_uint32_t at_work = 0;    // jobs given to `state.worker`, not yet through
 static std::atomic_bool job_failed = false;
 static std::atomic_bool wrong_indices = false;
 
@@ -298,11 +299,16 @@ inline void StartJob(std::function<void()> job, bool here = false) {
           std::function<void()> next;
           {
             const std::unique_lock lock(state.mutex);
-            if (state.jobs.empty()) return;
-            next = std::move(state.jobs.front());
-            state.jobs.pop_front();
+            if (!state.jobs.empty()) {
+              next = std::move(state.jobs.front());
+              state.jobs.pop_front();
+            }
           }
-          RunJob(next);
+          if (next) {
+            RunJob(next);
+            next = nullptr;  // what it holds of the device goes before the count
+          }
+          --at_work;
         },
         nullptr, nullptr);
   }
@@ -314,16 +320,18 @@ inline void StartJob(std::function<void()> job, bool here = false) {
     const std::unique_lock lock(state.mutex);
     state.jobs.push_back(std::move(job));
   }
+  ++at_work;
   SubmitThreadpoolWork(state.worker);
 }
 
-// Everything on the device goes, the thread pool's work first. Without the lock.
+// Everything on the device goes, the thread pool's work first: at a present only with `at_work` 0 (object_motion.hpp FreeObjects). Without the lock.
 inline void Release() {
   cancelled = true;
   if (state.worker != nullptr) {
     WaitForThreadpoolWorkCallbacks(state.worker, TRUE);
     CloseThreadpoolWork(state.worker);
     state.worker = nullptr;
+    at_work = 0;  // the jobs that never began
   }
   Ranges gone;
   Pool gone_pool;
@@ -502,11 +510,15 @@ constexpr std::array<float, 2> CheckPixel(UINT x, UINT y) {
 // Whether soldiers may be drawn so on the device at hand (Begin; not refused since).
 inline bool Wanted() { return internal::state.device != nullptr && !internal::state.refused; }
 
-// SV_PrimitiveID for the rest of this device.
+// SV_PrimitiveID for the rest of this device. With a job at work its objects go at a later Step.
 inline void Refuse(std::string_view reason) {
   if (!Wanted()) return;
   internal::state.refused = true;
-  internal::Release();
+  internal::cancelled = true;
+  vertex_fetch::numbers_by_order = false;
+  if (internal::at_work == 0) {
+    internal::Release();
+  }
   renodx::utils::log::w("[Total War] Soldier numbers: the card's own from now on, ", internal::CardName(), ": ", std::string(reason), ".");
 }
 
@@ -612,6 +624,9 @@ inline std::optional<Place> Find(const Draw& draw, bool checking = false) {
 // Every present, after the frame's last draw: a range's state changes here alone (but for a write into its buffer), so a frame has one form for it.
 inline void Step(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) {
   using namespace internal;
+  if (cancelled && at_work == 0) {
+    Release();
+  }
   if (!Wanted() || device != state.device) return;
   ++state.presents;
   if (job_failed) {

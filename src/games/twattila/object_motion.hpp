@@ -4637,6 +4637,24 @@ inline void Uninstall() {
   }
 }
 
+// A present of a picture without object motion: its objects' memory back (made again with its next draw; the views' zeros as before its first), at the
+// first one that finds nothing of it bound in the game's draws and none of its jobs at work. A present never waits for a job: ReShade holds the device's
+// lock over it (dxgi_swapchain.cpp on_present: ID3D11Multithread::Enter), and a job's CreateInputLayout waits for that lock. It asks again at the next
+// one, as NVRHI frees what is through (nvrhi.h ICommandListLifetimeTracker::runGarbageCollection).
+inline void FreeObjects() {
+  if (internal::targets_kept.load(std::memory_order_relaxed) || internal::bindings_kept.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(internal::state.mutex);
+  auto& objects = internal::state.objects;
+  if (!objects.device) return;
+  if ((objects.soldiers.shaders && objects.soldiers.shaders->at_work != 0) || provoking_index::internal::at_work != 0) return;
+  objects = {};
+  // No present steps it from here on: it holds none of the game's index buffers. A refusal stays (Begin).
+  provoking_index::internal::Release();
+  for (auto& view : internal::drawn_target_views) {
+    view.store(0, std::memory_order_relaxed);
+  }
+}
+
 // The game's device is going away: the motion objects on it with it.
 inline void OnDestroyDevice(ID3D11Device* device) {
   const std::unique_lock lock(internal::state.mutex);
