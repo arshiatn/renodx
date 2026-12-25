@@ -28,6 +28,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) {
     if (sky_kept) own_sky[sky_set][pixel] = 0.f;
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = 0.f;
     if (PT_SHINE_ON) {
       if (!PT_DIRECT_SKY) reflection[pixel] = 0.f;
       specular_hit_distance[pixel] = SKY_HIT_DISTANCE;
@@ -50,8 +51,13 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
+  // The haze's own light waits in the two outputs for the last pass (rt_pt_final.hlsl), the matte one still with the base colour in it.
+  if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f);
   if (PT_SHINE_ON) {
     if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);
+#if !defined(PT_MATTE)
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + user_data.haze_shine / PT_INITIAL_SAMPLES, reflection[pixel].a));
+#endif
     // A frame without reuse shows this very path: a matte lobe's draw has no reflection to tell of, 0.
     // src: dxvk-remix composite.comp.slang:1003-1009.
     const RTXDI_PTBufferIndices slots = g_Const.restirPT.bufferIndices;

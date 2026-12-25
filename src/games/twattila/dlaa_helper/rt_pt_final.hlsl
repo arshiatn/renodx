@@ -74,18 +74,16 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     float3 direction;
     bool mirrored;
     PtSplit(surface, lobes, reservoir, matte, shine, direction, mirrored);
+#if !defined(PT_MATTE)
     if ((g_Const.flags & PT_SHINE_WHOLE) == 0u) {
-      // Game's Look: the game multiplies its own strength on, so the lobe's comes out, and the lobe's mean weight with it, as in the
-      // hybrid's (rt_path.hlsli ReflectPixel).
-      const float n_dot_v = saturate(lobes.view.z);
-      const float3 strength = mirrored ? lobes.mirrored
-                                       : MaterialShineBounces(lobes.alpha, n_dot_v, surface.specular_f0)
-                                             * MaterialShineFresnel(surface.specular_f0, dot(surface.view_direction, normalize(surface.view_direction + direction)))
-                                             * LobeMeanWeight(n_dot_v, lobes.alpha);
+      const float3 strength = PtShineStrength(surface, lobes, direction, mirrored);
       shine = select(strength > 0.f, shine / strength, 0.f);
     }
+#endif
     reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + shine, reflection[pixel].a));
   }
+  // The haze's own light on this frame's new paths (rt_pt_initial.hlsl). Without the test last frame's bounce would come on top.
+  if ((path_flags & PATH_REFLECT_FOG) != 0u) matte += bounce[pixel].rgb;
 #if defined(PT_COLOUR)
   // The pick left the light of all the paths it weighed here (R-2562). Only where NVIDIA's decorrelation took the pixel's own new
   // path is that one shown instead: its dice, thrown again (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:116-120).

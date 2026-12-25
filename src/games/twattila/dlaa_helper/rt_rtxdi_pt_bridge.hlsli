@@ -202,6 +202,12 @@ struct RAB_PathTracerUserData {
 #endif
   float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing; 0: no ray left); not the ways back
   bool first_matte;      // and the matte lobe drew it
+  // The haze's own light on the new paths' parts, summed beside the reservoir (rt_pt_initial.hlsl) [NV: dx12_forest_ray_tracing
+  // raytrace_beauty_gi.rgen.hlsl:1204, which has no reservoir; OURS OP-442: beside one].
+  float3 haze_matte;
+#if !defined(PT_MATTE)
+  float3 haze_shine;
+#endif
 };
 #if defined(PT_NRD)
 static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
@@ -340,6 +346,36 @@ PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
   shares.shine = (clear && !lobes.mirror) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
   return shares;
 }
+
+#if !defined(PT_MATTE)
+// The strength the game multiplies onto a pixel's reflection with Game's Look, and the lobe's mean weight with it: it comes out of the
+// shine again, as in the hybrid's (rt_path.hlsli ReflectPixel). 1 where the shine leaves with its Fresnel.
+float3 PtShineStrength(RAB_Surface surface, PtLobes lobes, float3 direction, bool mirrored) {
+  if ((g_Const.flags & PT_SHINE_WHOLE) != 0u) return 1.f;
+  if (mirrored) return lobes.mirrored;
+  const float n_dot_v = saturate(lobes.view.z);
+  return MaterialShineBounces(lobes.alpha, n_dot_v, surface.specular_f0)
+         * MaterialShineFresnel(surface.specular_f0, dot(surface.view_direction, normalize(surface.view_direction + direction))) * LobeMeanWeight(n_dot_v, lobes.alpha);
+}
+// The two textures' shares of a new path's light by its first direction, PtSplit's rule (rt_pt_final.hlsl).
+void PtHazeShares(RAB_Surface surface, float3 direction, bool mirrored, out float3 matte, out float3 shine) {
+  matte = 1.f;
+  shine = 0.f;
+  if (!PtShines(surface)) return;
+  const PtLobes lobes = PtLobesOf(surface);
+  if (mirrored) {
+    matte = 0.f;
+    shine = 1.f;
+  } else {
+    const PtShares shares = PtSharesOf(surface, lobes, direction);
+    const float3 both = shares.matte + shares.shine;
+    matte = select(both > 0.f, shares.matte / both, 0.f);
+    shine = select(both > 0.f, shares.shine / both, 0.f);
+  }
+  const float3 strength = PtShineStrength(surface, lobes, direction, mirrored);
+  shine = select(strength > 0.f, shine / strength, 0.f);
+}
+#endif
 
 // The surface's lobe: cosine-weighted around its normal, or (a leaf's, cloth's or sail's transmittance share) around
 // the back of it (PathRadiance's pass-through), its base colour / pi in each. A shiny primary's: the chance of both its lobes, the
@@ -591,6 +627,10 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #if !defined(MUTANT_TARGET_PAST_RANGE)
   if (distance(position, surface.origin) > PT_REACH && vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
 #endif
+  // What the game's haze leaves on the way to the vertex, this surface's own, never the stored one's [NV: Lin et al. 2021, Volumetric
+  // ReSTIR; ReSTIR course 2023, 6.7]. The sky's vertex has none. The lights' samples never come here (their way: TorchFogLeft).
+  float3 left = 1.f;
+  if (vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) left = FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left;
 #if defined(MUTANT_TARGET_WHITE)
   const float3 colour = RAB_IsSurfaceValid(surface) ? 1.f : surface.albedo;
 #else
@@ -603,7 +643,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     float3 matte_light = radiance;
     float3 shine_light = radiance;
     if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) PtSkies(surface, direction, matte_light, shine_light);
-    precise const float3 shiny_target = max(shares.matte * matte_light + shares.shine * shine_light, 0.f);
+    precise const float3 shiny_target = max((shares.matte * matte_light + shares.shine * shine_light) * left, 0.f);
     return shiny_target;
   }
   // A matte surface's sky comes with its first ray (PT_SKY_FIRST), with the direct light's memory (PT_SKY_DIRECT) or with the game's
@@ -622,7 +662,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
-  precise const float3 target = max(colour * radiance * lobe, 0.f);
+  precise const float3 target = max(colour * radiance * lobe * left, 0.f);
   return target;
 }
 
@@ -786,14 +826,14 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli
 // :345-374 CalculateNEE (the scatter pdf toward the light sample's position), :404-407.
 template <typename PTContextType>
-void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, uint uv, float factor,
+void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, uint uv, float factor, float3 suffix_left,
                    inout RTXDI_RandomSamplerState rng) {
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();
   RTXDI_SampledLightData_SetLightData(light_data, index);
   light_data.uvData = uv;
   const RAB_LightSample light_sample =
       RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, RTXDI_SampledLightData_GetUVDataFloat2(light_data));
-  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
+  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor * suffix_left;
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
 #if defined(PT_BODY_POINTS)
   if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
@@ -831,6 +871,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(MUTANT_REPLAY_SEED)
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
+#endif
+  // What the haze leaves on the parts past the kept point: it goes into every light handed to the library, for MultiplyPathThroughput
+  // changes the path's weight alone, never the light the reservoir keeps (InitialSamplingPathTracerContext.hlsli:50-53, :348).
+  float3 suffix_left = 1.f;
+#if !defined(PT_MATTE)
+  float3 haze_matte_share = 1.f;
+  float3 haze_shine_share = 0.f;
 #endif
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
@@ -1020,6 +1067,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else {
         open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
+      sky *= suffix_left;
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
@@ -1041,6 +1089,29 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (primary && !initial) ctx.RecordEmissiveLightSample(sky, from, random.initialRandomSamplerState);
       }
       break;
+    }
+    // The haze on this part: its own light with the path's weight so far, then all behind it dims [NV: dx12_forest_ray_tracing
+    // raytrace_beauty_gi.rgen.hlsl:1191-1206]. Between the shift's own two points, as RAB_GetPTSampleTargetPdfForSurface asks it.
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) {
+      const FogOnWay fog = FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary);
+      if (initial) {
+        const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light;
+#if defined(PT_MATTE)
+        user_data.haze_matte += own;
+#else
+        if (primary) PtHazeShares(from, ray_sample.outDirection, mirrored, haze_matte_share, haze_shine_share);
+        user_data.haze_matte += own * haze_matte_share;
+        user_data.haze_shine += own * haze_shine_share;
+#endif
+      }
+      // Up to the kept point the dimming is the pixel's own and never stored; past it, it belongs to the light the reservoir keeps. A
+      // replay walks only parts before the kept point, and its context answers 0 for that point's length [NV: RTXDI-Library
+      // Include\Rtxdi\PT\HybridShiftPathTracerContext.hlsli:240-258, :329-332, :415-418]: always the pixel's own.
+      if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {
+        suffix_left *= fog.left;
+      } else {
+        ctx.MultiplyPathThroughput(fog.left);
+      }
     }
 #if defined(CONTROL_CONTACT_SHADE)
     if (primary) ctx.MultiplyPathThroughput(ContactShade(distance(surface_point.position, from.origin)));
@@ -1075,7 +1146,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       surface.albedo = FurnaceAlbedo();
       ctx.RecordPathIntersection(surface);
       if (ctx.IsPathTerminated()) break;
-      if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo, from, random.initialRandomSamplerState);
+      if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo * suffix_left, from, random.initialRandomSamplerState);
       // The last furnace surface one below the module's maxBounceDepth (the initial context's: the unit rule's
       // mapping, which MUTANT_BRIDGE_DEPTH_M1 shortens): N = PATH_BOUNCES + 1 surfaces, PathRadiance's.
       // A replay ends at the surface its path did.
@@ -1117,7 +1188,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // The context's copy, its normal normalized once more: the surface a shift reads back for the same light.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:407.
       surface = ctx.GetIntersectionSurface();
-      PtSampleLight(ctx, surface, PT_SUN_LIGHT, 0u, 1.f, random.initialRandomSamplerState);
+      PtSampleLight(ctx, surface, PT_SUN_LIGHT, 0u, 1.f, suffix_left, random.initialRandomSamplerState);
       // The local lights at every surface, wherever the trace has their list (FullSample's NEE draws from every light of its
       // scene: RAB_PathTracer.hlsli:305-321, :345-376). Not UnseenLocalLights: it leaves them out where the light of the screen
       // answers for the surface once it is seen, and no path here takes the screen's light.
@@ -1154,7 +1225,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
             factor *= (float)LOCAL_LIGHT_PICKS;  // tests only: each pick counted as the only one
 #endif
           }
-          if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, random.initialRandomSamplerState);
+          if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, suffix_left, random.initialRandomSamplerState);
         }
       }
     }
