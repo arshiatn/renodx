@@ -316,7 +316,8 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
     state.camera = true;
   }
   // A camera cut: the histories start again on its first frame [NV: DLSS Programming Guide 310.9.16 3.13], told from the two cameras
-  // as Attila's (twattila/camera_cut.hpp); the game's own reset flag stays beside it.
+  // as Attila's (twattila/camera_cut.hpp); the game's own reset flag stays beside it. The rays' histories have it from their own
+  // trace, earlier in the frame (ray_tracing.hpp HOST's cut_at_trace).
   bool reset = request.reset;
   if (request.camera && state.cut_frame != state.frame) {
     twattila::camera_cut::Pose pose = {.position = {request.constants[0], request.constants[1], request.constants[2]}};
@@ -327,10 +328,6 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
       const bool cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
                                                   &state.cut_tracker)
                            .cut;
-      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-      if (cut) {
-        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
-      }
       reset = reset || cut;
     } else {
       state.cut_tracker = {};

@@ -879,8 +879,9 @@ inline bool Evaluate(Frame* frame, bool replace) {
     }
   }
   const bool camera_cut = std::bit_cast<uint32_t>(frame->taa[0][2]) != 0;
-  // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-  if (camera_cut) {
+  // The rays' histories have it from their own trace, earlier in the frame (ray_tracing.hpp TraceScene); a cut that trace did
+  // not see goes with the next.
+  if (camera_cut && !twattila::camera_cut::trace_cut.load(std::memory_order_relaxed)) {
     twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
   }
   const bool restart = runtime.last_frame == UINT64_MAX;

@@ -9,14 +9,21 @@
 // cut never resets. The control, a history that ignores the flag, must fail; so must the flag told after the histories
 // ran (Apply's place before R-700) and a flag never cleared. CPU only: the flag and the test are plain C++, the passes'
 // D3D work is not run (their reset paths are the gap paths every first frame takes).
+// T4: a host whose anti-aliasing sees the camera only after its trace, or never (rt_core.hpp Host::cut_at_trace): which frames'
+// trace requests carry the restart (camera_cut::untold_cut, RT_DI_RESET). Bar: the first frame of the new view and no other. T5: the
+// same with the engine's own word for a cut that is under the camera test's limits (engine_cut.hpp).
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <format>
 #include <numbers>
 #include <string>
 #include <vector>
 
+#include "src/games/talesofarise_dlss/engine_cut.hpp"
 #include "src/games/twattila/camera_cut.hpp"
 
 namespace {
@@ -129,6 +136,78 @@ bool Passes(const Path& path, const Result& result) {
   return result.worst_ghost == 0.f && result.starved_frames == 0;
 }
 
+// Where a frame's cut is told in T4 and T5.
+enum class Told {
+  AT_TRACE,          // the add-ons: before the request
+  AFTER_REQUEST,     // the trace's own test after it
+  AT_UPSCALER,       // the upscaler's test alone (before cut_at_trace)
+  UPSCALER_TOO,      // the trace's, and the upscaler's left in
+  NO_ANTI_ALIASING,  // the upscaler's test alone, and no upscaler runs
+};
+
+// The frames whose request carried the restart on `path`; `gap`: frames without a trace (first, last), or none.
+std::vector<size_t> Restarts(const std::vector<Pose>& path, Told told, std::array<size_t, 2> gap = {SIZE_MAX, SIZE_MAX}) {
+  std::vector<size_t> restarts;
+  twattila::camera_cut::TraceCamera traced;
+  Tracker upscaled;
+  twattila::camera_cut::untold_cut.store(false);
+  const auto at = [](size_t frame) { return std::chrono::steady_clock::time_point(std::chrono::microseconds(16667 * (frame + 1))); };
+  for (size_t frame = 0; frame < path.size(); ++frame) {
+    const bool tests = told != Told::AT_UPSCALER && told != Told::NO_ANTI_ALIASING;
+    if (frame < gap[0] || frame > gap[1]) {
+      if (tests && told != Told::AFTER_REQUEST) {
+        twattila::camera_cut::NoteTraceCamera(frame, at(frame), path[frame], &traced);
+      }
+      // rt_core.hpp's request, which counted.
+      if (twattila::camera_cut::untold_cut.exchange(false)) restarts.push_back(frame);
+      if (told == Told::AFTER_REQUEST) {
+        twattila::camera_cut::NoteTraceCamera(frame, at(frame), path[frame], &traced);
+      }
+    }
+    // The upscaler, after the trace.
+    const bool cut = frame != 0
+                     && twattila::camera_cut::Test(path[frame - 1], path[frame], 1.f / 60.f, twattila::camera_cut::MOVE_LIMIT, &upscaled).cut;
+    if (cut && (told == Told::AT_UPSCALER || told == Told::UPSCALER_TOO)) twattila::camera_cut::untold_cut.store(true);
+  }
+  return restarts;
+}
+
+using View = std::array<std::array<float, 4>, 124>;
+
+// The frames whose request carried the restart under Unreal's own word: a camera that jumps 5 m and turns nothing at frame 20 (under
+// the test's limits), a paused world from 40 to 50. `at_trace`: the word read at the trace, else at the upscaler, which leaves a
+// cut the trace has told (`told_twice`: does not).
+std::vector<size_t> EngineRestarts(bool at_trace, bool told_twice) {
+  constexpr auto rows = talesofarise::dlss::UE421_CUT_ROWS;
+  std::vector<size_t> restarts;
+  twattila::camera_cut::TraceCamera traced;
+  talesofarise::dlss::CutWatch watch;
+  talesofarise::dlss::CutWatch upscaler_watch;
+  twattila::camera_cut::untold_cut.store(false);
+  View last = {};
+  for (size_t frame = 0; frame < 60; ++frame) {
+    const size_t time = (frame < 40 ? frame : std::max<size_t>(frame, 50) - 10);
+    const float x = (0.1f * static_cast<float>(time)) + (frame >= 20 ? 5.f : 0.f);
+    View view = last;
+    if (frame < 41 || frame > 50) {
+      for (size_t row = 0; row < 4; ++row) view[row] = {static_cast<float>(row == 0), static_cast<float>(row == 1), static_cast<float>(row == 2), 0.f};
+      view[2][0] = (time % 2 == 0 ? 0.0009765625f : -0.0009765625f);  // the jitter
+      view[rows.pre_view_translation] = {-x, 0.f, 0.f, 0.f};
+      const View previous = (frame == 20 ? view : last);
+      std::copy_n(previous.begin(), 4, view.begin() + rows.previous_translated_world_to_clip);
+      view[rows.previous_pre_view_translation] = previous[rows.pre_view_translation];
+    }
+    if (at_trace && talesofarise::dlss::EngineCut(view, rows, &watch)) twattila::camera_cut::untold_cut.store(true);
+    twattila::camera_cut::NoteTraceCamera(frame, std::chrono::steady_clock::time_point(std::chrono::microseconds(16667 * (frame + 1))), At(x), &traced);
+    if (twattila::camera_cut::untold_cut.exchange(false)) restarts.push_back(frame);
+    if (talesofarise::dlss::EngineCut(view, rows, &upscaler_watch) && (told_twice || !twattila::camera_cut::trace_cut.load())) {
+      twattila::camera_cut::untold_cut.store(true);
+    }
+    last = view;
+  }
+  return restarts;
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +249,31 @@ int main() {
     if (!same) std::printf("FAIL A/A %s differs\n", path.name.c_str());
     ok = ok && same;
   }
+  // T4 and T5: the frames that restart, as they must be or (a planted fault) as that fault makes them.
+  const auto expect = [&ok](const char* what, const std::vector<size_t>& restarts, const std::vector<size_t>& expected) {
+    std::string frames;
+    for (const size_t frame : restarts) frames += std::format(" {}", frame);
+    const bool same = restarts == expected;
+    std::printf("%s %s: restarts at%s\n", (same ? "PASS" : "FAIL"), what, (frames.empty() ? " none" : frames.c_str()));
+    ok = ok && same;
+  };
+  for (const Path& path : paths) {
+    const bool cut = path.cut_frame != SIZE_MAX;
+    const std::vector<size_t> on_time = (cut ? std::vector<size_t>{path.cut_frame} : std::vector<size_t>{});
+    const std::vector<size_t> late = (cut ? std::vector<size_t>{path.cut_frame + 1} : std::vector<size_t>{});
+    const std::vector<size_t> twice = (cut ? std::vector<size_t>{path.cut_frame, path.cut_frame + 1} : std::vector<size_t>{});
+    std::printf("  %s\n", path.name.c_str());
+    expect("T4 told at the trace", Restarts(path.poses, Told::AT_TRACE), on_time);
+    expect("T4 planted: tested after the request, a frame late", Restarts(path.poses, Told::AFTER_REQUEST), late);
+    expect("T4 planted: told at the upscaler, a frame late", Restarts(path.poses, Told::AT_UPSCALER), late);
+    expect("T4 planted: the upscaler's left in, twice", Restarts(path.poses, Told::UPSCALER_TOO), twice);
+    expect("T4 planted: no anti-aliasing, never told", Restarts(path.poses, Told::NO_ANTI_ALIASING), {});
+    // The jump inside frames without a trace: every history starts again by itself.
+    expect("T4 a gap over the jump", Restarts(path.poses, Told::AT_TRACE, {55, 65}), {});
+  }
+  expect("T5 the engine's word at the trace", EngineRestarts(true, false), {20});
+  expect("T5 the engine's word at the upscaler alone, a frame late", EngineRestarts(false, false), {21});
+  expect("T5 planted: the upscaler tells what the trace told", EngineRestarts(true, true), {20, 21});
   std::printf("%s\n", (ok ? "ALL PASS" : "FAILED"));
   return ok ? 0 : 1;
 }

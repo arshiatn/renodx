@@ -588,7 +588,8 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   view_to_clip[11] = 1.f;
   view_to_clip[14] = static_cast<float>(z_offset * HELPER_METRES);
   // The history starts again on a camera cut's first frame and after frames without an evaluation (menus, loading)
-  // [NV: DLSS Programming Guide 310.9.16 3.13], told as Attila's NoteCamera tells it (camera_cut.hpp Test).
+  // [NV: DLSS Programming Guide 310.9.16 3.13], told as Attila's NoteCamera tells it (camera_cut.hpp Test). The rays'
+  // histories have it from their own trace, earlier in the frame (ray_tracing.hpp HOST's cut_at_trace).
   bool cut = false;
   if (camera_known) {
     twattila::camera_cut::Pose pose;
@@ -605,10 +606,6 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
       cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds,
                                        twattila::camera_cut::MOVE_LIMIT / static_cast<float>(HELPER_METRES), &state.cut_tracker)
                 .cut;
-      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-      if (cut) {
-        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
-      }
     } else {
       cut = true;
       state.cut_tracker = {};

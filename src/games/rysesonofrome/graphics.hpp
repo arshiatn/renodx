@@ -2496,15 +2496,10 @@ bool EvaluateFrame(const FrameInputs& inputs, bool before) {
   if (restart || skipped || !current_camera || !runtime.previous_kept) {
     runtime.cut_tracker = {};
   } else {
-    // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
-    // game's cuts are a few metres.
+    // The rays' histories have it from their own trace, earlier in the frame (ray_tracing.hpp HOST's cut_at_trace).
     const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
-                                                    3.f, &runtime.cut_tracker);
+                                                    twattila::camera_cut::move_limit.load(std::memory_order_relaxed), &runtime.cut_tracker);
     cut = measure.cut;
-    // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-    if (cut) {
-      twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
-    }
     static bool logged_cut = false;
     if (cut && !std::exchange(logged_cut, true)) {
       renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,
@@ -5195,6 +5190,9 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   for (const uint32_t shader_hash : {TILED_LIGHTING_SHADER, TILED_LIGHTING_SUN_SHADER, TILED_LIGHTING_NO_REFLECTIONS_SHADER}) {
     command_action::Register(OnLightingDispatch, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DISPATCH});
   }
+  // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
+  // game's cuts are a few metres.
+  twattila::camera_cut::move_limit.store(3.f, std::memory_order_relaxed);
   rysesonofrome::dlss::constants::Use(DLL_PROCESS_ATTACH);
   rysesonofrome::dlss::constants::SetUploadCallback(OnCameraUpload);
   attached = true;

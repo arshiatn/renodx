@@ -58,6 +58,7 @@
 #include "../twattila/lighting_settings.hpp"
 #include "./hdr_only.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
+#include "../talesofarise_dlss/engine_cut.hpp"
 #include "../talesofarise_dlss/constant_readback.hpp"
 #include "../talesofarise_dlss/code_patch.hpp"
 #include "../talesofarise_dlss/engine_cvars.hpp"
@@ -137,7 +138,6 @@ constexpr uint32_t UPSCALE_SHADER = 0x57192B01u;
 // 114..117, TemporalAAJitter 118 (NDC), ViewSizeAndInvSize 122.
 constexpr size_t TAA_VECTORS = 52;
 constexpr size_t VIEW_VECTORS = 124;
-constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_CLIP = 0;  // the jitter in it
 constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_VIEW = 8;
 constexpr uint32_t VIEW_VIEW_TO_CLIP = 24;
 constexpr uint32_t VIEW_VIEW_TO_CLIP_NO_AA = 28;
@@ -146,8 +146,6 @@ constexpr uint32_t VIEW_UP = 53;
 constexpr uint32_t VIEW_RIGHT = 54;
 constexpr uint32_t VIEW_TRANSLATED_CAMERA_ORIGIN = 60;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 62;
-constexpr uint32_t VIEW_PREV_TRANSLATED_WORLD_TO_CLIP = 83;
-constexpr uint32_t VIEW_PREV_PRE_VIEW_TRANSLATION = 105;
 constexpr uint32_t VIEW_CLIP_TO_PREV_CLIP = 114;
 constexpr uint32_t VIEW_TEMPORAL_AA_JITTER = 118;
 // UE's world size (metres): frame generation's far plane (the projection's is at infinity).
@@ -243,9 +241,7 @@ struct Runtime {
   bool temporal_upscaling = false;
   uint32_t temporal_shader_hash = 0;
   uint64_t last_frame = UINT64_MAX;
-  // The last upscaled frame's camera and the one before it, as its View held them (camera cuts).
-  std::array<float, 20> last_camera = {};
-  std::array<float, 20> last_previous_camera = {};
+  talesofarise::dlss::CutWatch cut_watch;  // the upscaled frames'
 };
 
 struct State {
@@ -1261,25 +1257,8 @@ bool Evaluate(Frame* frame, bool replace) {
       world_to_view[12 + column] += pre_view_translation[row] * translated_world_to_view[(row * 4) + column];
     }
   }
-  // Camera cuts by the engine's own word: on a cut (also a time reset or a very large camera movement) UE makes this
-  // frame's camera, jitter included, its previous one and drops its TAA's history (exe+0x1A873C9-0x1A87756). Otherwise the
-  // previous camera is the last frame's (another jitter, or a still camera without jitter: then the same as the last
-  // frame's own). A paused world keeps an old previous camera, which can match by chance: unchanged since the last frame.
-  const auto camera_of = [&view](uint32_t matrix, uint32_t translation) {
-    std::array<float, 20> camera = {};
-    std::memcpy(camera.data(), view[matrix].data(), 64);
-    std::memcpy(camera.data() + 16, view[translation].data(), 12);
-    return camera;
-  };
-  const auto camera = camera_of(VIEW_TRANSLATED_WORLD_TO_CLIP, VIEW_PRE_VIEW_TRANSLATION);
-  const auto previous_camera = camera_of(VIEW_PREV_TRANSLATED_WORLD_TO_CLIP, VIEW_PREV_PRE_VIEW_TRANSLATION);
-  const bool camera_cut = previous_camera == camera && camera != runtime.last_camera && previous_camera != runtime.last_previous_camera;
-  // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-  if (camera_cut) {
-    twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
-  }
-  runtime.last_camera = camera;
-  runtime.last_previous_camera = previous_camera;
+  // The engine's own word; the rays' histories have it from their own trace, earlier in the frame (ray_tracing.hpp Trace).
+  const bool camera_cut = talesofarise::dlss::EngineCut(view, talesofarise::dlss::UE421_CUT_ROWS, &runtime.cut_watch);
   const bool restart = runtime.last_frame == UINT64_MAX;
   const bool skipped = !restart && frame->frame != runtime.last_frame + 1;
   const bool reset = camera_cut || restart || skipped;

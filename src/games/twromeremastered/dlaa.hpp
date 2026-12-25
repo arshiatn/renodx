@@ -380,6 +380,11 @@ inline void JitterCamera(float* c) {
   }
   camera.jitter = state.jitter;
   camera.frame = state.frame;
+  // The campaign's far plane is 100 of its units, a battle's 25,000 m (far = p14 / (1 - p10), tested without the division).
+  // One unit there [OURS: Attila's, 25 m in units of 25 m; the campaign's picture is 22 to 68 units wide].
+  const bool campaign = -camera.projection[14] < 1000.f * (camera.projection[10] - 1.f);
+  twattila::camera_cut::move_limit.store((campaign ? twattila::camera_cut::MOVE_LIMIT / 25.f : twattila::camera_cut::MOVE_LIMIT),
+                                         std::memory_order_relaxed);
   // Clip x / y move by the jitter x w (in clip units: 2 / the size a pixel), the projection's and the view-projection's.
   const float jitter_x = 2.f * state.jitter[0] / static_cast<float>(width);
   const float jitter_y = 2.f * state.jitter[1] / static_cast<float>(height);
@@ -821,15 +826,10 @@ inline bool RunUpscaler(ID3D11DeviceContext* native, internal::Place place, ID3D
       state.cut_tracker = {};
     } else if (camera_seen) {
       const float seconds = std::max(std::chrono::duration<float>(now - state.previous_time).count(), 1e-4f);
-      // The campaign's far plane is 100 of its units, a battle's 25,000 m (far = p14 / (1 - p10), tested without the division).
-      // One unit there [OURS: Attila's, 25 m in units of 25 m; the campaign's picture is 22 to 68 units wide].
-      const bool campaign = -camera.projection[14] < 1000.f * (camera.projection[10] - 1.f);
-      const float move_limit = (campaign ? twattila::camera_cut::MOVE_LIMIT / 25.f : twattila::camera_cut::MOVE_LIMIT);
-      state.camera_cut = twattila::camera_cut::Test(state.previous_pose, pose, seconds, move_limit, &state.cut_tracker).cut;
-      // The rays' histories too, with the next trace (twattila/rt_core.hpp's RT_DI_RESET).
-      if (state.camera_cut) {
-        twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
-      }
+      // The rays' histories have it from their own trace, earlier in the frame (ray_tracing.hpp HOST's cut_at_trace).
+      state.camera_cut = twattila::camera_cut::Test(state.previous_pose, pose, seconds, twattila::camera_cut::move_limit.load(std::memory_order_relaxed),
+                                                    &state.cut_tracker)
+                             .cut;
       continued = !state.camera_cut;
     }
   }

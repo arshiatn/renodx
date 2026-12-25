@@ -713,6 +713,9 @@ struct Host {
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
   bool clip_relative = false;
+  // The trace tests its own camera for a cut (camera_cut.hpp NoteTraceCamera; the limit is camera_cut::move_limit), in the units of
+  // Camera::position. False: the host tells the frame's cut before its trace (NoteCamera).
+  bool cut_at_trace = false;
   // rt_positions built with RT_PLACES_FROM_EYE: the pixels' places from this frame's eye (the block's rt_eye), through rows taken
   // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
   // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
@@ -1696,6 +1699,7 @@ struct Runtime {
   std::unordered_set<uint32_t> reader_shaders;  // the forward passes given the rays' shadows (InstallShadowReaders)
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
+  camera_cut::TraceCamera cut_camera;     // Host::cut_at_trace's
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused, or `uncounted_frame`
   bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
   uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
@@ -5311,6 +5315,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // A refused request let the frame's captures go: a second one this frame would send an empty scene.
   if (!Enabled() || runtime.traced_frame == runtime.frame || runtime.refused_frame == runtime.frame) return false;
   runtime.trace_asked = true;
+  if (host.cut_at_trace) {
+    // The clip rows x, y and w turn with the camera's right, up and forward.
+    camera_cut::Pose pose = {.position = camera.position};
+    for (size_t axis = 0; axis < pose.axes.size(); ++axis) {
+      std::copy_n(camera.view_projection.begin() + ((axis == 2) ? 12 : (axis * 4)), 3, pose.axes[axis].begin());
+    }
+    camera_cut::NoteTraceCamera(runtime.frame, std::chrono::steady_clock::now(), pose, &runtime.cut_camera);
+  }
   runtime.light_history.NoteView(camera.view_projection, runtime.frame);
   const CpuTime timed(runtime.timed ? &runtime.costs.trace_ticks : nullptr);
   if (!dlaa_bridge::bridge.ray_tracing || !objects.constants) {

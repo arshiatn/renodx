@@ -403,6 +403,8 @@ inline const twattila::rt_scene::Host HOST = {
     .cascade_view_row = 0,
     .cascade_target = internal::SquareMap,
     .depth_at_render_size = true,
+    // The anti-aliasing sees a camera cut after the trace, and none with it Off.
+    .cut_at_trace = true,
 };
 
 // Before the tiled lighting's dispatch (its bindings set): the pixels' world positions and the sun to the helper, the

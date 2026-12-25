@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <numbers>
@@ -109,6 +110,35 @@ struct Measure {
   tracker->turn_rates = {turn_rate, tracker->turn_rates[0]};
   tracker->seconds = seconds;
   return {.move = move, .turn_degrees = turn_degrees, .cut = cut};
+}
+
+// The camera of the last trace of a host whose anti-aliasing sees the frame's camera only after the trace, or not at all
+// (Ryse with anti-aliasing Off, Shogun 2 with the game's own DLSS): rt_core.hpp Host::cut_at_trace.
+struct TraceCamera {
+  Pose pose;
+  Tracker tracker;
+  std::chrono::steady_clock::time_point time;
+  uint64_t frame = UINT64_MAX;  // none
+};
+// The last such trace began with a cut: the engine's own word for it, where that comes later in the frame, is the same cut.
+inline std::atomic_bool trace_cut = false;
+
+// Such a host's cut, told before its trace reads a history [NV: dxvk-remix rtx_context.cpp:423, before every pass that is
+// given it (:444, :1965 NRD, :2024 DLSS)]. `last`: the host's own. After a frame without a trace every history starts again
+// by itself: no test. frame_cut stays as it is, only NoteCamera's hosts clear it at the present.
+inline void NoteTraceCamera(uint64_t frame, std::chrono::steady_clock::time_point now, const Pose& pose, TraceCamera* last) {
+  if (last->frame == frame) return;
+  if (last->frame == UINT64_MAX || last->frame + 1 != frame) {
+    last->tracker = {};
+  } else if (Test(last->pose, pose, std::max(std::chrono::duration<float>(now - last->time).count(), 1e-6f),
+                  move_limit.load(std::memory_order_relaxed), &last->tracker)
+                 .cut) {
+    untold_cut.store(true, std::memory_order_relaxed);
+  }
+  trace_cut.store(untold_cut.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  last->pose = pose;
+  last->time = now;
+  last->frame = frame;
 }
 
 // The engine's own word for a cut (Attila 64's battles: attila64_plugin_link.hpp OnCameraCut), NVIDIA's form: the

@@ -30,6 +30,7 @@
 #include "../twattila/dxbc.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
+#include "../talesofarise_dlss/engine_cut.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
@@ -166,6 +167,7 @@ struct State {
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
+  talesofarise::dlss::CutWatch cut_watch;  // the traces'
   // The trace at Unreal's AO passes (OnGameAo): the last sun draw's scene depth and G-buffer A - C (their views), sun and
   // frame; the frame it was tried there, the frame it traced there, the frame the traced ambient went into the AO.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> kept_inputs;
@@ -364,6 +366,10 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
       .position = {static_cast<float>(origin[0] / CENTIMETRES), static_cast<float>(origin[1] / CENTIMETRES),
                    static_cast<float>(origin[2] / CENTIMETRES)},
   };
+  // The engine's own word for a camera cut, beside the trace's test of the two cameras (HOST's cut_at_trace).
+  if (talesofarise::dlss::EngineCut(view, talesofarise::dlss::UE423_CUT_ROWS, &state.cut_watch)) {
+    twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+  }
   twattila::rt_scene::WriteSun(context, sun.toward, sun.light);
   auto& bridge = twattila::dlaa_bridge::bridge;
   // Path-Traced Ambient's sky (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): Unreal's sky light toward +x, -x, +y, -y,
@@ -863,6 +869,8 @@ inline const twattila::rt_scene::Host HOST = {
     .mask_uv_scales = true,
     .skinned_code = internal::Skinned,
     .characters_dynamic = true,
+    // The anti-aliasing sees a camera cut after the trace.
+    .cut_at_trace = true,
 };
 
 // Every present: the settings (the addon's; the light bounce's strength) and a new frame.

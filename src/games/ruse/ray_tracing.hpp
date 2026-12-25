@@ -326,6 +326,8 @@ inline const twattila::rt_scene::Host HOST = {
     .scene_draw = [](ID3D11DeviceContext*, twattila::rt_scene::SceneShader*) { return false; },
     // World coordinates near 2e6: the captures as offsets from the eye (rt_vertices with RT_VERTICES_RELATIVE).
     .clip_relative = true,
+    // The anti-aliasing sees a camera cut after the trace.
+    .cut_at_trace = true,
 };
 
 // The camera pass's draw: this frame's pre-pass target and depth.

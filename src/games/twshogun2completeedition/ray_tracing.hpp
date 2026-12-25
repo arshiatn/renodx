@@ -864,6 +864,8 @@ inline const twattila::rt_scene::Host HOST = {
     // The water's guides are rt_water_plane's (WaterSurface), written with its depth.
     .rewrite_guides = [](ID3D11DeviceContext*) {},
     .cascade_last_view = true,
+    // The anti-aliasing sees a camera cut after the trace, and none with the game's own DLSS.
+    .cut_at_trace = true,
 };
 
 // Every present: the settings and a new frame.

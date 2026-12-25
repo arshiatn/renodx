@@ -316,6 +316,8 @@ inline const twattila::rt_scene::Host HOST = {
     .depth_at_render_size = true,
     // The captures' clip positions as offsets from the eye (rt_vertices with RT_VERTICES_RELATIVE: RelativeInverse).
     .clip_relative = true,
+    // The anti-aliasing sees a camera cut after the trace.
+    .cut_at_trace = true,
 };
 
 // Before ASSAO's apply or the shadow mask's resolve (PS b8 bound: the frame constants): the sun from them, then this

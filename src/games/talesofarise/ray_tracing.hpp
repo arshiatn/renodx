@@ -25,6 +25,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
+#include "../talesofarise_dlss/engine_cut.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/rt_shadows.hpp"
@@ -106,6 +107,7 @@ struct State {
   uint64_t guides_frame = UINT64_MAX;
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
   uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
+  talesofarise::dlss::CutWatch cut_watch;  // the traces'
   std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
   std::vector<LoggedLamp> lamps_logged;
   Kept ambient;
@@ -318,6 +320,8 @@ inline const twattila::rt_scene::Host HOST = {
     .unreal = &UNREAL,
     // The lamp shader's diffuse: albedo x 1 / pi x the lamp's colour (038D003A).
     .local_light_scale = 0.31831f,
+    // The anti-aliasing sees a camera cut after the trace.
+    .cut_at_trace = true,
 };
 
 // A lamp as the rays get it: in metres, its colour with the shader's 1 / pi. A spot gives its shadow alone, as Warhammer II's: the rays don't
@@ -424,6 +428,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
     state.scene_depth = depth_resource.Get();
     state.render_size = render_size;
     state.depth_size = {depth_desc.Width, depth_desc.Height};
+    // The engine's own word for a camera cut, beside the trace's test of the two cameras (HOST's cut_at_trace).
+    if (talesofarise::dlss::EngineCut(view, talesofarise::dlss::UE421_CUT_ROWS, &state.cut_watch)) {
+      twattila::camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+    }
   }
   // The frame's first write into the shared textures.
   twattila::dlaa_bridge::BeforeSharedWrites(context);
