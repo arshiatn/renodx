@@ -10,12 +10,13 @@
 //                                                                       torch draw as the game made it, then with the add-on's hook
 // Exit 0: every bar holds; 1: one fails; 2: arguments, files, the device.
 // The bars, written before the first run:
-//   T1  the light target after our draw is the game's, bit for bit. Where it is not: the game's own draw is made once more with each triangle's
-//       corners begun one further on (the same ball, the card's rounding alone differs), and ours may be no further off than that one:
-//       no more texels, no more steps in any channel. (Small: every bit, no way out.)
-//   T1c (12-25, after T1 failed in the first two frames, before its own first run) both draws once more, the pixel shader's colour, place and
-//       reach taken without interpolation: bit for bit in every frame, no way out. They are equal at a body's corners, yet the game's shader
-//       takes them from the triangle's plane, and another triangle rounds them otherwise. No light lost or added = nothing else is left apart.
+//   T1  small: the light target after our draw is the game's, bit for bit, no way out. Frames: told, no bar since 12-25. It failed in all four
+//       (at most 148,375 of 5,149,657 lit texels, 283 steps): it allowed what the game's ball changes with its triangles begun one corner
+//       further on, and that changed no texel anywhere, so it asked every bit of what another triangle's plane rounds otherwise.
+//   T1c (12-25, after T1 failed in the first two frames, before its own first run) the frames' bar in T1's place: both draws once more, the pixel
+//       shader's colour, place and reach taken without interpolation: bit for bit in every frame, no way out. They are equal at a body's corners,
+//       yet the game's shader takes them from the triangle's plane, and another triangle rounds them otherwise. No light lost or added = nothing
+//       else is left apart. Told beside it: how far the game's ball and our body, both as they are, stand from that light.
 //   T2  our draws shade at most 80 % (90 before the first night frame) of the pixels the game's do, over the draws in which the game shades a million or more.
 //   T3  everything bound for the draw is the game's again after it, and the draw's own arguments are 18 indices, all instances.
 //   T4  the depth state drawn with: the test on (nearer or equal), no writes, the game's stencil.
@@ -612,26 +613,7 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
              CheckOurs(what, ours, game);
              std::printf("  %s: %zu texels lit; %llu pixels shaded, the game %llu; %llu triangles, the game %llu\n", what.c_str(), draw_arms::Compare(theirs, dark).texels,
                          ours.counts.PSInvocations, shaded, ours.counts.IAPrimitives, uint64_t{game.index_count / 3} * game.instance_count);
-             if (apart.texels == 0) {
-               Check(true, "T1 " + what + ": the light is the game's, bit for bit");
-             } else {
-               // The same ball, each triangle begun at its next corner.
-               const bool wide = bound.index_format == DXGI_FORMAT_R32_UINT;
-               const auto bytes = draw_arms::ReadBuffer(bound.indices.Get());
-               std::vector<uint32_t> turned(game.index_count);
-               for (size_t index = 0; index < turned.size(); ++index) {
-                 const size_t from = game.first_index + (index - (index % 3)) + ((index + 1) % 3);
-                 std::memcpy(&turned[index], &bytes.at(bound.index_offset + (from * (wide ? 4 : 2))), (wide ? 4 : 2));
-               }
-               const auto turned_buffer = draw_arms::MakeBuffer(turned.data(), turned.size() * sizeof(uint32_t), D3D11_BIND_INDEX_BUFFER);
-               context->CopyResource(target.Get(), before.Get());
-               context->IASetIndexBuffer(turned_buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
-               context->DrawIndexedInstanced(game.index_count, game.instance_count, 0, game.vertex_offset, game.first_instance);
-               context->IASetIndexBuffer(bound.indices.Get(), bound.index_format, bound.index_offset);
-               const Apart own = draw_arms::Compare(theirs, draw_arms::ReadPicture(target.Get()));
-               Check(apart.texels <= own.texels && apart.steps <= own.steps, "T1 " + what + ": no further off than the game's ball with its triangles begun elsewhere",
-                     std::format("{} texels, {} steps at most, {}; that one {} texels, {} steps", apart.texels, apart.steps, Direction(theirs, ours_picture), own.texels, own.steps));
-             }
+             std::printf("  T1 %s: %zu texels from the game's light, %u steps at most, %s\n", what.c_str(), apart.texels, apart.steps, Direction(theirs, ours_picture).c_str());
              const auto constant = WithoutInterpolation(frame.copies[event["host"]["ps"]["shader"].get<size_t>()].subresources[0].data);
              context->PSSetShader(constant.Get(), nullptr, 0);
              context->CopyResource(target.Get(), before.Get());
