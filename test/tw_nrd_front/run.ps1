@@ -88,6 +88,10 @@ $mutants = @(
   # The pair (R-2412); F<n>: the brief's planted faults.
   @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),
   @('PAIR.both.matte_distance', 'lerp(paths_hit, torch_hit, share)', 'lerp(torch_hit, paths_hit, share)'),  # F4
+  @('PAIR.both.colourless_id', '  if (colourless) guide_texel.a = METAL_MATERIAL;', ''),  # no base colour: mixed as ground
+  @('PAIR.both.view_z', ' && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)', ')'),  # left out with its torches' shine
+  @('PAIR.paths.view_z', ' || (pack && colourless && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)', ''),
+  @('PAIR.torches.normal_id', '(pair_flags & PAIR_PATHS) != 0u && position.w > 0.f && bounce[pixel].w <= 0.f', 'position.w > 0.f && bounce[pixel].w <= 0.f'),  # an old bounce asked
   @('PAIR.both.matte_distance', '1e-6f), 0.5f);', '1e-6f), 1.f);'),  # F5
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7

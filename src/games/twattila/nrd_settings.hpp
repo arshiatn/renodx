@@ -102,7 +102,8 @@ inline nrd::ReblurSettings NrdRadianceSettings(float fps, uint32_t frames_since_
       .maxStabilizedFrameNum = frames,
       .fastHistoryClampingSigmaScale = 1.5f,
       .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * lobe_factor,
-      // The guide's ids are 0, NRD_STRAND_MATERIAL and 3, soldiers (aa_rr_guides.cs MaterialId): diffuse light keeps every id apart,
+      // The guide's ids are 0, NRD_STRAND_MATERIAL and 3, soldiers (aa_rr_guides.cs MaterialId), and 1 where the pair's front finds no
+      // base colour (dlaa_helper/rt_nrd_front.hlsl): diffuse light keeps every id apart,
       // reflections share 0 to 2 [NV: vk_denoise_nrd 67f28c7c6 nrd_sample.cpp:786-807; diffuse 0 also main :550]. The history's test
       // takes the smaller of the two (REBLUR_TemporalAccumulation.cs.hlsl:279), so a soldier's light never stays on the grass he
       // leaves, whose depth test is the wide one.
