@@ -291,7 +291,10 @@ void Small(const std::filesystem::path& folder) {
   Check(tree.places[2] == std::array<float, 3>({0.f, 5.f, 0.f}) && tree.places[9] == std::array<float, 3>({-3.f, 1.f, 1.f}) && tree.places[3] == std::array<float, 3>({0.f, 4.f, 0.f}),
         "a corner between its two places, one on the first, one on the second");
   Check(tree.head.box_low == std::array<float, 3>({-3.f, 0.f, 0.f}) && tree.head.box_high == std::array<float, 3>({5.f, 5.f, 1.f}), "the box");
-  Check(tree.head.band_crowns[0] == 0.25f && tree.head.band_crowns[13] == 1.f, "the bands' crown values");
+  // A leaf of 0.25 at each corner, two of 1: 14 bands between them, each told by its middle.
+  Check(std::abs(tree.head.band_crowns[0] - 0.276786f) < 1e-5f && std::abs(tree.head.band_crowns[13] - 0.973214f) < 1e-5f,
+        std::format("the bands' crown values: {:.6f} to {:.6f}", tree.head.band_crowns[0], tree.head.band_crowns[13]));
+  Check(tree.corner_crowns == std::vector<uint8_t>({0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255}), "the corners' crown values, none on the trunk");
   Check(std::abs(tree.head.uv_a_metre[0] - std::sqrt(4.f / 5.f)) < 1e-5f, std::format("the trunk's UV a metre {:.4f}", tree.head.uv_a_metre[0]));
   Check(tree.leaf_picture == "vegetation\\tex\\leaf_diffuse.dds" && tree.bark_pictures.size() == 1, "its pictures by role");
   std::string error;
@@ -630,7 +633,7 @@ void Dump(const std::filesystem::path& folder, const std::vector<std::filesystem
     if (auto* block = species.Shared(); block != nullptr && block->sent != block->taken) {
       const trees::Head& head = block->head;
       ++arrived[head.species];
-      const uint8_t* materials = block->data.data() + trees::DataBytes(head.vertices, head.indices) - (head.indices / 3);
+      const uint8_t* materials = block->data.data() + trees::DataBytes(head.vertices, head.indices) - ((head.indices / 3) * 4);
       const auto* indices = reinterpret_cast<const uint32_t*>(block->data.data() + (size_t{head.vertices} * (12 + sizeof(trees::Attributes))));
       bool right = head.vertices != 0 && head.indices != 0 && head.barks + head.bands <= 16 && (head.bands == 0) == (head.leaf_texture == 0) && block->trees[head.species - 1] == head.tree;
       for (uint32_t index = 0; index < head.indices; ++index) right = right && indices[index] < head.vertices;

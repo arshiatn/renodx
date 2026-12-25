@@ -345,6 +345,7 @@ struct Tree {
   std::vector<Attributes> attributes;
   std::vector<uint32_t> indices;
   std::vector<uint8_t> materials;
+  std::vector<uint8_t> corner_crowns;
   std::string leaf_picture;
   std::vector<std::string> bark_pictures;
   uint32_t doubled = 0;  // leaf triangles left out: they stood twice
@@ -385,8 +386,7 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
   std::vector<float> crowns;       // a corner's
   std::vector<std::array<float, 2>> uvs;
   std::vector<bool> finite;
-  std::vector<float> leaf_crowns;  // a leaf triangle's mean
-  std::vector<double> leaf_areas;
+  std::vector<std::array<float, 3>> leaf_corners;  // the crown values of a leaf triangle's corners
   std::vector<double> bark_areas;
   const auto barks = static_cast<uint32_t>(std::ranges::count(model.finest, MATERIAL_BARK, &Part::material));
   if (barks > MAX_BARKS) throw std::runtime_error("more bark meshes than the record has room for");
@@ -471,8 +471,7 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
         tree.indices.insert(tree.indices.end(), corners.begin(), corners.end());
         used.insert(corners.begin(), corners.end());
         if (leaves) {
-          leaf_crowns.push_back((crowns[corners[0]] + crowns[corners[1]] + crowns[corners[2]]) / 3.f);
-          leaf_areas.push_back(0.5 * twice_area);
+          leaf_corners.push_back({crowns[corners[0]], crowns[corners[1]], crowns[corners[2]]});
         } else {
           tree.materials.push_back(static_cast<uint8_t>(bark));
         }
@@ -491,23 +490,30 @@ inline Tree ReadTree(std::span<const uint8_t> file, const Model& model) {
   }
   if (tree.indices.empty()) throw std::runtime_error("no triangles");
   tree.head.barks = barks;
-  // The leaves' bands of equal width between the tree's least and most crown value (how far out a leaf hangs: the game's leaf shader darkens
-  // by it), a triangle by its corners' mean: the material numbers the game's two pictures leave free carry it.
-  if (!leaf_crowns.empty()) {
-    const auto [least, most] = std::ranges::minmax(leaf_crowns);
+  // The leaves' bands of equal width between their corners' least and most crown value (how far out a leaf hangs: the game's leaf shader
+  // darkens by it): the material numbers the game's two pictures leave free carry it. The bake gives a record the band of the value AT ITS
+  // HIT: inside one leaf triangle the value runs over eight bands, and a card shows a triangle's outer end.
+  tree.corner_crowns.assign(size_t{tree.head.trunk_triangles} * 3, 0);
+  if (!leaf_corners.empty()) {
+    float least = std::numeric_limits<float>::max();
+    float most = std::numeric_limits<float>::lowest();
+    for (const auto& corners : leaf_corners) {
+      least = std::min({least, corners[0], corners[1], corners[2]});
+      most = std::max({most, corners[0], corners[1], corners[2]});
+    }
     tree.head.bands = (most > least ? std::min(MAX_BANDS, MAX_MATERIALS - barks) : 1);
-    std::array<double, MAX_BANDS> areas = {};
-    std::array<double, MAX_BANDS> sums = {};
-    for (size_t leaf = 0; leaf < leaf_crowns.size(); ++leaf) {
-      const float along = (most > least ? (leaf_crowns[leaf] - least) / (most - least) : 0.f);
-      const auto band = std::min(static_cast<uint32_t>(along * static_cast<float>(tree.head.bands)), tree.head.bands - 1);
-      areas[band] += leaf_areas[leaf];
-      sums[band] += leaf_areas[leaf] * leaf_crowns[leaf];
-      tree.materials.push_back(static_cast<uint8_t>(barks + band));
+    for (const auto& corners : leaf_corners) {
+      uint32_t sum = 0;
+      for (const float crown : corners) {
+        const auto along = static_cast<uint8_t>((most > least ? ((crown - least) / (most - least)) * 255.f : 0.f) + 0.5f);
+        tree.corner_crowns.push_back(along);
+        sum += along;
+      }
+      // The triangle's own band serves the fall-back of a hit without a record.
+      tree.materials.push_back(static_cast<uint8_t>(barks + std::min(sum * tree.head.bands / (3 * 255), tree.head.bands - 1)));
     }
     for (uint32_t band = 0; band < tree.head.bands; ++band) {
-      const float middle = least + ((most - least) * (static_cast<float>(band) + 0.5f) / static_cast<float>(tree.head.bands));
-      tree.head.band_crowns[band] = (areas[band] > 0.0 ? static_cast<float>(sums[band] / areas[band]) : middle);
+      tree.head.band_crowns[band] = least + ((most - least) * (static_cast<float>(band) + 0.5f) / static_cast<float>(tree.head.bands));
     }
   }
   for (size_t part = 0; part < densities.size(); ++part) {
@@ -1116,6 +1122,7 @@ class Species {
     put(tree.attributes);
     put(tree.indices);
     put(tree.materials);
+    put(tree.corner_crowns);
     block_->trees[job->species - 1] = tree.head.tree;
     std::atomic_ref(block_->sent).store(block_->sent + 1, std::memory_order_release);
     kind.sent = true;
