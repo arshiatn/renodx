@@ -2364,7 +2364,7 @@ void ConfigureAddon() {
   for (auto& test : engine_tests) graphics_options.push_back(&test.option);
   graphics_status = tw::engine_tweaks::StatusLine();
   // Graphics presets (ATN): MAX (every graphics setting at its maximum) and Reset (all
-  // graphics settings at their defaults; not the ambient occlusion or the Light Bounce).
+  // graphics settings at their defaults; not the ambient occlusion, the Light Bounce or the reflections: Graphics 1 of 2's).
   shadow_map.tweaks = {
       {.name = "shadowmap_extreme_quality", .flag = true},
   };
@@ -2384,7 +2384,6 @@ void ConfigureAddon() {
       {"GraphicsCampaignDetail", 1.f},
       {"GraphicsSmallSoldiersAsSprites", 0.f},
       {"GraphicsSpriteSize", 20.f},
-      {"ssr_quality", 1.f},
   };
   for (const auto& test : engine_tests) {
     graphics_defaults.emplace_back(test.key, test.option.scale);
@@ -2460,7 +2459,7 @@ void ConfigureAddon() {
           .label = "Reset",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting back to its default.",
+          .tooltip = "Every setting of this page back to its default.",
           .on_change = [graphics_defaults]() { renodx::utils::settings::UpdateSettings(graphics_defaults); },
       },
       new renodx::utils::settings::Setting{

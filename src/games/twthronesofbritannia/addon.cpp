@@ -1949,14 +1949,10 @@ void ConfigureAddon() {
   graphics_options = {&object_detail, &building_detail, &campaign_trees, &campaign_plants, &campaign_props};
   for (auto& test : engine_tests) graphics_options.push_back(&test.option);
   graphics_status = tw::engine_tweaks::StatusLine();
-  // Graphics presets (ATN): Reset (all graphics settings at their defaults), MAX (every
-  // graphics setting at its maximum) and ATN's own settings.
+  // Graphics presets (ATN): Reset (all of this page's settings at their defaults), MAX (every
+  // one at its maximum) and ATN's own settings. Not the reflections (Graphics 1 of 2's: its own buttons reset them).
   std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"GraphicsShadowMapSize", 0.f},
-      {"ssr_quality", 1.f},
-      {"ssr_hierarchical", 1.f},
-      {"ssr_rays", 0.f},
-      {"SSRDenoiser", 1.f},
       {"GraphicsUnitDetailSmall", 1.f},
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
@@ -1984,7 +1980,6 @@ void ConfigureAddon() {
   }
   const std::vector<std::pair<std::string, float>> graphics_max = {
       {"GraphicsShadowMapSize", 2.f},
-      {"ssr_quality", 8.f},
       {"GraphicsUnitDetailSmall", 8.f},
       {"GraphicsUnitDetailMedium", 8.f},
       {"GraphicsUnitDetailLarge", 8.f},
@@ -2045,7 +2040,7 @@ void ConfigureAddon() {
           .label = "MAX",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Distances, animation, reflections and Shadow Map Size at their maximum; grass and tests stay. Heavy.",
+          .tooltip = "Distances, animation and Shadow Map Size at their maximum; grass and tests stay. Heavy.",
           .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },
       },
       new renodx::utils::settings::Setting{
