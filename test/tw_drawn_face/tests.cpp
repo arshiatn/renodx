@@ -12,8 +12,8 @@
 //        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient (also from spots across a pixel whose neighbour shows another
 //        triangle), short bounce, a path's first ray, the rays toward a kept sample (reuse, shading, ReSTIR GI) at most 0.1 %. PLANTED: the place itself, 1 mm on; a spot not put onto the triangle's plane. Told without a bar, for the
 //        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle.
-//   P3b  the share of the torch rays and of those toward a kept sample that meet the TARGET's own triangle, a ceiling 5 m over a floor, the point on it: at most
-//        0.1 %. PLANTED: not aimed again from where the ray leaves.
+//   P3b  the share of the torch rays (the paths' texel's too), of those toward a kept sample and of the module's toward a path's vertex that meet the TARGET's own
+//        triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not aimed again from where the ray leaves.
 // Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
 #include <windows.h>
 
@@ -102,7 +102,7 @@ struct Functions : ID3DInclude {
   HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
 };
 
-enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE, SPOT, PATH, REUSED_SAMPLE, SHADED_SAMPLE, GI_SAMPLE };
+enum Kind : uint32_t { START, MARK, SUN, TORCH, AMBIENT, BOUNCE, LISTED_TORCH, FROM_THE_PLACE, SPOT, PATH, REUSED_SAMPLE, SHADED_SAMPLE, GI_SAMPLE, VERTEX, TEXEL_TORCH };
 // The asks whose direction is the point the ray goes to.
 constexpr bool ToAPoint(Kind kind) { return kind == TORCH || kind == LISTED_TORCH || kind == REUSED_SAMPLE || kind == SHADED_SAMPLE || kind == GI_SAMPLE; }
 struct Ask {
@@ -313,6 +313,9 @@ void TestTarget(const std::string& source, const std::string& functions) {
       ++found;
     }
     Require(found == 2, "both torch rays are aimed again");
+    text = Changed(text, "  const float vertex_distance = distance(position, start);\n", "  const float vertex_distance = distance(position, surface.position);\n");
+    text = Changed(text, "PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));", "PT_VERTEX_DIRECTION((position - surface.position) / max(vertex_distance, 1e-6f));");
+    text = Changed(text, "        toward_lamp = lamp_point - lamp_start;\n", "        toward_lamp *= lamp_distance;\n");
     text = Changed(text, "    direction = hit - start;\n    reach = length(direction);\n", "    direction *= reach;\n    reach = length(direction);\n");
     return Changed(text, "    direction = EyePlace(sample_position) - start;\n", "    direction = to_sample;\n");
   }();
@@ -322,9 +325,10 @@ void TestTarget(const std::string& source, const std::string& functions) {
     bool conservative;
     double planted_from;  // from this distance on the ray that is not aimed again has to be found
   };
-  constexpr std::array<Row, 6> ROWS = {{{"torch, reuse", TORCH, true, 100.0}, {"torch, shading", TORCH, false, 1000.0}, {"torch, the lights' pass", LISTED_TORCH, false, 1000.0},
+  constexpr std::array<Row, 8> ROWS = {{{"torch, reuse", TORCH, true, 100.0}, {"torch, shading", TORCH, false, 1000.0}, {"torch, the lights' pass", LISTED_TORCH, false, 1000.0},
                                         {"a kept sample, reuse", REUSED_SAMPLE, false, 100.0}, {"a kept sample, shading", SHADED_SAMPLE, false, 1000.0},
-                                        {"ReSTIR GI's kept sample", GI_SAMPLE, false, 1000.0}}};
+                                        {"ReSTIR GI's kept sample", GI_SAMPLE, false, 1000.0}, {"the module's vertex", VERTEX, false, 100.0},
+                                        {"the torch of a paths' texel", TEXEL_TORCH, false, 1000.0}}};
   for (const Row& row : ROWS) {
     std::string shares;
     std::string planted;
@@ -369,6 +373,8 @@ int main(int count, char** arguments) {
     Require(count == 4, "drawn_face.exe <this folder> <src\\games\\twattila> <vk_lod_clusters\\shaders\\render_shading.glsl>");
     const std::filesystem::path twattila = arguments[2];
     const std::string scene = ReadText(twattila / "dlaa_helper" / "rt_scene.hlsli");
+    const std::string paths = ReadText(twattila / "dlaa_helper" / "rt_path.hlsli");
+    const std::string module = ReadText(twattila / "dlaa_helper" / "rt_rtxdi_pt_bridge.hlsli");
     std::string spot = Between(scene, "float3 PixelSpot(", "\n}\n");  // its places by a function: they are no texture here
     for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{"positions[", "PlaceAt("}, {"last)]", "last))"}}) {
       for (size_t at = spot.find(from); at != std::string::npos; at = spot.find(from)) spot.replace(at, from.size(), to);
@@ -377,7 +383,14 @@ int main(int count, char** arguments) {
         Between(scene, "static const float SHADE_RAY_OFFSET", "static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;") + Between(scene, "bool UnpackFace(", "\n}\n")
         + Between(scene, "struct DrawnFace {", "bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_di_surface.hlsli"), "#if defined(LAST_SCENE_PASS)\nbool DiVisible(", "\n}\n")
-        + Between(scene, "bool SampleHidden(", "\n}\n") + "struct RAB_Surface {\n  float3 position;\n  DrawnFace face;\n};\n"
+        + Between(scene, "bool SampleHidden(", "\n}\n") + "struct RAB_Surface {\n  float3 position;\n  float3 origin;\n  float3 behind;\n  float3 normal;\n  DrawnFace face;\n};\n"
+        + Between(module, "#if !defined(PT_VERTEX_CLEARANCE)", "#endif")
+        + Between(module, "bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {", "\n}\n")
+        + Between(paths, "bool LightReaches(float3 surface, float3 direction, float light_distance, float t_min = 0.f) {", "\n}\n")
+        // PathTraceTexel's torch from its pick on, the way and the length as the pick gives them.
+        + "bool TexelLampLit(float3 origin, DrawnFace face, float3 lamp_point) {\n  bool lit = false;\n  float3 toward_lamp = lamp_point - origin;\n"
+          "  float lamp_distance = length(toward_lamp);\n  toward_lamp /= max(lamp_distance, 1e-6f);\n"
+        + Between(paths, "      const bool lamp_under = UnderFace(face, toward_lamp);", "\n#endif\n") + "  return lit;\n}\n"
         + Between(ReadText(twattila / "dlaa_helper" / "rt_gi_bridge.hlsli"), "static const float GI_VISIBILITY_END", ";\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_gi_bridge.hlsli"), "bool GiSampleVisible(", "\n}\n")
         + Between(ReadText(twattila / "dlaa_helper" / "rt_lights.hlsli"), "bool LightRayReaches(", "\n}\n") + "uint Marked(uint face, bool plant) {\n"

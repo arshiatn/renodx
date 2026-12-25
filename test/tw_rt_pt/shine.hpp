@@ -80,6 +80,7 @@ class ShineTest {
   }
 
  private:
+  friend class FaceTest;  // its sums (faces.hpp)
   using Vector = std::array<double, 3>;
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;

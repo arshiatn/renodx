@@ -4,7 +4,8 @@
  */
 
 // The rays a surface pixel sends, written down instead of traced: the helper's own functions (THE_FUNCTIONS: their text cut from
-// rt_scene.hlsli, rt_di_surface.hlsli, rt_gi_bridge.hlsli, rt_lights.hlsli and rt_positions.cs_5_0.hlsl by tests.cpp, with NVIDIA's offsetRay from her file)
+// rt_scene.hlsli, rt_di_surface.hlsli, rt_gi_bridge.hlsli, rt_lights.hlsli, rt_path.hlsli, rt_rtxdi_pt_bridge.hlsli and rt_positions.cs_5_0.hlsl by tests.cpp, with
+// NVIDIA's offsetRay from her file)
 // under a query that only keeps what it is given.
 #define select(condition, yes, no) ((condition) ? (yes) : (no))
 #define vec3 float3
@@ -32,6 +33,14 @@ struct KeptQuery {
 #define SCENE_QUERY(flags) KeptQuery
 #define OCCLUDED_KIND_A_FROM(origin, direction, t_min, t_max, mask) Kept(origin, direction, t_min, t_max)
 #define SURFACE_OCCLUDED_FROM(origin, direction, t_min, t_max) Kept(origin, direction, t_min, t_max)
+#define NEE_OCCLUDED_FROM(origin, direction, t_min, t_max, mask) Kept(origin, direction, t_min, t_max)
+// The module's vertex ray: a surface whose kept starts are its place, the first one, no sky's vertex.
+#define PT_LEAVING_PLACE(surface) ((surface).position)
+#define PT_VERTEX_DIRECTION(direction) (direction)
+#define PT_REACH 1e7f
+#define PT_FIRST_SKY false
+#define RAB_DISTANT_LIGHT_DISTANCE 1.0e7f
+#define RAB_IsSurfaceValid(surface) true
 #define NO_GRASS_SMOKE 0u
 #define RAY_FLAG_NONE 0u
 #define COMMITTED_TRIANGLE_HIT 1u
@@ -116,10 +125,20 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 to_hit = ask.direction - ask.place;
       SampleHidden(ask.place, face, ask.direction, normalize(to_hit), length(to_hit), (ask.kind == 10u) ? REUSE_RAY_OFFSET : SHADE_RAY_OFFSET);
     } else if (ask.kind == 12u) {  // toward ReSTIR GI's
-      RAB_Surface surface;
+      RAB_Surface surface = (RAB_Surface)0;
       surface.position = ask.place;
       surface.face = face;
       GiSampleVisible(surface, ask.direction, REUSE_RAY_OFFSET);
+    } else if (ask.kind == 13u) {  // toward a path's vertex, by the module
+      RAB_Surface surface;
+      surface.position = ask.place;
+      surface.origin = ask.place;
+      surface.behind = ask.place;
+      surface.normal = face.normal;
+      surface.face = face;
+      RAB_GetConservativeVisibility(surface, ask.direction);
+    } else if (ask.kind == 14u) {  // the torch a texel of the paths picked
+      TexelLampLit(ask.place, face, ask.direction);
     } else if (ask.kind == 8u) {
       // The ambient from a spot across the pixel; the pixels beside it on the triangle's plane, as far apart as its slope to the view has them at 2160 lines, but
       // the right one, which shows another triangle: 0.15 of that gap higher.

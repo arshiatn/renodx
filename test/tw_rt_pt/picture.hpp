@@ -227,6 +227,12 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
+  // For the helper's other kernels (faces.hpp): the family's defines in place of the module's, more of b3 and of the constant buffers by name.
+  std::vector<std::string> shared_defines = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
+  uint32_t more_path_flags = 0;
+  uint32_t path_samples = 1;
+  std::map<std::string, std::vector<uint8_t>> more_constants;
+  std::optional<Fault> fault;  // in every kernel run from here on
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -314,8 +320,10 @@ class Picture {
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), more_defines.begin(), more_defines.end());
-    defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
-    if (!file.empty()) {
+    if (file.empty()) {
+      defines.insert(defines.end(), {"UNIFIED_PT", "PATH_REGIR"});  // the picture's own units read the module's functions
+    } else {
+      defines.insert(defines.end(), shared_defines.begin(), shared_defines.end());
       defines.insert(defines.end(), module_defines.begin(), module_defines.end());
     }
     const bool micromaps = form_ != LeafForm::ALPHA_TESTED;
@@ -324,10 +332,11 @@ class Picture {
     }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
+    if (fault) name += " fault: " + fault->file + fault->from + fault->to;
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, fault ? &*fault : nullptr)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -348,7 +357,8 @@ class Picture {
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | more_path_flags,
+                                 .path_samples = path_samples,
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);
@@ -461,7 +471,9 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
-    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
+    std::map<std::string, std::vector<uint8_t>> buffers = {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}};
+    buffers.insert(more_constants.begin(), more_constants.end());
+    return gpu_->Run(kernel->second, bound, buffers,
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 
@@ -776,7 +788,6 @@ class Picture {
   std::string helper_;
   std::string units_;
   std::string include_;
-  std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   Scene last_;
   std::vector<float> corners_;
   std::vector<float> cluster_corners_;  // WriteCluster's

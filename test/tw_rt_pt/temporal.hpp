@@ -551,6 +551,7 @@ class TemporalTest {
   }
 
  private:
+  friend class FaceTest;  // its planes (faces.hpp)
   static void WithoutBoilingFilter(PtConstants* constants) { constants->restirPT.boilingFilter.enableBoilingFilter = 0; }
   static double Share(size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
   static bool Failed(const std::string& what) {
@@ -571,6 +572,14 @@ class TemporalTest {
   static bool OnItsFace(const Stored& path, const Row4& position) {
     const size_t axis = PlaneOf(position);
     return axis != 3 && path.ReconnectionLength() == 2 && std::abs(std::bit_cast<float>(path.words[axis]) - position[axis]) < 1e-3f;
+  }
+
+  // Whether such a path ends on its own pixel's triangle or behind it: from a drawn place a ray under the triangle leaves on its far side (rt_scene.hlsli RayStart),
+  // so without the face rule it goes on behind it.
+  static bool NotBeforeItsFace(const Stored& path, const Row4& position, const Row4& eye) {
+    const size_t axis = PlaneOf(position);
+    const float side = (axis != 3 && eye[axis] >= position[axis]) ? 1.f : -1.f;
+    return axis != 3 && path.ReconnectionLength() == 2 && (std::bit_cast<float>(path.words[axis]) - position[axis]) * side < 1e-3f;
   }
 
   // The picture's own planes as the draws give them, toward the eye; none where the plane is not clear.
@@ -610,6 +619,7 @@ class TemporalTest {
       picture_->module_defines = look.mutant;
       Chain chain(picture_);
       chain.frame.lobes = look.shines;
+      chain.frame.sky_first = look.drawn;  // the light of a ray that goes on behind the ground
       if (!picture_->SetDrawnNormals({}) || !chain.Paths(first_)) return Check(false, "T-0: the new paths");
       if (look.drawn) {  // the same camera's picture again, with its triangles
         chain.Restart(1);
@@ -626,7 +636,7 @@ class TemporalTest {
         if (positions[pixel][3] <= 0.f || !(stored[pixel].Weight() > 0.f) || stored[pixel].ReconnectionLength() != 2) continue;
         ++lit;
         light += stored[pixel].Luminance();
-        if (!OnItsFace(stored[pixel], positions[pixel])) continue;
+        if (!(look.drawn ? NotBeforeItsFace(stored[pixel], positions[pixel], first_.eye) : OnItsFace(stored[pixel], positions[pixel]))) continue;
         const size_t axis = PlaneOf(positions[pixel]);
         ++own;
         own_light += stored[pixel].Luminance();
@@ -636,7 +646,7 @@ class TemporalTest {
         }
         own_inside += inside ? 1 : 0;
       }
-      const std::string text = std::format("T-0 {}: {} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", look.name, own, lit, Share(own, lit), 100. * own_light / light, own_inside);
+      const std::string text = std::format("T-0 {}: {} of {} paths joined at their first hit end on their own pixel's face{} ({:.3f} %, {:.3f} % of the light), {} of them inside it", look.name, own, lit, look.drawn ? " or behind it" : "", Share(own, lit), 100. * own_light / light, own_inside);
       if (look.own) {
         Check(own * 100 >= lit && lit >= 1000, text);
       } else if (look.drawn) {

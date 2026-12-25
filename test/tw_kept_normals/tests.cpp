@@ -8,7 +8,10 @@
 // the water's places and other normals written before them; the reflections' water places over a kept slice (it holds none then); a
 // smaller view in the same textures; a skipped frame, and the frame right after the gap; a frame whose torch request never came; new
 // textures at another size, and the first trace after them (nothing held).
-// Planted faults, on the same bytes: the torches alone read from the paths' slice; both read from the slice of the frame before the last.
+// The paths' reuse (rt_d3d12.hpp last_faces_fit), the condition worked out from the state: no history in the first frame of new textures, one from the second on,
+// at another size the same; none after the frame that first asks for reuse where the trace had kept its places before the normals' texture stood.
+// Planted faults, on the same bytes: the torches alone read from the paths' slice; both read from the slice of the frame before the last; the paths' history without
+// asking whether the slice holds normals.
 // The shaders' own choice of the slice is tw_rt_di's part 35.
 // kept_normals.exe, in the helper's folder
 #define main LifetimeMain
@@ -42,7 +45,8 @@ constexpr Size SMALL_SET = {1280, 720};
 constexpr Size OTHER_SET = {1600, 900};
 constexpr Size SMALL_VIEW = {960, 540};
 
-enum Request : uint32_t { SKIPPED, TORCHES = 1, PATHS = 2, REFLECTIONS = 4, WATER_KEPT = 8, NO_TORCH_REQUEST = 16, IN_SMALL_VIEW = 32, IN_OTHER_SET = 64, TRACE = 128 };
+enum Request : uint32_t { SKIPPED, TORCHES = 1, PATHS = 2, REFLECTIONS = 4, WATER_KEPT = 8, NO_TORCH_REQUEST = 16, IN_SMALL_VIEW = 32, IN_OTHER_SET = 64, TRACE = 128,
+                          RAW_AMBIENT = 256, NO_REUSE = 512 };
 
 // The steps, each a frame (0: a frame without a request), and the tags (a step's number from 1) after them of the slice the next torches read,
 // the paths' newest and the one before it.
@@ -53,6 +57,7 @@ struct Case {
   uint32_t newest = ANY;
   uint32_t before = ANY;
   bool history = true;  // the next trace takes the torches' slice as its last frame's
+  std::optional<bool> reuse = std::nullopt;  // the next frame's paths take the kept paths (none: not asked)
 };
 
 // The camera looks straight down from its own height each frame, so no two frames share a place.
@@ -91,8 +96,8 @@ struct State {
 };
 
 State ReadState(const std::filesystem::path& path) {
-  constexpr std::array<std::string_view, 8> WANTED = {"kept_geo_normals",         "kept_positions",        "ambient_positions", "geo_normals_held", "copied_slice",
-                                                      "previous_positions_slice", "trace_positions_slice", "ambient_frame"};
+  constexpr std::array<std::string_view, 10> WANTED = {"kept_geo_normals",         "kept_positions",        "ambient_positions", "geo_normals_held", "copied_slice",
+                                                       "previous_positions_slice", "trace_positions_slice", "ambient_frame",     "reuse_frame",      "paths_copied_frame"};
   State state;
   std::ifstream file(path, std::ios::binary);
   recording::FileHeader header;
@@ -188,7 +193,7 @@ int main() {
                                                    0.f, -1.f, 0.f, height - NEAR_PLANE, 0.f, -1.f, 0.f, height};
     const bool torches = (step & TORCHES) != 0;
     const uint32_t di_flags = torches ? RT_DI_LIGHTS : 0u;
-    TraceRequest trace = {.flags = RT_SUN_SHADOWS | RT_DETAILS | (torches ? RT_LOCAL_LIGHTS : 0u), .frame = frame, .width = view.width, .height = view.height,
+    TraceRequest trace = {.flags = RT_SUN_SHADOWS | RT_DETAILS | (torches ? RT_LOCAL_LIGHTS : 0u) | (((step & RAW_AMBIENT) != 0) ? RT_AMBIENT_OCCLUSION : 0u), .frame = frame, .width = view.width, .height = view.height,
                           .captures = captures, .view_projection = view_projection, .eye = eye, .di_flags = di_flags};
     if (torches) {
       trace.lights = lights;
@@ -202,7 +207,7 @@ int main() {
     if ((step & PATHS) != 0) {
       answered = TraceBounce(game.context.Get(), {.frame = frame, .width = view.width, .height = view.height, .bounce_width = view.width / 2, .bounce_height = view.height / 2,
                                                   .scale = 2, .rays = 1, .range = 50.f, .view_projection = view_projection, .eye = eye,
-                                                  .path_flags = RT_PATH_TRACING | RT_PATH_REUSE})
+                                                  .path_flags = RT_PATH_TRACING | (((step & NO_REUSE) != 0) ? 0u : RT_PATH_REUSE)})
                  && answered;
     }
     if ((step & REFLECTIONS) != 0) {
@@ -227,9 +232,10 @@ int main() {
   constexpr uint32_t T = TRACE | TORCHES;
   constexpr uint32_t P = TRACE | PATHS;
   constexpr uint32_t W = T | P | REFLECTIONS | WATER_KEPT;
+  constexpr uint32_t A = P | RAW_AMBIENT;  // the trace keeps its places itself
   const std::vector<Case> cases = {
       {.name = "torches alone", .steps = {T, T, T, T, T}, .torches = 5, .newest = NOTHING, .before = NOTHING},
-      {.name = "paths alone", .steps = {T, T, T, P, P, P, P}, .torches = 3, .newest = 7, .before = 6, .history = false},
+      {.name = "paths alone", .steps = {T, T, T, P, P, P, P}, .torches = 3, .newest = 7, .before = 6, .history = false, .reuse = true},
       {.name = "both", .steps = {T | P, T | P, T | P, T | P, T | P}, .torches = 5, .newest = 5, .before = 4},
       {.name = "reflections first", .steps = {T | P, T | P, T | P, T | P, T | REFLECTIONS}, .torches = 5, .newest = 5 + WATER, .before = 4},
       {.name = "water's places kept", .steps = {W, W, W, W}, .torches = 4, .newest = 4, .before = NOTHING},
@@ -238,9 +244,12 @@ int main() {
       {.name = "right after a skipped frame", .steps = {T, T, T, SKIPPED}, .torches = 3, .history = false},
       {.name = "a torch request that never came", .steps = {T, T, T, T | NO_TORCH_REQUEST}, .torches = 3, .history = false},
       {.name = "new textures", .steps = {T, T, T, T | IN_OTHER_SET, T | IN_OTHER_SET, T | IN_OTHER_SET}, .torches = 6},
-      {.name = "the first trace of new textures", .steps = {T, T, T}, .torches = NOTHING, .newest = NOTHING, .before = NOTHING, .history = false},
-      {.name = "paths alone in new textures", .steps = {P, P}, .newest = 2, .before = 1, .history = false},
-      {.name = "paths alone in new textures, resized", .steps = {P | IN_OTHER_SET, P | IN_OTHER_SET}, .newest = 2, .before = 1, .history = false},
+      {.name = "the first trace of new textures", .steps = {T, T, T}, .torches = NOTHING, .newest = NOTHING, .before = NOTHING, .history = false, .reuse = false},
+      {.name = "paths alone in new textures", .steps = {P, P}, .newest = 2, .before = 1, .history = false, .reuse = true},
+      {.name = "paths alone in new textures, resized", .steps = {P | IN_OTHER_SET, P | IN_OTHER_SET}, .newest = 2, .before = 1, .history = false, .reuse = true},
+      {.name = "the first paths of new textures", .steps = {P}, .newest = 1, .history = false, .reuse = true},
+      {.name = "reuse begins beside a kept trace", .steps = {A | NO_REUSE, A | NO_REUSE, A | NO_REUSE, A}, .newest = NOTHING, .before = NOTHING, .history = false, .reuse = false},
+      {.name = "reuse beside a kept trace", .steps = {A | NO_REUSE, A | NO_REUSE, A | NO_REUSE, A, A}, .newest = 5, .before = NOTHING, .reuse = true},
   };
   uint32_t failed = 0;
   for (const Case& run : cases) {
@@ -305,6 +314,17 @@ int main() {
     const bool history = state.Field("ambient_frame") + 1 == at && ((held >> torches) & 1u) != 0;
     good = good && history == run.history;
     std::printf("  the next trace %s them for its history\n", history ? "takes" : "does not take");
+    if (run.reuse) {
+      // rt_d3d12.hpp's condition for PATH_REUSE_HISTORY, by this state: the next request's last frame's slice is the newest here.
+      const bool frames_fit = state.Field("reuse_frame") + 1 == at && state.Field("paths_copied_frame") + 1 == at;
+      const bool reuse = frames_fit && ((held >> newest) & 1u) != 0;
+      good = good && reuse == *run.reuse;
+      std::printf("  the next frame's paths %s the kept ones\n", reuse ? "take" : "do not take");
+      if (std::string_view(run.name) == "reuse begins beside a kept trace") {
+        std::printf("  fault, the slice's normals not asked for: they %s them\n", frames_fit ? "take" : "do not take");
+        good = good && frames_fit;
+      }
+    }
     // Planted faults: the reads that must not find the last frame's normals.
     if (std::string_view(run.name) == "torches alone" || std::string_view(run.name) == "both") {
       const uint32_t wrong_slice = (torches == 2) ? newest : before;
