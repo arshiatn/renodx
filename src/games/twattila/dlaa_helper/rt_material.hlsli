@@ -123,6 +123,10 @@ struct MaterialWords {
   float3x3 placement;  // Turn::BY_ROWS: from the kept positions' space to the world
 };
 
+// normalize() that keeps a zero vector [NV: Donut DonutGeometryHelpers.hlsli:61-65 SafeNormalize]: some of the game's corners have one for a
+// tangent (28 of 98,718 trunk triangles).
+float3 MaterialUnit(float3 v) { return v * rsqrt(max(1.175494351e-38f, dot(v, v))); }
+
 float3 MaterialCodes(uint word) {
   return float3(uint3(word, word >> 8u, word >> 16u) & 0xFFu) * (2.f * MATERIAL_CODE) - 1.f;
 }
@@ -131,7 +135,7 @@ float3 MaterialDirection(uint word) {
   const float2 p = float2(int2(word << 16u, word) >> 16) / 32767.f;
   const float z = 1.f - abs(p.x) - abs(p.y);
   const float fold = max(-z, 0.f);
-  return normalize(float3(p.x + (p.x >= 0.f ? -fold : fold), p.y + (p.y >= 0.f ? -fold : fold), z));
+  return MaterialUnit(float3(p.x + (p.x >= 0.f ? -fold : fold), p.y + (p.y >= 0.f ? -fold : fold), z));
 }
 
 float2 MaterialHalves(uint word) { return f16tof32(uint2(word, word >> 16u)); }
@@ -145,7 +149,7 @@ void MaterialVectors(uint kind, uint4 low, uint4 high, MaterialWords words, out 
     for (i = 0u; i < 3u; ++i) rows[i] = (kind == MATERIAL_KIND_RIGID) ? words.rows[i] : asfloat(words.instance[1u + i]);
     for (i = 0u; i < 3u; ++i) {
       const float3 v = MaterialCodes(packed[i]);
-      vectors[i] = normalize(float3(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v)));
+      vectors[i] = MaterialUnit(float3(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v)));
     }
   } else if (kind == MATERIAL_KIND_BRANCH || kind == MATERIAL_KIND_LEAF) {
     const uint2 halves[3] = {low.yz, uint2(low.w, high.x), high.yz};
@@ -160,12 +164,12 @@ void MaterialVectors(uint kind, uint4 low, uint4 high, MaterialWords words, out 
       vectors[i] = kept ? mul(words.placement, MaterialDirection(packed[i]) * asfloat(lengths[i] << 10u)) : 0.f;
     }
   } else if (kind == MATERIAL_KIND_ROPE) {
-    for (i = 0u; i < 3u; ++i) vectors[i] = normalize(mul(words.placement, MaterialDirection(packed[i])));
+    for (i = 0u; i < 3u; ++i) vectors[i] = MaterialUnit(mul(words.placement, MaterialDirection(packed[i])));
   } else if (kind == MATERIAL_KIND_CAMPAIGN_TREE) {
     vectors[0] = MaterialCodes(packed.x);
     for (i = 1u; i < 3u; ++i) {
       const float3 v = MaterialCodes(packed[i]);
-      vectors[i] = normalize(asfloat(words.instance[0].xyz) * v.x + asfloat(words.instance[1].xyz) * v.y + asfloat(words.instance[2].xyz) * v.z);
+      vectors[i] = MaterialUnit(asfloat(words.instance[0].xyz) * v.x + asfloat(words.instance[1].xyz) * v.y + asfloat(words.instance[2].xyz) * v.z);
     }
   } else {
     vectors[0] = mul(words.placement, asfloat(packed));
@@ -174,7 +178,7 @@ void MaterialVectors(uint kind, uint4 low, uint4 high, MaterialWords words, out 
     if (kind == MATERIAL_KIND_GRASS) {
       // The blades' shrink out again (Turn::GRASS).
       const float shrink = asfloat(low.z) / asfloat(words.instance[0].y) - 1.f;
-      vectors[0] = normalize(vectors[0] + shrink * dot(asfloat(words.instance[2].xyz), vectors[0]) * asfloat(words.instance[1].xyz));
+      vectors[0] = MaterialUnit(vectors[0] + shrink * dot(asfloat(words.instance[2].xyz), vectors[0]) * asfloat(words.instance[1].xyz));
     }
   }
 }
@@ -262,7 +266,7 @@ float3 MaterialWindNormal(MATERIAL_INPUTS inputs, float2 uv, float level, float 
   const float second = 1.f + 0.5f * sin(0.87f * time) * sin(2.5f * time) * sin(0.3f * time);
   const float3 a = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_0, float3(uv + 0.2f * (0.8f * time + 0.8f * first), 0.f), level));
   const float3 b = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_WIND_1, float3(uv + float2(0.5f, 0.2f) * (0.2f * time + 0.5f * second), 0.f), level));
-  return normalize(a + float3(0.4f * second * b.xy, b.z));
+  return MaterialUnit(a + float3(0.4f * second * b.xy, b.z));
 }
 
 // How thick TDD's snow lies on everything, before a surface's own part.
@@ -283,14 +287,14 @@ float MaterialSnowCover(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, 
     const float lit = 0.53f + 0.1f * tangent_y;
     return saturate(30.f * (0.5f * MaterialSnowDepth(snow * snow) + 3.f * snow * min(lit, 1.f - lit) * (2.f - snow) * upright - 1.f));
   }
-  const float3 bent = normalize(normal + 0.1f * MaterialSnowNormal(inputs, hit, 0.0005f).xzy);
-  const float facing = saturate(-dot(normalize(float3(frame.wind.x, -1.f, frame.wind.y)), bent));
+  const float3 bent = MaterialUnit(normal + 0.1f * MaterialSnowNormal(inputs, hit, 0.0005f).xzy);
+  const float facing = saturate(-dot(MaterialUnit(float3(frame.wind.x, -1.f, frame.wind.y)), bent));
   const float cover = saturate(200.f * (facing - (1.f - 0.7f * MaterialSnowDepth(frame.snow * frame.snow))));
   return tdd ? cover : MaterialSmooth(cover);  // TDD's grass: the game's own cover with a straight edge
 }
 
 float3 MaterialSnowDetail(MATERIAL_INPUTS inputs, MaterialFrame frame, MaterialPoint hit) {
-  return normalize(MaterialSnowNormal(inputs, hit, 0.07f) + 2.f * length(frame.wind) * MaterialSnowNormal(inputs, hit, 0.0005f));
+  return MaterialUnit(MaterialSnowNormal(inputs, hit, 0.07f) + 2.f * length(frame.wind) * MaterialSnowNormal(inputs, hit, 0.0005f));
 }
 
 // The campaign's highlight of a chosen army and its grey of a passed one.
@@ -337,7 +341,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   decoded.alpha = ((form & MATERIAL_NO_CLIP) != 0u) ? 1.f : alpha;
   if (unlit) {
     decoded.colour = diffuse.rgb * diffuse.rgb;
-    decoded.normal = normalize(hit.normal);
+    decoded.normal = MaterialUnit(hit.normal);
     return decoded;
   }
   if ((form & MATERIAL_DIVIDES) != 0u) colour /= max(alpha, MATERIAL_LEAST_ALPHA);
@@ -386,7 +390,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     const float dirt_mask = inputs.Sample(MATERIAL_MAP_DIRT_MASK, float3(uv, 0.f), hit.level).w;
     colour = lerp(colour, float3(0.03f, 0.025f, 0.02f), dirt_mask * dirt.w);
     specular *= 1.f - 0.99f * dirt_mask * dirt.w;
-    tangent = normalize(float3(tangent.xy + dirt_mask * (2.f * dirt.xy - 1.f), tangent.z));
+    tangent = MaterialUnit(float3(tangent.xy + dirt_mask * (2.f * dirt.xy - 1.f), tangent.z));
   }
   if ((form & MATERIAL_TILED_DIRT) != 0u) {
     const float4 detail = inputs.Sample(MATERIAL_MAP_DETAIL, float3(tiled, 0.f), tiled_level);
@@ -408,7 +412,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     if (samples) decoded.alpha = burnt.a;
     if (damaged.a < damage || left < 0.f) decoded.alpha = 0.f;
     decoded.fire.burn = burn;
-    tangent = normalize(tangent + MaterialWindNormal(inputs, uv, hit.level, frame.time));
+    tangent = MaterialUnit(tangent + MaterialWindNormal(inputs, uv, hit.level, frame.time));
   } else if ((form & MATERIAL_BLOOD) != 0u) {
     float wet = 0.f;
     [branch] if (blood > 0.f) {
@@ -434,10 +438,10 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     if (samples) decoded.alpha = burnt.a;
   }
 
-  const float3 normal = normalize(hit.normal);
-  const float3 across = normalize(hit.across);
-  const float3 along = normalize(hit.along);
-  float3 world = untextured ? tangent : normalize(across * tangent.x + along * tangent.y + normal * tangent.z);
+  const float3 normal = MaterialUnit(hit.normal);
+  const float3 across = MaterialUnit(hit.across);
+  const float3 along = MaterialUnit(hit.along);
+  float3 world = untextured ? tangent : MaterialUnit(across * tangent.x + along * tangent.y + normal * tangent.z);
   if ((form & MATERIAL_RAIN) != 0u && frame.rain) {
     if ((form & MATERIAL_TDD_WEATHER) != 0u) {
       gloss += 0.3f * frame.rain_gloss;
@@ -461,7 +465,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       reflectance = lerp(reflectance, 0.2f, cover);
       colour = lerp(colour, 0.4f, cover);
       specular = lerp(specular, 1.f, cover);
-      world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min(cover, 1.f - world.y)));
+      world = MaterialUnit(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min(cover, 1.f - world.y)));
     }
   }
 
@@ -479,7 +483,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     specular = lerp(specular, dot(specular, MATERIAL_LUMINANCE).xxx, grey);
   }
   decoded.colour = colour;
-  decoded.normal = normalize(world);
+  decoded.normal = MaterialUnit(world);
   decoded.gloss = gloss;
   decoded.reflectance = reflectance;
   decoded.specular = specular;
@@ -517,15 +521,15 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   decoded.reflectance = gloss_map.y;
   decoded.specular = inputs.Sample(MATERIAL_MAP_SPECULAR, float3(uv, 0.f), hit.level).rgb;
   const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level));
-  const float3 normal = normalize(hit.normal);
-  const float3 across = normalize(hit.across);
-  const float3 along = normalize(hit.along);
-  float3 world = normalize(across * tangent.x + along * tangent.y + normal * tangent.z);
+  const float3 normal = MaterialUnit(hit.normal);
+  const float3 across = MaterialUnit(hit.across);
+  const float3 along = MaterialUnit(hit.along);
+  float3 world = MaterialUnit(across * tangent.x + along * tangent.y + normal * tangent.z);
   // How far out of the crown the leaf hangs. The game darkens its snow with it too, TDD does not.
   const float open = leaf ? max(1.f - pow(max(1.f - lerp(1.f, hit.uv.z, 0.7f), 0.f), 1.5f), 0.f) : 1.f;
   const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
   if (leaf) {
-    world = normalize(lerp(world, float3(0.f, 1.f, 0.f), 0.65f));
+    world = MaterialUnit(lerp(world, float3(0.f, 1.f, 0.f), 0.65f));
     colour.rgb *= MaterialTint(draw.tints, hit.instance[0].x);
     if (frame.rain) {
       decoded.gloss = 0.32f * pow(open, 1.9f);
@@ -547,7 +551,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
       decoded.reflectance = lerp(decoded.reflectance, 0.2f, cover);
       colour.rgb = lerp(colour.rgb, 0.4f, cover);
       decoded.specular = lerp(decoded.specular, 1.f, cover);
-      world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min((leaf ? 0.7f : 1.f) * cover, 1.f - world.y)));
+      world = MaterialUnit(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min((leaf ? 0.7f : 1.f) * cover, 1.f - world.y)));
     }
   }
   if (!tdd) colour.rgb *= open;
@@ -605,7 +609,7 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
     }
   }
   decoded.colour = colour;
-  decoded.normal = normalize(world);
+  decoded.normal = MaterialUnit(world);
   return decoded;
 }
 
@@ -633,7 +637,7 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   }
   decoded.colour = colour.rgb / max(colour.a, MATERIAL_LEAST_ALPHA) * MaterialTint(draw.tints, hit.instance[0].y);
   const float3 world = float3(bent.z * hit.colour.z - bent.x * hit.colour.x, -bent.y, bent.z * hit.colour.w - bent.x * hit.colour.y);
-  decoded.normal = normalize(world);
+  decoded.normal = MaterialUnit(world);
   if (frame.snow > 0.f) {
     float cover;
     if (tdd) {
@@ -642,7 +646,7 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
       const float lit = 0.53f + 0.1f * (grain * (1.f - grain) - 0.16f);
       cover = saturate(30.f * (0.5f * MaterialSnowDepth(snow * snow) + 3.f * snow * (1.f - lit) * (2.f - snow) - 1.f));
     } else {
-      cover = MaterialSnowCover(inputs, form, frame, hit, normalize(world + float3(0.f, 0.1f, 0.f)), 0.f, 1.f);
+      cover = MaterialSnowCover(inputs, form, frame, hit, MaterialUnit(world + float3(0.f, 0.1f, 0.f)), 0.f, 1.f);
     }
     decoded.colour = lerp(decoded.colour, 0.4f, cover);
     decoded.reflectance = 0.2f * cover;
@@ -685,16 +689,16 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
     const float share = ((vertical ? uv.y : uv.x) < 1.f - height.y) ? 0.f : height.x * max(global_alpha, texel.a);
     colour = layer * share + colour * (1.f - share);
   }
-  const float3 tangent = normalize(over + MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv + wind, 0.f), hit.level)));
-  const float3 world = normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + normalize(hit.normal) * tangent.z;
+  const float3 tangent = MaterialUnit(over + MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv + wind, 0.f), hit.level)));
+  const float3 world = MaterialUnit(hit.across) * tangent.x + MaterialUnit(hit.along) * tangent.y + MaterialUnit(hit.normal) * tangent.z;
   const float3 sun = -inputs.BlendConstant(16u).xyz;
-  const float shine = 0.05f * pow(abs(dot(world, normalize(sun + normalize(frame.camera - hit.place)))), 5.f);
+  const float shine = 0.05f * pow(abs(dot(world, MaterialUnit(sun + MaterialUnit(frame.camera - hit.place)))), 5.f);
   const float3 stored = saturate(shine + MaterialCampaign(colour, hit.instance[0].x, hit.instance[0].y) * (0.2f + saturate(dot(world, sun))));
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = opacity;
   decoded.colour = stored * stored;
-  decoded.normal = normalize(world);
+  decoded.normal = MaterialUnit(world);
   return decoded;
 }
 
@@ -707,7 +711,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;
   decoded.colour = diffuse.rgb;
-  decoded.normal = normalize(hit.normal);
+  decoded.normal = MaterialUnit(hit.normal);
   decoded.specular = 1.f;
   if (kind == MATERIAL_KIND_CLOTH) {
     decoded.gloss = 0.1f;
@@ -721,7 +725,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
     const float side = 2.f * uv.x - 1.f;
     const float3 round = sqrt(max(1.f - side * side, 0.f)) * hit.normal + side * hit.across;
     const float4 bent = 2.f * inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level) - 1.f;
-    decoded.normal = normalize(hit.along * bent.x - cross(hit.along, round) * bent.w + round * bent.z);
+    decoded.normal = MaterialUnit(hit.along * bent.x - cross(hit.along, round) * bent.w + round * bent.z);
     decoded.fire_form = FIRE_ROPE;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = diffuse.rgb;
@@ -737,7 +741,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
     const float pattern = pow(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.001f, 0.f), MaterialScaledLevel(hit.level, 10.001f)).x, 2.2f);
     decoded.alpha = diffuse.a * pattern - length(hit.place - frame.camera) * draw.campaign_tree_fade + 0.5f;
     const float3 tangent = MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f), hit.level));
-    decoded.normal = normalize(normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + decoded.normal * tangent.z);
+    decoded.normal = MaterialUnit(MaterialUnit(hit.across) * tangent.x + MaterialUnit(hit.along) * tangent.y + decoded.normal * tangent.z);
   }
   return decoded;
 }
@@ -885,7 +889,7 @@ MaterialNormals MaterialTurnNormals(float3 face, float3 mesh, float3 shading, fl
   normals.face = dot(face, ray) <= 0.f ? face : -face;
   normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? -shading : shading;
   const float away = (max(-EARLIER, dot(ray, normals.shading) + 1e-4f) + EARLIER) / (1.f + EARLIER);
-  normals.shading = normalize(normals.shading - away * ray);
+  normals.shading = MaterialUnit(normals.shading - away * ray);
   return normals;
 }
 
