@@ -1,34 +1,14 @@
 {
- "commit": "fb8639a0b150f7b6f19ec842ec4005947c515460",
- "epoch": 1798177651,
- "asked": 1798177964,
+ "commit": "8ff0a78c13c23cc524bcd6d130a453b188a4aefc",
+ "epoch": 1798164770,
+ "asked": 1798178596,
  "jobs": [
-  {
-   "target": "divinity2originalsindefinitive",
-   "arch": "x64"
-  },
-  {
-   "target": "divinityoriginalsinenhanced",
-   "arch": "x64"
-  },
-  {
-   "target": "expeditionsrome",
-   "arch": "x64"
-  },
-  {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
   {
    "target": "twpharaohdynasties",
    "arch": "x64"
   },
   {
    "target": "twrome2",
-   "arch": "x64"
-  },
-  {
-   "target": "twromeremastered",
    "arch": "x64"
   },
   {
@@ -45,10 +25,6 @@
   },
   {
    "target": "twwarhammer2",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer3",
    "arch": "x64"
   },
   {
