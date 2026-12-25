@@ -718,6 +718,8 @@ struct Host {
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
   std::span<const uint32_t> faded_pixel_shaders;
+  // Pixel shaders (sorted) of the terrain's draws that are the sea's bed (dlaa_bridge.h RT_SEA_FLOOR).
+  std::span<const uint32_t> sea_floor_pixel_shaders;
   // SceneShader::cascade_keep's draws. False: the main view's matrix put in at the shadow vertex shader's cb0[10-13] (Warhammer III), its
   // clip space streamed out. True (Pharaoh: its shadow vertex shaders keep their own view-projection at cb0[9-12] and write each corner's
   // world position to an output): the game's constants stay, the geometry shader takes the main view's matrix at its b0[10-13] and
@@ -4388,7 +4390,12 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // A dynamic draw right after one of its kind (with its opacity mask) joins its capture, the helper takes them as one (the
   // frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
+  const bool sea_floor = shader.terrain && !host.sea_floor_pixel_shaders.empty()
+                         && std::ranges::binary_search(host.sea_floor_pixel_shaders,
+                                                       renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
+                                                                                                  &command.bound_state_cache));
   const uint32_t flags = (shader.terrain ? dlaa_bridge::RT_TERRAIN : 0u) | (dynamic ? dlaa_bridge::RT_DYNAMIC : 0u)
+                         | (sea_floor ? dlaa_bridge::RT_SEA_FLOOR : 0u)
                          | (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed || world_object.read) ? dlaa_bridge::RT_INSTANCED : 0u)
                          | (thin ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
@@ -5175,7 +5182,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
     // A placed draw's swaying copy marked (its rows follow its blocks: never joined to another draw's).
-    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT))
+    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT | dlaa_bridge::RT_SEA_FLOOR))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
         last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word

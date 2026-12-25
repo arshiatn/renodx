@@ -11301,6 +11301,8 @@ class RtScene12 {
   static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
+  static constexpr uint32_t RECORD_GROUND = 32;     // without RECORD_MASKED, whose mask has these bits
+  static constexpr uint32_t RECORD_SEA_FLOOR = 64;  // with RECORD_GROUND
   static constexpr uint32_t RECORD_THIN_TWICE = 16384;
   // Records whose triangles the rays ask about: alpha-tested ones, and cloth, which lets light through [NV: Donut builds
   // every material but its opaque ones so, for RTXDI's ConsiderTransparentMaterial].
@@ -12050,8 +12052,10 @@ class RtScene12 {
   static constexpr uint32_t RECORD_MASK_BITS = 0x7F;
   static_assert((RECORD_MASK_BITS << 16) == dlaa_bridge::RT_MASK_REWRITTEN - (1u << dlaa_bridge::RT_MASK_CHANNEL_SHIFT), "the bits below the bakes' own");
   static_assert((RECORD_LEAF << 16) == 1u << (RECORD_MASK_SHIFT - 1), "the leaves' flag is the last one below the mask's bits");
+  static_assert((((RECORD_GROUND | RECORD_SEA_FLOOR) << 16) & ~(RECORD_MASK_BITS << RECORD_MASK_SHIFT)) == 0, "the ground's flags take the bits that only a mask has");
   static constexpr uint32_t RecordWord(uint32_t mask, uint32_t record_flags) {
-    return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (((mask >> 16) & RECORD_MASK_BITS) << RECORD_MASK_SHIFT);
+    const uint32_t read = (record_flags & RECORD_MASKED) != 0 ? (mask >> 16) & RECORD_MASK_BITS : 0u;
+    return (mask & dlaa_bridge::RT_MASK_ID) | (record_flags << 16) | (read << RECORD_MASK_SHIFT);
   }
   static constexpr uint32_t RecordMask(uint32_t word) { return (word & dlaa_bridge::RT_MASK_ID) | (((word >> RECORD_MASK_SHIFT) & RECORD_MASK_BITS) << 16); }
   // A captured draw's words for rt_scene_data.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl.
@@ -22454,11 +22458,13 @@ class RtScene12 {
   }
 #endif
 
-  // A capture's record flags (rt_scene.hlsli): alpha-tested leaves, thin cloth and sails (v11), smoke, grass, a leaves'
+  // A capture's record flags (rt_scene.hlsli): alpha-tested leaves, thin cloth and sails (v11), smoke, grass, the ground, a leaves'
   // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy).
   static uint32_t RecordFlags(const dlaa_bridge::RtCapture& capture, bool masked, uint32_t version) {
     return (masked ? RECORD_MASKED : 0u) | ((version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0) ? RECORD_THIN : 0u)
            | ((capture.flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE)) == (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE) ? RECORD_THIN_TWICE : 0u)
+           | ((!masked && (capture.flags & dlaa_bridge::RT_TERRAIN) != 0) ? RECORD_GROUND : 0u)
+           | ((!masked && (capture.flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_SEA_FLOOR)) == (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_SEA_FLOOR)) ? RECORD_SEA_FLOOR : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);

@@ -5520,6 +5520,9 @@ bool AttachAddon() {
   host.campaign_metre = 0.04f;
   host.ground_lifted = true;
   host.sun_ao_whole_view = true;
+#ifdef TWATTILA_HIT_MATERIALS
+  host.sea_floor_pixel_shaders = twattila::rt_terrain::SEA_FLOOR;
+#endif
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::ao_readers::Install(AO_READERS);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test

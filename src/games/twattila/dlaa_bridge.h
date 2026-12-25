@@ -452,6 +452,8 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
+// With RT_TERRAIN: the bed of the sea (R-2931), whose shader writes its own colour and no weighted layers: no terrain bake holds it.
+constexpr uint32_t RT_SEA_FLOOR = 262144;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;

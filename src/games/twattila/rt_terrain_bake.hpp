@@ -135,6 +135,9 @@ constexpr auto SHADERS = std::to_array<Shader>({
     {.hash = 0xC4631712, .pass = Pass::JOIN, .join = JOIN_GLOBAL_MESH},
 });
 
+// The sea floor's pixel shaders, sorted: ground that no level holds, they write a finished pixel (rt_terrain_join.hlsli ReadTerrainSeaFloor).
+constexpr auto SEA_FLOOR = std::to_array<uint32_t>({0x11866356, 0x331434C5});
+
 // What a hit's join reads of the game's, in the order of rt_terrain_join.hlsli's TERRAIN_CONSTANTS_* and TERRAIN_MAP_*; the maps' names
 // without their first two letters (s_ or t_, from shader to shader).
 constexpr auto JOIN_CONSTANTS = std::to_array<std::string_view>({

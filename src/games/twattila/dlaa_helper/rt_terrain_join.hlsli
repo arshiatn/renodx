@@ -289,6 +289,23 @@ TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint bl
   return sums;
 }
 
+// The sea floor's own material (rigidterrain's ps_sea_geom, 11866356 and 331434C5), its texture read at the hit as every surface's outside
+// the baker is [REF: dxvk-remix a437ee8 rtx_context.cpp:3012-3066]: its shader writes a finished pixel, no sums. In place of ReadTerrainSums
+// and JoinTerrain. False: its constants are not there.
+bool ReadTerrainSeaFloor(TERRAIN_INPUTS inputs, TerrainHit hit, out TerrainMaterial material) {
+  material = (TerrainMaterial)0;
+  float2 index = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, 404u).xy;  // g_sea_texture_index
+  float slice = (index.x * 4.f) + index.y;
+  float metres = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, (uint)(slice * 0.25f) + 1u).x;
+  if (!(metres > 0.f)) return false;
+  float mip = TerrainMip(inputs, TERRAIN_MAP_DIFFUSE_ARRAY, metres, hit.footprint) + TERRAIN_ARRAY_BIAS;
+  material.colour = saturate(inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(hit.world.xz / metres, slice), mip).rgb);
+  material.base_colour = sqrt(material.colour);
+  material.normal = float3(0.f, 1.f, 0.f);
+  material.specular = 1.f;
+  return true;
+}
+
 // The game's join. The shroud (the player's sight) is left out: a hit is lit, not seen. `join`: a frame's (rt_terrain_bake.hpp's
 // FrameOutput); a frame that drew none has no terrain material to ask for. Each form reads only the maps its shader binds.
 TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, TerrainHit hit) {
