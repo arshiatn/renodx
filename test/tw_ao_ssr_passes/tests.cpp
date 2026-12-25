@@ -40,6 +40,9 @@
 //    same textures over the next two frames of both views; another 3D size makes them that size again. Temporal Smoothing off lets the
 //    histories go, Ray Reconstruction at Full all of them, in Update, before any draw. And the AO of the view is bit for bit the same over
 //    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there).
+// 9. (12-25, OLD50 S1's other half; written before its data) The same edge in twwarhammer2/bitmask_ao.hlsli (Warhammer I to III, Troy, Pharaoh,
+//    Shogun 2): a 5 x 5 picture in an 8 x 8 depth, Level 1 with texels kept past the picture: the sample's own texel and depth; one kept
+//    inside: that one. Within 1e-4. CONTROL: without the test of the kept texel both edge samples fail.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -49,12 +52,16 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <set>
@@ -1024,6 +1031,72 @@ void TestTargets(mock::CommandList* cmd_list) {
   runtime.settings = nullptr;
 }
 
+// 9. AoSamplePosition where a level kept a texel past the picture.
+void TestLevelEdge() {
+  const std::filesystem::path header = std::filesystem::path(__FILE__).parent_path() / ".." / ".." / "src" / "games" / "twwarhammer2" / "bitmask_ao.hlsli";
+  std::ifstream file(header, std::ios::binary);
+  const std::string shipped((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  constexpr std::string_view TEST = "if (any(texel > last))";
+  const size_t place = shipped.find(TEST);
+  Check(place != std::string::npos && shipped.find(TEST, place + 1) == std::string::npos, "9 bitmask_ao.hlsli tests the texel a level kept, once");
+  if (place == std::string::npos) return;
+  constexpr const char* BEFORE = R"(
+struct Settings { float ssao_thickness, units_per_metre, ssao_quality, ssao_directions, ssao_auto_thickness, ssao_exact_depth; };
+static const Settings SI = {0.1f, 1.f, 1.f, 1.f, 0.f, 0.f};
+Texture2D<float> t_depth : register(t0);
+RWTexture2D<float> t_rw_positions : register(u0);
+float AoDepth(float2 uv) { return t_depth.Load(int3(min(uint2(saturate(uv) * 5.f), 4u), 0)); }
+float3 AoViewPosition(float2 uv, float depth) { return float3(uv * 5.f, depth); }
+#line 1
+)";
+  constexpr const char* AFTER = R"(
+[numthreads(3, 1, 1)]
+void main(uint place : SV_DispatchThreadID) {
+  static const float2 PLACES[3] = {float2(4.5f, 4.5f), float2(4.5f, 2.5f), float2(2.5f, 2.5f)};
+  const float3 position = AoSamplePosition(PLACES[place] / 5.f, 1.f / 5.f, DepthLevelsBound(), 1u);
+  for (uint part = 0; part < 3; ++part) t_rw_positions[uint2(place, part)] = position[part];
+}
+)";
+  // The picture's depths in its 5 x 5 texels, 0.75 past it (stale); the level's texels: (2, 2) and (2, 1) kept one past, (1, 1) one inside.
+  constexpr float STALE = 0.75f;
+  std::array<float, 64> depths = {};
+  for (size_t index = 0; index < depths.size(); ++index) depths[index] = (index % 8 < 5 && index / 8 < 5) ? static_cast<float>(index + 1) / 128.f : STALE;
+  const Texture depth = Make(8, 8, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
+  std::array<std::array<uint32_t, 2>, 16> level = {};
+  level[(2 * 4) + 2] = {std::bit_cast<uint32_t>(STALE), 5u | (5u << 16)};
+  level[(1 * 4) + 2] = {std::bit_cast<uint32_t>(STALE), 5u | (2u << 16)};
+  level[(1 * 4) + 1] = {std::bit_cast<uint32_t>(depths[(2 * 8) + 3]), 3u | (2u << 16)};
+  const Texture levels = Make(4, 4, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_SHADER_RESOURCE);
+  context->UpdateSubresource(levels.texture.Get(), 0, nullptr, level.data(), 4 * sizeof(level[0]), 0);
+  const std::array<std::array<float, 3>, 3> wanted = {{{4.5f, 4.5f, depths[(4 * 8) + 4]}, {4.5f, 2.5f, depths[(2 * 8) + 4]}, {3.5f, 2.5f, depths[(2 * 8) + 3]}}};
+  for (const bool planted : {false, true}) {
+    std::string source = shipped;
+    if (planted) source.replace(place, TEST.size(), "if (false)");
+    source = BEFORE + source + AFTER;
+    ComPtr<ID3DBlob> code, errors;
+    const HRESULT compiled = D3DCompile(source.data(), source.size(), header.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0, &code, &errors);
+    if (FAILED(compiled) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    Require(compiled, "bitmask_ao.hlsli's row");
+    ComPtr<ID3D11ComputeShader> shader;
+    Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "bitmask_ao.hlsli's row");
+    const Texture positions = Make(3, 3, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+    context->ClearState();
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, depth.srv.GetAddressOf());
+    context->CSSetShaderResources(41, 1, levels.srv.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, positions.uav.GetAddressOf(), nullptr);
+    context->Dispatch(1, 1, 1);
+    context->ClearState();
+    const std::vector<float> read = ReadTexels<float>(positions.texture.Get());
+    std::array<bool, 3> right = {};
+    for (size_t sample = 0; sample < right.size(); ++sample) {
+      right[sample] = std::ranges::all_of(std::array{0, 1, 2}, [&](int part) { return std::abs(read[(part * 3) + sample] - wanted[sample][part]) <= 1e-4f; });
+    }
+    Check(right == std::array{!planted, !planted, true}, "9 %s: the corner's sample %s, the right edge's %s, one inside %s", planted ? "CONTROL, the test taken out" : "a level's texel past the picture",
+          right[0] ? "right" : "wrong", right[1] ? "right" : "wrong", right[2] ? "right" : "wrong");
+  }
+}
+
 // B4's table: the rows Update gets, what 3.1 says, and what the raw shader's own test does with the same settings.
 void TestUpdateTable() {
   const AoScene scene;
@@ -1166,6 +1239,7 @@ int main() {
   TestTargets(&cmd_list);
   TestUpdateTable();
   TestReplacedHbao();
+  TestLevelEdge();
   context->ClearState();
   ssr::internal::runtime.objects = {};
   filter::internal::runtime.objects = {};

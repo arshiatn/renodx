@@ -41,11 +41,11 @@
 #include "../../utils/command_action_fast.hpp"
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
-#include "./ask_again.hpp"
 #include "./compute_bindings.hpp"
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
 #endif
+#include "./ask_again.hpp"
 #include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
 #include "./device_end.hpp"

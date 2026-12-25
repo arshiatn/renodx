@@ -239,8 +239,8 @@ inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first
     const char* const side = (sdr_applied ? "sdr" : "hdr");
     const bool rows_kept = (state == std::format("{} rows", side));
     const bool unchanged = (rows_kept ? !row_changed() : (state == hashed_state(side)));
-    if (unchanged && !rows_kept) {
-      keep_rows(side);
+    if (unchanged) {
+      keep_rows(side);  // with the rows a newer add-on brought: the player's change of one counts from here on
     }
     if (!unchanged) {
       renodx::utils::settings::WriteGlobalString(PRESET_SWITCH_KEY, "off");

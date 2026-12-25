@@ -694,6 +694,11 @@ int main(int argc, char** argv) {
     for (int index = 0; index < 4; ++index) CHECK(frame(true, true) == every);
     CHECK(pass::kinds[5].sun_only == 16 && !pass::kinds[5].mixed);
     CHECK(frame(true, true).size() == 3);
+    // A frame whose sun draw binds no map, and the same map again: still known.
+    scene::internal::shadow_map.store(0);
+    CHECK(frame(true, true).size() == 3);
+    scene::internal::shadow_map.store(map + 0x40);
+    CHECK(frame(true, true).size() == 3);
     scene::internal::shadow_map.store(map);
     // Rome II (+0x14b84a0, one argument): its pattern not in this DLL, once in Rome II's (when installed); the same
     // learning and turns through its hook.

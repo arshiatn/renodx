@@ -199,8 +199,9 @@ inline bool Update(bool row, bool casters_skipped, bool plugin_hooked = false) {
     kind.calls = 0;
   }
   // The sun's map made again (a new battle, another shadow quality): what was learned of the last one goes. Its first frame's binds
-  // counted as another target's (the sun's draw tells the map, after the casters), which would keep every pass drawn for good.
-  if (const uint64_t map = rt_scene::internal::shadow_map.load(std::memory_order_relaxed); std::exchange(internal::learned_map, map) != map) {
+  // counted as another target's (the sun's draw tells the map, after the casters), which would keep every pass drawn for good. No map in a
+  // frame (0: a sun draw without shadows): what is known stays.
+  if (const uint64_t map = rt_scene::internal::shadow_map.load(std::memory_order_relaxed); map != 0 && std::exchange(internal::learned_map, map) != map) {
     internal::kinds = {};
   }
   if (row && !plugin_hooked && !internal::searched && internal::binds_counted) {
