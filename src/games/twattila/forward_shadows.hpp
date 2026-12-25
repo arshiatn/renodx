@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -27,6 +28,12 @@ namespace twattila::forward_shadows {
 // elsewhere on the water, so here the glitter alone takes it; late_light.hpp gives them their own shadow, on the whole light.
 constexpr std::array<uint32_t, 2> BATTLE_WATER = {0xC9FBACCB, 0x2E9F5935};
 
+// The battle's waters that late_light.hpp alone gives a shadow: the game keeps its own bytes, no draw of theirs binds t49, and only the
+// draw in full shadow reads it. Without a shadow map of their own the placed water meshes, also the plane below Water Quality Ultra
+// and with the game's shadows off (2E69BF8E), and the river with them off, in Shader Model 4.1 and 4.0. Then the sea: Water Quality
+// High and Ultra (2BD86A89, whose shadow map is empty under Shadows Only), Medium, Low, and with the game's shadows off its two.
+constexpr std::array<uint32_t, 8> LATE_WATER = {0x2E69BF8E, 0x52228234, 0x5CB9A865, 0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
+
 // The campaign map's sea in all its builds, the whole of the sun's light at once (one visibility on the whole light sample:
 // RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh). t49 is the sea's own: rt_positions lifts the campaign's pixels
 // under the sea's height up onto it. First the shadow map's readers, then the shadows-off build, then Water Quality Low's
@@ -38,7 +45,7 @@ constexpr std::array<uint32_t, 9> CAMPAIGN_SEA = {
 
 // The census's other sun-lit rows are neither patched nor hooked, the light stays the game's:
 // - units, buildings, leaves: the rays start behind them, not on their own surface (R-2409 part B);
-// - the battle's other 28 waters: as BATTLE_WATER, and nothing binds them yet (R-2409 A5);
+// - the battle's other 20 waters: the open sea's three surfaces and the builds for cards below Shader Model 5 (R-2722), nothing binds them;
 // - the campaign's 3 rivers (179AFACB, 1B25BD46, 8A7CEE80): painted into a map overlay, whose pixels are not the view's;
 // - the campaign's lake (197D701E): nothing shows that it lies at the sea's height, so t49 may be its bed's.
 static_assert(
@@ -46,9 +53,9 @@ static_assert(
       const auto known = [](uint32_t hash) {
         const auto row = std::ranges::find(forward_census::FORWARD_ROWS, hash, &forward_census::ForwardRow::hash);
         return row != forward_census::FORWARD_ROWS.end() && row->family == forward_census::ForwardFamily::WATER
-               && std::ranges::count(BATTLE_WATER, hash) + std::ranges::count(CAMPAIGN_SEA, hash) == 1;
+               && std::ranges::count(BATTLE_WATER, hash) + std::ranges::count(LATE_WATER, hash) + std::ranges::count(CAMPAIGN_SEA, hash) == 1;
       };
-      return std::ranges::all_of(BATTLE_WATER, known) && std::ranges::all_of(CAMPAIGN_SEA, known);
+      return std::ranges::all_of(BATTLE_WATER, known) && std::ranges::all_of(LATE_WATER, known) && std::ranges::all_of(CAMPAIGN_SEA, known);
     }(),
     "each hash is one water row of the census, none twice");
 
@@ -58,7 +65,8 @@ static_assert(
 // - `nvidia`, what ships: one visibility on the whole of the sun's light (RTXPT PathTracerNEE.hlsli, Remix
 //   integrator_direct.slangh). The battle sea reads the sun's colour once more as a mere brightness, for the picture of the
 //   orders on the water: no light, so it stays the game's own, without the shadow and without the sails' colour (t50)
-//   [OURS: NVIDIA's renderers have no such read].
+//   [OURS OP-347: NVIDIA shows an interface in the world unlit (dxvk-remix rtx_instance_manager.cpp:1275-1279); only its
+//   brightness by the sun's colour is the game's].
 // - `game`, the test arm (Install): the strengths of the game's shadowed build; a water that has none takes its family's. The
 //   open sea's three surfaces (2D1628C2, 3E246D7F, 878D129C): the floor .15 is the battle sea's (2BD86A89) [OURS: no shadowed
 //   build of them exists to read it from].
@@ -149,6 +157,12 @@ inline void Install() {
   if (!game_form) {
     screen_space_shadows::PatchForwardShadows(BATTLE_WATER, true, true);
     screen_space_shadows::KeepWholeLight(BATTLE_WATER);
+    screen_space_shadows::KeepWholeLight(LATE_WATER);
+    {
+      // The sea takes late_light.hpp's shadow: none of the readers the log names as lit everywhere (rt_scene.hpp NoteShadowReader).
+      const std::unique_lock lock(rt_scene::internal::runtime.mutex);
+      rt_scene::internal::runtime.reader_shaders.insert(LATE_WATER.begin(), LATE_WATER.end());
+    }
     screen_space_shadows::PatchForwardShadows(CAMPAIGN_SEA, true, true, true);
     rt_scene::InstallShadowReaders(BATTLE_WATER, true);
     rt_scene::InstallShadowReaders(CAMPAIGN_SEA, true);

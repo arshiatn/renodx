@@ -5,8 +5,8 @@
 // dump, with that add-on's arguments (sun_colour_register, PatchForwardShadows's declare_position). `golden` writes each
 // row's output (empty or its size and FNV-1a 64) from the tree before S2 (run.ps1 -Golden <commit>); `check` holds every
 // row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila 64's forward list
-// forward_shadows.hpp's: BATTLE_WATER at the shadow's end, CAMPAIGN_SEA on the whole of the sun's light): exactly those 11
-// change, no other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
+// forward_shadows.hpp's: BATTLE_WATER at the shadow's end, CAMPAIGN_SEA on the whole of the sun's light): exactly the
+// readers at the shadow's end and the shadows-off sun builds change, no other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
 // `draw` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
 // TDD; site_rows.tsv, gen_forward_census.py's join of the design lane's site lists with the census: each reader's bytes,
 // site and whether it loads with TDD):
@@ -2369,14 +2369,16 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("W0 S2 off: %d of %zu rows as golden\n", same, rows.size());
-  // The add-ons' own arguments: only Attila's 2 battle waters and 9 campaign seas and the 24 shadows-off sun builds (R-2042
-  // G2: 8 each in Attila, Thrones and Rome II) change.
+  // The add-ons' own arguments: only the forward readers at the shadow's end (Attila's 2 battle waters and 9 campaign seas,
+  // Warhammer's 12, Warhammer II's 32) and the shadows-off sun builds (R-2042 G2: 8 each in Attila, Thrones and Rome II, 6 each
+  // in Troy and Pharaoh Dynasties, 7 each in Warhammer and Warhammer II, 2 in Warhammer III) change.
   std::set<std::string> expected;
   for (const auto& row : installed) {
     if (row.end_site || row.shadowless) expected.insert(Key(row));
   }
-  if (expected.size() != 2 + 9 + 24) {
-    std::printf("W0: %zu rows at the shadow's end or on the sun's colour, want 2 + 9 + 24: FAIL\n", expected.size());
+  constexpr size_t AT_THE_END = 2 + 9 + 12 + 32, SHADOWS_OFF = (3 * 8) + (2 * 6) + (2 * 7) + 2;
+  if (expected.size() != AT_THE_END + SHADOWS_OFF) {
+    std::printf("W0: %zu rows at the shadow's end or on the sun's colour, want %zu + %zu: FAIL\n", expected.size(), AT_THE_END, SHADOWS_OFF);
     ++failures;
   }
   std::set<std::string> changed;

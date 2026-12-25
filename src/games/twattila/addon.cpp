@@ -5580,7 +5580,7 @@ bool AttachAddon() {
     }
   }
   if constexpr (ATTILA64) {
-    // The battle's plane and river take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
+    // The battle's waters take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
     if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
     twattila::late_light::Install({
         .frame = [] {
@@ -5620,6 +5620,7 @@ bool AttachAddon() {
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
+        .restore_bindings = twattila::object_motion::internal::RestoreBindings,
         .smoke = twattila::smoke_map::OnSurface,
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
