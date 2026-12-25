@@ -51,6 +51,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../../utils/path.hpp"
 #include "../dlaa_bridge.h"
 #include "../rt_material_forms.h"
 #include "./camera_rows.hpp"
@@ -4854,7 +4855,7 @@ class RtScene12 {
           done.notes + done.failed + ((done.notes_unsaid || done.failed_unsaid) ? "a failure found no memory for its words; " : "");
       const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", done.requests, done.first, done.last,
                                               done.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
-                                              done.folder.string(), done.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
+                                              renodx::utils::path::ToUtf8(done.folder), done.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
                                               KeepFree().second);
       std::string line = summary + RecordingRoom(done);
       if (failed.empty() && done.requests != 0) {
@@ -4888,11 +4889,11 @@ class RtScene12 {
       return read_ahead;
     };
     if (requests.empty()) {
-      *report = std::format("no requests in {}", recording.string());
+      *report = std::format("no requests in {}", renodx::utils::path::ToUtf8(recording));
       return false;
     }
     if (!std::filesystem::exists(recording / L"complete.txt", error)) {
-      *report = std::format("{} has no complete.txt: its recording did not finish (the helper's log says why)", recording.string());
+      *report = std::format("{} has no complete.txt: its recording did not finish (the helper's log says why)", renodx::utils::path::ToUtf8(recording));
       return false;
     }
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
@@ -6273,7 +6274,7 @@ class RtScene12 {
   bool StartUses(const std::filesystem::path& folder, std::string* why) {
     use_file_.open(folder / "uses.tsv", std::ios::trunc);
     if (!use_file_) {
-      *why = std::format("{} could not be written", (folder / "uses.tsv").string());
+      *why = std::format("{} could not be written", renodx::utils::path::ToUtf8(folder / "uses.tsv"));
       return false;
     }
     use_file_ << "# renodx resident resource-use log v1 (tools/tw/round_notes/plan_1117/designs/grs_uses_log.md)\n"
@@ -14335,7 +14336,7 @@ class RtScene12 {
         return true;
       }
       if (!disk_stopped_.exchange(true)) {
-        *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
+        *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, renodx::utils::path::ToUtf8(file),
                              known ? "" : ": its free space unknown");
         return false;
       }
@@ -14687,7 +14688,7 @@ class RtScene12 {
       // No census.json and no meta.json (the harness's and the jobs' done marker): the replicate stays unjudged.
       if (disk_stopped_) {
         slow_report_ += std::format("\n[TW reference] {}nothing more written into {} (no meta.json){}",
-                                    disk_stop.empty() ? std::string(STOPPED_EARLIER) : disk_stop, run.folder.string(),
+                                    disk_stop.empty() ? std::string(STOPPED_EARLIER) : disk_stop, renodx::utils::path::ToUtf8(run.folder),
                                     KeepFree().second);
         run.reads.clear();
         return;
@@ -14768,7 +14769,7 @@ class RtScene12 {
           unmatched += std::format("{}'{}'", unmatched.empty() ? "" : ", ", name);
         }
       }
-      slow_report_ += std::format("\n[TW reference] done: {}{}{}", run.folder.string(),
+      slow_report_ += std::format("\n[TW reference] done: {}{}{}", renodx::utils::path::ToUtf8(run.folder),
                                   unmatched.empty() ? std::string() : "; RENODX_TW_REF_FILES names that match no read: " + unmatched, KeepFree().second);
       run.reads.clear();
       return;
@@ -22933,7 +22934,7 @@ class RtScene12 {
     try {
       file->data.resize(error ? 0u : size);
     } catch (const std::bad_alloc&) {
-      *report = std::format("{} could not be read: no memory for its {} bytes", path.string(), size);
+      *report = std::format("{} could not be read: no memory for its {} bytes", renodx::utils::path::ToUtf8(path), size);
       return false;
     }
     // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
@@ -22985,14 +22986,14 @@ class RtScene12 {
     };
     const auto [got, failure] = read_parts(&file->data);
     if (error || size < sizeof(file->header) || got != size) {
-      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", path.string(),
+      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", renodx::utils::path::ToUtf8(path),
                             error ? std::format("its size: error {}", error.value()) : std::string("its size known"), got, file->data.size(), failure, free_commit());
       return false;
     }
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
     if (file->header.magic != recording::MAGIC || !recording::FormatPlayable(file->header.format) || file->header.bridge_version < dlaa_bridge::OLDEST_VERSION
         || file->header.bridge_version > dlaa_bridge::VERSION) {
-      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: formats {} to {}, v{})", path.string(), file->header.format,
+      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: formats {} to {}, v{})", renodx::utils::path::ToUtf8(path), file->header.format,
                             file->header.bridge_version, recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION);
       return false;
     }
@@ -23022,7 +23023,7 @@ class RtScene12 {
           std::memcpy(&columns, bytes.data(), sizeof(columns));
         }
         if (columns == 0 || file->header.format < recording::FORMAT) {
-          *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", path.string(), name, columns, file->header.format);
+          *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", renodx::utils::path::ToUtf8(path), name, columns, file->header.format);
           return false;
         }
         file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
@@ -23039,7 +23040,7 @@ class RtScene12 {
     }
     const auto differs = std::ranges::mismatch(file->data, again).in1;
     *report = std::format(
-        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", path.string(),
+        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", renodx::utils::path::ToUtf8(path),
         chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, size, std::filesystem::file_size(path, error),
         !read_again                         ? std::string("it could not be read again")
         : (differs == file->data.end())     ? std::string("a second read gave the same bytes")
@@ -23061,7 +23062,7 @@ class RtScene12 {
     std::error_code error;
     std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
     for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
-      const std::string name = entry.path().filename().string();
+      const std::string name = renodx::utils::path::ToUtf8(entry.path().filename());
       uint32_t frame = 0;
       uint32_t index = 0;
       if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
@@ -23356,7 +23357,7 @@ class RtScene12 {
     Written(specular_.Get(), DXGI_FORMAT_R16_FLOAT, SPECULAR_OPEN);
     Written(nullptr, DXGI_FORMAT_R8_UNORM, SPECULAR_OCCLUSION);
     planted_environment_ = side;
-    *report += std::format("; the game's environment planted: {} x {} x 6 of {}", side, side, file.string());
+    *report += std::format("; the game's environment planted: {} x {} x 6 of {}", side, side, renodx::utils::path::ToUtf8(file));
     return true;
   }
 

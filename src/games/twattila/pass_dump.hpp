@@ -40,6 +40,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
 #include "./vertex_fetch.hpp"
 
@@ -1077,14 +1078,14 @@ inline void Work() {
     }
     write_file(frame->folder / "uses.tsv", "# frame\tspan\tstem\tkind\tslot\tresource\n" + frame->uses);
     if (!failed.empty()) {
-      Log(std::format("frame {} FAILED ({}): no done.txt, {}", frame->present, failed, frame->folder.string()));
+      Log(std::format("frame {} FAILED ({}): no done.txt, {}", frame->present, failed, renodx::utils::path::ToUtf8(frame->folder)));
       if (frame->disk_floor) {
         std::filesystem::remove_all(frame->folder, error);
         unchecked_bytes = DISK_CHECK_BYTES;
       }
     } else {
       write_file(frame->folder / "done.txt", std::format("{} events, {} copies\n", frame->event_count, frame->copies.size()));
-      Log(std::format("frame {} done ({} events, {} copies, {})", frame->present, frame->event_count, frame->copies.size(), frame->folder.string()));
+      Log(std::format("frame {} done ({} events, {} copies, {})", frame->present, frame->event_count, frame->copies.size(), renodx::utils::path::ToUtf8(frame->folder)));
     }
     if (!frame->draws) {
       const std::unique_lock lock(state.queue_mutex);
@@ -1831,8 +1832,8 @@ inline void Install() {
   if constexpr (sizeof(void*) == 8) {
     internal::UseDrawsEvents(true);
   }
-  internal::Log(std::format("on: {} ({}-bit), marker {}", internal::state.root.string(), sizeof(void*) * 8,
-                            (internal::state.exe_folder / internal::MARKER).string()));
+  internal::Log(std::format("on: {} ({}-bit), marker {}", renodx::utils::path::ToUtf8(internal::state.root), sizeof(void*) * 8,
+                            renodx::utils::path::ToUtf8(internal::state.exe_folder / internal::MARKER)));
 }
 
 // AddonUninit can run under the loader lock (DLL unload): the worker is waited for at most 2 s.

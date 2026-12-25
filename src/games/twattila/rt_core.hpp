@@ -47,6 +47,7 @@
 #include "../../utils/command_action_fast.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/hash.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/shader.hpp"
@@ -7302,7 +7303,7 @@ inline void Update(const Settings& settings) {
     if (GetTickCount64() >= profile.end_time) {
       profile.file.close();
       renodx::utils::log::i(std::format("[Total War] Ray tracing profile: {} frames saved to {} (the helper's requests: tw_rt_profile_helper.csv).",
-                                        profile.frames, profile.path.string()));
+                                        profile.frames, renodx::utils::path::ToUtf8(profile.path)));
     }
   }
   if (runtime.status_line_without_helper && runtime.status_log_time == 0 && !dlaa_bridge::TraceStatus().empty()
@@ -7728,7 +7729,7 @@ inline void StartProfile() {
   profile.path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "tw_rt_profile.csv";
   profile.file.open(profile.path, std::ios::trunc);
   if (!profile.file) {
-    renodx::utils::log::w("[Total War] Ray tracing profile: ", profile.path.string(), " could not be written.");
+    renodx::utils::log::w("[Total War] Ray tracing profile: ", renodx::utils::path::ToUtf8(profile.path), " could not be written.");
     return;
   }
   // left_out_mtexels are texels as they would have been captured, three a triangle for a mesh without its set: not to be compared
@@ -7751,7 +7752,7 @@ inline void StartProfile() {
   profile.set_ticks = runtime.set_ticks.load();
   profile.left_out = runtime.costs.left_out;
   profile.no_room = runtime.costs.no_room;
-  renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", profile.path.string(), "; the game's memory: ", internal::GameMemory(), ".");
+  renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", renodx::utils::path::ToUtf8(profile.path), "; the game's memory: ", internal::GameMemory(), ".");
 }
 
 // Whether ray tracing wants the bridge's textures (the anti-aliasing's DLAA makes them).

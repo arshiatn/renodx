@@ -38,6 +38,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/float16.hpp"
 #include "../../utils/hash.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/state.hpp"
 #include "./anti_aliasing.hpp"
 #include "./rt_core.hpp"
@@ -1083,7 +1084,7 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
             file.close();
             renodx::utils::log::i(std::format("[Total War] Light identity log: window {}, {} read frames ({} bytes) {} {}.", light_id.window,
                                               light_id.frames_logged, light_id.bytes.size(), (file.good() ? "written to" : "NOT written to"),
-                                              path.string()));
+                                              renodx::utils::path::ToUtf8(path)));
             light_id.bytes = {};
           }
           break;

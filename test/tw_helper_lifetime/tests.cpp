@@ -73,6 +73,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 #undef CreateProcessW
 #undef GetExitCodeProcess
 #include "src/games/twattila/dlaa_helper/gpu_completion.hpp"
+#include "src/utils/path.hpp"
 
 // The one end limit of a wait for something that must come (R-607's follow-up, 12-22): each wait ends at its own step (an
 // event, a value, a process's end), however long a loaded PC takes, and only a step that never comes runs into this. What a
@@ -1476,6 +1477,16 @@ int main(int argc, char** argv) {
   };
   Check(agility(L"D:\\Games") == "D:\\Games\\D3D12\\", "the Agility SDK's folder");
   Check(agility(L"D:\\\u6E38").empty() || GetACP() == CP_UTF8, "a folder the code page can not spell: no Agility SDK");
+  // The same folder as text, in UTF-8 on every PC; an unpaired surrogate is no exception either.
+  const auto as_text = [](const wchar_t* folder) -> std::string {
+    try {
+      return renodx::utils::path::ToUtf8(folder);
+    } catch (const std::exception&) {
+      return "threw";
+    }
+  };
+  Check(as_text(L"D:\\\u6E38\\a.txt") == "D:\\\xE6\xB8\xB8\\a.txt" && as_text(L"\xD800") == "\xEF\xBF\xBD" && as_text(L"").empty(),
+        "a folder the code page can not spell: as text");
   std::atomic<bool> stop_held = false;
   std::thread held_thread(RunHeldCalls, &stop_held);
 

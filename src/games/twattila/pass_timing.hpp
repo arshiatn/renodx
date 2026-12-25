@@ -26,6 +26,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
 #include "./pass_dump.hpp"
@@ -258,7 +259,7 @@ inline void Write(ID3D11DeviceContext* context, const D3D11_QUERY_DATA_TIMESTAMP
   const std::string commands_saved = (state.unstamped == 0 ? std::format("{} commands", count)
                                                            : std::format("first {} of {} commands", count, count + state.unstamped));
   state.status = std::format("Saved: {:.2f} ms, {}, {}.", total, commands_saved, path.filename().string());
-  renodx::utils::log::i(std::format("[Total War] Time Each Pass: {:.3f} ms, {}, saved to {}.", total, commands_saved, path.string()));
+  renodx::utils::log::i(std::format("[Total War] Time Each Pass: {:.3f} ms, {}, saved to {}.", total, commands_saved, renodx::utils::path::ToUtf8(path)));
 }
 
 }  // namespace internal

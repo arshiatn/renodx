@@ -34,6 +34,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
 #include "./anti_aliasing.hpp"
@@ -1012,10 +1013,10 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       file.close();
       if (file.fail()) {
         renodx::utils::log::e(std::format("[Total War] Forward census: {} census draws of {} draws, NOT saved: {} could not be written.", state.census.size(),
-                                          state.draws, path.string()));
+                                          state.draws, renodx::utils::path::ToUtf8(path)));
       } else {
         renodx::utils::log::i(std::format("[Total War] Forward census: {} census draws of {} draws, saved to {}.", state.census.size(), state.draws,
-                                          path.string()));
+                                          renodx::utils::path::ToUtf8(path)));
       }
       Clear();
       state.device.Reset();

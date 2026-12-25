@@ -5268,7 +5268,7 @@ bool AttachAddon() {
     if (reshade::get_config_value(nullptr, "ADDON", "LoadFromDllMain", listed.data(), &listed_size)) {
       std::array<wchar_t, MAX_PATH> addon_path = {};
       GetModuleFileNameW(addon_module_handle, addon_path.data(), static_cast<DWORD>(addon_path.size()));
-      const std::string addon_file = std::filesystem::path(addon_path.data()).filename().string();
+      const std::string addon_file = renodx::utils::path::ToUtf8(std::filesystem::path(addon_path.data()).filename());
       for (size_t offset = 0; offset < listed_size && listed[offset] != '\0'; offset += std::strlen(listed.data() + offset) + 1) {
         if (addon_file != listed.data() + offset) continue;
         renodx::utils::log::i("[Total War] 64-bit Attila: ReShade.ini [ADDON] LoadFromDllMain lists this add-on (from the "

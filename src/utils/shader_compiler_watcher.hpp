@@ -62,7 +62,7 @@ struct CustomShader {
   }
 
   [[nodiscard]] std::string GetFileAlias() const {
-    auto filename = file_path.filename().string();
+    auto filename = renodx::utils::path::ToUtf8(file_path.filename());
     auto alias_before_hash = [](const std::string& base) -> std::string {
       if (auto hash_pos = base.rfind("_0x"); hash_pos != std::string::npos) {
         return base.substr(0, hash_pos);
@@ -254,7 +254,7 @@ static CustomShader CompileShader(
     {
       std::stringstream s;
       s << "loadCustomShaders(Compiling file: ";
-      s << entry_path.string();
+      s << renodx::utils::path::ToUtf8(entry_path);
       s << ", hash: " << PRINT_CRC32(shader_hash);
       s << ", target: " << shader_target;
       s << ")";
@@ -270,7 +270,7 @@ static CustomShader CompileShader(
       custom_shader.compilation = exception;
       std::stringstream s;
       s << "loadCustomShaders(Compilation failed: ";
-      s << entry_path.string();
+      s << renodx::utils::path::ToUtf8(entry_path);
       s << ", " << custom_shader.GetCompilationException().what();
       s << ")";
       reshade::log::message(reshade::log::level::warning, s.str().c_str());
@@ -284,7 +284,7 @@ static CustomShader CompileShader(
     custom_shader.compilation = exception;
     std::stringstream s;
     s << "loadCustomShaders(Failed to load file: ";
-    s << entry_path.string();
+    s << renodx::utils::path::ToUtf8(entry_path);
     s << ", " << custom_shader.GetCompilationException().what();
     s << ")";
     reshade::log::message(reshade::log::level::warning, s.str().c_str());
@@ -306,7 +306,7 @@ static bool CompileCustomShaders() {
   };
 
   auto parse_stage_target_and_hash = [&](const std::filesystem::path& entry_path, const char* suffix, std::string& out_target, std::string& out_hash) {
-    const auto& filename = entry_path.filename().string();
+    const auto& filename = renodx::utils::path::ToUtf8(entry_path.filename());
     const auto suffix_pos = filename.rfind(suffix);
     if (suffix_pos == std::string::npos || suffix_pos == 0) return false;
     const auto before_suffix = filename.substr(0, suffix_pos);
@@ -337,7 +337,7 @@ static bool CompileCustomShaders() {
          ++iterator) {
       const auto& entry = *iterator;
       if (entry.is_directory()) {
-        const auto folder_name = entry.path().filename().string();
+        const auto folder_name = renodx::utils::path::ToUtf8(entry.path().filename());
         if (!folder_name.empty() && folder_name.front() == '.') {
           iterator.disable_recursion_pending();
           continue;
@@ -366,7 +366,7 @@ static bool CompileCustomShaders() {
       const bool is_slang = entry_path.extension().compare(".slang") == 0;
       if (!is_hlsl && !is_cso && !is_spv && !is_glsl && !is_slang) continue;
 
-      auto basename = entry_path.stem().string();
+      auto basename = renodx::utils::path::ToUtf8(entry_path.stem());
       std::string hash_string;
       std::string shader_target;
       bool compile_glsl_to_spirv = false;
@@ -385,7 +385,7 @@ static bool CompileCustomShaders() {
       } else if (is_slang) {
         if (!parse_stage_target_and_hash(entry_path, ".slang", shader_target, hash_string)) continue;
       } else if (is_glsl) {
-        const auto filename = entry_path.filename().string();
+        const auto filename = renodx::utils::path::ToUtf8(entry_path.filename());
         const bool is_opengl_spirv = filename.ends_with(".gl.glsl");
         const bool is_vulkan_spirv = filename.ends_with(".vk.glsl");
         bool has_stage_suffix = false;
@@ -444,7 +444,7 @@ static bool CompileCustomShaders() {
         std::stringstream s;
         s << "CompileCustomShaders(Invalid shader hash: ";
         s << hash_string;
-        s << ", at " << entry_path;
+        s << ", at " << renodx::utils::path::ToUtf8(entry_path);
         s << ")";
         reshade::log::message(reshade::log::level::warning, s.str().c_str());
         continue;
@@ -454,7 +454,7 @@ static bool CompileCustomShaders() {
         std::stringstream s;
         s << "CompileCustomShaders(Ignoring duplicate shader: ";
         s << PRINT_CRC32(shader_hash);
-        s << ", at " << entry_path;
+        s << ", at " << renodx::utils::path::ToUtf8(entry_path);
         s << ")";
         reshade::log::message(reshade::log::level::warning, s.str().c_str());
         continue;
@@ -495,7 +495,7 @@ static bool CompileCustomShaders() {
       auto log_compilation_failed = [&]() {
         std::stringstream s;
         s << "loadCustomShaders(Compilation failed: ";
-        s << entry_path.string();
+        s << renodx::utils::path::ToUtf8(entry_path);
         s << ", " << custom_shader.GetCompilationException().what();
         s << ")";
         reshade::log::message(reshade::log::level::warning, s.str().c_str());

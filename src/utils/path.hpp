@@ -89,6 +89,16 @@ static std::filesystem::path GetDumpOutputPath() {
   return GetOutputSubdirectory(default_dump_subdirectory);
 }
 
+// `path` as text for a log line or the overlay, which take UTF-8. Never throws: path::string() does where the PC's code page has
+// no such letter (a Cyrillic or Chinese folder on a Western Windows), and nothing above an add-on event catches it.
+static std::string ToUtf8(const std::filesystem::path& path) {
+  const std::wstring& wide = path.native();
+  const int wide_size = static_cast<int>(wide.size());
+  std::string text(WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, nullptr, 0, nullptr, nullptr), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, text.data(), static_cast<int>(text.size()), nullptr, nullptr);
+  return text;
+}
+
 static bool CheckExistsFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return file.good();

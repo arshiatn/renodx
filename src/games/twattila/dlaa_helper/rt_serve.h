@@ -32,6 +32,7 @@
 #include <variant>
 #include <vector>
 
+#include "../../../utils/path.hpp"
 #include "../dlaa_bridge.h"
 #include "./rt_recording.h"
 
@@ -547,7 +548,7 @@ class Resident {
     });
     std::string why;
     if (!Load(&why)) {
-      options_.log(std::format("[TW resident] FAILED to load {}: {}", options_.recording.string(), why));
+      options_.log(std::format("[TW resident] FAILED to load {}: {}", renodx::utils::path::ToUtf8(options_.recording), why));
       return 1;
     }
     SetState("idle");
@@ -560,7 +561,7 @@ class Resident {
         uint32_t later = UINT32_MAX;
         for (const auto& entry : std::filesystem::directory_iterator(options_.control, error)) {
           uint32_t n = 0;
-          if (const std::string name = entry.path().filename().string(); sscanf_s(name.c_str(), "cmd_%u.json", &n) == 1 && name == std::format("cmd_{}.json", n)
+          if (const std::string name = renodx::utils::path::ToUtf8(entry.path().filename()); sscanf_s(name.c_str(), "cmd_%u.json", &n) == 1 && name == std::format("cmd_{}.json", n)
                                                                           && n > expect) {
             later = std::min(later, n);
           }
@@ -728,7 +729,7 @@ class Resident {
         {"protocol", PROTOCOL},
         {"pid", GetCurrentProcessId()},
         {"start", start_},
-        {"recording", options_.recording.string()},
+        {"recording", renodx::utils::path::ToUtf8(options_.recording)},
         {"build_hash", build_hash_},
         {"state", state_},
         {"vram", {{"usage_mb", static_cast<double>(memory.CurrentUsage) / (1 << 20)}, {"budget_mb", static_cast<double>(memory.Budget) / (1 << 20)}}},
@@ -1039,7 +1040,7 @@ class Resident {
         std::ifstream file(path, std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         if (!file || !ParseLightAnimation(text, &frames, &light_off, &why)) {
-          return {.status = "REFUSED", .error = why.empty() ? std::format("{} could not be read", path.string()) : why};
+          return {.status = "REFUSED", .error = why.empty() ? std::format("{} could not be read", renodx::utils::path::ToUtf8(path)) : why};
         }
         hash = Sha256(std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
       }
@@ -1152,11 +1153,11 @@ class Resident {
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
       if (!entry.is_regular_file(error)) continue;
-      files.push_back(entry.path().filename().string());
+      files.push_back(renodx::utils::path::ToUtf8(entry.path().filename()));
       bytes += entry.file_size(error);
     }
     std::ranges::sort(files);
-    return {{"folder", folder.string()}, {"files", files}, {"bytes", bytes}};
+    return {{"folder", renodx::utils::path::ToUtf8(folder)}, {"files", files}, {"bytes", bytes}};
   }
 
   Reply Configure(const nlohmann::json& args) {

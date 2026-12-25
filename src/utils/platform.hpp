@@ -346,7 +346,7 @@ static std::filesystem::path GetCurrentProcessPath() {
 }
 
 static bool UpdateReadOnlyAttribute(const std::filesystem::path& file_path, bool set_readonly) {
-  DWORD attributes = GetFileAttributes(file_path.string().c_str());
+  DWORD attributes = GetFileAttributesW(file_path.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES) {
     return false;  // File not found or error retrieving attributes
   }
@@ -357,7 +357,7 @@ static bool UpdateReadOnlyAttribute(const std::filesystem::path& file_path, bool
     attributes &= ~FILE_ATTRIBUTE_READONLY;  // Remove read-only attribute
   }
 
-  if (!SetFileAttributes(file_path.string().c_str(), attributes)) {
+  if (!SetFileAttributesW(file_path.c_str(), attributes)) {
     return false;  // Failed to set attributes
   }
 

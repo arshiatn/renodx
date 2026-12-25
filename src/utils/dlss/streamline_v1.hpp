@@ -37,6 +37,7 @@
 #include "../../../external/reshade/source/dxgi/dxgi_swapchain.hpp"
 #include "../format.hpp"
 #include "../iat_hook.hpp"
+#include "../path.hpp"
 #include "../resource.hpp"
 
 // https://github.com/NVIDIAGameWorks/Streamline/blob/main/docs/ProgrammingGuide.md
@@ -105,10 +106,10 @@ SL_API bool hooked_slInit(const sl1::Preferences& pref, int applicationId = sl1:
         break;
       } else {
         auto path = std::filesystem::path(item);
-        s << path.string();
+        s << renodx::utils::path::ToUtf8(path);
       }
     }
-  s << ", pathToLogsAndData: " << (pref.pathToLogsAndData != nullptr ? std::filesystem::path(pref.pathToLogsAndData).string() : "");
+  s << ", pathToLogsAndData: " << (pref.pathToLogsAndData != nullptr ? renodx::utils::path::ToUtf8(std::filesystem::path(pref.pathToLogsAndData)) : "");
   s << ", flags:";
   bool has_flag = false;
   if (pref.flags & sl1::PreferenceFlags::ePreferenceFlagDisableCLStateTracking) {
