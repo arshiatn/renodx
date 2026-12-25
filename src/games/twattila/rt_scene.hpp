@@ -3875,7 +3875,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Far Water From Waves (Experimental)",
             .section = section,
-            .tooltip = "Far rivers reflect as rough water, not as glitter: all their waves count.\n"
+            .tooltip = "Far rivers reflect as rough water, without specks: all their waves count.\n"
                        "All reflections then follow NVIDIA's form (their own sky, wider on rough things), and Reuse rests.\nHeavier.",
             .labels = {"Off", "On"},
             .is_enabled = [sliders, aa] {

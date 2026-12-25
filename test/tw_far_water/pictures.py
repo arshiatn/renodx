@@ -1,8 +1,8 @@
 # Far rivers as the reflections see them, out of the test's drawings: pictures.py <river folder with sky.bin> <test's out> <pictures folder>
-# far_<view>.png, four panels: the game's one wave a pixel | the sky by the waves' spread, the amount of reflection by the one wave (Far Water From Waves
+# far_<view>.png, four panels: the game's one wave a pixel under its two blurs | the sky by the waves' spread, the amount of reflection by the one wave (Far Water From Waves
 # before 12-25) | the amount by the spread too (the row now, water_lobe.hlsli WaterAmount) | every wave in the pixel, the truth.
 # pair_<view>.png: the first over the third, the row off and on. The recorded day's sky, a made dark bank; no ground, sun or men: the reflection alone over a
-# dark water. The amount is the reflection pass's own (ssr01_0x47D75349), not the river shader's, which the game takes without its reflections.
+# dark water, before DLSS: the row off is one frame, the others the mean of many rays. The amount is the reflection pass's own (ssr01_0x47D75349), not the river shader's, which the game takes without its reflections.
 import json, sys
 from pathlib import Path
 import numpy as np
@@ -72,6 +72,21 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
     waves_share = top / bottom
     _, gx, gy, gz = mirrored(vx, vy, vz, ox, oz); game_share = share(vx, vy, vz, gx, gy, gz)
     assert not own[words[..., 0] != 0][:, 1].any()  # the wave's map has no y: rebuilt above
+    half = np.stack([vx + gx, vy + np.abs(gy), vz + gz], -1); half /= np.abs(half).max(-1, keepdims=True)
+    code = np.float32(np.round((half * .5 + .5) * 255) / 255)  # the G-buffer's normal as the river's shader writes it, 8 bits
+    def game_blur(image, axis):  # the game's reflections_blur_x (down) and _y (across): the row off keeps them, the whole reflections have none
+        def at(a, down, right):
+            y, x = np.mgrid[0:h, 0:w].astype(np.float32); y, x = y + down, x + right; j, i = np.floor(y).astype(np.int32), np.floor(x).astype(np.int32); fy, fx = (y - j)[..., None], (x - i)[..., None]
+            texel = lambda dy, dx: a[np.clip(j + dy, 0, h - 1), np.clip(i + dx, 0, w - 1)]
+            return (texel(0, 0) * (1 - fx) + texel(0, 1) * fx) * (1 - fy) + (texel(1, 0) * (1 - fx) + texel(1, 1) * fx) * fy
+        unit = lambda n: (n * 2 - 1) / np.linalg.norm(n * 2 - 1, axis=-1, keepdims=True)
+        step = 1.9 * (1 - (1 - np.clip(.88 * (2 + 5) / far, 0, 1)) ** 2) + .1  # ssr01's o1.x: roughness x the engine's two radii / depth
+        total, weights = 0., 0.
+        for tap, weight in zip(range(-4, 5), (.05, .09, .12, .15, .16, .15, .12, .09, .05)):
+            side = .5 * np.sign(tap); down, right = (side + tap * step, side) if axis == 0 else (side, side + tap * step)
+            alike = np.clip(((unit(at(code, down, right)) * unit(code)).sum(-1) - .98) / .02, 0, 1); k = weight * (alike * alike * (3 - 2 * alike) if tap else np.ones((h, w), np.float32))
+            total = total + at(image, down, right) * k[..., None]; weights = weights + k
+        return np.float32(total / weights[..., None])
     def facets():
         for part in range(64):
             fx, fz = [(p + e) for p, e in zip(place(X + (part % 4 + rng.random()) / 4, Y + (part + rng.random()) / 64)[::2], eye[::2])]
@@ -80,7 +95,7 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
                 t = normal_map[np.floor(v * 512).astype(np.int64) % 512, np.floor(u * 512).astype(np.int64) % 512]
                 sx, sy, sz = sx + k * t[..., 0], sy + k * np.sqrt(np.maximum(1 - t[..., 0] ** 2 - t[..., 1] ** 2, 0)), sz + k * t[..., 1]
             yield np.float32(sx / sy), np.float32(sz / sy)
-    panels = {'the row off: one wave a pixel': light(gx, np.abs(gy), gz) * game_share[..., None],
+    panels = {'the row off: one wave a pixel, the game\'s blur': game_blur(game_blur(light(gx, np.abs(gy), gz), 0), 1) * game_share[..., None],
               'the sky from all waves, the amount from one': gathered(lobe, fixed=game_share),
               'the row on: sky and amount from all waves in the pixel': gathered(lobe, fixed=waves_share),
               'the truth: every wave in the pixel': gathered(facets(), lambda seen: np.maximum(seen, 0))}
@@ -98,6 +113,6 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
             on.paste(Image.fromarray((shown * 255 + .5).astype(np.uint8)), (left, top + 40)); ImageDraw.Draw(on).text((left + 10, top + 6), title, fill='black', font_size=24)
         off = np.abs(grey[title] - grey['the truth: every wave in the pixel'])
         print(name, title, f'light {grey[title][water].mean():.3f}, off the truth {off[water].mean():.3f}; far away {grey[title][away].mean():.3f}, {off[away].mean():.3f}; near {grey[title][near].mean():.3f}, {off[near].mean():.3f};', 'mean', np.round(colour[water].mean(0) * level, 3), 'pixel to pixel', round(float(np.abs(np.diff(colour.mean(-1), axis=1))[water[:, 1:]].mean() * level), 4))
-    one, true = (grey[title][near].mean() for title in ('the row off: one wave a pixel', 'the truth: every wave in the pixel'))
+    one, true = (grey[title][near].mean() for title in ('the row off: one wave a pixel, the game\'s blur', 'the truth: every wave in the pixel'))
     assert abs(one - true) < .01, (name, one, true)  # near by a pixel holds one wave: the row off is the truth there
     sheet.save(to / f'far_{name}.png'); pair.save(to / f'pair_{name}.png')
