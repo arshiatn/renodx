@@ -21,7 +21,7 @@ cbuffer Paths : register(b3) {
   uint path_bounces;
   uint path_samples;
   float bounce_range;      // metres
-  float reflection_range;  // metres (specular occlusion's reach)
+  float reflection_range;  // metres (the reach of the specular occlusion's rays round the normal)
   float sky_range;         // metres: what blocks Path-Traced Ambient's sky (the AO's reach, as Ray-Traced AO); the reflections'
                            // request with Reflection Reuse from ReSTIR GI: the reservoirs' reach (rt_d3d12.hpp reuse_reach_)
   uint previous_square_root;  // 1: last frame's colour holds the light's square root (rt_path.hlsli PreviousLight)

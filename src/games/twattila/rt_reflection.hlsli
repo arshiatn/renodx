@@ -5,7 +5,7 @@
 
 // Ray-traced reflections and specular occlusion in the games' reflection passes (rt_scene.hpp BindReflections; the
 // helper's rt_path.hlsli traces them at the render pixels): t47 the rays' light and the share of samples that met a
-// surface (bound only with Ray-Traced Reflections on), t46 the share of the lobe open (bound with Specular Occlusion on;
+// surface (bound only with Ray-Traced Reflections on), t46 the share of the surface's sky open (bound with Specular Occlusion on;
 // 1 where the reflections were traced). Where the rays met something their light replaces the screen-space march; the
 // game's environment, dimmed by t46, stays for the rest (the sky; the rougher surfaces they leave to it).
 // Attila (RENODX_ATTILA_REFLECT, its shared.h) also has the whole reflections (rt_reflection_flags.y): rays at every
@@ -63,7 +63,7 @@ bool SsrNvidiaBound() {
 #endif
 }
 
-// The environment where the lobe is open (1 when the occlusion is not bound).
+// The environment by the share of the surface's sky that is open (1 when the occlusion is not bound).
 float3 RtOccludedEnvironment(float2 render_pixel, float3 environment) {
   uint width, height;
   t_rt_specular_occlusion.GetDimensions(width, height);

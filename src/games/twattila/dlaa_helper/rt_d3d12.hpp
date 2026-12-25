@@ -5417,6 +5417,14 @@ class RtScene12 {
       *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
       return false;
     }
+    // RENODX_TW_PLAY_REFLECTION_RANGE=<1 to 200 metres> (tests): every reflections request's occlusion reach, as the add-on sends
+    // it. Unset: as recorded.
+    std::optional<uint32_t> occlusion_range;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_REFLECTION_RANGE", &occlusion_range, report)) return false;
+    if (occlusion_range.has_value() && (*occlusion_range < 1 || *occlusion_range > 200)) {
+      *report = std::format("RENODX_TW_PLAY_REFLECTION_RANGE is not 1 to 200 metres: {}", *occlusion_range);
+      return false;
+    }
     // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
     // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
     std::optional<uint32_t> lift;
@@ -5685,6 +5693,12 @@ class RtScene12 {
             if (loop == 0) {
               flags += std::format("; {}: bounce range {} m -> {} m, its sky's {} m -> {} m", playback_.requests[index].path.filename().string(),
                                    recorded_range, *bounce_range, recorded_sky_range, *bounce_range);
+            }
+          }
+          if (occlusion_range.has_value() && playback_.requests[index].header.request == 3) {
+            const float recorded_range = std::exchange(block->rt_reflection_range, static_cast<float>(*occlusion_range));
+            if (loop == 0) {
+              flags += std::format("; {}: reflections' occlusion {} m -> {} m", playback_.requests[index].path.filename().string(), recorded_range, *occlusion_range);
             }
           }
           if (path_bounces.has_value()) {

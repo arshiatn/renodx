@@ -884,7 +884,7 @@ struct Shared {
   // `rt_path_flags` (0: v7's Light Bounce trace). With RT_PATH_TRACING the Light Bounce request (2) path traces its
   // texels (`rt_path_bounces` surfaces past the first, `rt_path_samples` paths a texel). A request of its own
   // (`rt_request` 3) traces the reflections (GGX samples of each render pixel's lobe, `rt_path_samples` of them) and the
-  // specular occlusion (the share of the lobe open within `rt_reflection_range` metres) into `rt_reflection` (RGBA16F:
+  // specular occlusion (the share of the surface's sky, a cosine half sphere, open within `rt_reflection_range` metres) into `rt_reflection` (RGBA16F:
   // reflected light, the share of samples that met a surface) and `rt_specular` (R8: 1 open), both at the textures'
   // size (opened with the others; 0: off). Both read the Ray Reconstruction guides (`rt_guides` 1: written this frame)
   // and the DLAA input `color` (it still holds last frame's scene colour: hits last frame saw take theirs); the helper

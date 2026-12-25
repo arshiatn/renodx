@@ -6762,7 +6762,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
         .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
-        .reflection_range = 10.f * internal::RangeScale(),
+        // The occlusion's rays round the normal, NVIDIA's reach with NVIDIA's ray [NV: RTXPT v1.9.0 SampleUI.h:365].
+        .reflection_range = 50.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
         .jitter = runtime.traced_jitter,
         .eye = runtime.eye,

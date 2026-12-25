@@ -18,7 +18,7 @@
 //   apply follow as with its screen-space trace (its texels: the light arriving, the distance from the camera).
 // - Reflections: GGX samples of each pixel's lobe (a mirror ray for smooth surfaces) with the same paths; their light and
 //   the share of samples that met a surface, accumulated over frames by world position; specular occlusion: the share
-//   of the lobe open within reflection_range.
+//   of cosine-weighted rays round the pixel's normal that are open within reflection_range (the surfaces no ray draws).
 // World units: metres, y up.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
@@ -4681,10 +4681,9 @@ void ReflectPixel(uint2 id) {
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
   uint met = 0u;
-  // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
-  // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
-  // 0.990 at the default lobe's rough end, 0.50 at Squared Lobe's roughness 1 head-on, and under a roof the game's sky in
-  // the rest (reference suite I5, test/tw_rt_open_sky). `bounded`: every draw, after the loop x the lobe's mean weight.
+  // The share that met is of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none there).
+  // Of the sample count it was the lobe's share above the horizon: under a roof the game's sky in the rest (reference suite
+  // I5, test/tw_rt_open_sky). `bounded`: every draw, after the loop x the lobe's mean weight. The open share is of the rays.
   float lobe = 0.f;
   float open = 0.f;
   // Reflection Reuse from ReSTIR GI (below): the draws the rays took (redraws too: the rays' light over them is the lobe's
@@ -4704,6 +4703,22 @@ void ReflectPixel(uint2 id) {
     // today's.
     draw = NrdLanePoint(NRD_SITE_REFLECT, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(width, height), sample, samples, DIM_GGX + sample * 2u, draw);
 #endif
+    // Where the game or the screen draws the reflection: the occlusion of the environment under it, one cosine-weighted ray round
+    // the pixel's normal, the same at every roughness; below the surface's own plane it meets that surface [NV: RTXPT v1.9.0
+    // Rtxpt/Shaders/IntroSample/RTAOTrace.hlsl:63-93, DeferredLightingCombine.hlsl:87; its reach SampleUI.h:365]. Along the
+    // reflection instead, armour and walls seen from above meet their own ground and lose nearly all of it.
+    // MUTANT_REFLECT_OCCLUSION_LOBE (tests): along the reflection.
+    if (occlusion && !nrd_occlusion) {
+#if defined(MUTANT_REFLECT_OCCLUSION_LOBE)
+      const float3 around = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw, cap_k);
+#else
+      const float3 around = CosineDirection(facing_normal, draw.x, draw.y);
+#endif
+      draws += 1.f;
+      lobe += 1.f;
+      if (!(fold && dot(around, surface_normal) < 0.f) && !OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) open += 1.f;
+      continue;
+    }
     float3 direction = mirror ? reflect(-view, normal) : GgxDirection(basis, view, view_local, alpha, draw, cap_k);
     float n_dot_l = dot(normal, direction);
     draws += 1.f;
@@ -4795,8 +4810,6 @@ void ReflectPixel(uint2 id) {
       open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                   ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
                   : 1.f;
-    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
-      open += weight;
     }
   }
   const bool sent = lobe > 0.f;  // a draw stayed above the horizon: a ray left (`lobe` is another number below)
@@ -4804,12 +4817,12 @@ void ReflectPixel(uint2 id) {
   // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
   // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
   // and showed the game's environment undimmed: 1.5 to 6.2 % of the pixels, a bias toward it (R-2322 Y12, d7hb M1). A
-  // mirror's and NRD's occlusion: the plain mean. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
+  // mirror's and the occlusion: the plain mean. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
   if (bounded) {
 #if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
     lobe = draws;
 #else
-    lobe = draws * ((mirror || nrd_occlusion) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
+    lobe = draws * ((mirror || occlusion) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
 #endif
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
@@ -5026,11 +5039,9 @@ void ReflectPixel(uint2 id) {
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
-  // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
-  // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
-  // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
-  // mean would be dark [OURS: NVIDIA has no raw occlusion signal for Ray Reconstruction]; under NRD the mean normalized hit
-  // distance.
+  // The share of the surface's sky that is open: where the rays were traced what they met stands in for it (the reflection pass
+  // dims the rest by this too: 1) [NV: RTXPT v1.9.0 IntroSample.cpp:167-172: no occlusion beside traced reflections], without
+  // Specular Occlusion 1; under NRD the mean normalized hit distance.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
   // NRD's hit distance: the nearest of the pixel's own rays (its SpecHitDistAveraging; the mean is farther, and REBLUR
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe
@@ -5062,21 +5073,20 @@ void ReflectPixel(uint2 id) {
     StoreOpen(id, current_open);
     return;
   }
-  // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).
+  // A mirror's rays keep no history; rougher lobes' up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface), and the
+  // occlusion at every roughness: its rays are spread the same everywhere [NV: RTXPT v1.9.0 AORenderer.cpp:45, one weight].
   float4 previous = 0.f;
   float2 previous_meta = float2(1.f, 0.f);
   uint2 previous_pixel;
-  if ((path_flags & PATH_SPECULAR_HISTORY) != 0u && !mirror && SeenLastFrame(position.xyz, previous_pixel)) {
+  if ((path_flags & PATH_SPECULAR_HISTORY) != 0u && (!mirror || occlusion) && SeenLastFrame(position.xyz, previous_pixel)) {
     previous = specular_history[previous_pixel];
     previous_meta = specular_meta_history[previous_pixel];
   }
-  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's shares
-  // stay (else none met and none open: an open plane blocked that frame).
-  if (lobe <= 0.f && !mirror && previous_meta.y > 0.f) {
-    current.a = previous.a;
-    if (occlusion) current_open = previous_meta.x;
-  }
-  const float frames = min(previous_meta.y + 1.f, mirror ? 1.f : lerp(2.f, MAX_SPECULAR_FRAMES, saturate(sqrt(alpha) * 3.f)));
+  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's share
+  // stays (else none met: an open plane blocked that frame).
+  if (lobe <= 0.f && !mirror && previous_meta.y > 0.f) current.a = previous.a;
+  const float lobe_frames = (mirror ? 1.f : lerp(2.f, MAX_SPECULAR_FRAMES, saturate(sqrt(alpha) * 3.f)));
+  const float frames = min(previous_meta.y + 1.f, occlusion ? MAX_SPECULAR_FRAMES : lobe_frames);
   // rgb: the light of what met something (the share-weighted mean over the frames, as fast as the share itself); a: the
   // share that met.
   const float share = lerp(previous.a, current.a, 1.f / frames);

@@ -2,7 +2,7 @@
 // on the GPU: its own shaders (dlaa_helper/rt_path.cs_6_5.hlsl and rt_fog.cs_6_5.hlsl compiled as build.ps1 compiles them)
 // over planes in a scene of their own.
 // 1. Specular occlusion (ReflectPixel, -D REFLECT, Specular Occlusion without reflections: every roughness) on an open
-//    ground plane, per roughness and view (n.v), with both lobes (ReflectAlpha; PATH_SQUARED_LOBE). Today: the share of
+//    ground plane, per roughness and view (n.v), with both lobes (ReflectAlpha; PATH_SQUARED_LOBE). In the old helper: the share of
 //    the lobe's samples above the horizon, P(n.l > 0) under GGX visible normals (expected from Heitz 2018's sampler, as
 //    pbrt-v4's TrowbridgeReitzDistribution::Sample_wm, on a 2048 x 2048 grid, and checked by a quadrature over the GGX
 //    distribution itself). Exact: 1.
@@ -97,6 +97,12 @@
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
 //    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
+// 19. The occlusion where no ray draws the reflection (NVIDIA's ray: RTXPT v1.9.0 RTAOTrace.hlsl:63-93, one cosine-weighted ray round the
+//    normal, 50 m): upright armour 1.5 m, a wall 4 m and 15 m over open ground, ground 15 m and 60 m before a wall 10 m high and
+//    at the foot of an endless one, each seen 35 degrees from above, against closed forms, the same at every roughness. A
+//    direction's two parts in the surface are even over a disk: ground h below an upright surface takes the segment beyond h / 50.
+//    CONTROLs: MUTANT_REFLECT_OCCLUSION_LOBE (50 m along the reflection) misses every upright cell, a reach of 10 m every
+//    upright place and shipped 50 m nowhere.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -3392,6 +3398,142 @@ int main(int argc, char** argv) {
                   told ? "" : " CONTROL not told of the picture's move", own, places.size());
       if (!holds) ++failures;
     }
+  }
+
+  // 19. The occlusion where no ray draws the reflection.
+  {
+    constexpr uint32_t CELL = 64;
+    constexpr uint32_t SPAN = CELL * 6;  // a column a roughness
+    constexpr uint32_t FRAMES = 16;
+    constexpr double REACH = 50.0;
+    constexpr double SEEN_FROM = 10.0;  // the camera's distance
+    constexpr double WALL_HEIGHT = 10.0;
+    const std::array<float, 6> materials = {0.f, 0.25f, 0.5f, 0.75f, 0.85f, 1.f};
+    struct Place {
+      const char* name;
+      bool upright;
+      double height;  // over the ground (upright)
+      double wall;    // metres to a wall (ground); 0: none
+      bool endless;   // that wall
+    };
+    const std::array<Place, 6> occluded_places = {{{"armour, 1.5 m up", true, 1.5, 0.0, false},
+                                                   {"a wall, 4 m up", true, 4.0, 0.0, false},
+                                                   {"a wall, 15 m up", true, 15.0, 0.0, false},
+                                                   {"ground, a 10 m wall 15 m away", false, 0.0, 15.0, false},
+                                                   {"ground, a 10 m wall 60 m away", false, 0.0, 60.0, false},
+                                                   {"the foot of an endless wall", false, 0.0, 0.05, true}}};
+    // The open share: 1 - the disk's part whose directions meet the ground or the wall within `reach`.
+    const auto open_within = [&](const Place& place, double reach) {
+      if (place.upright) {
+        const double edge = std::min(place.height / reach, 1.0);
+        return 1.0 - ((std::acos(edge) - (edge * std::sqrt(1.0 - edge * edge))) / PI);
+      }
+      constexpr int STEPS = 200000;
+      const double near_edge = std::min(place.wall / reach, 1.0);
+      const double steep = place.endless ? 1.0e12 : (WALL_HEIGHT * WALL_HEIGHT / (place.wall * place.wall));
+      double blocked = 0.0;
+      for (int step = 0; step < STEPS; ++step) {
+        const double x = near_edge + (1.0 - near_edge) * (step + 0.5) / STEPS;
+        blocked += 2.0 * (std::sqrt(1.0 - x * x) - std::sqrt(std::max(0.0, 1.0 - x * x * (1.0 + steep))));
+      }
+      return 1.0 - (blocked * (1.0 - near_edge) / STEPS / PI);
+    };
+    constexpr uint32_t OCCLUSION_AND_GUIDES = 4u | 64u;  // PATH_SPECULAR_OCCLUSION, PATH_GUIDES
+    Pass occlusion;
+    Pass along_reflection;
+    CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &occlusion));
+    CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_OCCLUSION_LOBE"}, &along_reflection));
+    const ComPtr<ID3D12Resource> places_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> facing_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> material_texture = texture(SPAN, CELL, DXGI_FORMAT_R32_FLOAT);
+    const ComPtr<ID3D12Resource> eye_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> share_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16_FLOAT);
+    const ComPtr<ID3D12Resource> light_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bool shipped_holds = true;
+    std::array<size_t, 2> upright_missed = {};  // the lobe's cells, the 10 m reach's
+    size_t upright_cells = 0;
+    for (const Place& place : occluded_places) {
+      std::vector<std::array<float, 3>> triangles;
+      quad(&triangles, {0.0, 0.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 0.0, 5000.0});
+      if (place.wall > 0.0) {
+        const double half_height = place.endless ? 5000.0 : (WALL_HEIGHT * 0.5);
+        quad(&triangles, {place.wall, half_height, 0.0}, {0.0, half_height, 0.0}, {0.0, 0.0, 5000.0});
+      }
+      const Scene place_scene = build_scene(triangles);
+      // Seen 35 degrees from above: an upright face from its front, the ground looking toward the wall.
+      const double pitch = 35.0 * PI / 180.0;
+      const Vec3 centre = {0.0, place.height, 0.0};
+      const Vec3 eye = {centre.x + ((place.upright ? 1.0 : -1.0) * std::cos(pitch) * SEEN_FROM), centre.y + (std::sin(pitch) * SEEN_FROM), 0.0};
+      std::vector<std::array<float, 4>> texels(size_t{SPAN} * CELL);
+      const std::vector<std::array<float, 4>> facing(texels.size(), place.upright ? std::array<float, 4>{1.f, 0.f, 0.f, 0.f} : std::array<float, 4>{0.f, 1.f, 0.f, 0.f});
+      std::vector<float> material(texels.size());
+      for (uint32_t y = 0; y < CELL; ++y) {
+        for (uint32_t x = 0; x < SPAN; ++x) {
+          const double across = ((x % CELL) - ((CELL - 1) * 0.5)) * PATCH / CELL;
+          const double along = (y - ((CELL - 1) * 0.5)) * PATCH / CELL;
+          const Vec3 at = place.upright ? Vec3{0.0, centre.y - along, -across} : Vec3{-along, 0.0, across};
+          const Vec3 to_eye = {eye.x - at.x, eye.y - at.y, eye.z - at.z};
+          const size_t index = (size_t{y} * SPAN) + x;
+          texels[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_eye, to_eye)))};
+          material[index] = materials[x / CELL];
+        }
+      }
+      std::vector<std::array<float, 4>> eye_texels(16, {0.f, 0.f, 0.f, 0.f});
+      eye_texels[1] = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), 1.f};
+      fill(places_texture.Get(), texels.data(), 16);
+      fill(facing_texture.Get(), facing.data(), 16);
+      fill(material_texture.Get(), material.data(), 4);
+      fill(eye_texture.Get(), eye_texels.data(), 16);
+      CHECK(execute());
+      const double expected = open_within(place, REACH);
+      std::printf("   19 %s: open %.4f by the closed form (at 10 m %.4f)\n", place.name, expected, open_within(place, 10.0));
+      for (int arm = 0; arm < 3; ++arm) {  // shipped, along the reflection, a reach of 10 m
+        Pass* pass = (arm == 1) ? &along_reflection : &occlusion;
+        bind_pass(pass, {{"scene", place_scene.tlas.Get()},
+                         {"position_pool", place_scene.vertices.Get()},
+                         {"positions", places_texture.Get()},
+                         {"sun", eye_texture.Get()},
+                         {"guide_normals", facing_texture.Get()},
+                         {"guide_roughness", material_texture.Get()},
+                         {"specular_meta", share_texture.Get()},
+                         {"specular_accumulated", light_texture.Get()}});
+        set_uint(pass, "Settings", "width", SPAN);
+        set_uint(pass, "Settings", "height", CELL);
+        set_uint(pass, "Paths", "path_flags", OCCLUSION_AND_GUIDES);
+        set_uint(pass, "Paths", "path_samples", SO_SAMPLES);
+        set_float(pass, "Paths", "reflection_range", static_cast<float>((arm == 2) ? 10.0 : REACH));
+        std::array<Stats, 6> cells = {};
+        for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+          set_uint(pass, "Settings", "frame", frame);
+          CHECK(dispatch(pass, SPAN, CELL));
+          const std::vector<uint8_t> shares = read(share_texture.Get(), 4);
+          for (uint32_t y = 1; y < CELL - 1; ++y) {
+            for (uint32_t x = 0; x < SPAN; ++x) {
+              if (x % CELL == 0 || x % CELL == CELL - 1) continue;
+              cells[x / CELL].Add(half_at(shares, ((size_t{y} * SPAN) + x) * 2));
+            }
+          }
+        }
+        std::printf("   19 %s, %s:", place.name, (arm == 0) ? "shipped" : (arm == 1) ? "CONTROL along the reflection" : "CONTROL 10 m");
+        for (size_t column = 0; column < materials.size(); ++column) {
+          const bool holds = std::abs(cells[column].Mean() - expected) <= 4.0 * cells[column].Error() + 1e-3;
+          std::printf(" r %.2f %.4f%s", materials[column], cells[column].Mean(), holds ? "" : "*");
+          if (arm == 0) {
+            shipped_holds = shipped_holds && holds;
+            upright_cells += place.upright ? 1 : 0;
+          } else if (place.upright && !holds) {
+            ++upright_missed[arm - 1];
+          }
+        }
+        std::printf("\n");
+      }
+    }
+    const bool lobe_missed = upright_missed[0] == upright_cells;
+    const bool reach_missed = upright_missed[1] == upright_cells;
+    std::printf("%s 19 the occlusion round the normal: every cell the closed form's%s\n", shipped_holds ? "PASS" : "FAIL", shipped_holds ? "" : " (NOT: *)");
+    std::printf("%s 19 CONTROL MUTANT_REFLECT_OCCLUSION_LOBE: %zu of %zu upright cells off\n", lobe_missed ? "PASS" : "FAIL", upright_missed[0], upright_cells);
+    std::printf("%s 19 CONTROL a reach of 10 m: %zu of %zu upright cells off\n", reach_missed ? "PASS" : "FAIL", upright_missed[1], upright_cells);
+    failures += (shipped_holds ? 0 : 1) + (lobe_missed ? 0 : 1) + (reach_missed ? 0 : 1);
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
