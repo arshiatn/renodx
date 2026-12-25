@@ -54,7 +54,7 @@ float2 SmokeShares(float3 place) {
   float2 samples;  // the torches' light without shadows; how much of the cell's sun rays counted (a point under the ground does not)
   const float4 stored = SmokeStoredAt(smoke_store & 1u, at, (float)cells.z, samples);
   const float2 sun_sums = ((smoke_store & SMOKE_STORE_SUN_ALONE) != 0u) ? stored.rg : float2(stored.a, samples.y);
-  return float2((torches_stored && samples.x > 1e-3f) ? saturate(dot(stored.rgb, float3(0.2126f, 0.7152f, 0.0722f)) / samples.x) : 1.f,
+  return float2((torches_stored && samples.x > 1e-3f) ? saturate(stored.r / samples.x) : 1.f,
                 (sun_stored && sun_sums.y > 1e-3f) ? saturate(sun_sums.x / sun_sums.y) : 1.f);
 }
 

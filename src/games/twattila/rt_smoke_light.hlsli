@@ -14,7 +14,7 @@
 
 #if defined(TWATTILA_SMOKE_LIGHT)
 
-Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: the torches' light (not their glow setting), w the sun's share x its samples; or the sun alone in x, y
+Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: x the brightness of the torches' light (not their glow setting), y and z its colour, w the sun's share x its samples; or the sun alone in x, y
 Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the set was lit by, and their places on the ground (dlaa_bridge.h)
 Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
@@ -93,7 +93,7 @@ float SmokeTorchShare(float2 place, float depth) {
   [branch]
   if (depth <= rt_fog_grid.x) return 1.f;
   const float4 at = SmokeStorePlace(place, depth);
-  const float arrives = dot(SmokeStored(at).rgb, float3(0.2126f, 0.7152f, 0.0722f));
+  const float arrives = SmokeStored(at).x;
   const float whole = SmokeStoredSamples(at).x;
   return (whole > 1e-3f) ? saturate(arrives / whole) : 1.f;
 }

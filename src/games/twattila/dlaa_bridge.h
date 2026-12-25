@@ -1246,9 +1246,9 @@ struct Shared {
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
   // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
-  // of VolumeCells' cells and slices: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the average of the
-  // sun's samples, each 0 or 1; or R16G16_FLOAT, a store of the sun alone: x that average, y the share of frames with a sample), its age
-  // in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
+  // of VolumeCells' cells and slices: the light (RGBA16F: r the brightness of the torches' as a white wall facing them shows it, g and b
+  // its colour as Co and Cg, a the average of the sun's samples, each 0 or 1; or R16G16_FLOAT, a store of the sun alone: x that average, y
+  // the share of frames with a sample), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
   uint64_t rt_volume_light[2] = {};
   uint64_t rt_volume_age[2] = {};
   uint32_t rt_volume_quality = 0;

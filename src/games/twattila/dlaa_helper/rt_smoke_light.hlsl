@@ -62,7 +62,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint3 point_random = Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_POINT)).xyz >> 8u;
   const float3 at = SmokeCellPlace((float3(id) + (float3)point_random * exp2(-24.f)) / cells, camera, view_projection[0], view_projection[1],
                                    view_projection[3], smoke_near, smoke_range);
-  float3 light = 0.f;
+  float3 light = 0.f;  // its brightness, Co and Cg
   float whole = 0.f;  // the brightness of the point's torches without their shadows
   const float2 ground = floor((at.xz + torch_grid_eye) / TORCH_GRID_CELL);
   if ((smoke_pass & SMOKE_PASS_TORCHES) != 0u && all(ground >= 0.f) && all(ground < (float)TORCH_GRID_CELLS)) {
@@ -106,14 +106,22 @@ void main(uint3 id : SV_DispatchThreadID) {
         TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
         bool in_air = true;
         if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-          light = picked_light * (total / picked_weight);
-          light *= held;
+          // The brightness is the number `whole` takes too, so both averages round alike in their half floats: where no torch is hidden their
+          // quotient stays 1. Out of three colours, each with a rounding of its own, it came to .976.
+          const float3 colour = picked_light * (total * held / picked_weight);
+          light = float3(total * held, 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b));
         } else {
           in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());
         }
         if (in_air) whole = total * held;  // a blocked ray keeps it: that is the shadow
       }
     }
+  }
+  // No number at all: no sample, for both averages. One alone would stay not a number while the camera stands, and smoke there would have all of its
+  // light through a wall [NV: RTXDI remix branch volume_integrator.slangh:77-82, sanitize: a rare NaN would stay in the volume and spread].
+  if (!all(isfinite(float4(light, whole)))) {
+    light = 0.f;
+    whole = 0.f;
   }
   // The sun: a ray from the same point in a random direction of its disk [NV: RTX Remix a437ee8 volume_integrator_helpers.slangh:11-37,
   // distant_light.slangh:61-92]. No smoke stops it, as there: the game's shader darkens a puff by its own thickness.

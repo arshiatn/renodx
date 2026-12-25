@@ -5822,13 +5822,13 @@ class RtScene12 {
       double sum = 0.;
       size_t lit = 0;
       for (size_t cell = 0; cell < age.size(); ++cell) {
-        std::array<uint16_t, 3> texel = {};
-        std::memcpy(texel.data(), light.data() + (cell * 8), sizeof(texel));
-        const float green = DirectX::PackedVector::XMConvertHalfToFloat(texel[1]);
-        sum += green;
-        if (green > 0.f) ++lit;
+        uint16_t half = 0;
+        std::memcpy(&half, light.data() + (cell * 8), sizeof(half));
+        const float brightness = DirectX::PackedVector::XMConvertHalfToFloat(half);
+        sum += brightness;
+        if (brightness > 0.f) ++lit;
       }
-      *report += std::format("; torch light for smoke, frame {}: {} of {} cells lit, green {:.6g} a cell, oldest cell {} frames, bytes {:016X} {:016X} {:016X}", smoke_light_frame_, lit,
+      *report += std::format("; torch light for smoke, frame {}: {} of {} cells lit, brightness {:.6g} a cell, oldest cell {} frames, bytes {:016X} {:016X} {:016X}", smoke_light_frame_, lit,
                              age.size(), sum / static_cast<double>(age.size()),
                              std::lround(*std::ranges::max_element(age) * 128. / 255.),  // rt_smoke_light.hlsli SMOKE_HISTORY_FRAMES
                              HashBytes(std::as_bytes(light)), HashBytes(std::as_bytes(age)),

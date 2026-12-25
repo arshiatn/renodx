@@ -42,6 +42,12 @@ uint3 SmokeLightRandom(uint3 value) {
   return value;
 }
 
+// Red, green and blue out of the store's brightness (Rec. 709's weights), Co and Cg.
+float3 StoredColour(float3 stored) {
+  const float middle = stored.x - 0.1404f * stored.y - 1.4304f * stored.z;  // of red and blue
+  return middle + float3(stored.y, 2.f * stored.z, -stored.y);
+}
+
 // The store's own light at `world`, moved by up to 2.5 cells each way across the picture, another way each frame, pixel and puff: what parts 2, 3, 6, 7
 // and 8 judge the store by (the smoke's reader takes the share out of the store, not the light).
 float3 StoredLight(float3 world, float2 pixel) {
@@ -52,8 +58,8 @@ float3 StoredLight(float3 world, float2 pixel) {
   const float2 moved = saturate(place + (((float2)(random.xy >> 8u) * exp2(-24.f)) - 0.5f) * 5.f / (float2)rt_fog_cells.xy);
   const float slice = max(sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y) * rt_fog_grid.z - 0.5f, 0.f);
   const float lower = floor(slice);
-  return lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(moved, lower), 0.f).rgb,
-              t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(moved, min(lower + 1.f, rt_fog_grid.z - 1.f)), 0.f).rgb, slice - lower)
+  return StoredColour(lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(moved, lower), 0.f).rgb,
+                           t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(moved, min(lower + 1.f, rt_fog_grid.z - 1.f)), 0.f).rgb, slice - lower))
          * (asfloat(rt_light_count.y) * SMOKE_TORCH_LEVEL);
 }
 
@@ -84,8 +90,7 @@ void Shares(uint3 id : SV_DispatchThreadID) {
   const float slice = clamp(sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y) * rt_fog_grid.z - 0.5f, 0.f, rt_fog_grid.z - 1.f);
   const float3 lower = float3(place, floor(slice));
   const float3 upper = float3(place, min(lower.z + 1.f, rt_fog_grid.z - 1.f));
-  const float3 light = lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, lower, 0.f).rgb, t_rt_volume_light.SampleLevel(s_rt_volume_linear, upper, 0.f).rgb, slice - lower.z);
-  const float arrives = dot(light, float3(0.2126f, 0.7152f, 0.0722f));
+  const float arrives = lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, lower, 0.f).x, t_rt_volume_light.SampleLevel(s_rt_volume_linear, upper, 0.f).x, slice - lower.z);
   const float whole = lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, lower, 0.f).x, t_rt_volume_all.SampleLevel(s_rt_volume_linear, upper, 0.f).x, slice - lower.z);
   const float off = (whole > 1e-3f) ? abs(SmokeTorchShare(place, depth) - saturate(arrives / whole)) : 0.f;
   results[id.x] = float4(results[id.x].xy + float2(arrives, whole), max(results[id.x].z, off), results[id.x].w + 1.f);

@@ -10,8 +10,10 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 
-// The two sets as read: rgb the torches' light on a white wall that faces them, a the sun's share times its samples (a store of the sun alone, two
-// channels: x that, y its samples); the cells' age as a share of SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
+// The two sets as read: r the brightness of the torches' light on a white wall that faces them, g and b its colour as Co and Cg [NV: RTX Remix
+// spherical_harmonics.slangh:25-26, :66-73, the luminance apart from the chrominance; hers is YCoCg's own, this one Rec. 709's, which the light
+// without shadows is summed by], a the sun's share times its samples (a store of the sun alone, two channels: x that, y its samples); the cells'
+// age as a share of SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
 Texture2DArray<float4> smoke_light_read[2] : register(t0, space4);
 Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
 Texture2DArray<float2> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows; the sun's samples

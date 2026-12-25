@@ -16,7 +16,7 @@ RWTexture2DArray<float4> filled_light : register(u1, space9);
 RWTexture2DArray<float2> filled_all : register(u2, space9);
 cbuffer Ramp : register(b0, space9) {
   float ramp_near;
-  float ramp_scale;    // the torches' light at a cell, times its view depth in metres
+  float ramp_scale;    // the torches' light at a cell, times its view depth in metres: its brightness, without a colour, so that a reader which takes the store for red, green and blue shows
   float ramp_samples;  // the sun's samples; a quarter of them lit
   uint ramp_alone;     // the store of the sun alone
 };
@@ -44,6 +44,6 @@ void Fill(uint3 id : SV_DispatchThreadID) {
   const float slice = ((float)id.z + 0.5f) / (float)cells.z;
   const float2 sun_sums = float2(0.25f, 1.f) * ramp_samples;
   const float metres = ramp_near + slice * slice * SMOKE_STORE_RANGE;
-  filled_light[id] = (ramp_alone != 0u) ? float4(sun_sums, 0.f, 0.f) : float4((metres * ramp_scale).xxx, sun_sums.x);
+  filled_light[id] = (ramp_alone != 0u) ? float4(sun_sums, 0.f, 0.f) : float4(metres * ramp_scale, 0.f, 0.f, sun_sums.x);
   if (ramp_alone == 0u) filled_all[id] = float2((ramp_scale > 0.f) ? 1000.f : 0.f, sun_sums.y);
 }
