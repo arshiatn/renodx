@@ -47,6 +47,7 @@
 #include "./feature_settings.hpp"
 #include "./object_motion.hpp"
 #include "./light_bounce.hpp"
+#include "./rt_light_match.h"
 #include "./screen_space_lights.hpp"
 #include "./settings_pages.hpp"
 #include "./ssr_hiz.hpp"
@@ -1769,11 +1770,14 @@ struct LightUpload {
 static std::shared_mutex light_upload_mutex;  // rows, valid, light_upload_next
 static std::array<LightUpload, 4> light_uploads;
 static size_t light_upload_next = 0;
+static bool light_uploads_full_logged = false;
 // Set while the rays trace the local lights (by the light draws): else every buffer event returns on this alone.
 static std::atomic_bool light_uploads_watched = false;
 // The watched buffer this thread mapped for writing, and where: copied at its unmap.
 static thread_local LightUpload* mapped_light_upload = nullptr;
 static thread_local const std::byte* mapped_light_data = nullptr;
+// The light of the light draw at hand (OnPointLightDraw's thread; DrawnLightTraced): place and reach, 0 where no upload told it.
+static thread_local std::array<float, 4> drawn_light = {};
 
 inline LightUpload* FindLightUpload(ID3D11Buffer* buffer) {
   const auto found = std::ranges::find_if(light_uploads, [buffer](const LightUpload& upload) {
@@ -1922,6 +1926,23 @@ inline bool LightIdWanted() {
   return internal::light_id_log.wanted.load(std::memory_order_relaxed);
 }
 
+// Whether the light of the light draw at hand (one a draw, InstallPointLights' light_constants; asked after OnPointLightDraw) is among
+// the lights BindLocalLights bound for it, by its place as rt_local_lights.hlsli RtLocalLightTraced finds it. Not among them (past
+// Torch and Fire Shadow Lights, its first frames in view, its upload not seen): no ray shadows it.
+inline bool DrawnLightTraced() {
+  const auto& drawn = internal::drawn_light;
+  if (!(drawn[3] > 0.f)) return false;
+  auto& runtime = internal::runtime;
+  const std::shared_lock lock(runtime.mutex);
+  const auto& bound = (runtime.traced_frame == runtime.frame ? runtime.lights : runtime.bounced_lights);
+  return std::ranges::any_of(bound, [&](const std::array<float, 4>& light) {
+    const float x = light[0] - drawn[0];
+    const float y = light[1] - drawn[1];
+    const float z = light[2] - drawn[2];
+    return (x * x) + (y * y) + (z * z) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE;
+  });
+}
+
 // A point light draw (the addon's replaced light shaders with rt_local_lights.hlsli): its instances copied for the next
 // traces; this frame's traced lights' bits and positions bound (put back after). Without rays tracing them, the
 // screen-space shadows' Torch and Fire Shadows' (screen_space_lights.hpp) where on.
@@ -1941,6 +1962,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   // draw's) for the next trace, the buffer watched from now (its first light missed). Not traced: nothing watched, what
   // was kept stale.
   if (internal::light_constants_slot != internal::NO_LIGHT_CONSTANTS) {
+    internal::drawn_light = {};
     if (!traced) {
       if (internal::light_uploads_watched.exchange(false, std::memory_order_relaxed)) {
         const std::unique_lock lock(internal::light_upload_mutex);
@@ -1961,6 +1983,10 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       if (auto* upload = internal::FindLightUpload(constants.Get()); upload == nullptr) {
         auto& replaced = internal::light_uploads[internal::light_upload_next];
         internal::light_upload_next = (internal::light_upload_next + 1) % internal::light_uploads.size();
+        if (replaced.buffer.load(std::memory_order_relaxed) != nullptr && !std::exchange(internal::light_uploads_full_logged, true)) {
+          renodx::utils::log::i(std::format("[Total War] Local lights: one buffer more at b{} than the {} watched; the oldest is given up.",
+                                            internal::light_constants_slot, internal::light_uploads.size()));
+        }
         replaced.valid = false;
         replaced.buffer.store(constants.Get(), std::memory_order_relaxed);
       } else if (upload->valid) {
@@ -1971,7 +1997,8 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
     internal::light_uploads_watched.store(true, std::memory_order_relaxed);
     if (uploaded) {
       const float scale = internal::host.local_light_scale;
-      AddLocalLight({.light = {rows[0], rows[1], rows[2], rows[7]}, .colour = {rows[4] * scale, rows[5] * scale, rows[6] * scale, 0.f}, .falloff = falloff});
+      internal::drawn_light = {rows[0], rows[1], rows[2], rows[7]};
+      AddLocalLight({.light = internal::drawn_light, .colour = {rows[4] * scale, rows[5] * scale, rows[6] * scale, 0.f}, .falloff = falloff});
       if (!std::exchange(internal::point_lights_read, true)) {
         renodx::utils::log::i(std::format("[Total War] Local lights: the first read from a light draw's constants (b{}).", internal::light_constants_slot));
       }

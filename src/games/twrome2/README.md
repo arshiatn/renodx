@@ -27,8 +27,9 @@
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Fixed: **Torch and Fire Shadows** also takes the torches that throw the game's own shadows, the ones near units in night
-  battles: they now cast ray-traced shadows of buildings too, at any distance, and light Path-Traced Global Illumination, fog and
-  smoke. Before, the rays did not know them. (Not run in game.)
+  battles: they now cast ray-traced shadows of buildings too, at any distance, and light Path-Traced Global Illumination and, with
+  Fog Shadows on, the fog. Before, the rays did not know them. A torch past Torch and Fire Shadow Lights' number keeps the game's
+  own shadow. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 25 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
