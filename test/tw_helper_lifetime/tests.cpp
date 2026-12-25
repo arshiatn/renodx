@@ -2156,36 +2156,41 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
-  // Textures that could not be made: tried again at another size or after 30 s, three times a session, a line each. Last:
+  // A set that could not be made: asked for again after 60 calls, then 120 (ask_again.hpp), another one at once, never given up. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
   StartReady(game, "start texture retry test");
   {
     const unsigned warnings_before_retry = warnings.load();
-    const auto fail_texture = [&](UINT size) {
+    // The set's first transfer fails; whether it was asked for.
+    const auto refused = [&](UINT size, bool guides = false) {
       fail_transfer_at = 1;
       transfer_calls = 0;
-      const bool prepared = bridge_api::Prepare(device, size, size);
+      Check(!bridge_api::Prepare(device, size, size, guides) && !bridge.failed, "a refused set, not off for the session");
       fail_transfer_at = 0;
-      return prepared;
+      return transfer_calls != 0;
     };
-    Check(!fail_texture(16) && !bridge.failed && bridge.texture_failures == 1, "a texture that cannot be shared: tried again later");
-    Check(!fail_texture(16) && transfer_calls == 0 && bridge.texture_failures == 1, "the same size waits");
-    bridge.texture_retry_ms = GetTickCount64();
-    Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16, "the same size again after the wait");
+    const auto calls_until_asked = [&](UINT size) {
+      uint32_t calls = 1;
+      while (!refused(size) && calls < 1000) ++calls;
+      return calls;
+    };
+    Check(refused(16) && bridge.set_again.failures == 1, "a texture that cannot be shared");
+    Check(calls_until_asked(16) == 60 && calls_until_asked(16) == 120 && bridge.set_again.failures == 3 && warnings.load() == warnings_before_retry + 1,
+          "the same set again after 60 calls, then 120, one line");
+    Check(refused(16, true) && !refused(16, true) && refused(16) && warnings.load() == warnings_before_retry + 3, "another option at once, then the first again, a line each");
+    for (int call = 0; call < 59; ++call) Check(!bridge_api::Prepare(device, 16, 16), "still waiting");
+    Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16 && bridge.set_again.failures == 0, "made after the wait");
     Check(bridge_api::Prepare(device, 32, 32), "a set the next failure frees in the helper");
-    Check(!fail_texture(48) && bridge.texture_failures == 2 && bridge.shared->color == 0 && bridge.shared->set_follows == 0,
-          "the next size tried, the helper's set freed, none follows");
-    Check(!fail_texture(64) && bridge.texture_failures == 3 && !bridge.failed, "the third try");
-    Check(!fail_texture(80) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
-    Check(warnings.load() == warnings_before_retry + 4, "one line for each failure");
+    Check(refused(48) && bridge.shared->color == 0 && bridge.shared->set_follows == 0, "the next size asked for at once, the helper's set freed, none follows");
+    Check(refused(64) && refused(80) && refused(96) && warnings.load() == warnings_before_retry + 7, "more sizes, each at once, a line each");
   }
   bridge_api::Shutdown();
   CheckClosed();
-  Check(bridge.texture_failures == 0, "a new session tries again");
-  std::puts("PASS: textures that could not be made are tried again three times a session, the helper's last set freed each time");
+  Check(bridge.set_again.failures == 0, "a new session asks at once");
+  std::puts("PASS: a set that could not be made is asked for again after a wait, another one at once, the helper's last set freed each time");
   stop_held = true;
   held_thread.join();
   Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");
   std::printf("%u waits held until their value was there\n", held_waits);
-  return 0;
+  return handles_kept ? 0 : 1;
 }

@@ -40,6 +40,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./camera_cut.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_generation.hpp"
@@ -355,6 +356,7 @@ constexpr UINT SRV_COUNT = 8;  // TAA's resolve, DLAA's Debug View: t0-t7
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool late_scene_draws = false;  // seen on this device: the upscaler's place is the tone mapper's own read (OnLateSceneDraw)
+  AskAgain again;  // PrepareSize's storage
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11SamplerState> point_clamp;
@@ -1564,8 +1566,13 @@ inline void ReleaseStorage() {
 // format of their own: a typeless target's would make all of it again at each of a frame's two callers.
 inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method method) {
   auto& objects = runtime.objects;
-  // Asked for once: a set that could not be made is asked for again at another size or method, on another device, or once the method was off.
-  if (objects.width == width && objects.height == height && objects.method == method) return objects.result != nullptr;
+  // One that could not be made: at once at another size or method, on another device or once the method was off, else after a wait.
+  if (objects.width == width && objects.height == height && objects.method == method) {
+    if (objects.result) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
+  }
   ReleaseStorage();
   // A texture with a float view (`uav` / `srv` null: no such view).
   const auto texture = [&](UINT texture_width, UINT texture_height, DXGI_FORMAT texture_format, DXGI_FORMAT view_format,
@@ -1661,8 +1668,12 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method me
            && buffer(16, 4, true, 0, ZEROS.data(), &storage[5], nullptr)
            && buffer(4, 4, true, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, nullptr, &storage[6], &objects.cmaa2_arguments);
   }
-  if (!made) {
-    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): off at this size.");
+  if (made) {
+    objects.again = {};
+  } else {
+    if (objects.again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): off until it can.");
+    }
     ReleaseStorage();
   }
   objects.width = width;

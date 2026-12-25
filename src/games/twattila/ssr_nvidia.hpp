@@ -15,6 +15,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <utility>
 
 #include <include/reshade.hpp>
 
@@ -23,6 +24,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
 #include "./levelled_texture.hpp"
@@ -103,7 +105,8 @@ struct Runtime {
   bool built = false;           // this frame's chain is there, of the depth and into the target below
   ComPtr<ID3D11ShaderResourceView> built_depth;
   ComPtr<ID3D11RenderTargetView> built_target;
-  bool failed = false;          // objects could not be made: the game's march until the row is switched or the device ends
+  std::array<std::array<UINT, 2>, 2> asked_sizes = {};  // the view's and the chain's
+  AskAgain again;               // objects could not be made for them: the game's march meanwhile
   bool measures = false;        // the lengths of this frame's march are there
   bool half_size = false;
   UINT last_level = 0;          // the full-size chain's; 0: AMD's picture
@@ -321,7 +324,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
   auto& runtime = internal::runtime;
   auto& objects = runtime.objects;
   const std::unique_lock lock(runtime.mutex);
-  if (runtime.method == Method::GAME || runtime.failed) return false;
+  if (runtime.method == Method::GAME) return false;
   auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return false;
   // The pass's normals and gloss, colour, material and depth, its environment and terrain map, its light, its stencil.
@@ -353,6 +356,11 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
     // The view's part of the target (DLSS below 100%: its top-left).
     const std::array<UINT, 2> chain_size = {((target_desc.Width * view_size[0]) + depth_desc.Width - 1) / depth_desc.Width,
                                             ((target_desc.Height * view_size[1]) + depth_desc.Height - 1) / depth_desc.Height};
+    const std::array<std::array<UINT, 2>, 2> sizes = {view_size, chain_size};
+    if (std::exchange(runtime.asked_sizes, sizes) != sizes) {
+      runtime.again = {};
+    }
+    if (runtime.again.Waits(runtime.frame)) return false;
     const auto levels = [](std::array<UINT, 2> size) { return static_cast<UINT>(std::bit_width(std::max(size[0], size[1]))); };
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
@@ -391,13 +399,15 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
                          && MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
     }
     if (!made) {
-      runtime.failed = true;
       objects = {};
       ssr_amd::Release();
-      renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
-                            view_size[1], "): the game's march.");
+      if (runtime.again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
+                              view_size[1], "): the game's march until they can.");
+      }
       return false;
     }
+    runtime.again = {};
     runtime.view_size = view_size;
     if (!amd) {
       internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
@@ -498,7 +508,7 @@ inline void Update(Method method, float quality, const ssr_amd::Settings& amd = 
   const std::unique_lock lock(runtime.mutex);
   if (method != runtime.method) {
     runtime.method = method;
-    runtime.failed = false;
+    runtime.again = {};
     runtime.objects = {};
     ssr_amd::Release();
   }
@@ -528,7 +538,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
   ssr_amd::Release();
-  runtime.failed = false;
+  runtime.again = {};
   internal::ReleaseFrame();
   runtime.game_blur = {};
 }

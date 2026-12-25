@@ -18,6 +18,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./camera_cut.hpp"
 #include "./frame_history.hpp"
 #include "./particle_layer.h"
@@ -165,8 +166,9 @@ struct History {
   std::array<frame_history::Target, 2> colours;
   std::array<frame_history::Target, 2> extras;  // the optical depth and the frames
   std::array<frame_history::Target, 2> means;   // the layer's 3 x 3 mean: luminance and coverage
-  UINT failed_width = 0;                        // a size the histories could not be made at: not tried again
+  UINT failed_width = 0;                        // a size the histories could not be made at
   UINT failed_height = 0;
+  AskAgain again;  // that size
   size_t index = 0;                            // the one the last resolve wrote
   uint64_t resolved_frame = UINT64_MAX;
 };
@@ -212,7 +214,7 @@ inline void Upload(ID3D11DeviceContext* context, const ParticleLayerConstants& c
   history->uploaded = constants;
 }
 
-// The histories' memory back (made again, empty, at the next resolve; a size that failed is tried again).
+// The histories' memory back (made again, empty, at the next resolve; a size that failed is asked for again there).
 inline void ReleaseHistories(History* history) {
   history->colours = {};
   history->extras = {};
@@ -262,7 +264,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
   texture->GetDesc(&desc);
   const bool same_viewport = std::memcmp(&history->viewport, &layer.viewport, sizeof(D3D11_VIEWPORT)) == 0;
   if (history->width != desc.Width || history->height != desc.Height || !same_viewport) {
-    if (history->failed_width == desc.Width && history->failed_height == desc.Height) return {};
+    if (history->failed_width != desc.Width || history->failed_height != desc.Height) {
+      history->again = {};
+    }
+    if (history->again.Waits(frame)) return {};
     ReleaseHistories(history);
     for (size_t index = 0; index < 2; ++index) {
       if (!frame_history::MakeTarget(device.Get(), desc.Width, desc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &history->colours[index])
@@ -271,8 +276,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
         ReleaseHistories(history);
         history->failed_width = desc.Width;
         history->failed_height = desc.Height;
-        renodx::utils::log::w("[Total War] Smooth Half-Size Particles: could not create its textures (", desc.Width, " x ",
-                              desc.Height, "): off at this size.");
+        if (history->again.Failed(frame)) {
+          renodx::utils::log::w("[Total War] Smooth Half-Size Particles: could not create its textures (", desc.Width, " x ",
+                                desc.Height, "): off until it can.");
+        }
         return {};
       }
     }

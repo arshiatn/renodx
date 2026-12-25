@@ -673,19 +673,35 @@ void TestLife() {
     any = DrawReflections(scene, pass, false) || any;
     Unbind();
   }
+  // Asked for again in the 60th frame behind the refused one (ask_again.hpp), then 120 frames later.
+  const auto draw_after = [&](int frames) {
+    for (int frame = 0; frame < frames; ++frame) NewFrame();
+    const bool drawn = DrawReflections(scene, pass, false);
+    Unbind();
+    return drawn;
+  };
   const int tries = refused;
+  any = draw_after(57) || any;
+  const int waited_tries = refused;
+  any = draw_after(1) || any;
+  const int second_tries = refused;
   refuse = false;
-  NewFrame();
-  const bool stays = !DrawReflections(scene, pass, false);
-  Unbind();
+  const bool stays = !draw_after(119);
+  const bool by_itself = draw_after(1);
+  refuse = true;
+  nv::internal::runtime.asked_sizes = {};  // asked for at once: refused again, for the row's switch
+  nv::internal::runtime.objects = {};
+  any = draw_after(1) || any;
+  refuse = false;
   Off();
   NewFrame();
   const bool again = DrawReflections(scene, pass, false);
   Unbind();
   table[CREATE_TEXTURE_2D] = reinterpret_cast<void*>(real_create);
   VirtualProtect(&table[CREATE_TEXTURE_2D], sizeof(void*), protection, &protection);
-  Bar(!any && tries == 1 && log_lines == lines + 1 && stays && again, false,
-      std::format("P5 a chain that can not be made: ours never drawn {}, {} try, {} log line, stays off {}, back after the row's switch {}", !any, tries, log_lines - lines, stays, again));
+  Bar(!any && tries == 1 && waited_tries == 1 && second_tries == 2 && log_lines == lines + 2 && stays && by_itself && again, false,
+      std::format("P5 a chain that can not be made: ours never drawn {}, tries {} in 3 frames, {} in 60, {} in 61, {} log lines for two refusals, waits on {}, back by itself {}, back after the row's switch {}",
+                  !any, tries, waited_tries, second_tries, log_lines - lines, stays, by_itself, again));
 }
 
 void TestDistance(bool water) {

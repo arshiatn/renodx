@@ -26,6 +26,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -129,6 +130,7 @@ struct DeviceObjects {
   ComPtr<ID3D11UnorderedAccessView> arguments_uav;
   bool small_memory = false;  // 8 GB of the card's own or less: Auto is Low
   Quality map_quality;        // the map's, made or refused
+  AskAgain map_again;
   ComPtr<ID3D11RenderTargetView> map_rtv;
   ComPtr<ID3D11UnorderedAccessView> map_uav;
   ComPtr<ID3D11ShaderResourceView> map_srv;
@@ -409,9 +411,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   const internal::Quality quality = internal::QUALITIES[(step == 0) ? (objects.small_memory ? 0 : 1) : (step - 1)];
   if (objects.map_quality != quality) {
     objects.map_quality = quality;
+    objects.map_srv.Reset();
+    objects.map_again = {};
+  }
+  if (!objects.map_srv) {
+    if (objects.map_again.Waits(runtime.frame)) return nullptr;
     objects.map_rtv.Reset();
     objects.map_uav.Reset();
-    objects.map_srv.Reset();
     // One layer for the columns that hold smoke, then each map's slices, two a layer.
     const D3D11_TEXTURE2D_DESC map_desc = {.Width = quality.size, .Height = quality.size, .MipLevels = 1,
                                            .ArraySize = 1 + (internal::MAPS * quality.slices / 2), .Format = DXGI_FORMAT_R16G16_TYPELESS,
@@ -424,10 +430,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
         || !internal::MakeViews(device.Get(), map.Get(), map_desc.ArraySize, &objects.map_rtv, &objects.map_uav)
         || FAILED(device->CreateShaderResourceView(map.Get(), &read_desc, objects.map_srv.GetAddressOf()))) {
       objects.map_srv.Reset();
-      renodx::utils::log::w("[Total War] Smoke shadows: could not create their map; none at this quality.");
+      if (objects.map_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create their map; none until it can.");
+      }
+      return nullptr;
     }
   }
-  if (!objects.map_srv) return nullptr;
 
   D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {};
   depth->GetDesc(&depth_view);

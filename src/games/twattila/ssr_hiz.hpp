@@ -24,6 +24,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./anti_aliasing.hpp"
+#include "./ask_again.hpp"
 #include "./camera_cut.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
@@ -82,6 +83,7 @@ struct DeviceObjects {
   // The depth's size: the pyramid (every level for the draw, each level alone for building it).
   UINT width = 0;
   UINT height = 0;
+  AskAgain again;
   ComPtr<ID3D11ShaderResourceView> pyramid;
   std::vector<ComPtr<ID3D11ShaderResourceView>> level_views;
   std::vector<ComPtr<ID3D11UnorderedAccessView>> level_uavs;
@@ -93,6 +95,7 @@ struct DeviceObjects {
   // The hit target, at the reflection target's size.
   UINT hit_width = 0;
   UINT hit_height = 0;
+  AskAgain hit_again;
   ComPtr<ID3D11RenderTargetView> hit_rtv;
   ComPtr<ID3D11ShaderResourceView> hit_srv;
   // The reflection target's size and format: this frame's copy, the result, the histories (written this frame and the
@@ -100,6 +103,7 @@ struct DeviceObjects {
   UINT target_width = 0;
   UINT target_height = 0;
   DXGI_FORMAT target_format = DXGI_FORMAT_UNKNOWN;
+  AskAgain target_again;
   ComPtr<ID3D11Texture2D> reflection_copy;
   ComPtr<ID3D11ShaderResourceView> reflection_copy_srv;
   ComPtr<ID3D11Texture2D> result;
@@ -192,8 +196,13 @@ inline bool PrepareDevice(ID3D11Device* device) {
 inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   auto& objects = runtime.objects;
   if (!PrepareDevice(device)) return false;
-  // Asked for once, as the two below: what could not be made is asked for again at another size or on another device.
-  if (objects.width == width && objects.height == height) return objects.pyramid != nullptr;
+  // As the two below: what could not be made is asked for at once at another size or on another device, else after a wait.
+  if (objects.width == width && objects.height == height) {
+    if (objects.pyramid) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
+  }
   objects.width = width;
   objects.height = height;
   objects.pyramid.Reset();
@@ -228,8 +237,12 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     made = SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &view, objects.level_views.emplace_back().GetAddressOf()))
            && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), &uav, objects.level_uavs.emplace_back().GetAddressOf()));
   }
-  if (!made) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the depth pyramid (", width, " x ", height, "): none at this size.");
+  if (made) {
+    objects.again = {};
+  } else {
+    if (objects.again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Reflections: could not create the depth pyramid (", width, " x ", height, "): none until it can.");
+    }
     objects.pyramid.Reset();
     objects.level_views.clear();
     objects.level_uavs.clear();
@@ -270,7 +283,12 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
 // The hit target for a `width` x `height` reflection target; false: not available.
 inline bool PrepareHit(ID3D11Device* device, UINT width, UINT height) {
   auto& objects = runtime.objects;
-  if (objects.hit_width == width && objects.hit_height == height) return objects.hit_rtv != nullptr;
+  if (objects.hit_width == width && objects.hit_height == height) {
+    if (objects.hit_rtv) return true;
+    if (objects.hit_again.Waits(runtime.frame)) return false;
+  } else {
+    objects.hit_again = {};
+  }
   objects.hit_width = width;
   objects.hit_height = height;
   objects.hit_rtv.Reset();
@@ -289,11 +307,14 @@ inline bool PrepareHit(ID3D11Device* device, UINT width, UINT height) {
   if (FAILED(device->CreateTexture2D(&desc, nullptr, hit.GetAddressOf()))
       || FAILED(device->CreateShaderResourceView(hit.Get(), nullptr, objects.hit_srv.GetAddressOf()))
       || FAILED(device->CreateRenderTargetView(hit.Get(), nullptr, objects.hit_rtv.GetAddressOf()))) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the hit target (", width, " x ", height, "): none at this size.");
+    if (objects.hit_again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Reflections: could not create the hit target (", width, " x ", height, "): none until it can.");
+    }
     objects.hit_rtv.Reset();
     objects.hit_srv.Reset();
     return false;
   }
+  objects.hit_again = {};
   // Not drawn anywhere yet this frame: the new texture is cleared before its first draw.
   runtime.cleared_frame = UINT64_MAX;
   return true;
@@ -304,7 +325,10 @@ inline bool PrepareResolve(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& des
   auto& objects = runtime.objects;
   if (!PrepareHit(device, desc.Width, desc.Height)) return false;
   if (objects.target_width == desc.Width && objects.target_height == desc.Height && objects.target_format == desc.Format) {
-    return objects.result != nullptr;
+    if (objects.result) return true;
+    if (objects.target_again.Waits(runtime.frame)) return false;
+  } else {
+    objects.target_again = {};
   }
   objects.target_width = desc.Width;
   objects.target_height = desc.Height;
@@ -342,9 +366,13 @@ inline bool PrepareResolve(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& des
            && SUCCEEDED(device->CreateShaderResourceView(objects.histories[index].Get(), nullptr,
                                                          objects.history_srvs[index].GetAddressOf()));
   }
-  if (!made) {
-    renodx::utils::log::w("[Total War] Reflections: could not create the resolve's textures (", desc.Width, " x ", desc.Height, ", format ",
-                          static_cast<int>(desc.Format), "): none at this size.");
+  if (made) {
+    objects.target_again = {};
+  } else {
+    if (objects.target_again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Reflections: could not create the resolve's textures (", desc.Width, " x ", desc.Height, ", format ",
+                            static_cast<int>(desc.Format), "): none until it can.");
+    }
     release();
   }
   return made;

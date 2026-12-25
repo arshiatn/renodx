@@ -42,6 +42,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/format.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./dlaa_bridge.h"
 #include "./frame_trace.hpp"
 #include "./module_version.hpp"
@@ -295,6 +296,22 @@ struct Watchdog {
   std::atomic<bool> freed = false;
 };
 
+// What Prepare was asked for.
+struct SetAsked {
+  UINT width = 0;
+  UINT height = 0;
+  bool guides = false;
+  bool ray_tracing = false;
+  DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN;
+  bool reflections = false;
+  uint32_t upscaler = 0;
+  uint32_t fg_backend = 0;
+  uint32_t rr_extra = 0;
+  bool hit_distance_fill = false;
+  PrepareOptions options;
+  bool operator==(const SetAsked&) const = default;
+};
+
 struct Bridge {
   Watchdog watchdog;
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
@@ -484,11 +501,11 @@ struct Bridge {
   std::array<uint64_t, 64> published_handles = {};
   size_t published_count = 0;
   bool published_read = false;
-  // Prepare's textures that could not be made (short of video memory, likely), tried again at another size or device, or
-  // once `texture_retry_ms` (GetTickCount64) passed: the session's failures so far and the size that failed.
-  uint32_t texture_failures = 0;
-  uint64_t texture_retry_ms = 0;
-  std::array<UINT, 2> texture_failed_size = {};
+  // Prepare's textures that could not be made (short of video memory, likely): the set they were for, asked for again after a wait
+  // counted in the calls that still want it (one a frame); another set or device at once.
+  SetAsked refused_set;
+  AskAgain set_again;
+  uint64_t set_asks = 0;
   // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's (the upscaler's, the share's) and the depth's
   // DXGI_FORMAT, the size.
   std::array<uint32_t, 6> logged_inputs = {};
@@ -1388,9 +1405,9 @@ inline void Shutdown() {
   bridge.failed = false;
   bridge.watchdog.failed.store(false);
   bridge.watchdog.freed.store(false);
-  bridge.texture_failures = 0;
-  bridge.texture_retry_ms = 0;
-  bridge.texture_failed_size = {};
+  bridge.refused_set = {};
+  bridge.set_again = {};
+  bridge.set_asks = 0;
 }
 
 // The shared objects for `width` x `height` on `device` (with Ray Reconstruction's guides when `guides`, ray tracing's
@@ -1481,10 +1498,21 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       && bridge.options == options && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return true;
   }
-  if (bridge.texture_failures != 0 && bridge.device == device && bridge.texture_failed_size == std::array{width, height}
-      && GetTickCount64() < bridge.texture_retry_ms) {
-    return false;
+  const SetAsked wanted = {.width = width,
+                           .height = height,
+                           .guides = guides,
+                           .ray_tracing = ray_tracing,
+                           .fg_format = fg_format,
+                           .reflections = reflections,
+                           .upscaler = upscaler,
+                           .fg_backend = fg_backend,
+                           .rr_extra = rr_extra,
+                           .hit_distance_fill = hit_distance_fill,
+                           .options = options};
+  if (bridge.device != device || bridge.refused_set != wanted) {
+    bridge.set_again = {};
   }
+  if (bridge.set_again.Waits(++bridge.set_asks)) return false;
   // The helper done with the last request before `shared` changes (a steady one can have opened a lost scene again: the
   // opening's time; a request's opening: tried again each frame); the new objects' first requests wait for answers.
   if (!PollOpening(true)) return false;
@@ -1784,10 +1812,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
-  // would keep the set's textures for the session), and textures that could not be made are tried again at another size or
-  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times a session (Bridge::texture_failures).
-  constexpr uint32_t TEXTURE_RETRIES = 3;
-  constexpr uint64_t TEXTURE_RETRY_MS = 30000;
+  // would keep the set's textures for the session), and textures that could not be made are asked for again
+  // (Bridge::set_again).
   const auto fail = [&](const char* status, bool retryable) {
     if (WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
       transferred_count = 0;
@@ -1798,13 +1824,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     internal::PublishEmptySet();
     const std::string reason = (transfer_error != 0) ? std::format("{} A handle could not go to the helper (error {}).", status, transfer_error)
                                                      : std::string(status);
-    if (!retryable || bridge.texture_failures == TEXTURE_RETRIES) return internal::Fail(reason);
-    ++bridge.texture_failures;
-    bridge.texture_retry_ms = GetTickCount64() + TEXTURE_RETRY_MS;
-    bridge.texture_failed_size = {width, height};
-    bridge.status = std::format("{} Tried again at the next resize or in 30 s ({} of {}).", reason,
-                                bridge.texture_failures, TEXTURE_RETRIES);
-    renodx::utils::log::w("[Total War] ", bridge.status);
+    if (!retryable) return internal::Fail(reason);
+    bridge.refused_set = wanted;
+    bridge.status = std::format("{} Off until they can.", reason);
+    if (bridge.set_again.Failed(bridge.set_asks)) {
+      renodx::utils::log::w("[Total War] ", bridge.status);
+    }
     return false;
   };
   if (!made) return fail("DLAA: the shared textures could not be made.", true);
@@ -1862,6 +1887,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->set_follows = 0;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
+  bridge.set_again = {};
   bridge.width = width;
   bridge.height = height;
   bridge.guides = guides;

@@ -26,6 +26,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./camera_cut.hpp"
 #include "./compute_bindings.hpp"
 #include "./dlaa_bridge.hpp"
@@ -95,6 +96,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> previous_camera;  // last frame's (frame_history::KeepCamera)
   UINT width = 0;
   UINT height = 0;
+  AskAgain again;
   std::array<UINT, 2> filtered_size = {};  // the 3D size of the last filtered frame
   std::array<Texture, 2> history;  // the result, its distance, frames (RGBA16F)
   size_t history_index = 0;        // this frame's
@@ -152,8 +154,13 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   if (objects.failed) return false;
   const bool tile = runtime.tile.take != nullptr;
   const float scale = (tile ? runtime.tile.scale : 0.f);
-  // Asked for once: textures that could not be made are asked for again at another size or on another device.
-  if (objects.width == width && objects.height == height && objects.scale == scale) return objects.output.texture != nullptr;
+  // Ones that could not be made: at once at another size or on another device, else after a wait.
+  if (objects.width == width && objects.height == height && objects.scale == scale) {
+    if (objects.output.texture) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
+  }
   objects.history = {};
   objects.output = {};
   objects.filtered = {};
@@ -181,13 +188,16 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     if (FAILED(device->CreateTexture2D((texture == &objects.output ? &desc : &ao_desc), nullptr, texture->texture.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(texture->texture.Get(), nullptr, texture->srv.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf()))) {
-      renodx::utils::log::w("[Total War] AO filter: could not create its textures (", width, " x ", height, "): off at this size.");
+      if (objects.again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] AO filter: could not create its textures (", width, " x ", height, "): off until it can.");
+      }
       objects.history = {};
       objects.output = {};
       objects.filtered = {};
       return false;
     }
   }
+  objects.again = {};
   runtime.filtered_frame = UINT64_MAX;
   return true;
 }

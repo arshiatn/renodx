@@ -49,6 +49,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/state.hpp"
+#include "./ask_again.hpp"
 #include "./dlaa_bridge.h"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
@@ -177,7 +178,7 @@ struct Constants {
 // A group's textures, in its light's format; made at its first draw.
 struct Layer {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  bool refused = false;
+  AskAgain again;
   frame_history::Target dark;
   frame_history::Target light_copy;  // the light as the mix reads it
 };
@@ -186,7 +187,8 @@ struct Objects {
   ComPtr<ID3D11Device> device;
   UINT width = 0;
   UINT height = 0;
-  bool refused = false;  // not all made for this device and size
+  bool made = false;  // all of it for this device and size
+  AskAgain again;
   std::array<Layer, GROUPS.size()> layers;
   frame_history::Target all_shadow;
   ComPtr<ID3D11GeometryShader> river_surface;
@@ -291,6 +293,9 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   native->GetDevice(device.GetAddressOf());
   if (objects.device != device || objects.width != light_desc.Width || objects.height != light_desc.Height) {
     objects = {.device = device, .width = light_desc.Width, .height = light_desc.Height};
+  }
+  if (!objects.made) {
+    if (objects.again.Waits(frame.number)) return false;
     const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_DEPTH_STENCIL_DESC same_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
     const D3D11_DEPTH_STENCIL_DESC no_depth = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
@@ -299,38 +304,45 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
                           .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
                           .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE}}};
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
-    objects.refused =
-        !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
-        || FAILED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.river_surface.GetAddressOf()))
-        || FAILED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.plane_surface.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(__late_surface.data(), __late_surface.size(), nullptr, objects.surface.GetAddressOf()))
-        || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, objects.combine.GetAddressOf()))
-        || FAILED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
-        || FAILED(device->CreateDepthStencilState(&same_depth, objects.same_depth.GetAddressOf()))
-        || FAILED(device->CreateDepthStencilState(&no_depth, objects.no_depth.GetAddressOf()))
-        || FAILED(device->CreateBlendState(&colour_only, objects.colour_only.GetAddressOf()))
-        || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()));
-    if (objects.refused) {
-      renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
-                            ": the water keeps the shadow of the ground under it.");
+    objects.made =
+        frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R8_UNORM, &objects.all_shadow)
+        && SUCCEEDED(device->CreateGeometryShader(__late_surface_river_gs, std::size(__late_surface_river_gs), nullptr, objects.river_surface.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateGeometryShader(__late_surface_plane_gs, std::size(__late_surface_plane_gs), nullptr, objects.plane_surface.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreatePixelShader(__late_surface.data(), __late_surface.size(), nullptr, objects.surface.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, objects.combine.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateDepthStencilState(&same_depth, objects.same_depth.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateDepthStencilState(&no_depth, objects.no_depth.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateBlendState(&colour_only, objects.colour_only.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.ReleaseAndGetAddressOf()));
+    if (!objects.made) {
+      if (objects.again.Failed(frame.number)) {
+        renodx::utils::log::e("[Total War] Late light: its textures or shaders could not be made at ", light_desc.Width, " x ", light_desc.Height,
+                              ": the water keeps the shadow of the ground under it until they can.");
+      }
       return false;
     }
     constexpr std::array<float, 4> ALL_SHADOW = {1.f, 1.f, 1.f, 1.f};
     native->ClearRenderTargetView(objects.all_shadow.rtv.Get(), ALL_SHADOW.data());
   }
-  if (objects.refused) return false;
   Layer& own = objects.layers[layer];
   if (own.format != light_desc.Format) {
     own = {.format = light_desc.Format};
-    own.refused = !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.dark)
-                  || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.light_copy);
-    if (own.refused) {
-      renodx::utils::log::e("[Total War] Late light: no textures for the light of ", (group.solid ? "ropes and nets" : "the water"), " at ", light_desc.Width, " x ",
-                            light_desc.Height, ": it stays as it was.");
+  }
+  if (!own.light_copy.srv) {
+    if (own.again.Waits(frame.number)) return false;
+    if (!frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.dark)
+        || !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.light_copy)) {
+      if (own.again.Failed(frame.number)) {
+        renodx::utils::log::e("[Total War] Late light: no textures for the light of ", (group.solid ? "ropes and nets" : "the water"), " at ", light_desc.Width, " x ",
+                              light_desc.Height, ": it stays as it was until they can be made.");
+      }
+      own.dark = {};
+      own.light_copy = {};
+      return false;
     }
   }
-  if (own.refused) return false;
   const auto [whole_light, added] = objects.whole_light.try_emplace(pixel_shader);
   if (added) {
     const std::span<const uint8_t> code = host.whole_light(pixel_shader);

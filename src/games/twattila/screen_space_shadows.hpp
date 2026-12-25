@@ -35,6 +35,7 @@
 #include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "./ask_again.hpp"
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -1154,6 +1155,7 @@ struct LowObjects {
   TextureViews occlusion;
   TextureViews penumbra;
   TextureViews tint;
+  AskAgain again;  // any of them
 };
 
 struct DeviceObjects {
@@ -1183,6 +1185,7 @@ struct DeviceObjects {
   // The screen's size: the depth copy and the occlusion.
   UINT width = 0;
   UINT height = 0;
+  AskAgain again;
   ComPtr<ID3D11UnorderedAccessView> depth_uav;
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
@@ -1226,10 +1229,10 @@ struct DeviceObjects {
   ExtendedSettings uploaded_extended = {};
   // The screen's size, made when first needed: each pixel's penumbra radius (R16F) and its colour filter (Coloured
   // Shadows: 1 - the colour, RGBA8, the sun shaders' t50).
-  ComPtr<ID3D11UnorderedAccessView> penumbra_uav;
-  ComPtr<ID3D11ShaderResourceView> penumbra_srv;
-  ComPtr<ID3D11UnorderedAccessView> tint_uav;
-  ComPtr<ID3D11ShaderResourceView> tint_srv;
+  TextureViews penumbra;
+  AskAgain penumbra_again;
+  TextureViews tint;
+  AskAgain tint_again;
   // The banners' depth (their G-buffer draws again, R32F at the depth-stencil buffer's size) and those draws' states: depth
   // test less-equal, no writes, a little nearer than the game's (DepthBias), by the game's rasterizer state.
   ComPtr<ID3D11Texture2D> thin_texture;
@@ -1553,8 +1556,13 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     }
   }
   if (!objects.setup) return false;
-  // Asked for once: textures that could not be made are asked for again at another size or on another device.
-  if (objects.width == width && objects.height == height) return objects.soft_srv != nullptr;
+  // Ones that could not be made: at once at another size or on another device, else after a wait.
+  if (objects.width == width && objects.height == height) {
+    if (objects.soft_srv) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
+  }
   objects.width = width;
   objects.height = height;
   const auto release = [&objects] {
@@ -1568,20 +1576,23 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   release();
   objects.debug_texture.Reset();
   objects.debug_uav.Reset();
-  objects.penumbra_uav.Reset();
-  objects.penumbra_srv.Reset();
-  objects.tint_uav.Reset();
-  objects.tint_srv.Reset();
+  objects.penumbra = {};
+  objects.penumbra_again = {};
+  objects.tint = {};
+  objects.tint_again = {};
   objects.lights.mask_uav.Reset();
   objects.lights.mask_srv.Reset();
   objects.low = {};
   if (!MakeTexture(device, width, height, DXGI_FORMAT_R32_FLOAT, &objects.depth_uav, &objects.depth_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.occlusion_uav, &objects.occlusion_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.soft_uav, &objects.soft_srv)) {
-    renodx::utils::log::w("[Total War] Screen-space shadows: could not create its textures (", width, " x ", height, "): off at this size.");
+    if (objects.again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Screen-space shadows: could not create its textures (", width, " x ", height, "): off until it can.");
+    }
     release();
     return false;
   }
+  objects.again = {};
   return true;
 }
 
@@ -1733,8 +1744,8 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     pass_dump::Resource(native, "sss.arguments", objects.arguments.Get());
     pass_dump::Resource(native, "sss.parameters", objects.parameters.Get());
     pass_dump::Resource(native, "sss.occlusion", objects.occlusion_srv.Get());
-    pass_dump::Resource(native, "sss.penumbra", objects.penumbra_srv.Get());
-    pass_dump::Resource(native, "sss.tint", objects.tint_srv.Get());
+    pass_dump::Resource(native, "sss.penumbra", objects.penumbra.srv.Get());
+    pass_dump::Resource(native, "sss.tint", objects.tint.srv.Get());
     pass_dump::Resource(native, "sss.soft", objects.soft_srv.Get());
     pass_dump::Resource(native, "sss.lights_camera", objects.lights.camera.Get());
   }
@@ -1809,12 +1820,25 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
   }
   const bool thin = runtime.settings.thin_light > 0.f && runtime.thin_frame == runtime.frame && thin_desc.Width == objects.width
                     && thin_desc.Height == objects.height;
+  // A texture made when first needed; without it the march goes on without what it is for.
+  const auto has_texture = [&](std::array<UINT, 2> size, DXGI_FORMAT format, TextureViews* views, AskAgain* again) {
+    if (views->srv) return true;
+    if (again->Waits(runtime.frame)) return false;
+    *views = {};
+    if (MakeTexture(device.Get(), size[0], size[1], format, &views->uav, &views->srv)) {
+      *again = {};
+      return true;
+    }
+    if (again->Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Screen-space shadows: could not create a texture of format ", static_cast<int>(format), " (", size[0], " x ", size[1],
+                            "): its part is off until it can.");
+    }
+    return false;
+  };
   const bool soft = runtime.settings.sun_disk > 0.f
-                    && (objects.penumbra_uav
-                        || MakeTexture(device.Get(), objects.width, objects.height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra_uav, &objects.penumbra_srv));
+                    && has_texture({objects.width, objects.height}, DXGI_FORMAT_R16_FLOAT, &objects.penumbra, &objects.penumbra_again);
   const bool coloured = thin && runtime.settings.coloured && colour != nullptr
-                        && (objects.tint_uav
-                            || MakeTexture(device.Get(), objects.width, objects.height, DXGI_FORMAT_R8G8B8A8_UNORM, &objects.tint_uav, &objects.tint_srv));
+                        && has_texture({objects.width, objects.height}, DXGI_FORMAT_R8G8B8A8_UNORM, &objects.tint, &objects.tint_again);
   const bool extended = runtime.settings.auto_thickness || soft || thin;
   ExtendedSettings extended_settings = {
       .auto_thickness = (runtime.settings.auto_thickness ? 1.f : 0.f),
@@ -1832,7 +1856,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     objects.low = {.width = low_size[0], .height = low_size[1]};
   }
   const auto low_texture = [&](TextureViews* views, DXGI_FORMAT format) {
-    return views->uav || MakeTexture(device.Get(), low_size[0], low_size[1], format, &views->uav, &views->srv);
+    return has_texture(low_size, format, views, &objects.low.again);
   };
   const bool low = resolution < 1.f && low_texture(&objects.low.depth, DXGI_FORMAT_R32_FLOAT)
                    && low_texture(&objects.low.occlusion, DXGI_FORMAT_R8_UNORM) && (!thin || low_texture(&objects.low.thin, DXGI_FORMAT_R32_FLOAT))
@@ -1877,8 +1901,8 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                                    .thin = objects.thin_srv.Get(),
                                    .colour = colour,
                                    .occlusion = objects.occlusion_uav.Get(),
-                                   .penumbra = objects.penumbra_uav.Get(),
-                                   .tint = objects.tint_uav.Get(),
+                                   .penumbra = objects.penumbra.uav.Get(),
+                                   .tint = objects.tint.uav.Get(),
                                    .settings = objects.settings.Get(),
                                    .extended_settings = objects.extended_settings.Get(),
                                    .uploaded = &objects.uploaded});
@@ -1958,7 +1982,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     ComputeState::Bind(native, objects.upsample.Get(),
                        {objects.depth_srv.Get(), objects.low.occlusion.srv.Get(), soft ? objects.low.penumbra.srv.Get() : nullptr,
                         coloured ? objects.low.tint.srv.Get() : nullptr},
-                       {objects.occlusion_uav.Get(), soft ? objects.penumbra_uav.Get() : nullptr, coloured ? objects.tint_uav.Get() : nullptr},
+                       {objects.occlusion_uav.Get(), soft ? objects.penumbra.uav.Get() : nullptr, coloured ? objects.tint.uav.Get() : nullptr},
                        {camera, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     // The Debug View's Screen Edge reads the light's point in render pixels.
@@ -1972,7 +1996,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     const pass_timing::OwnPass mark(native, soft ? "sss_soft" : "sss_blur", pass_timing::Stage::COMPUTE);
     const ComPtr<ID3D11ComputeShader>& smooth = (soft ? objects.soft : objects.blur);
     ComputeState::Bind(native, smooth.Get(),
-                       {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr, objects.parameters_srv.Get()},
+                       {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra.srv.Get() : nullptr, objects.parameters_srv.Get()},
                        {objects.soft_uav.Get()},
                        {(soft && SOFT_READS_SUN) ? camera : nullptr, (soft && SOFT_READS_SUN) ? lighting : nullptr, objects.settings.Get(), nullptr,
                         objects.extended_settings.Get()});
@@ -2162,12 +2186,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     }
     native->PSSetShaderResources(internal::MASK_SLOT, 1, &occlusion);
     // Coloured Shadows' filter where the rays bound none at t50 (they bind theirs or none); our last one taken off after.
-    if (runtime.objects.tint_srv || runtime.bound_tint) {
+    if (runtime.objects.tint.srv || runtime.bound_tint) {
       ComPtr<ID3D11ShaderResourceView> tint;
       native->PSGetShaderResources(internal::TINT_SLOT, 1, tint.GetAddressOf());
       if (!tint || tint.Get() == runtime.bound_tint.Get()) {
         ID3D11ShaderResourceView* filter = (occlusion != nullptr && runtime.settings.enabled && runtime.tint_frame == runtime.frame)
-                                               ? runtime.objects.tint_srv.Get()
+                                               ? runtime.objects.tint.srv.Get()
                                                : nullptr;
         native->PSSetShaderResources(internal::TINT_SLOT, 1, &filter);
         runtime.bound_tint = filter;
@@ -2443,14 +2467,14 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.low.thin = {};
   }
   if (settings.thin_light <= 0.f || !settings.coloured) {
-    objects.tint_uav.Reset();
-    objects.tint_srv.Reset();
+    objects.tint = {};
+    objects.tint_again = {};
     objects.low.colour = {};
     objects.low.tint = {};
   }
   if (settings.sun_disk <= 0.f) {
-    objects.penumbra_uav.Reset();
-    objects.penumbra_srv.Reset();
+    objects.penumbra = {};
+    objects.penumbra_again = {};
     objects.low.penumbra = {};
   }
   if (settings.resolution >= 1.f) {
