@@ -300,8 +300,9 @@ RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two
 RWTexture2D<float4> di_origin[2] : register(u84);
 
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
-// [OURS OP-453: RTXDI FullSample gives the last surface the last view (RAB_Surface.hlsli:133, :146-149); a panning camera's light
-// moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated bias), else an empty one:
+// [NV: RTXDI MinimalSample RAB_Surface.hlsli:86; RTX Remix RtxdiApplicationBridge.slangh:1026-1066; FullSample has the last one
+// there: a panning camera's light moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated
+// bias), else an empty one:
 // off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD:
 // its reservoirs were not written). Its rays start where that pixel's own rays started (di_origin, written by that trace's
 // rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial neighbours' bias rays as for the

@@ -69,7 +69,8 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 // reflections take them (rr_specular.hlsli GlossRoughness, aa_rr_guides.cs_5_0.hlsl; the guide holds 0.08 below that), alpha at
 // least RTXPT's 0.0016, its form without mirrors [NV: BxDF.hlsli:744: a lamp is no mesh, a mirror's ray would never find it]. A
 // normal that turns away from the view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229]; the matte light keeps the raw
-// normal [OURS OP-451: RTXPT has one normal for both; the sun, the game's other lights and ReSTIR PT's lobes here take the raw one].
+// normal, as the sun and every other light here [NV: RTXDI FullSample RAB_Surface.hlsli:233; the split: Blender Cycles
+// svm/closure.h].
 // `lamp_tangent`: of half the angle the lamp's sphere takes up at the pixel (its radius over its distance, 1 at most), for a light draw,
 // whose direction is the one from the lamp's centre [NV: Donut lighting.hlsli:123-128]; 0: a point of the sphere (the helper's samples).
 // The highlight gets as wide as the lamp [REF: de Carpentier and Ishiyama, "Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017,
