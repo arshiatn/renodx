@@ -1521,6 +1521,8 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 //   D9123DE1, 83192B6F (MSAA: 7104ADE8, 94EE9A57, 787D82F2): constant tone mappers with their points in cb2 that write the
 //     gamma themselves and keep an alpha: only the UI's 3D models are drawn with them, into a target of their own. No
 //     upscaler, no HDR row.
+//   9C0FC283: the constant tone mappers' bright pass, on the lit scene too. In every trace it is drawn for portraits alone, behind
+//     the tone mapper.
 //   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
@@ -2563,7 +2565,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.warm_ahead = ATTILA64;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
+  // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
+  aa_settings.linear_frame = true;
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {

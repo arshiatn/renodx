@@ -114,11 +114,17 @@ struct SceneReader {
   uint32_t shader_hash = 0;
   UINT scene_slot = 0;
   bool compute = false;
-  // A tone mapper: only its draws into a display-size RGBA16 target are the main view's (a portrait's are not). Where it
-  // reads its black and white points: a 1x1 texture's xy at `points_slot`, or the first two values of its b1.
+  // A tone mapper: only its draws into a display-size target, RGBA16 or SceneReaders::tone_mapper_format, are the main view's
+  // (a portrait's are not). Where it reads its black and white points: a 1x1 texture's xy at `points_slot`, or the first two
+  // values of its constants at `constant_points_slot`.
   bool tone_mapper = false;
   std::optional<UINT> points_slot = std::nullopt;
   bool constant_points = false;
+  UINT constant_points_slot = 1;
+  // A pixel shader behind the tone mapper that reads the lit scene again beside render-size textures (Troy's and Pharaoh's
+  // glow). It gets the result where this frame has one and never starts the upscaler; cb12 below 100%: xy 0 (the scene is
+  // whole), zw the frame's share for the rest.
+  bool behind_tone_mapper = false;
 };
 
 // The game's scene readers and what its tone mapper's exposure comes from (InstallSceneReaders).
@@ -127,6 +133,8 @@ struct SceneReaders {
   std::span<const uint32_t> points_shaders;  // write the points texture the next frame's tone mapper reads
   std::span<const uint8_t> exposure_shader;  // exposure.cs_5_0.hlsl
   std::span<const uint32_t> late_draws;      // can draw into the scene after its first reader (OnLateSceneDraw)
+  // The main view's tone mapper's target beside RGBA16 (Rome II's: R11G11B10_FLOAT).
+  DXGI_FORMAT tone_mapper_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 };
 
 // aa_rr_surface_guides.cs_5_0.hlsl, a host's whose solid things lit in their own draw give Ray Reconstruction their own
@@ -233,9 +241,9 @@ struct Settings {
   // The frame's gamma (frame_gamma.hlsli TW_FRAME_GAMMA): 2.2, DLAA's and CMAA2's passes decode and encode at it (aa.hlsli
   // AaFrameGamma22: the frame's own curve with Gamma Correction on); 2, their 2.0.
   float frame_gamma = 2.f;
-  // The tone mapper writes linear (Attila's and Thrones' t00 in the HDR modes, rrbi_ G0): SMAA, CMAA2 and DLSS take it as
-  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma` with
-  // `tone_mapped_root`.
+  // The frame's first tone mapper draw writes linear (Attila's, Thrones' and the Warhammers' t00; rrbi_ G0): SMAA, CMAA2 and
+  // DLSS take it as it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma`
+  // with `tone_mapped_root`.
   bool linear_frame = false;
   // A host wants MainFocalPixels under every method (Small Soldiers as Sprites): the camera uploads are watched and the
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
@@ -516,6 +524,7 @@ struct Runtime {
   uint64_t view_3d_frame = UINT64_MAX;     // the tone mapper drew, any method or none (FrameTrace's 3D view)
   uint64_t applied_frame = UINT64_MAX;     // the last frame TAA / SMAA T2x ran
   uint64_t sharpened_frame = UINT64_MAX;   // the last frame the host's sharpener ran
+  uint64_t debug_view_frame = UINT64_MAX;  // before the tone mapper: the last frame its Debug View had its turn
   uint64_t upscaled_frame = UINT64_MAX;    // the last frame DLSS answered
   uint64_t depth_upscaled_frame = UINT64_MAX;  // DLSS below 100%: the last frame UpscaleDepth ran
   uint64_t copy_upscaled_frame = UINT64_MAX;   // the same for the scene's depth's copy (Install's full_depth_copy)
@@ -2771,15 +2780,15 @@ constexpr auto OnPointsDraw = []<typename Context>(Context& command) -> renodx::
 
 // Whether a reader of the lit scene (`reader`) gets the upscaler's result in its place for this draw: the frame's first
 // one starts the evaluation; later ones only where they read that same scene, before the tone mapper has drawn (a depth
-// of field pass's new picture, a portrait or a small view is never replaced).
+// of field pass's new picture, a portrait or a small view is never replaced), or behind it where the table says so.
 inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader) {
   const std::unique_lock lock(runtime.mutex);
-  if (runtime.tonemapped_frame == runtime.frame) return false;
+  if (runtime.tonemapped_frame == runtime.frame && !reader.behind_tone_mapper) return false;
   D3D11_TEXTURE2D_DESC desc = {};
   if (reader.tone_mapper) {
     ComPtr<ID3D11RenderTargetView> target;
     native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
-    if (!MainViewTexture(target.Get(), &desc) || !IsRgba16(desc.Format)) return false;
+    if (!MainViewTexture(target.Get(), &desc) || !(IsRgba16(desc.Format) || desc.Format == scene_readers.tone_mapper_format)) return false;
   }
   ComPtr<ID3D11ShaderResourceView> view;
   if (reader.compute) {
@@ -2791,10 +2800,11 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   if (!scene || (desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && !IsRgba16(desc.Format))) return false;
   if (reader.constant_points && PointsWanted()) {
     ComPtr<ID3D11Buffer> constants;
-    native->PSGetConstantBuffers(1, 1, constants.GetAddressOf());
+    native->PSGetConstantBuffers(reader.constant_points_slot, 1, constants.GetAddressOf());
     if (constants) NotePoints(nullptr, constants, true);
   }
   if (runtime.scene_end_frame != runtime.frame) {
+    if (reader.behind_tone_mapper) return false;
     // The engine still draws into it after this reader: the game's own scene here, below 100% its corner by the reader's share.
     if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;
     EvaluateScene(native, scene.Get(), view.Get());
@@ -2830,9 +2840,15 @@ inline bool ReplaceScene(ID3D11DeviceContext* native, const SceneReader& reader)
   } else {
     native->PSSetShaderResources(reader.scene_slot, 1, &result);
   }
-  // Below 100% the result fills the display: the reader takes its inputs as whole views (render_scale.hlsli: shares 1).
+  // Below 100% the result fills the display: the reader takes its inputs as whole views (render_scale.hlsli: shares 1), one
+  // behind the tone mapper the scene alone (its other inputs are the render size's).
   // view_share's own callback ran before this one (the command-wide ones run first) and binds the next draw's again.
-  if (runtime.scene_scaled) {
+  if (runtime.scene_scaled && reader.behind_tone_mapper) {
+    view_share::internal::Bind(native,
+                               {0.f, 0.f, static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width),
+                                static_cast<float>(runtime.render_height) / static_cast<float>(runtime.display_height)},
+                               reshade::api::pipeline_stage::pixel_shader);
+  } else if (runtime.scene_scaled) {
     view_share::internal::Bind(native, {1.f, 1.f, 1.f, 1.f},
                                reader.compute ? reshade::api::pipeline_stage::compute_shader : reshade::api::pipeline_stage::pixel_shader);
   }
@@ -3146,12 +3162,14 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11RenderTargetView> target_view;
   native->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   if (!target_view) return;
-  // Tone mapper draws into other targets (portholes, the campaign's small views, Rome II's R11G11B10 pass before the
-  // main one) are not the main view's.
+  // Tone mapper draws into other targets (portholes, the campaign's small views) are not the main view's; Rome II's R11G11B10
+  // one is where the upscaler has its place before it (SceneReaders::tone_mapper_format), else the RGBA16 pass after it.
   D3D11_TEXTURE2D_DESC desc = {};
   const ComPtr<ID3D11Texture2D> target = internal::MainViewTexture(target_view.Get(), &desc);
   if (!target) return;
-  if (!internal::IsRgba16(desc.Format)) {
+  const bool before_tone_map = internal::before_tone_map.load(std::memory_order_relaxed);
+  const bool rgba16 = internal::IsRgba16(desc.Format);
+  if (!rgba16 && !(before_tone_map && desc.Format == internal::scene_readers.tone_mapper_format)) {
     if (!runtime.logged_unusable) {
       renodx::utils::log::i("[Total War] Anti-aliasing: a tone mapper draw into format ", static_cast<int>(desc.Format),
                             " (not RGBA16) skipped.");
@@ -3163,7 +3181,8 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   frame_history::tonemapped.store(true, std::memory_order_relaxed);
   if (runtime.settings.method == Method::OFF) return;
   // The tone mapper's own draw after the upscaler's place before it (EvaluateScene); a later pass of its output otherwise.
-  const bool own_draw = runtime.scene_end_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
+  const bool first_draw = runtime.tonemapped_frame != runtime.frame;
+  const bool own_draw = runtime.scene_end_frame == runtime.frame && first_draw;
   runtime.tonemapped_frame = runtime.frame;
   runtime.scene_end_frame = runtime.frame;
   // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
@@ -3176,20 +3195,26 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   // After the frame's anti-aliasing: a later pass of its output (Attila's hdr_to_screen after its tone mapper, with the
   // HDR output), frame generation's HUD-less image from it. Not the tone mapper's own output after the upscaler's place
   // before it (linear, much darker: v90's dark HUD-less image).
-  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);
-  if (internal::before_tone_map.load(std::memory_order_relaxed)) {
+  const bool later = (runtime.applied_frame == runtime.frame && !own_draw && rgba16);
+  if (before_tone_map) {
     // The upscaler had its place before this draw, with a result or without: none after it.
     frame_trace::Mark(own_draw ? "tone mapper drawn: the upscaler ran before it" : "tone mapper drawn");
     if (own_draw) {
       // This frame's passes noted no points and neither did one before: this tone mapper has none (AutoExposure).
       runtime.no_points = internal::PointsWanted() && !runtime.points[0].Known();
-      const uint32_t view = runtime.settings.debug_view;
-      if (runtime.upscaled_frame == runtime.frame) {
-        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
-        internal::KeepWarpHistory(native, dlaa_bridge::bridge.color.texture.Get());
-      }
     }
-  } else {
+    // Over the tone mapper's output, or the pass after it where that one is not RGBA16: D3D11 drops the copy into R11G11B10.
+    // Its warp error reads the kept input of the frame before, so this frame's is kept after it.
+    if (rgba16 && runtime.upscaled_frame == runtime.frame && runtime.debug_view_frame != runtime.frame) {
+      runtime.debug_view_frame = runtime.frame;
+      const uint32_t view = runtime.settings.debug_view;
+      if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
+      internal::KeepWarpHistory(native, dlaa_bridge::bridge.color.texture.Get());
+    }
+  } else if (first_draw || Temporal(runtime.settings.method)) {
+    // SMAA and CMAA2 at the frame's first draw alone, the tone mapper's own output that Settings::linear_frame speaks of: the
+    // next hooked pass (hdr_to_screen) writes the display's encoding and would be smoothed a second time, taken for light. A
+    // temporal method keeps itself to one run a frame (Apply).
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
   }
@@ -3347,6 +3372,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
+  // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di.
   const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty() && settings.torch_di;
   if (internal::grey_wanted.exchange(wants_grey, std::memory_order_relaxed) && !wants_grey) {
     middle_grey::latest.store(0.f, std::memory_order_relaxed);

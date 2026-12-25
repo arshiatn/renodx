@@ -6,6 +6,10 @@
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut
   blurred highlights (fires, sky, shining metal) at Paper White. (Not run in game: no recording of ours draws it.)
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
+- Fixed: **DLSS**, **FSR**, **XeSS** and CMAA2 got the picture's light squared, in HDR and in SDR, so the darkest tones were
+  lost; SMAA missed edges in the dark. They get the light as it is now. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
