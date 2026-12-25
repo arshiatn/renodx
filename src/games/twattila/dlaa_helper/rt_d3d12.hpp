@@ -3331,11 +3331,12 @@ class RtScene12 {
   }
   [[nodiscard]] bool Dxr12() const { return dxr12_; }
   // The garbage triangles the scene data left out so far (far off; stretched parts: units, grass, cloth; stretched
-  // others) and the last capture that had some (its key).
+  // others; with a corner that is no number) and the last capture that had some (its key).
   struct LeftOut {
     uint32_t far_off = 0;
     uint32_t parts = 0;
     uint32_t others = 0;
+    uint32_t not_finite = 0;
     uint64_t key = 0;
   };
   [[nodiscard]] const LeftOut& LeftOutSoFar() const { return left_out_; }
@@ -7058,15 +7059,17 @@ class RtScene12 {
       left_out_.far_off += found[0];
       left_out_.parts += found[1];
       left_out_.others += found[2];
+      left_out_.not_finite += found[16];
       if (found[3] < slot.capture_keys.size()) {
         left_out_.key = slot.capture_keys[found[3]];
         if (const uint64_t now = GetTickCount64(); now >= garbage_example_time_ + 10000) {
           const auto* example = reinterpret_cast<const float*>(found + 4);
           garbage_example_ = std::format("[TW ray tracing] A garbage triangle (capture {:016X}, flags {}): ({:.6g}, {:.6g}, {:.6g}) ({:.6g}, "
-                                         "{:.6g}, {:.6g}) ({:.6g}, {:.6g}, {:.6g}); so far {} far off, {} stretched parts, {} others.",
+                                         "{:.6g}, {:.6g}) ({:.6g}, {:.6g}, {:.6g}); so far {} far off, {} stretched parts, {} others, "
+                                         "{} not finite.",
                                          left_out_.key, slot.capture_flags[found[3]], example[0], example[1], example[2], example[4],
                                          example[5], example[6], example[8], example[9], example[10], left_out_.far_off,
-                                         left_out_.parts, left_out_.others);
+                                         left_out_.parts, left_out_.others, left_out_.not_finite);
           garbage_example_time_ = now;
         }
       }
@@ -11151,8 +11154,9 @@ class RtScene12 {
   // 89 to 95 % of the leaves' solid part unknown: a big card's micro-triangle covers about 13 texels, a painted leaf is only
   // a few wide (R-1968).
   static constexpr int MICROMAP_LEVEL = 8;
-  // The scene data pass's garbage count (rt_scene_data.cs_6_5.hlsl): three counts, the example's capture, its vertices.
-  static constexpr UINT LEFT_OUT_BYTES = 64;
+  // The scene data passes' garbage count (rt_scene_data.hlsli `left_out`): three counts, the example's capture, its vertices, the
+  // triangles with a corner that is no number, the clusters with a garbage triangle.
+  static constexpr UINT LEFT_OUT_BYTES = 80;
   // A request slower than this on the GPU is reported (ms), at most this many times.
   static constexpr double SLOW_MS = 100.0;
   static constexpr uint32_t SLOW_REPORTS = 50;
@@ -12915,7 +12919,7 @@ class RtScene12 {
   };
   // A corner a first pose may hold: a pose with another one is not told to the templates. DXR allows an x that is not a number there
   // (Raytracing2.md:263); on this driver one such corner took 29 of a cluster's 30 triangles away. The scene's own limit
-  // (rt_scene_data.hlsli MAX_COORDINATE, 200 km) too: such a corner is left out of its own frame as garbage, but the template told
+  // (rt_scene.hlsli MAX_COORDINATE, 200 km) too: such a corner is left out of its own frame as garbage, but the template told
   // of it would stay for as long as its set. Not a number and infinity are not within it.
   // [OURS OP-244]
   static bool PoseCorner(const std::array<float, 3>& corner) {
@@ -18181,9 +18185,7 @@ class RtScene12 {
         list->ResourceBarrier(1, &boxes_written);
         list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, tlas_scratch_->GetGPUVirtualAddress());
       }
-      if (details_) {
-        list->CopyBufferRegion(slot->left_out_readback.Get(), 0, slot->left_out.Get(), 0, LEFT_OUT_BYTES);
-      }
+      list->CopyBufferRegion(slot->left_out_readback.Get(), 0, slot->left_out.Get(), 0, LEFT_OUT_BYTES);
       const auto left_out_back = Transition(slot->left_out.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &left_out_back);
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES}) {

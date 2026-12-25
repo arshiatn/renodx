@@ -1043,6 +1043,25 @@ float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
 }
 
+// What counts as a garbage triangle [OURS OP-280: the numbers; that a corner that is no number leaves its triangle out is DXR's].
+static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
+static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
+
+// NaN or infinity, by the bits: a comparison is false for a NaN, and a compiler may take a float for a number.
+bool NotFinite(float3 corner) {
+  return any((asuint(corner) & 0x7F800000u) == 0x7F800000u);
+}
+
+bool GarbageCorner(float3 corner) {
+  return NotFinite(corner) || any(abs(corner) > MAX_COORDINATE);
+}
+
+// No triangle of the game's: a garbage corner, or an edge past `longest_edge`.
+bool GarbageTriangle(float3 a, float3 b, float3 c, float longest_edge) {
+  return GarbageCorner(a) || GarbageCorner(b) || GarbageCorner(c)
+         || max(max(distance(a, b), distance(b, c)), distance(c, a)) > longest_edge;
+}
+
 // The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit. NVIDIA's
 // lookup for skinned clusters: the instance's vertices by the cluster's own triangle indices [NV: vk_animated_clusters
 // render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices of their own; without index bytes three vertices a

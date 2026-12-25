@@ -5,9 +5,9 @@
 
 // The Total War ray tracing's scene data passes (dlaa_helper/rt_d3d12.hpp): rt_scene_data.cs_6_5.hlsl for the captures,
 // rt_compact.cs_6_5.hlsl for the compact draws (bridge v16). Per triangle its normal into the normal pool and a leaf's
-// three UVs (the vertex texture's w: two halves) into the UV pool. Garbage triangles go empty (NaN: left out of the
-// BLASes) and are counted with the first capture or draw that had one: a coordinate past MAX_COORDINATE, or an edge past
-// a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
+// three UVs (the vertex texture's w: two halves) into the UV pool. Garbage triangles (rt_scene.hlsli GarbageTriangle) are left out
+// of the structures and counted with the first capture or draw that had one: a corner that is no number or past MAX_COORDINATE, or an
+// edge past a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
 // bounds until every ray met every instance (traces of a second, GPU resets, ATN 2026-10-28).
 // A pass defines SCENE_GROUP, its group's threads, before this file; each thread with a triangle calls WriteTriangle, then the group's
 // barrier and StoreEmpty. One that also writes still meshes' corners defines SCENE_POSITIONS: every thread of a group that writes stages
@@ -20,7 +20,8 @@
 // The request's vertices, 16 bytes each (w: a leaf vertex's UV as two halves).
 RWByteAddressBuffer vertices_written : register(u6);
 // Triangles left out: far off, stretched parts, stretched others; an example's source (the first thread to claim it) and
-// its three vertices (rt_d3d12.hpp LEFT_OUT_BYTES).
+// its three vertices; those with a corner that is no number, rt_compact's clusters with a garbage triangle, two words unused
+// (rt_d3d12.hpp LEFT_OUT_BYTES).
 RWByteAddressBuffer left_out : register(u7);
 RWBuffer<uint4> records_written : register(u3);
 RWBuffer<uint> uv_pool_written : register(u4);
@@ -31,10 +32,7 @@ RWByteAddressBuffer position_pool_written : register(u0, space1);
 
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
 static const uint CAPTURE_DYNAMIC = 2u;  // RT_DYNAMIC
-// What counts as garbage [OURS OP-280: the numbers; that a NaN corner leaves a triangle out is DXR's].
-static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
-static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
-static const float MAX_EDGE = 5000.f;
+static const float MAX_EDGE = 5000.f;  // what is no part's (rt_scene.hlsli MAX_PART) [OURS OP-280]
 static const uint NO_UVS = 0xFFFFFFFFu;
 static const uint NO_SLOT = 0xFFFFFFFFu;
 
@@ -61,11 +59,12 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
   const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
-  const bool far_off = any(abs(a.xyz) > MAX_COORDINATE) || any(abs(b.xyz) > MAX_COORDINATE) || any(abs(c.xyz) > MAX_COORDINATE);
-  const float longest = max(max(distance(a.xyz, b.xyz), distance(b.xyz, c.xyz)), distance(c.xyz, a.xyz));
-  const bool garbage = far_off || longest > (part ? MAX_PART : MAX_EDGE);
-  if (garbage) {
-    left_out.InterlockedAdd(far_off ? 0u : (part ? 4u : 8u), 1u);
+  const bool garbage = GarbageTriangle(a.xyz, b.xyz, c.xyz, part ? MAX_PART : MAX_EDGE);
+  // One that came empty, every x a NaN (the add-on's, under strips and tessellated terrain), is no garbage to report.
+  if (garbage && any((uint3(asuint(a.x), asuint(b.x), asuint(c.x)) & 0x7FFFFFFFu) <= 0x7F800000u)) {
+    const bool not_finite = NotFinite(a.xyz) || NotFinite(b.xyz) || NotFinite(c.xyz);
+    const bool far_off = GarbageCorner(a.xyz) || GarbageCorner(b.xyz) || GarbageCorner(c.xyz);
+    left_out.InterlockedAdd(not_finite ? 64u : (far_off ? 0u : (part ? 4u : 8u)), 1u);
     uint unclaimed = 0u;
     left_out.InterlockedCompareExchange(12u, 0xFFFFFFFFu, source, unclaimed);
     if (unclaimed == 0xFFFFFFFFu) {
