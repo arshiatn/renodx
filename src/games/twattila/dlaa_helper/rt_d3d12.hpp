@@ -158,6 +158,7 @@
 #include "rt_place_materials.h"   // dxc -Fh (build.ps1)
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
+#include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
 #include "rt_omm_mask.h"          // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
@@ -1226,11 +1227,11 @@ class RtScene12 {
       std::memcpy(start, none.data(), sizeof(none));
       left_out_start_->Unmap(0, nullptr);
     }
-    // The smoke's TLAS: at most two instances, the sun's cards and the smoke (none: both stay out of the trace).
+    // The smoke's TLAS: at most three instances, the smoke's boxes, the sun's cards and the smoke (none: all stay out of the trace).
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS smoke_inputs = {
         .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
         .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-        .NumDescs = 2,
+        .NumDescs = 3,
         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
     };
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO smoke_info = {};
@@ -1839,7 +1840,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SOFT, RT_LATE_SOFT, RT_SCENE_DATA, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SOFT, RT_LATE_SOFT, RT_SCENE_DATA, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_SMOKE_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -2012,6 +2013,7 @@ class RtScene12 {
                     : MakePso(std::data(RT_LATE_SUN_NEAREST), std::size(RT_LATE_SUN_NEAREST), &late_sun_pipelines_[1]))
         || !MakePso(std::data(RT_SCENE_DATA), std::size(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(std::data(RT_PLACE), std::size(RT_PLACE), &place_pipeline_)
         || !MakePso(std::data(RT_KEPT_BOXES), std::size(RT_KEPT_BOXES), &kept_boxes_pipeline_)
+        || !MakePso(std::data(RT_SMOKE_BOXES), std::size(RT_SMOKE_BOXES), &smoke_boxes_pipeline_)
         || !MakePso(std::data(RT_TLAS_INSTANCES), std::size(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
         || (!path_pipeline_ && !MakePso(std::data(RT_PATH), std::size(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(std::data(RT_REFLECT), std::size(RT_REFLECT), &reflect_pipeline_))
@@ -3677,6 +3679,8 @@ class RtScene12 {
         buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas); }),
         buffer("smoke_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_blas_); }),
         buffer("sun_cards_blas", [](RtScene12* scene) { return std::addressof(scene->sun_cards_blas_); }),
+        buffer("smoke_boxes", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_); }),
+        buffer("smoke_boxes_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_boxes_blas_); }),
         nvapi("clas", [](RtScene12* scene) { return std::addressof(scene->clas_); }),
         nvapi("clas_addresses", [](RtScene12* scene) { return std::addressof(scene->clas_addresses_); }),
         nvapi("cluster_blases", [](RtScene12* scene) { return scene->cluster_blases_.data(); }, CLUSTER_BLASES),
@@ -11293,6 +11297,7 @@ class RtScene12 {
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
   static constexpr UINT SUN_CARDS_INSTANCE = 0x01;  // beside it in the smoke's TLAS (rt_scene.hlsli SUN_CARDS)
+  static constexpr UINT SMOKE_BOXES_INSTANCE = 0x04;  // there too: the rays that do not go to the sun (rt_smoke_rays.hlsli SMOKE_BOXES)
   static constexpr UINT LEAF_INSTANCE = 0x04;
   static constexpr UINT GRASS_INSTANCE = 0x08;       // placed grass (most rays pass it)
   static constexpr UINT GRASS_SWAY_INSTANCE = 0x10;  // the swaying grass's cluster BLAS
@@ -16801,6 +16806,7 @@ class RtScene12 {
     bool drawn_grass_refitted = false;
     uint32_t drawn_grass_record = 0;  // its first capture's record
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
+    bool smoke_boxes_built = false;  // its cards as boxes (SMOKE_BOXES_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
     uint32_t sun_cards_count = 0;  // their captures, whose records come before the smoke's
     bool smoke_clustered = false;  // or its cluster BLAS
@@ -18343,7 +18349,51 @@ class RtScene12 {
       };
       const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count;
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
-      smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
+      // The add-on's one smoke capture (RT_SMOKE), after them.
+      const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
+      // Not for a sun that has the smoke's map (RT_SMOKE_NOT_SUN).
+      if ((smoke_flags & dlaa_bridge::RT_SMOKE_NOT_SUN) == 0) {
+        smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
+      }
+      // The same cards as boxes for the torches' final rays, which meet each turned to its torch [NV: RTX Remix a437ee8
+      // rtx_accel_manager.cpp:1845-1925, a box a sprite].
+      // RENODX_TW_TEST_SMOKE_BOXES (tests): discs too, a take's.
+      static const bool discs_too = GetEnvironmentVariableW(L"RENODX_TW_TEST_SMOKE_BOXES", nullptr, 0) != 0;
+      D3D12_RAYTRACING_GEOMETRY_DESC smoke_boxes_geometry = {
+          .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS,
+          .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+      };
+      if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0
+          && smoke_count != 0 && ((smoke_flags & dlaa_bridge::RT_SMOKE_CARDS) != 0 || discs_too)) {
+        const uint32_t quads = unit_sources[unit_sources.size() - smoke_count].triangles / 2;
+        const uint64_t box_bytes = uint64_t{quads} * sizeof(D3D12_RAYTRACING_AABB);
+        if (!smoke_boxes_ || smoke_boxes_->GetDesc().Width < box_bytes) {
+          if (smoke_boxes_) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(smoke_boxes_)});
+          }
+          smoke_boxes_ = Buffer(box_bytes + (box_bytes / 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        }
+        if (smoke_boxes_) {
+          Mark(list, L"smoke boxes");
+          // Toward the sun: the frame's textures come to this list later.
+          const auto sun_read = Transition(sun_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          list->ResourceBarrier(1, &sun_read);
+          list->SetPipelineState(smoke_boxes_pipeline_.Get());
+          list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, smoke_boxes_->GetGPUVirtualAddress());
+          const std::array<uint32_t, 2> boxes_dispatch = {smoke_record + sun_cards_count, quads};
+          list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(boxes_dispatch.size()), boxes_dispatch.data(), 0);
+          list->Dispatch((quads + 63) / 64, 1, 1);
+          const std::array<D3D12_RESOURCE_BARRIER, 2> boxes_written = {
+              Transition(smoke_boxes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+              Transition(sun_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+          };
+          list->ResourceBarrier(static_cast<UINT>(boxes_written.size()), boxes_written.data());
+          list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
+          smoke_boxes_geometry.AABBs = {.AABBCount = quads, .AABBs = {.StartAddress = smoke_boxes_->GetGPUVirtualAddress(), .StrideInBytes = sizeof(D3D12_RAYTRACING_AABB)}};
+          smoke_boxes_built = build_sun_alone(std::addressof(smoke_boxes_blas_), &smoke_boxes_bytes_, &smoke_boxes_geometry, 1);
+        }
+      }
       if (!ensure_scratch(scratch_needed)) return skip("Ray tracing: the BLAS scratch allocation failed");
       Mark(list, L"BLAS");
       size_t compact_slot = 0;
@@ -18984,10 +19034,14 @@ class RtScene12 {
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
     // so its place (SMOKE_PLACE) never enters the partitioned TLAS.
     const bool smoke_there = smoke_built || smoke_clustered;
-    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
-    const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
+    const bool smoke_scene = (smoke_there || sun_cards_built || smoke_boxes_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 3;
+    const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u) + (smoke_boxes_built ? 1u : 0u);
     if (smoke_scene) {
       UINT smoke_desc = MAX_INSTANCES - smoke_instances;
+      // First: the other two keep their places.
+      if (smoke_boxes_built) {
+        AddInstance(slot, &smoke_desc, smoke_boxes_blas_->GetGPUVirtualAddress(), smoke_record + sun_cards_count, true, nullptr, SMOKE_PLACE, SMOKE_BOXES_INSTANCE);
+      }
       // Mega Geometry's cluster BLAS (smoke_clustered) holds both: its records start at the cards'.
       if (sun_cards_built) {
         AddInstance(slot, &smoke_desc, sun_cards_blas_->GetGPUVirtualAddress(), smoke_record, true, nullptr, SMOKE_PLACE, SUN_CARDS_INSTANCE);
@@ -20006,7 +20060,8 @@ class RtScene12 {
             | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
-            | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
+            // Not for the boxes alone: with the smoke's map every pixel would shoot an empty smoke ray at the sun.
+            | (((smoke_there || sun_cards_built) && smoke_scene) ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (denoised_sun ? dlaa_bridge::RT_NRD : 0u) | (denoised_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(ao_nrd_range ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
@@ -20553,7 +20608,8 @@ class RtScene12 {
                    .size = {shared.rt_width, shared.rt_height},
                    .slot = slot_index,
                    .settings = settings,
-                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(DI_FORM) | (di_sun ? DI_SUN : 0u),
+                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(DI_FORM) | (di_sun ? DI_SUN : 0u)
+                                   | ((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u),
                                NEIGHBOR_OFFSETS - 1, di_last_array, std::bit_cast<uint32_t>(di_last_eye[0]), std::bit_cast<uint32_t>(di_last_eye[1]),
                                std::bit_cast<uint32_t>(di_last_eye[2])},
                    .scene = scene_address,
@@ -24806,6 +24862,7 @@ class RtScene12 {
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
+      if (smoke_boxes_blas_) blas_names[smoke_boxes_blas_->GetGPUVirtualAddress()] = 0x5303E00000000002ull;
     }
     QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request),
                                    chunks = std::move(chunks), inputs, outputs_kept, outputs, form = recording_.outputs, digest_reads,
@@ -25057,6 +25114,7 @@ class RtScene12 {
   std::string room_note_;  // the status's: a room that found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
+  ComPtr<ID3D12PipelineState> smoke_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
   // A BLAS of the frame's dynamic draws, refitted in place: its buffer, its draws' layout at its last build (each draw's
   // vertices, bit 31: alpha-tested; the drawn grass's with each draw's key after them), refits since, the frame that last
@@ -25076,6 +25134,9 @@ class RtScene12 {
   uint64_t smoke_bytes_ = 0;
   ComPtr<ID3D12Resource> sun_cards_blas_;  // the sprite soldiers and far trees only the sun meets (RT_SUN_ONLY)
   uint64_t sun_cards_bytes_ = 0;
+  ComPtr<ID3D12Resource> smoke_boxes_;  // the smoke's cards as boxes (rt_smoke_boxes.cs_6_5.hlsl), and their BLAS
+  ComPtr<ID3D12Resource> smoke_boxes_blas_;
+  uint64_t smoke_boxes_bytes_ = 0;
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)

@@ -315,6 +315,7 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
+  bool smoke_cards = false;  // the smoke's cards for the rays that do not go to the sun (SmokeMapStrength)
   // Ray-Traced Smoke Shadow Quality: 0, Shadow Map: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
   // SmokeMapStrength); from 1, Rays: Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four
   // times Ultra's particles too, and at Maximum the fog's smoke by rays. A ray counts every particle it meets (R-854).
@@ -1051,6 +1052,7 @@ struct DeviceObjects {
   ComPtr<ID3D11UnorderedAccessView> smoke_quads_uav;
   ComPtr<ID3D11Buffer> smoke_quads_read;  // that count read back
   bool smoke_read_waiting = false;
+  uint32_t smoke_cards_said = 0;  // a bit a state of Settings::smoke_cards that the log has
   float smoke_least = SMOKE_LEAST;  // raised while more want a quad than there is room for
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
@@ -6194,13 +6196,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // For the fog's maps below: the rays' quads take the particles.
     const UINT smoke_particles = (runtime.particles_frame + 1 >= runtime.frame ? runtime.particles : 0);
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
-    // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
+    // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays,
+    // or with the smoke's map in their place (RT_SMOKE_NOT_SUN) the torches' alone.
+    // With the game's own picture of each particle, which the helper holds as it holds the masks (0 until it does: discs).
+    const bool cards = objects.smoke_cards_shader && runtime.particle_stream.cards.ready;
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
     const UINT smoke_quads = std::min(runtime.particles, smoke_room);
-    if (runtime.settings.smoke_shadows && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
+    if ((runtime.settings.smoke_shadows || (runtime.settings.smoke_cards && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
-      // With the game's own picture of each particle, which the helper holds as it holds the masks (0 until it does: discs).
-      const bool cards = objects.smoke_cards_shader && runtime.particle_stream.cards.ready;
       uint32_t picture = HIT_TEXTURE_NONE;
       if (cards) {
         picture = hit_textures::pages.Use(runtime.particle_stream.cards.pictures.Get(), hit_textures::DEFINE_KEEP_TOP);
@@ -6249,12 +6252,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       }
       runtime.captures.push_back({.key = SMOKE_KEY, .first_vertex = runtime.captured_vertices, .vertex_count = smoke_quads * 6,
                                   .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE
-                                           | (cards ? dlaa_bridge::RT_SMOKE_CARDS : 0u)});
+                                           | (cards ? dlaa_bridge::RT_SMOKE_CARDS : 0u) | (runtime.settings.smoke_shadows ? 0u : dlaa_bridge::RT_SMOKE_NOT_SUN)});
       runtime.masks.emplace_back();
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
       runtime.capture_corners += smoke_quads * 6;
-      runtime.particles = 0;
+      if (runtime.settings.smoke_cards) {
+        const uint32_t state = (!cards ? 0u : (picture == HIT_TEXTURE_NONE ? 1u : 2u));
+        if ((objects.smoke_cards_said & (1u << state)) == 0u) {
+          objects.smoke_cards_said |= 1u << state;
+          constexpr std::array<std::string_view, 3> STATES = {"no cards from this stream", "on, no picture yet: round puffs", "on"};
+          renodx::utils::log::i(std::format("[Total War] Smoke on torch light: {}.", STATES[state]));
+        }
+      }
+      // The smoke's maps (its own, the fog's) read the particles after the trace.
+      if (runtime.settings.smoke_shadows) {
+        runtime.particles = 0;
+      }
     }
     if (host.object_engine != nullptr) {
       object_places::TakeReadbacks(native);
