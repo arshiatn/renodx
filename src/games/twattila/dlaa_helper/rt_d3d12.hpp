@@ -2888,21 +2888,15 @@ class RtScene12 {
     lights_all_.Reset();
     light_maps_.Reset();
     listed_frame_ = UINT32_MAX;
+    di_refusal_ = {};
+    di_sun_refusal_ = {};
 #if defined(RENODX_RTXDI_DI)
+    // Without its views: a scene that was never opened has no table (below).
+    DropDi();
     light_surface_.Reset();
-    light_surface_previous_.Reset();
     di_light_ = {};
-    di_members_.Reset();
-    di_origin_ = {};
-    di_reservoirs_.Reset();
-    di_offsets_.Reset();
-    di_last_sun_.Reset();
-    di_sun_origin_ = {};
-    di_sun_frame_ = UINT32_MAX;
     sun_share_.Reset();
     sun_share_tint_.Reset();
-    di_frame_ = UINT32_MAX;
-    di_decided_frame_ = UINT32_MAX;
     di_trace_ = {};
 #endif
 #if defined(RENODX_NEEAT)
@@ -6559,6 +6553,8 @@ class RtScene12 {
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
+      di_refusal_ = {};
+      di_sun_refusal_ = {};
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -6757,6 +6753,10 @@ class RtScene12 {
       if (details_ && unified_events_ != 0 && (unified_asked || unified_last_.asked)) {
         slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}:{}.", (slow_report_.empty() ? "" : "\n"), shared.rt_frame,
                                     UnifiedEventNames(unified_events_));
+      }
+      if (mode_change) {
+        di_refusal_ = {};
+        di_sun_refusal_ = {};
       }
       pt_unasked_ = ((unified_asked && pt_bounce_asked_) ? 0u : pt_unasked_ + 1);
       if (pt_unasked_ >= 2) {
@@ -13886,9 +13886,7 @@ class RtScene12 {
     bounce_motion_views_ = {};
     gi_views_written_ = false;
 #if defined(RENODX_RTXDI_DI)
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_LAST_SUN_VIEW, Descriptor(DI_LAST_SUN));
+    WriteNullDiViews();
 #endif
 #if defined(RENODX_NEEAT)
     neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
@@ -15438,6 +15436,129 @@ class RtScene12 {
     pt_size_ = {};
     pt_frame_ = UINT32_MAX;
   }
+#if defined(RENODX_RTXDI_DI)
+  // Path-Traced Torch Light's own memory let go of, once the GPU is past every list that may read it (the caller waited; a lost
+  // device's fence reads all ones).
+  void DropDi() {
+    if (own_fence_ && own_fence_->GetCompletedValue() < own_value_) {
+      slow_report_ += std::format("{}[TW ray tracing] Torches' memory dropped while the card still ran.", (slow_report_.empty() ? "" : "\n"));
+    }
+    di_members_.Reset();
+    di_reservoirs_.Reset();
+    di_offsets_.Reset();
+    di_last_sun_.Reset();
+    di_origin_ = {};
+    di_sun_origin_ = {};
+    light_surface_previous_.Reset();
+    di_frame_ = UINT32_MAX;
+    di_decided_frame_ = UINT32_MAX;
+    di_sun_frame_ = UINT32_MAX;
+  }
+  void WriteNullDiViews() {
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    for (const UINT descriptor : std::initializer_list<UINT>{DI_MEMBERS, LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1, DI_SUN_ORIGIN, DI_SUN_ORIGIN + 1}) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(descriptor));
+    }
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_LAST_SUN_VIEW, Descriptor(DI_LAST_SUN));
+  }
+
+  // The bytes still to be made of Path-Traced Torch Light's own memory: the tiles' members; with `rtxdi` what RTXDI's passes keep (about
+  // 820 MB at 3840 x 2160), with `sun` its rays' starts. 0: all of it stands.
+  [[nodiscard]] uint64_t DiMissingBytes(bool rtxdi, bool sun, const RTXDI_ReservoirBufferParameters& layout) const {
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    const uint64_t pixels = size.Width * size.Height;
+    constexpr uint64_t TILE = dlaa_bridge::RT_LIGHT_TILE;
+    uint64_t bytes = (di_members_ ? 0u : ((size.Width + TILE - 1) / TILE) * ((size.Height + TILE - 1) / TILE) * 16);
+    if (rtxdi) {
+      bytes += (di_reservoirs_ ? 0u : uint64_t{layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES)
+               + (di_last_sun_ ? 0u : uint64_t{DI_LAST_SUN_VIEW.Buffer.NumElements} * DI_LAST_SUN_VIEW.Buffer.StructureByteStride)
+               + (di_origin_[0] ? 0u : pixels * 8) + (di_origin_[1] ? 0u : pixels * 8) + (light_surface_previous_ ? 0u : pixels * 16)
+               + (di_offsets_ ? 0u : uint64_t{NEIGHBOR_OFFSETS} * 8);
+    }
+    if (sun) {
+      bytes += (di_sun_origin_[0] ? 0u : pixels * 8) + (di_sun_origin_[1] ? 0u : pixels * 8);
+    }
+    return bytes;
+  }
+
+  // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
+  // with what RTXDI's passes keep (NEE-AT needs the tiles' members alone). False: none, rt_lights draws the torches; said once, tried
+  // again (MemoryRefusal).
+  // [NV: RTXPT Sample.cpp:2738-2757; dxvk-remix rtx_resources.cpp:758-801: idle, drop, make; rtx_geometry_initializer.cpp:193-225:
+  // asked again]
+  bool EnsureDi(ID3D12GraphicsCommandList4* list, bool rtxdi, const RTXDI_ReservoirBufferParameters& layout, uint32_t frame) {
+    const uint64_t bytes = DiMissingBytes(rtxdi, false, layout);
+    if (bytes == 0) return true;
+    if (di_refusal_.Waits(bytes, frame)) return false;
+    // Before anything is made: a failure drops the members too, which the last frame's list may still read (NEE-AT's).
+    if (!WaitFor(own_value_)) return false;
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+    const bool refused_by_test = PtPieceRefused(L"torches", scene_);
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_PT_MODULE", nullptr, 0) != 0) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: Path-Traced Torch Light looked for memory at frame {} (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, scene_);
+    }
+#else
+    constexpr bool refused_by_test = false;
+#endif
+    const bool passes_made = rtxdi && !di_reservoirs_;
+    // std::addressof in each call: a ComPtr's own & lets go of what it holds.
+    const auto buffer = [&](ComPtr<ID3D12Resource>* resource, uint64_t size) {
+      if (!*resource) {
+        *resource = Buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      }
+      return *resource != nullptr;
+    };
+    const auto texture = [&](ComPtr<ID3D12Resource>* resource, DXGI_FORMAT format, UINT divisor) {
+      return *resource || Texture(format, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, divisor);
+    };
+    const auto surface_copy = [&] {
+      if (light_surface_previous_) return true;
+      D3D12_RESOURCE_DESC desc = light_surface_->GetDesc();
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                        IID_PPV_ARGS(light_surface_previous_.GetAddressOf())));
+    };
+    // The first piece that could not be made (none: all of them).
+    const char* failed = nullptr;
+    if (!texture(std::addressof(di_members_), DXGI_FORMAT_R32G32B32A32_UINT, dlaa_bridge::RT_LIGHT_TILE)) {
+      failed = "tile members";
+    } else if (rtxdi) {
+      if (refused_by_test || !buffer(std::addressof(di_reservoirs_), uint64_t{layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES)) {
+        failed = "reservoirs";
+      } else if (!buffer(std::addressof(di_last_sun_), uint64_t{DI_LAST_SUN_VIEW.Buffer.NumElements} * DI_LAST_SUN_VIEW.Buffer.StructureByteStride)) {
+        failed = "last sun";
+      } else if (!texture(std::addressof(di_origin_[0]), DXGI_FORMAT_R16G16B16A16_FLOAT, 1) || !texture(std::addressof(di_origin_[1]), DXGI_FORMAT_R16G16B16A16_FLOAT, 1)) {
+        failed = "ray origins";
+      } else if (!surface_copy()) {
+        failed = "light surface's copy";
+      } else if (!di_offsets_
+                 && (!buffer(std::addressof(di_offsets_), uint64_t{NEIGHBOR_OFFSETS} * 8)
+                     || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy))) {
+        failed = "neighbour offsets";  // the last piece: its copy is in the list then, which a later failure's reset would free
+      }
+    }
+    if (failed != nullptr) {
+      DropDi();
+      WriteNullDiViews();
+      if (di_refusal_.failures == 0) {
+        slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB in all): tried again later.",
+                                    (slow_report_.empty() ? "" : "\n"), failed, bytes >> 20);
+      }
+      di_refusal_.Refused(bytes, frame);
+      return false;
+    }
+    di_refusal_ = {};
+    if (passes_made) {
+      const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+      slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), std::format("Torches' memory made for {} x {}", size.Width, size.Height)));
+    }
+    return true;
+  }
+#endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
   // Both ReSTIR GI forms' memory let go of, as DropPt's: ReSTIR PT has run in their place, so their light is dead.
   void DropGi() {
@@ -15676,14 +15797,29 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   // RENODX_TW_TEST_NO_PT_MODULE=<piece> (tests only): that piece of ReSTIR PT ("buffer", "pipeline") can not be made; "buffers":
-  // nor ReSTIR GI's.
-  static bool PtPieceRefused(std::wstring_view piece) {
-    static const std::wstring refused = [] {
-      std::array<wchar_t, 16> value = {};
+  // nor ReSTIR GI's. "torches[,<first>,<last>]": RTXDI's reservoirs for the torches, in these traces (scene_) or in all.
+  static bool PtPieceRefused(std::wstring_view piece, uint64_t scene = 0) {
+    struct Refused {
+      std::wstring piece;
+      uint64_t first = 0;
+      uint64_t last = UINT64_MAX;
+    };
+    static const Refused refused = [] {
+      std::array<wchar_t, 32> value = {};
       const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_PT_MODULE", value.data(), static_cast<DWORD>(value.size()));
-      return std::wstring(value.data(), (length < value.size()) ? length : 0u);
+      const std::wstring_view asked(value.data(), (length < value.size()) ? length : 0u);
+      const size_t comma = asked.find(L',');
+      Refused parsed = {.piece = std::wstring(asked.substr(0, comma))};
+      if (comma != std::wstring_view::npos) {
+        wchar_t* at = value.data() + comma + 1;
+        parsed.first = std::wcstoul(at, &at, 10);
+        if (*at == L',') {
+          parsed.last = std::wcstoul(at + 1, nullptr, 10);
+        }
+      }
+      return parsed;
     }();
-    return refused == piece;
+    return refused.piece == piece && scene >= refused.first && scene <= refused.last;
   }
 #endif
 #endif
@@ -15798,19 +15934,17 @@ class RtScene12 {
       }
     }
 #if defined(RENODX_RTXDI_DI)
-    // Path-Traced Torch Light's own resources: the last trace that decided DI (not the last DI request's: a decided frame
-    // without its DI request would release and make them again each trace; the addon's light surface and DI textures stay
-    // the set's).
-    if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + unused_frames < frame)) {
-      release("Path-Traced Torch Light's",
-              {std::addressof(di_members_), std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_),
-               std::addressof(di_origin_[0]), std::addressof(di_origin_[1]), std::addressof(di_last_sun_)},
-              {DI_MEMBERS, LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1});
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_LAST_SUN_VIEW, Descriptor(DI_LAST_SUN));
-      di_frame_ = UINT32_MAX;
-      di_decided_frame_ = UINT32_MAX;
+    // Path-Traced Torch Light's own memory: the last trace that needed it, whether its passes ran or not (else it would go and be made
+    // again each trace; the addon's light surface and DI textures stay the set's). The GPU is past it and it goes before this trace makes
+    // it again: never two of them.
+    const auto give_back_torches = [&] {
+      DropDi();
+      WriteNullDiViews();
+      slow_report_ += std::format("{}[TW ray tracing] Torches' memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
+                                  MemoryLine(memory_adapter_.Get(), "Torches' memory given back"));
+    };
+    if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + unused_frames < frame) && WaitFor(own_value_)) {
+      give_back_torches();
     }
     // Its sun rays' starts: the last trace with the sun in the memory.
     if (di_sun_origin_[0] && (di_sun_frame_ == UINT32_MAX || di_sun_frame_ + unused_frames < frame)) {
@@ -15819,16 +15953,11 @@ class RtScene12 {
 #endif
 #if defined(RENODX_NEEAT)
     // RTXDI's part of them, about 820 MB at 3840 x 2160, once NEE-AT has picked in its place that long [NV: RTXPT Sample.cpp:2834-2837
-    // drops RTXDI's pass, buffers and all, in every frame that does not use it].
-    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + unused_frames < frame)) {
-      release("RTXDI reservoirs'",
-              {std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_), std::addressof(di_origin_[0]), std::addressof(di_origin_[1]),
-               std::addressof(di_last_sun_)},
-              {LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1});
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_OFFSETS_NULL, Descriptor(DI_OFFSETS));
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_LAST_SUN_VIEW, Descriptor(DI_LAST_SUN));
-      di_frame_ = UINT32_MAX;
+    // drops RTXDI's pass, buffers and all, in every frame that does not use it]. The tiles' members go with it, 2 MB: this trace makes
+    // them again (EnsureDi).
+    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + unused_frames < frame)
+        && WaitFor(own_value_)) {
+      give_back_torches();
     }
     // By the last trace that wanted it, not the last that ran it: made without a pass after it (no memory for the torches' list or
     // the tiles' members), it goes too.
@@ -19512,59 +19641,26 @@ class RtScene12 {
 #endif
 #endif
 #if defined(RENODX_RTXDI_DI)
-    // Its own resources, made at the first request that needs them (released after HISTORY_FRAMES unused: ExpireHistory): the
-    // tiles' members; for RTXDI's passes alone (about 820 MB at 3840 x 2160) the light surface's copy (its own desc), the
-    // reservoirs, the ray origins and the neighbour offsets (uploaded once); a frame without a torch needs none. A piece that
-    // cannot be made: said, no DI for this set (its light surface dropped).
-    if (di_asked && (listed_lights_ != 0 || sun_asked) && (!di_members_ || (!neeat && !di_reservoirs_))) {
-      D3D12_RESOURCE_DESC surface_desc = light_surface_->GetDesc();
-      surface_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const uint64_t reservoir_bytes = uint64_t{di_layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES;
-      if (!neeat) {
-        di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        di_offsets_ = Buffer(uint64_t{NEIGHBOR_OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        di_last_sun_ = Buffer(uint64_t{DI_LAST_SUN_VIEW.Buffer.NumElements} * DI_LAST_SUN_VIEW.Buffer.StructureByteStride, D3D12_HEAP_TYPE_DEFAULT,
-                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      }
-      // The first piece that could not be made (none: all of them).
-      const char* failed = nullptr;
-      if (!di_members_ && !Texture(DXGI_FORMAT_R32G32B32A32_UINT, &di_members_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, dlaa_bridge::RT_LIGHT_TILE)) {
-        failed = "tile members";
-      } else if (neeat) {
-        // NEE-AT keeps nothing between its pixels or frames but its own lists.
-      } else if (!di_reservoirs_) {
-        failed = "reservoirs";
-      } else if (!di_last_sun_) {
-        failed = "last sun";
-      } else if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[0]) || !Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_origin_[1])) {
-        failed = "ray origins";
-      } else if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &surface_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                         IID_PPV_ARGS(light_surface_previous_.GetAddressOf())))) {
-        failed = "light surface's copy";
-      } else if (!di_offsets_ || !UploadNeighborOffsets(list, di_offsets_.Get(), ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy)) {
-        failed = "neighbour offsets";  // the last piece: its copy is in the list then, which a later failure's reset would free
-      }
-      if (failed != nullptr) {
-        slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB of reservoirs): off for this set",
-                                    slow_report_.empty() ? "" : "\n", failed, reservoir_bytes >> 20);
-        di_reservoirs_.Reset();
-        di_offsets_.Reset();
-        di_last_sun_.Reset();
-        di_origin_ = {};
-        light_surface_previous_.Reset();
-        // NEE-AT's pass of the last frame may still read it.
-        releases_.push_back({.value = own_value_ + 1, .resource = std::move(light_surface_)});
-      }
+    // Its own memory, made at the first trace that needs it: a frame without a torch needs none. Without it rt_lights draws the torches,
+    // and it is tried again later (EnsureDi).
+    const bool di_memory = di_asked && (listed_lights_ != 0 || sun_asked) && EnsureDi(list, !neeat, di_layout, frame);
+    if (di_memory) {
+      di_decided_frame_ = frame;
     }
-    bool di = di_asked && di_members_ && (neeat || di_reservoirs_) && light_surface_ && (listed_lights_ != 0 || sun_asked);
-    // The sun's rays' starts, made while it is in the memory (released after HISTORY_FRAMES without it: ExpireHistory).
+    bool di = di_memory;
+    // The sun's rays' starts, made while it is in the memory (given back after HISTORY_FRAMES without it: ExpireHistory).
     bool di_sun = di && sun_asked;
-    if (di_sun && !di_sun_origin_[1]
-        && (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_sun_origin_[0]) || !Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &di_sun_origin_[1]))) {
-      SaySunMissing("room for its rays' starts");
-      di_sun_origin_ = {};
-      di_sun = false;
+    if (const uint64_t sun_bytes = (di_sun ? DiMissingBytes(true, true, di_layout) : 0u); sun_bytes != 0) {
+      if (di_sun_refusal_.Waits(sun_bytes, frame)) {
+        di_sun = false;
+      } else if (Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[0])) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[1]))) {
+        di_sun_refusal_ = {};
+      } else {
+        SaySunMissing("room for its rays' starts");
+        di_sun_origin_ = {};
+        di_sun_refusal_.Refused(sun_bytes, frame);
+        di_sun = false;
+      }
     }
     if (di_sun) {
       Written(di_sun_origin_[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_SUN_ORIGIN);
@@ -19794,7 +19890,6 @@ class RtScene12 {
       if (di_trace_.neeat == nullptr) {
         last_scene_user_frame_ = frame;
       }
-      di_decided_frame_ = frame;
     }
 #endif
     // The frame's late request (Late): what the sun's part traces with.
@@ -24575,6 +24670,21 @@ class RtScene12 {
   ComPtr<ID3D12Resource> torch_irradiance_;
   uint32_t torch_light_frame_ = UINT32_MAX;
   uint32_t torch_irradiance_frame_ = UINT32_MAX;
+  // Video memory Windows refused: asked again 60 frames later, then after twice as long each time, up to 64 times; at once for less
+  // [NV: dxvk-remix rtx_geometry_initializer.cpp:193-225]. Forgotten once it is made, at a new set, a new scene and another mode.
+  struct MemoryRefusal {
+    uint64_t bytes = UINT64_MAX;
+    uint32_t failures = 0;
+    uint32_t frame = 0;  // the next look's
+    [[nodiscard]] bool Waits(uint64_t needed, uint32_t now) const { return needed >= bytes && static_cast<int32_t>(frame - now) > 0; }
+    void Refused(uint64_t needed, uint32_t now) {
+      bytes = needed;
+      frame = now + (60u << std::min(failures, 6u));
+      ++failures;
+    }
+  };
+  MemoryRefusal di_refusal_;      // Path-Traced Torch Light's own memory (EnsureDi)
+  MemoryRefusal di_sun_refusal_;  // its sun rays' starts
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (three arrays) and neighbour
@@ -24617,7 +24727,7 @@ class RtScene12 {
   uint32_t di_array_turn_ = 0;  // how far a play's frame shift turned the reservoirs' arrays from the frame number's (RestoreObjects)
 #endif
   std::array<uint32_t, 2> di_trace_size_ = {};  // di_frame_'s rt_width x rt_height
-  uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that decided DI (the resources' lifetime: ExpireHistory)
+  uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that needed and had their memory (its lifetime: ExpireHistory)
   // What a trace that decided DI leaves its frame's DI request (Di, bridge v35): Di replays its states and bindings in a list
   // of its own in that trace's slot (whose b3, b4 and capture table it binds). Written by Record, read and cleared by Di;
   // cleared by the next trace, Close and a reflections request that rewrites ambient_positions_, so its raw resources are
@@ -25097,9 +25207,12 @@ class RtScene12 {
     ao_denoising_ = std::nullopt;
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
+    // Their next looks are a frame's number.
 #if defined(RENODX_UNIFIED_PT_MODULE)
-    pt_refused_bytes_ = UINT64_MAX;  // its next look is a frame's number
+    pt_refused_bytes_ = UINT64_MAX;
 #endif
+    di_refusal_ = {};
+    di_sun_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
