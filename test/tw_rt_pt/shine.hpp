@@ -586,11 +586,13 @@ class ShineTest {
       bool spatial = true;  // or the temporal pass alone
       bool alone = false;   // the last frame without history, with four neighbours
       bool open = false;    // under the open sky, not in the room
+      bool jittered = false;  // each picture drawn beside its camera's rows, as Attila's are
       std::vector<std::string> mutants;
       size_t seen_in = 0;  // the planted fault's place in `off`
     };
     for (const Frames& at : {Frames{.name = "all passes"}, Frames{.name = "four neighbours", .alone = true}, Frames{.name = "the temporal pass", .spatial = false},
-                             Frames{.name = "the open sky", .open = true},
+                             Frames{.name = "the open sky", .open = true}, Frames{.name = "the jitter beside the rows", .jittered = true},
+                             Frames{.name = "the jitter beside the rows", .jittered = true, .mutants = {"MUTANT_MOTION_JITTER_KEPT"}, .seen_in = 0},
                              Frames{.name = "four neighbours", .alone = true, .mutants = {"MUTANT_PSR_NOT_EMPTIED"}, .seen_in = 2},
                              Frames{.name = "the temporal pass", .spatial = false, .mutants = {"MUTANT_PSR_NO_PLACE", "MUTANT_PSR_STANDS_NEVER"}, .seen_in = 0},
                              Frames{.name = "all passes", .mutants = {"MUTANT_PSR_OWN_COLOUR"}, .seen_in = 4},
@@ -614,6 +616,10 @@ class ShineTest {
       for (uint32_t number = 0; number < FRAMES; ++number) {
         const double back = static_cast<double>(number) - (FRAMES - 1);
         const PictureCamera camera = PictureCameraAt({0.1 * back, 3., 0.}, 4.096 / PICTURE_WIDTH * back, -1.0);
+        if (at.jittered) {
+          const std::array<float, 2> now = ((number % 2) == 0) ? std::array{0.31f, -0.42f} : std::array{-0.27f, 0.36f};
+          picture.jitter_beside = {now[0], now[1], picture.jitter_beside[0], picture.jitter_beside[1]};
+        }
         if (number == FRAMES - 1 && at.alone) {
           chain.frame.history = false;
           chain.change = [](PtConstants* constants) { constants->restirPT.spatialResampling.numSpatialSamples = 4; };
@@ -675,7 +681,9 @@ class ShineTest {
         const std::array<double, 3> shown = {from[0] + (way[0] * sorted[0]), from[1] - (way[1] * sorted[0]), from[2] + (way[2] * sorted[0])};
         const std::array<double, 3> before = PixelOf(chain.Before(), shown);
         const double depth = PixelOf(chain.Now(), shown)[2];
-        const std::array<double, 2> motion = {before[0] - static_cast<double>(pixel % PICTURE_WIDTH), before[1] - static_cast<double>(pixel / PICTURE_WIDTH)};
+        // Without either picture's jitter: the pixel's middle shows what the rows put `jitter_beside` before it.
+        const std::array<double, 2> motion = {before[0] - (static_cast<double>(pixel % PICTURE_WIDTH) - picture.jitter_beside[0]),
+                                              before[1] - (static_cast<double>(pixel / PICTURE_WIDTH) - picture.jitter_beside[1])};
         off[0] += (std::hypot(motions[pixel][0] - motion[0], motions[pixel][1] - motion[1]) <= 0.05 && std::abs(motions[pixel][2] - (before[2] - depth)) <= 0.01) ? 0 : 1;
         off[1] += (std::abs((depths[pixel] / depth) - 1.) <= 0.01) ? 0 : 1;
         off[2] += (std::abs((distances[pixel] / length) - 1.) <= 0.01) ? 0 : 1;
