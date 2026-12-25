@@ -123,6 +123,9 @@
 //    before the plane first. Mutants: none asked behind a flat pixel's plane; one order for all.
 // 32. Importance-Sampled Torch Shadows' kept bits: a wall is put up after the first trace; 64 traces later no pixel at an edge, or with
 //    its torch behind its own face, keeps the old light, still and in a pan. Mutant: the picks weighed by the pixel's normal.
+// 37. The same for a light for its shadow alone (a spot light: colour 0, its brightness in w, RT_LIGHT_SHADOW_ONLY) beside three
+//    torches: a wall that goes away and one that is put up; 64 traces later its shadow has followed. CONTROLS: sent without the bit, as
+//    before (its shadow stands still); the brightness not read. A list without such a light: every word as before the bit was known.
 // 33. A spatial neighbour past the picture's edge is the pixel mirrored there (RTXDI FullSample). Mutant: held at the edge.
 // 34. Torch and Fire Light in the Light Bounce (rt_reuse_lights, its lights alone): a real torch's light is of the very point of its
 //    sphere that the ray goes to, four surfaces against the sphere added up in pieces; the game's light with the sphere's share in
@@ -167,6 +170,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_di_settings.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
@@ -3573,6 +3577,107 @@ int main(int argc, char** argv) {
       }
       std::printf("%s 32 the picked torches' kept bits, 64 traces after a wall is put up:%s\n", part32 ? "PASS" : "FAIL", lines.c_str());
       failures += part32 ? 0 : 1;
+    }
+
+    // 37. Importance-Sampled Torch Shadows' ray to a light for its shadow alone, over a flat floor.
+    {
+      constexpr uint32_t TORCHES = 4;
+      constexpr uint32_t SPOT = 3;
+      constexpr uint32_t TRACES = 64;
+      constexpr float BRIGHTNESS = 0.5f;
+      std::vector<Float4> flat(size_t{WIDTH} * HEIGHT);
+      for (size_t pixel = 0; pixel < flat.size(); ++pixel) flat[pixel] = shown(static_cast<uint32_t>(pixel % WIDTH), static_cast<uint32_t>(pixel / WIDTH), 0.f);
+      fill(positions_texture.Get(), flat.data(), 16);
+      fill(last_positions_texture.Get(), flat.data(), 16);
+      CHECK(execute());
+      const auto kept_colours = colours;
+      const auto kept_kinds = kinds;
+      lights[0] = {14.f, 1.2f, -3.f, 60.f};
+      lights[1] = {17.f, 1.5f, 2.f, 60.f};
+      lights[2] = {12.f, 1.f, 5.f, 60.f};  // as the other two beyond the wall: each judged pixel gives the spot light a ray in a fifth of the frames
+      lights[SPOT] = {16.f, 1.1f, -1.f, 60.f};
+      struct Followed {
+        size_t first_wrong = 0;             // after the first trace, which asks for every light
+        size_t changed = 0, stale = 0;      // the spot light's bits that the wall changed, and those still the old ones
+        std::vector<uint32_t> last_words;
+      };
+      const auto judge = [&](const Shader& shader, bool wall_goes, Followed* found) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        const std::array<std::array<float, 3>, 3> far_away = {{{0.f, -500.f, 0.f}, {1.f, -500.f, 0.f}, {0.f, -500.f, 1.f}}};
+        Scene walled;
+        Scene open;
+        if (!make_scene(wall_at(0.f), &walled) || !make_scene(far_away, &open)) return false;
+        light_total = TORCHES;
+        previous.fill(0xFFFFFFFFu);
+        previous[0] = 0x03020100u;
+        const auto count = [&](bool wall_there, bool last) {
+          const std::vector<uint32_t> words = bits_read();
+          for (uint32_t y = 5; y < HEIGHT; y += 11) {
+            for (uint32_t x = 1; x < WIDTH; ++x) {
+              const int behind = behind_wall(flat[(size_t{y} * WIDTH) + x], lights[SPOT], 0.f);
+              if (behind == 2) continue;
+              const bool wrong = bit_of(words, x, y, SPOT) != 1 - (wall_there ? behind : 0);
+              if (!last) {
+                found->first_wrong += wrong ? 1 : 0;
+              } else if (behind == 1) {
+                ++found->changed;
+                found->stale += wrong ? 1 : 0;
+              }
+            }
+          }
+          if (last) found->last_words = words;
+        };
+        bool ran = true;
+        for (uint32_t trace = 0; ran && trace <= TRACES; ++trace) {
+          const bool wall_there = (trace == 0) == wall_goes;
+          scene_tlas = (wall_there ? walled : open).tlas.Get();
+          bind_pass(&pass, di_bound());
+          set_constants(&pass, trace + 1, 0, LIGHT_IMPORTANCE);
+          set_view(&pass, ((trace > 0) ? LIGHT_HISTORY : 0u) | (((trace & 1) != 0) ? PARITY : 0u), 0.f);
+          ran = dispatch(&pass);
+          if (ran && (trace == 0 || trace == TRACES)) count(wall_there, trace != 0);
+        }
+        previous.fill(0xFFFFFFFFu);
+        light_total = LIGHTS;
+        scene_tlas = floor_scene.tlas.Get();
+        return ran;
+      };
+      const auto send = [&](bool shadow_only, bool told) {
+        colours.fill({1.f, 1.f, 1.f, 0.f});
+        if (shadow_only) colours[SPOT] = {0.f, 0.f, 0.f, BRIGHTNESS};
+        kinds = {};
+        if (told) kinds[0] = uint32_t{twattila::dlaa_bridge::RT_LIGHT_SHADOW_ONLY} << (SPOT * 8);
+      };
+      const auto share = [](const Followed& found) { return 100.0 * static_cast<double>(found.stale) / static_cast<double>(std::max<size_t>(found.changed, 1)); };
+      bool part37 = true;
+      std::string lines;
+      for (const bool wall_goes : {true, false}) {
+        Followed now;
+        Followed untold;
+        Followed unread;
+        send(true, true);
+        CHECK(judge(bits_shader, wall_goes, &now));
+        CHECK(judge(with_mutant(bits_shader, L"rt_lights.hlsli", "light_colours[light].www", "light_colours[light].rgb"), wall_goes, &unread));
+        send(true, false);
+        CHECK(judge(bits_shader, wall_goes, &untold));
+        part37 = part37 && now.first_wrong == 0 && now.changed > 10000 && share(now) <= 0.1 && share(untold) > 99.0 && share(unread) > 99.0;
+        lines += std::format("\n   {}: {:.4f} % of {} bits still the old ones (at most 0.1), {} wrong after the first trace (0); CONTROLS (over 99): without the bit {:.2f} %, "
+                             "the brightness not read {:.2f} %",
+                             wall_goes ? "the wall goes away" : "a wall is put up", share(now), now.changed, now.first_wrong, share(untold), share(unread));
+      }
+      Followed torches_now;
+      Followed torches_before;
+      send(false, false);
+      CHECK(judge(bits_shader, true, &torches_now));
+      CHECK(judge(with_mutant(bits_shader, L"rt_lights.hlsli", "(LightKind(light) & LIGHT_SHADOW_ONLY) != 0u", "false"), true, &torches_before));
+      const bool same_words = !torches_now.last_words.empty() && torches_now.last_words == torches_before.last_words;
+      part37 = part37 && same_words;
+      std::printf("%s 37 a spot light's shadow, 64 traces after its wall changed:%s\n   four torches: every word %s without the bit's branch\n", part37 ? "PASS" : "FAIL",
+                  lines.c_str(), same_words ? "as" : "NOT as");
+      failures += part37 ? 0 : 1;
+      colours = kept_colours;
+      kinds = kept_kinds;
     }
 
     // 33. The neighbour of a pixel past the picture's edge is the one mirrored there: a disk of 32 pixels round every pixel of the

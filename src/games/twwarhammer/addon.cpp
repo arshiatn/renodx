@@ -288,17 +288,59 @@ struct RaysShader {
     }};
   };
 
+  // For a torch's builds that take the game's own torch shadow map too: `ours` reads no map, so it draws only where rays trace the
+  // torches; with the screen-space torch shadows alone (32 torches, what the screen shows) the game's map stays.
+  static constexpr auto OnMappedDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    if ((twattila::rt_scene::internal::light_frame.load(std::memory_order_relaxed) & 1u) == 0u) return {};
+    return OnDraw(command);
+  };
+
   static void OnDestroyDevice(reshade::api::device*) {
     ours.Reset();
     game_shader.Reset();
   }
 };
 
-// Torch and Fire Shadows (twattila/rt_scene.hpp InstallPointLights, rt_local_lights.hlsli): the point lights' shaders x each
-// light's traced visibility (shaders/pointlight00, 01), the rays' mask at t42. ATN's night siege drew its point lights with
-// these two (smooth and linear falloff, VS B5B5BFA4: Warhammer II's D2A0FF23, the same code and signatures).
+// Torch and Fire Shadows (twattila/rt_scene.hpp InstallPointLights, rt_local_lights.hlsli): the point and spot lights' shaders x
+// each light's traced visibility (shaders/pointlight00-03, spotlight00-03), the rays' mask at t42. The game has each for skin and
+// for everything else. ATN's traces drew the first two (smooth and linear falloff, VS B5B5BFA4) and the spotlight
+// 1A9C88C2 (14 of 35 traces, up to 15 lights in its one draw); the rest from the packs. VS F0C3E3A1 of the spot lights is Warhammer
+// II's 5E0BC81E, instruction for instruction, its instances (stride 76) too.
 using PointLightRays = RaysShader<0xD0C67938, 42>;
 using LinearPointLightRays = RaysShader<0x5D1695BC, 42>;
+using SkinPointLightRays = RaysShader<0x5B4DA225, 42>;
+using LinearSkinPointLightRays = RaysShader<0x2BD69947, 42>;
+using SpotLightRays = RaysShader<0x1A9C88C2, 42>;
+using GoboSpotLightRays = RaysShader<0xEA9E3CF4, 42>;
+using SkinSpotLightRays = RaysShader<0x3B0C50E5, 42>;
+using SkinGoboSpotLightRays = RaysShader<0xD852EC35, 42>;
+constexpr twattila::rt_scene::LightInstances SPOT_LIGHTS = {.colour = 4, .position = 1, .shadows_only = true};
+
+// One torch or spot light shader's draws: rt_scene's light hook first (it reads the lights and binds the rays' mask), then ours.
+// `builds`: the game's shaders of this code, one a shader model; `mapped`: the same times the game's torch shadow map.
+template <typename RAYS>
+void InstallLightRays(std::span<const uint32_t> builds, std::span<const uint32_t> mapped,
+                      const twattila::rt_scene::LightInstances* instances = &twattila::rt_scene::POINT_LIGHTS) {
+  twattila::rt_scene::InstallPointLights(builds, twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, instances);
+  twattila::rt_scene::InstallPointLights(mapped, twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, instances);
+  for (const uint32_t hash : builds) {
+    renodx::utils::command_action::Register(
+        RAYS::OnDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t hash : mapped) {
+    renodx::utils::command_action::Register(
+        RAYS::OnMappedDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  reshade::register_event<reshade::addon_event::destroy_device>(RAYS::OnDestroyDevice);
+}
+
+template <typename RAYS>
+void UninstallLightRays() {
+  renodx::utils::command_action::Unregister(RAYS::OnDraw);
+  renodx::utils::command_action::Unregister(RAYS::OnMappedDraw);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(RAYS::OnDestroyDevice);
+  RAYS::OnDestroyDevice(nullptr);
+}
 
 // The rays replace the shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Rays Replace Shadow Maps row; WARP
 // test/tw_warhammer_shaders part 29):
@@ -627,6 +669,12 @@ void BuildRuntimeData() {
   // The point lights' shaders: ours only while the rays are bound (RaysShader above).
   PointLightRays::Take(&custom_shaders);
   LinearPointLightRays::Take(&custom_shaders);
+  SkinPointLightRays::Take(&custom_shaders);
+  LinearSkinPointLightRays::Take(&custom_shaders);
+  SpotLightRays::Take(&custom_shaders);
+  GoboSpotLightRays::Take(&custom_shaders);
+  SkinSpotLightRays::Take(&custom_shaders);
+  SkinGoboSpotLightRays::Take(&custom_shaders);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own.
@@ -2613,8 +2661,8 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Torch and Fire Shadows (Experimental)",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "Torches and fires cast their shadows from rays too.\n"
-                 "With Path-Traced Global Illumination they also light what the screen never saw.",
+      .tooltip = "Torches, fires and spot lights cast their shadows from rays too.\n"
+                 "With Path-Traced Global Illumination torches and fires also light what the screen never saw.",
       .labels = {"Off", "On"},
   });
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
@@ -2723,17 +2771,19 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  // Torch and Fire Shadows: the point lights (one instanced draw each, VS B5B5BFA4 with PS D0C67938 or 5D1695BC; its
-  // instances POSITION1 the colour, POSITION2 the place and reach, as Warhammer II's), then ours over the game's shader
-  // while their rays are bound (PointLightRays).
-  twattila::rt_scene::InstallPointLights(std::array<uint32_t, 2>{PointLightRays::SHADER, LinearPointLightRays::SHADER});
-  twattila::rt_scene::InstallLinearFalloff(std::array<uint32_t, 1>{LinearPointLightRays::SHADER});
-  renodx::utils::command_action::Register(
-      PointLightRays::OnDraw, {.shader_hash = PointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  renodx::utils::command_action::Register(
-      LinearPointLightRays::OnDraw, {.shader_hash = LinearPointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  reshade::register_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
-  reshade::register_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
+  // Torch and Fire Shadows: the point lights (one instanced draw each, VS B5B5BFA4; its instances POSITION1 the colour, POSITION2
+  // the place and reach, as Warhammer II's) and the spot lights (SPOT_LIGHTS), ours over the game's shader while their rays are
+  // bound. Each: the builds without the game's torch shadow maps (shader model 4.0, 4.1, 5.0), then those with them (4.1, 5.0).
+  InstallLightRays<PointLightRays>(std::to_array<uint32_t>({0xD0C67938, 0xBF3B58DD, 0x4DAF16C5}), std::to_array<uint32_t>({0xF4281CB1, 0xF497D42B}));
+  InstallLightRays<LinearPointLightRays>(std::to_array<uint32_t>({0x5D1695BC, 0x48508161, 0xBA2AD949}), std::to_array<uint32_t>({0xC2B8B5DF, 0x9165CE19}));
+  InstallLightRays<SkinPointLightRays>(std::to_array<uint32_t>({0x5B4DA225, 0xAC6AE0BB, 0x3FEC7C41}), std::to_array<uint32_t>({0xF6F9F51D, 0x3DEC920F}));
+  InstallLightRays<LinearSkinPointLightRays>(std::to_array<uint32_t>({0x2BD69947, 0xF7137136, 0x1718B164}), std::to_array<uint32_t>({0xEB027BCE, 0xE6FAFCEB}));
+  twattila::rt_scene::InstallLinearFalloff(std::to_array<uint32_t>(
+      {0x5D1695BC, 0x48508161, 0xBA2AD949, 0xC2B8B5DF, 0x9165CE19, 0x2BD69947, 0xF7137136, 0x1718B164, 0xEB027BCE, 0xE6FAFCEB}));
+  InstallLightRays<SpotLightRays>(std::to_array<uint32_t>({0x1A9C88C2, 0xA9185A03, 0x0252C145}), {}, &SPOT_LIGHTS);
+  InstallLightRays<GoboSpotLightRays>(std::to_array<uint32_t>({0xEA9E3CF4, 0xD1DDCC16, 0x399204BA}), {}, &SPOT_LIGHTS);
+  InstallLightRays<SkinSpotLightRays>(std::to_array<uint32_t>({0x3B0C50E5, 0xA7070CDC, 0x85D6BC53}), {}, &SPOT_LIGHTS);
+  InstallLightRays<SkinGoboSpotLightRays>(std::to_array<uint32_t>({0xD852EC35, 0x85798227, 0x4252B3FF}), {}, &SPOT_LIGHTS);
   // Fog Shadows: the battle fog (shaders/battlefog00, E684D54E: 34 of ATN's 36 traces draw it at the render viewport) reads
   // this frame's fog shadows where they are bound (test/tw_warhammer_shaders part 16).
   twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 1>{0xE684D54E});
@@ -2848,16 +2898,18 @@ void DetachAddon() {
   twwarhammer::grass_height::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer::grass_height::OnDestroyDevice);
   renodx::utils::command_action::Unregister(OnCampaignDraw);
-  renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
-  renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
+  UninstallLightRays<PointLightRays>();
+  UninstallLightRays<LinearPointLightRays>();
+  UninstallLightRays<SkinPointLightRays>();
+  UninstallLightRays<LinearSkinPointLightRays>();
+  UninstallLightRays<SpotLightRays>();
+  UninstallLightRays<GoboSpotLightRays>();
+  UninstallLightRays<SkinSpotLightRays>();
+  UninstallLightRays<SkinGoboSpotLightRays>();
   twwarhammer2::sun_ambient::Uninstall();
   twwarhammer2::atlas_far_plane::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
-  PointLightRays::OnDestroyDevice(nullptr);
-  LinearPointLightRays::OnDestroyDevice(nullptr);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
   twattila::frame_generation::Uninstall();

@@ -228,9 +228,9 @@ cbuffer Lights : register(b4) {
   uint listed_first;        // where its half begins: 0 or LISTED_ROOM
   uint listed_lights_last;  // the last trace's torches, in the other half
 #endif
-  float4 light_colours[128];  // rgb
+  float4 light_colours[128];  // rgb; w the brightness of a light for its shadow alone (LIGHT_SHADOW_ONLY)
   uint4 light_previous[8];    // each light's place in the last trace's list, a byte each (255: new)
-  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
+  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light, + 16 for its shadow alone)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
 #if defined(PATH_DI)
@@ -240,6 +240,7 @@ cbuffer Lights : register(b4) {
 };
 
 static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
+static const uint LIGHT_SHADOW_ONLY = 16u;  // dlaa_bridge.h RT_LIGHT_SHADOW_ONLY
 
 #if defined(PATH_REGIR)
 // The torches' whole list (R-2536; rt_light_list.hpp): every torch the add-on sends (dlaa_bridge.h RtLight), else b4's 128.

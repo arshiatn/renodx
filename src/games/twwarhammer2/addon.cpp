@@ -390,6 +390,13 @@ struct RaysShader {
     }};
   };
 
+  // For a torch's builds that take the game's own torch shadow map too: `ours` reads no map, so it draws only where rays trace the
+  // torches; with the screen-space torch shadows alone (32 torches, what the screen shows) the game's map stays.
+  static constexpr auto OnMappedDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    if ((twattila::rt_scene::internal::light_frame.load(std::memory_order_relaxed) & 1u) == 0u) return {};
+    return OnDraw(command);
+  };
+
   static void OnDestroyDevice(reshade::api::device*) {
     ours.Reset();
     game_shader.Reset();
@@ -403,13 +410,45 @@ struct RaysShader {
 // two (VS D2A0FF23): the smooth falloff, and the linear one in every campaign trace (60 lights a draw).
 using PointLightRays = RaysShader<0xD96A8DC3, 42>;
 using LinearPointLightRays = RaysShader<0x9DD90B27, 42>;
+// The same lights on skin (from the packs, in no trace).
+using SkinPointLightRays = RaysShader<0x6DA25AC3, 42>;
+using LinearSkinPointLightRays = RaysShader<0x28199759, 42>;
 // The spot lights the same (shaders/spotlight00-01: spotlight F550D451, gobospotlight 0764179D, VS 5E0BC81E), their surface
 // light only (the light shaft stays the game's). Their instances (ATN's 2026-11-14 siege traces, FrameTraceReads: 26 lights
 // 22-1000 m, stride 76): POSITION1 the place with POSITION2.x the range after it, POSITION4 the colour (its w the cone's
 // exponent); their light stays out of the paths, the fog and the glow (lit all around there).
 using SpotLightRays = RaysShader<0xF550D451, 42>;
 using GoboSpotLightRays = RaysShader<0x0764179D, 42>;
+using SkinSpotLightRays = RaysShader<0x50DB7F72, 42>;
+using SkinGoboSpotLightRays = RaysShader<0x7C5BE9F7, 42>;
 constexpr twattila::rt_scene::LightInstances SPOT_LIGHTS = {.colour = 4, .position = 1, .shadows_only = true};
+
+// One torch or spot light shader's draws: rt_scene's light hook first (it reads the lights and binds the rays' mask), then ours.
+// `builds`: the game's shaders of this code, one a shader model; `mapped`: the same times the game's torch shadow map.
+template <typename RAYS>
+void InstallLightRays(std::span<const uint32_t> builds, std::span<const uint32_t> mapped,
+                      const twattila::rt_scene::LightInstances* instances = &twattila::rt_scene::POINT_LIGHTS) {
+  twattila::rt_scene::InstallPointLights(builds, twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, instances);
+  twattila::rt_scene::InstallPointLights(mapped, twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, instances);
+  for (const uint32_t hash : builds) {
+    renodx::utils::command_action::Register(
+        RAYS::OnDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t hash : mapped) {
+    renodx::utils::command_action::Register(
+        RAYS::OnMappedDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  reshade::register_event<reshade::addon_event::destroy_device>(RAYS::OnDestroyDevice);
+}
+
+template <typename RAYS>
+void UninstallLightRays() {
+  renodx::utils::command_action::Unregister(RAYS::OnDraw);
+  renodx::utils::command_action::Unregister(RAYS::OnMappedDraw);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(RAYS::OnDestroyDevice);
+  RAYS::OnDestroyDevice(nullptr);
+}
+
 // Fog Shadows (InstallFogShadows, rt_fog.hlsli): the fog's in-scattering (shaders/battlefog00, the only one in every trace of
 // the data run, at the render size) with the rays' sun visibility in place of its shadow-map march near the camera, t43.
 using FogRays = RaysShader<0x492B87C7, 43>;
@@ -684,8 +723,12 @@ void BuildRuntimeData() {
   // The point and spot lights' and the fog's shaders: ours only while the rays are bound (RaysShader above).
   PointLightRays::Take(&custom_shaders);
   LinearPointLightRays::Take(&custom_shaders);
+  SkinPointLightRays::Take(&custom_shaders);
+  LinearSkinPointLightRays::Take(&custom_shaders);
   SpotLightRays::Take(&custom_shaders);
   GoboSpotLightRays::Take(&custom_shaders);
+  SkinSpotLightRays::Take(&custom_shaders);
+  SkinGoboSpotLightRays::Take(&custom_shaders);
   FogRays::Take(&custom_shaders);
   PcfFogRays::Take(&custom_shaders);
   LowFogRays::Take(&custom_shaders);
@@ -3040,22 +3083,17 @@ bool AttachAddon() {
   // Torch and Fire Shadows: the point lights (one instanced draw each, VS D2A0FF23 with PS D96A8DC3 or 9DD90B27; its instances
   // POSITION1 the colour, POSITION2 the place and reach: FrameTraceReads in the data run's B, 131 lights at 25 m), then
   // ours over the game's shader while their rays are bound (PointLightRays). Fog Shadows the same way (FogRays).
-  twattila::rt_scene::InstallPointLights(std::array<uint32_t, 2>{PointLightRays::SHADER, LinearPointLightRays::SHADER});
-  twattila::rt_scene::InstallLinearFalloff(std::array<uint32_t, 1>{LinearPointLightRays::SHADER});
-  renodx::utils::command_action::Register(
-      PointLightRays::OnDraw, {.shader_hash = PointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  renodx::utils::command_action::Register(
-      LinearPointLightRays::OnDraw, {.shader_hash = LinearPointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  reshade::register_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
-  reshade::register_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
-  twattila::rt_scene::InstallPointLights(std::array<uint32_t, 2>{SpotLightRays::SHADER, GoboSpotLightRays::SHADER},
-                                         twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, &SPOT_LIGHTS);
-  renodx::utils::command_action::Register(
-      SpotLightRays::OnDraw, {.shader_hash = SpotLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  renodx::utils::command_action::Register(
-      GoboSpotLightRays::OnDraw, {.shader_hash = GoboSpotLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-  reshade::register_event<reshade::addon_event::destroy_device>(SpotLightRays::OnDestroyDevice);
-  reshade::register_event<reshade::addon_event::destroy_device>(GoboSpotLightRays::OnDestroyDevice);
+  // Each: the builds without the game's torch shadow maps (shader model 5.0, 4.1), then those with them.
+  InstallLightRays<PointLightRays>(std::to_array<uint32_t>({0xD96A8DC3, 0xD98E2E79}), std::to_array<uint32_t>({0x771395C9, 0xDBD70A4C}));
+  InstallLightRays<LinearPointLightRays>(std::to_array<uint32_t>({0x9DD90B27, 0x892D7A28}), std::to_array<uint32_t>({0xC2D3CB4D, 0xE10565F8}));
+  InstallLightRays<SkinPointLightRays>(std::to_array<uint32_t>({0x6DA25AC3, 0x96489ADE}), std::to_array<uint32_t>({0xEB48E9CD, 0x86AAB019}));
+  InstallLightRays<LinearSkinPointLightRays>(std::to_array<uint32_t>({0x28199759, 0x24293F94}), std::to_array<uint32_t>({0x2F6409FA, 0xD094E17B}));
+  twattila::rt_scene::InstallLinearFalloff(
+      std::to_array<uint32_t>({0x9DD90B27, 0x892D7A28, 0xC2D3CB4D, 0xE10565F8, 0x28199759, 0x24293F94, 0x2F6409FA, 0xD094E17B}));
+  InstallLightRays<SpotLightRays>(std::to_array<uint32_t>({0xF550D451, 0x4BDB6506}), {}, &SPOT_LIGHTS);
+  InstallLightRays<GoboSpotLightRays>(std::to_array<uint32_t>({0x0764179D, 0x7F8F188C}), {}, &SPOT_LIGHTS);
+  InstallLightRays<SkinSpotLightRays>(std::to_array<uint32_t>({0x50DB7F72, 0x3E5E7B56}), {}, &SPOT_LIGHTS);
+  InstallLightRays<SkinGoboSpotLightRays>(std::to_array<uint32_t>({0x7C5BE9F7, 0x90470E50}), {}, &SPOT_LIGHTS);
   twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 3>{FogRays::SHADER, PcfFogRays::SHADER, LowFogRays::SHADER});
   renodx::utils::command_action::Register(
       FogRays::OnDraw, {.shader_hash = FogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -3180,24 +3218,20 @@ void DetachAddon() {
     frame_copy::Destroy();
   }
   renodx::utils::command_action::Unregister(OnCampaignDraw);
-  renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
-  renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
-  renodx::utils::command_action::Unregister(SpotLightRays::OnDraw);
-  renodx::utils::command_action::Unregister(GoboSpotLightRays::OnDraw);
+  UninstallLightRays<PointLightRays>();
+  UninstallLightRays<LinearPointLightRays>();
+  UninstallLightRays<SkinPointLightRays>();
+  UninstallLightRays<LinearSkinPointLightRays>();
+  UninstallLightRays<SpotLightRays>();
+  UninstallLightRays<GoboSpotLightRays>();
+  UninstallLightRays<SkinSpotLightRays>();
+  UninstallLightRays<SkinGoboSpotLightRays>();
   renodx::utils::command_action::Unregister(FogRays::OnDraw);
   renodx::utils::command_action::Unregister(PcfFogRays::OnDraw);
   renodx::utils::command_action::Unregister(LowFogRays::OnDraw);
   twattila::sun_replace_maps::Uninstall();
   twwarhammer2::atlas_far_plane::Uninstall();
   twwarhammer2::sun_ambient::Uninstall();
-  reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
-  PointLightRays::OnDestroyDevice(nullptr);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
-  LinearPointLightRays::OnDestroyDevice(nullptr);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(SpotLightRays::OnDestroyDevice);
-  SpotLightRays::OnDestroyDevice(nullptr);
-  reshade::unregister_event<reshade::addon_event::destroy_device>(GoboSpotLightRays::OnDestroyDevice);
-  GoboSpotLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(FogRays::OnDestroyDevice);
   FogRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(PcfFogRays::OnDestroyDevice);

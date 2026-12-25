@@ -12,6 +12,11 @@
   lost; SMAA missed edges in the dark. They get the light as it is now. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
+- Fixed: **Torch and Fire Shadows** knows every torch and spot light the game can draw (on soldiers, at lower shader levels, with
+  the game's own torch shadows). (Not run in game.)
+- Fixed: a spot light's ray-traced shadow follows the units that move through it; with **Importance-Sampled Torch Shadows** on, it
+  stood still wherever more than two lights met. Spot lights also no longer push torches out of Path-Traced Global Illumination
+  and the fog. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 25 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All

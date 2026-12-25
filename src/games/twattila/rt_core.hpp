@@ -102,7 +102,8 @@ namespace twattila::rt_scene {
 using Microsoft::WRL::ComPtr;
 
 // A local light a light draw had: world position, reach (metres); its colour (rgb). `shadows_only`: its colour only ranks
-// it, the paths, the fog and the glow take none of its light (a spot light, lit all around there; its cone is its shader's).
+// it and weighs its rays (dlaa_bridge.h RT_LIGHT_SHADOW_ONLY), the paths, the fog and the glow take none of its light (a spot
+// light, lit all around there; its cone is its shader's).
 // `falloff`: the drawing shader's over the distance (dlaa_bridge::RT_LIGHT_*), which the paths, the fog and the glow follow.
 struct LocalLight {
   std::array<float, 4> light = {};
@@ -6368,16 +6369,16 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       if (runtime.air_apart) {
         // The row chooses whose shadows the surfaces get; smoke and dust keep every torch's light [NV: RTX Remix's volume picks among all
         // active lights, dxvk-remix a437ee8 rtx_light_manager.cpp:853-874; dx12_forest_ray_tracing 86e32b7 has every light in the grid
-        // its fog reads, scene_update_light_grid.comp.hlsl:89, :187]: without the store the frame's brightest (rt_local_lights.hlsli RtLocalLightAt).
+        // its fog reads, scene_update_light_grid.comp.hlsl:89, :187]: without the store the frame's brightest that give light (rt_local_lights.hlsli
+        // RtLocalLightAt).
         std::array<LocalLight, dlaa_bridge::RT_MAX_LIGHTS> brightest;
-        const auto end = std::ranges::partial_sort_copy(candidates, brightest, std::ranges::greater{}, score_of, score_of).out;
+        const auto end = std::ranges::partial_sort_copy(candidates | std::views::filter([](const LocalLight& light) { return !light.shadows_only; }),
+                                                        brightest, std::ranges::greater{}, score_of, score_of).out;
         LightConstants air = {};
         for (size_t index = 0; index < static_cast<size_t>(end - brightest.begin()); ++index) {
           const LocalLight& light = brightest[index];
           air[index] = light.light;
-          if (!light.shadows_only) {
-            air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0], light.colour[1], light.colour[2], static_cast<float>(light.falloff)};
-          }
+          air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0], light.colour[1], light.colour[2], static_cast<float>(light.falloff)};
         }
         air[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(end - brightest.begin())), runtime.settings.light_glow};
         native->UpdateSubresource(objects.air_light_constants.Get(), 0, nullptr, air.data(), 0, 0);
@@ -6416,6 +6417,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       const auto best = ranks | std::views::take(count) | std::views::transform(&Runtime::LightRank::index);
       picked.assign(best.begin(), best.end());
     }
+    // The lights that give light first, each part in its order: the paths and the fog take the list's first 32, where a light for
+    // its shadow alone kept a torch out.
+    std::ranges::stable_partition(picked, [&](uint32_t index) { return !candidates[index].shadows_only; });
     // RENODX_TW_SQUARED_FALLOFF=1 (a test switch, for A/B runs against the helpers before bridge v32): every light's
     // falloff squared, the linear-falloff shaders' lights too.
     static const bool squared_falloff = [] {
@@ -6430,14 +6434,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     constants.back()[0] = (torch_real ? torch_brightness : 0.f);
     for (size_t index = 0; index < picked.size(); ++index) {
       const LocalLight& light = candidates[picked[index]];
-      std::array<float, 4> colour = (light.shadows_only ? std::array<float, 4>{} : light.colour);
+      std::array<float, 4> colour = light.colour;
       if (torch_real) {
         for (float& channel : std::span(colour).first<3>()) channel *= torch_brightness;
+      }
+      if (light.shadows_only) {
+        colour = {0.f, 0.f, 0.f, (0.2126f * colour[0]) + (0.7152f * colour[1]) + (0.0722f * colour[2])};
       }
       const uint8_t falloff = (squared_falloff ? dlaa_bridge::RT_LIGHT_SMOOTH : light.falloff);
       runtime.lights.push_back(light.light);
       runtime.light_colours.push_back(colour);
-      runtime.light_kinds.push_back(falloff | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u));
+      runtime.light_kinds.push_back(falloff | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u) | (light.shadows_only ? dlaa_bridge::RT_LIGHT_SHADOW_ONLY : 0u));
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(falloff)};
     }

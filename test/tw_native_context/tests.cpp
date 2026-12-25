@@ -120,10 +120,12 @@ struct PickedLights {
 
 // The light pick of Trace before ALPK (rt_core.hpp at 29eeab5c), its sort step given: `sort(candidates, count, score)`
 // returns the first `count` and leaves `candidates` as lights_last stays (the old one: partial_sort of the lights, both
-// sides of every comparison scored; since a refused trace is not tried again in its frame, lights_last keeps its own order). `bounced`: the path-traced Light Bounce ran the frame before.
+// sides of every comparison scored; since a refused trace is not tried again in its frame, lights_last keeps its own order).
+// `bounced`: the path-traced Light Bounce ran the frame before. Since then: the lights for their shadow alone after the others
+// (`lit_first`), sent with their brightness beside a colour of 0 and RT_LIGHT_SHADOW_ONLY.
 template <typename Sort>
 static PickedLights PickLights(std::vector<core::LocalLight>* lights_last, const core::Settings& settings, const core::Camera& camera,
-                               bool bounced, uint32_t light_tile_row, Sort&& sort) {
+                               bool bounced, uint32_t light_tile_row, Sort&& sort, bool lit_first = true) {
   namespace bridge = twattila::dlaa_bridge;
   PickedLights picked;
   const bool lights_in_bounce = (settings.lights_in_bounce || settings.light_ratio) && settings.light_bounce && settings.path_tracing && bounced;
@@ -145,17 +147,19 @@ static PickedLights PickLights(std::vector<core::LocalLight>* lights_last, const
   }
   if (lights_in_bounce) std::erase_if(candidates, [](const core::LocalLight& light) { return light.shadows_only; });
   const size_t count = std::min<size_t>({candidates.size(), settings.light_count, light_ratio ? bridge::RT_MAX_LIGHTS : bridge::RT_ALL_LIGHTS});
-  const std::vector<core::LocalLight> chosen = sort(&candidates, count, score);
+  std::vector<core::LocalLight> chosen = sort(&candidates, count, score);
+  if (lit_first) std::ranges::stable_partition(chosen, [](const core::LocalLight& light) { return !light.shadows_only; });
   static const bool squared_falloff = [] {
     std::array<char, 2> value = {};
     return GetEnvironmentVariableA("RENODX_TW_SQUARED_FALLOFF", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
   }();
   for (size_t index = 0; index < count; ++index) {
-    const std::array<float, 4> colour = (chosen[index].shadows_only ? std::array<float, 4>{} : chosen[index].colour);
+    std::array<float, 4> colour = chosen[index].colour;
+    if (chosen[index].shadows_only) colour = {0.f, 0.f, 0.f, (0.2126f * colour[0]) + (0.7152f * colour[1]) + (0.0722f * colour[2])};
     const uint8_t kind = (squared_falloff ? bridge::RT_LIGHT_SMOOTH : chosen[index].falloff);
     picked.lights.push_back(chosen[index].light);
     picked.colours.push_back(colour);
-    picked.kinds.push_back(kind);
+    picked.kinds.push_back(kind | (chosen[index].shadows_only ? bridge::RT_LIGHT_SHADOW_ONLY : 0u));
     picked.constants[index] = chosen[index].light;
     picked.constants[bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(kind)};
   }
@@ -322,6 +326,42 @@ int main() {
   CHECK(light_draw(mapped_light.Get()).empty());
   CHECK(map_upload(mapped_light.Get(), rows_of(11)));
   CHECK(only_light(light_draw(mapped_light.Get()), 11));
+  // Whether the draw's light is among the bound ones (DrawnLightTraced: Rome II's builds with the game's shadow map go by it): this
+  // frame's traced ones, or in a frame without a trace the kept bounce's; under and over the match distance; a light no upload told.
+  {
+    const auto near_light = [&](int light, float apart) {
+      const auto rows_there = rows_of(light);
+      return std::array<float, 4>{rows_there[0] + apart, rows_there[1], rows_there[2], rows_there[7]};
+    };
+    const auto told = [&](bool traced_now, std::vector<std::array<float, 4>> traced, std::vector<std::array<float, 4>> bounced) {
+      trace_lights(true);
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.traced_frame = (traced_now ? runtime.frame : runtime.frame - 1);
+        runtime.lights = std::move(traced);
+        runtime.bounced_lights = std::move(bounced);
+      }
+      light_draw(mapped_light.Get());
+      return core::DrawnLightTraced();
+    };
+    const uint64_t kept_traced_frame = runtime.traced_frame;
+    CHECK(map_upload(mapped_light.Get(), rows_of(13)));
+    CHECK(told(true, {near_light(5, 0.f), near_light(13, 0.2f)}, {}));
+    CHECK(!told(true, {near_light(5, 0.f), near_light(13, 0.3f)}, {near_light(13, 0.f)}));
+    CHECK(told(false, {near_light(5, 0.f)}, {near_light(13, 0.f)}));
+    CHECK(!told(false, {near_light(13, 0.f)}, {near_light(5, 0.f)}));
+    CHECK(!told(true, {}, {}));
+    trace_lights(false);
+    CHECK(light_draw(mapped_light.Get()).empty() && !core::DrawnLightTraced());
+    CHECK(!told(true, {near_light(13, 0.f), {}}, {}));  // watched again: its upload not seen
+    CHECK(map_upload(mapped_light.Get(), rows_of(11)));
+    CHECK(told(true, {near_light(11, 0.f)}, {}));
+    const std::unique_lock lock(runtime.mutex);
+    runtime.traced_frame = kept_traced_frame;
+    runtime.lights.clear();
+    runtime.bounced_lights.clear();
+    std::printf("3 the draw's light among the traced ones: at 0.2 m yes, at 0.3 m no, the kept bounce's in a frame without a trace, an untold light no\n");
+  }
   // Room for 4 buffers: the fifth takes the oldest's place (mapped_light, read again from its next upload on).
   for (auto& buffer : more) {
     trace_lights(true);
@@ -331,6 +371,7 @@ int main() {
   }
   trace_lights(true);
   CHECK(map_upload(mapped_light.Get(), rows_of(13)));
+  CHECK(core::internal::light_uploads_full_logged);
   CHECK(light_draw(mapped_light.Get()).empty());
   CHECK(map_upload(mapped_light.Get(), rows_of(14)));
   CHECK(only_light(light_draw(mapped_light.Get()), 14));
@@ -1443,6 +1484,45 @@ int main() {
                 cases.size(), compared, ties, specials, nth_differs, reordered_differs, ties_flipped_differs);
     CHECK(ties > 1000 && specials > 1000);
     CHECK(nth_differs > 0 && reordered_differs > 0 && ties_flipped_differs > 0);
+
+    // Warhammer I's night battles: 26 torches and 15 spot lights (for their shadow alone) that score higher. The torches take the first
+    // 26 places, in the paths' and the fog's 32; the spot lights the last 15, colour 0, their brightness beside it. CONTROL: by the
+    // score alone torches stand past place 32.
+    {
+      const core::Camera camera = camera_at({0.f, 2.f, 0.f});
+      std::vector<core::LocalLight> lights;
+      for (int torch = 0; torch < 26; ++torch) {
+        lights.push_back({.light = {10.f + static_cast<float>(torch), 2.f, 0.f, 12.f}, .colour = {3.f, 2.f, 1.f, 0.f}});
+      }
+      for (int spot = 0; spot < 15; ++spot) {
+        lights.push_back({.light = {0.f, 2.f, 5.f + static_cast<float>(spot), 20.f}, .colour = {8.f, 4.f, 2.f, 0.f}, .shadows_only = true});
+      }
+      core::Settings settings;
+      settings.local_lights = true;
+      settings.light_count = 128;
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.settings = settings;
+        runtime.lights_last = lights;
+      }
+      const PickedLights sent = trace(camera).first;
+      size_t torches_first = 0;
+      size_t spots_right = 0;
+      for (size_t place = 0; place < sent.lights.size(); ++place) {
+        const bool spot = (sent.kinds[place] & rt_bridge::RT_LIGHT_SHADOW_ONLY) != 0;
+        const auto& colour = sent.colours[place];
+        const auto& drawn = sent.constants[rt_bridge::RT_ALL_LIGHTS + 1 + place];
+        const bool dark = colour[0] == 0.f && colour[1] == 0.f && colour[2] == 0.f && drawn[0] == 0.f && drawn[1] == 0.f && drawn[2] == 0.f;
+        if (place < 26 && !spot && colour[0] == 3.f) ++torches_first;
+        if (place >= 26 && spot && dark && std::abs(colour[3] - 4.706f) < 1e-3f) ++spots_right;
+      }
+      const PickedLights by_score = PickLights(&lights, settings, camera, false, 0, old_sort, false);
+      size_t torches_past = 0;
+      for (size_t place = 32; place < by_score.kinds.size(); ++place) torches_past += ((by_score.kinds[place] & rt_bridge::RT_LIGHT_SHADOW_ONLY) == 0 ? 1 : 0);
+      std::printf("6 26 torches and 15 higher scored spot lights: %zu torches in the first 26 places, %zu spot lights right after them; CONTROL by the score alone: "
+                  "%zu torches past place 32\n", torches_first, spots_right, torches_past);
+      CHECK(sent.lights.size() == 41 && torches_first == 26 && spots_right == 15 && torches_past == 9);
+    }
 
     // Cost: the old pick against Trace's (Trace with the lights less Trace with one; both from the same lights each run).
     const auto median = [](std::vector<double> values) {
