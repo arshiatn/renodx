@@ -747,9 +747,11 @@ inline bool Resolve(ID3D11DeviceContext* native) {
       rr_extra |= 1u << RR_EXTRA_DOF_GUIDE;
     }
   }
-  // After the tone mapper either particle row reads both copies (rr_extra_scaled), and FSR's masks always do.
+  // After the tone mapper either particle row reads both copies (rr_extra_scaled), and FSR's masks always do. Asked once a frame:
+  // the helper may answer in between, and the copies would be gone.
+  const bool masks_asked = !after && FsrMasks();
   constexpr uint32_t PARTICLE_ROWS = (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER) | (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE);
-  const bool both_copies = (after && (rr_extra & PARTICLE_ROWS) != 0u) || FsrMasks();
+  const bool both_copies = (after && (rr_extra & PARTICLE_ROWS) != 0u) || masks_asked;
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER)) == 0u && !both_copies) state.objects.rr_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE)) == 0u && !both_copies) state.objects.rr_before_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
@@ -886,7 +888,8 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     }
     // FSR's masks from both copies of this frame's composite. The exposure is the last tone mapper's, none before the first: then
     // from the particles' cover alone.
-    const bool fsr_masks = !after && FsrMasks() && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame;
+    const bool fsr_masks = masks_asked && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame
+                           && state.objects.rr_particles.srv && state.objects.rr_before_particles.srv;
     if (fsr_masks) {
       using namespace twattila::dlaa_bridge;
       const std::array<ID3D11ShaderResourceView*, 3> mask_sources = {
@@ -1350,7 +1353,8 @@ inline void KeepOutput(reshade::api::command_list* cmd_list) {
 
 namespace internal {
 
-// The particles' composite (43606BB8, trace bm_siege lines 1305-1315; two targets, t0-t4 its layers): the colour as it was before
+// The particles' composite (43606BB8, trace bm_siege lines 1305-1315; two targets, t0-t4 its layers; 1EF17B33, in no trace, brings
+// the half-size layer up by depth and writes the same): the colour as it was before
 // for Colour Before Particles; for the particle layer the same draw into a texture of the addon's without blending (o0: the light,
 // and in alpha the transmittance), which leaves the colour without particles for the depth of field and the upscaler. The layer only
 // while the last evaluation was Ray Reconstruction's: nothing else would put them back. For FSR's masks both, the particles staying in
@@ -1361,7 +1365,7 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
   const std::unique_lock lock(state.mutex);
-  const bool fsr_masks = FsrMasks();
+  const bool fsr_masks = FsrMasks() && !AfterToneMap();
   if (rr_particle_layer_row == 0.f && rr_color_before_row == 0.f && !fsr_masks) return {};
   std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
   ComPtr<ID3D11DepthStencilView> depth;
@@ -1981,7 +1985,9 @@ inline void Install() {
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH,
                                                              });
   }
-  renodx::utils::command_action::Register(internal::OnParticleComposite, {.shader_hash = 0x43606BB8u, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
+  for (const uint32_t shader_hash : {0x43606BB8u, 0x1EF17B33u}) {
+    renodx::utils::command_action::Register(internal::OnParticleComposite, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
+  }
   renodx::utils::command_action::Register(internal::OnDepthOfField, {.shader_hash = 0x2A0D335Cu, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
   renodx::utils::command_action::Register(internal::OnWholePictureDraw, {.command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
   renodx::utils::command_action::fast::SetGate(internal::OnWholePictureDraw,
@@ -2032,6 +2038,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.objects.device.Get() != native) return;
   internal::state.objects = {};
+  internal::state.exposure_frame = UINT64_MAX;
   internal::state.scale_proof = internal::ScaleProof::NONE;
   internal::state.learned_size = {};
   internal::state.uploaded_sizes.clear();
