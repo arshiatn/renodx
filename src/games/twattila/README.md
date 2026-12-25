@@ -50,6 +50,10 @@
   sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
+- Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
+  too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
+- Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
+  (Ray-Traced Shadow Softness). Not in ReSTIR PT yet. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
@@ -1714,6 +1718,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
   right beside it and brought back that ground's full shade light, so their lower edges glowed and no contact shadow showed. What
   a ray meets within 30 cm now counts for less, the closer the less. Found by reading the code: not yet seen on a body (the test
   replays can't bring the camera to one in the shade). Corners in the city came out soft, not crushed.
+  (Gone since the next release: NVIDIA's path tracer has no such fade, and the light it held back is right without it.)
 - **The page names its technology**: Game's SSAO, GT-VBAO, Ray-Traced (RTAO), Path-Traced (ReSTIR GI); Game's Shadow Maps, Bend
   Screen-Space, Ray-Traced (DXR); GT-VBGI, Ray-Traced (One Bounce), Path-Traced (ReSTIR GI); Game's SSR, FidelityFX SSSR, Ray-Traced
   (DXR); DLSS Ray Reconstruction, DLSS Frame Generation, Opacity Micromaps. Saved settings and presets stay as they are.

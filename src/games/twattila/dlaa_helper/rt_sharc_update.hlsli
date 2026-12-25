@@ -72,7 +72,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
   float3 leaving_normal = 0.f;
   float3 throughput = 1.f;
   float3 arriving = 0.f;
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   // The path tracer's cone, from the camera on, its pixel and a throughput of 1 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:347-359 the
   // training runs the same path tracer; PathTracerSHaRC.hlsli:159-168]. These paths never vote (rt_neeat.hlsli, Build).
   PathCone cone = CameraCone();
@@ -89,11 +89,14 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (vertex != 0u) {
 #if defined(SHARC_ROOM)
-        const float3 sky = SharcInput(RoomSky());
+        float3 sky = SharcInput(RoomSky());
 #else
         // [OURS until R-2383 phase 2: the sky a path meets times the shades learned from the screen (light_kept). Remix reads the
         // scene's own sky light; the helper is not given the game's before that phase.]
-        const float3 sky = SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal));
+        float3 sky = SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal));
+#endif
+#if defined(PATH_FIREFLY)
+        sky *= FireflyShare(sky, cone.firefly_k);  // as in the paths (rt_path.hlsli EscapedSky), at the training paths' threshold
 #endif
         arriving += throughput * sky;
         if (writes) {
@@ -108,7 +111,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
     ConeReaches(query.CommittedRayT(), cone);
     path_place.cone = cone;
 #endif
@@ -143,7 +146,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     origin = LeavingOrigin(position, leaving_normal, surface_point.error_scale);
     direction = CosineDirection(leaving_normal, Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u)),
                                 Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif

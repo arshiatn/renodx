@@ -80,9 +80,11 @@ foreach ($file in $neeat_files.Keys) {
     $sdk_missing += "NEE-AT, RTXPT 303b408a and Donut e50042f4 ($file)"
   }
 }
-$neeat_paths = if ($neeat_found) { @('-D', 'PATH_NEEAT', '-D', 'TARGET_D3D12', '-I', "$rtxpt\Rtxpt\Shaders") } else { @() }
+# RTXPT's firefly filter stands in both of the two builds (rt_neeat.hlsli FireflyShare).
+$firefly = if ($neeat_found) { @('-D', 'PATH_FIREFLY', '-D', 'TARGET_D3D12', '-I', "$rtxpt\Rtxpt\Shaders") } else { @() }
+$neeat_paths = if ($neeat_found) { $firefly + @('-D', 'PATH_NEEAT') } else { @() }
 function DxcHits {
-  Dxc @args
+  Dxc @firefly @args
   if (-not $neeat_paths) { return }
   $twin = @($args)
   $header = [Array]::IndexOf($twin, '-Fh') + 1
@@ -319,8 +321,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_flags = @('-nologo', '-E', 'main', '-O3', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
   function DxcSharc($file, $name, $variable) {
     $compile = if ($args -contains 'PATH_REGIR' -and $file -ne 'rt_sharc_resolve') { 'DxcHits' } else { 'Dxc' }  # the resolve lights no hit
-    & $compile -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
-    & $compile -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
+    # An update without torches has no twin; the sky and the sun its paths meet are filtered all the same [NV: SharcIntegration.cpp:355].
+    $own = if ($file -eq 'rt_sharc_update' -and $compile -eq 'Dxc') { $firefly } else { @() }
+    & $compile @own -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
+    & $compile @own -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
   }
   # Radiance Cache Depth 3 (rt_d3d12.hpp RT_RESTIR_SHARC_DEPTH_3, made on the first request that asks): the update at
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli

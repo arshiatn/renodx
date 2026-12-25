@@ -1523,6 +1523,8 @@ static const uint TORCH_KIND_SHIFT = 64u << 12;
 // Where a path hit's torch ray aims: two numbers, kinds k + 128 and k + 192 (rt_path.hlsli HitTorchLight, SHaRC's builds); a real
 // torch's: a sampler on kind k + 128 (PickTorchLight's points).
 static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
+// A path hit's point of the sun's disk, on the lanes of its light picks (rt_path.hlsli HitSunDisk): kind k + 256, + 0 / 1.
+static const uint HIT_SUN_KIND_SHIFT = 256u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).

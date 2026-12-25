@@ -128,13 +128,13 @@ static const uint REF_BATCH = 16u;
 // A slice's variants (its word's low byte): `full` (the effect's integral, the reference's own start and the game's values),
 // `same_start` (the effect's own start and normal: isolates everything after the start), `furnace` (every surface albedo
 // ref_parameters[0].x, lit by ref_parameters[0].y, no sun, sky or lights: G1), `lout` (the light leaving each texel's own
-// surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade on the first ray: the model
-// variant that tells that named model delta from the estimator, I2), `same_route` (`contact` with the helper's route model:
-// a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to the centre) and its first
+// surface under the screen route's cut: G5), `contact` (`full`: the helper's fade of a near hit it stood for is gone; its number stays for the
+// scripts that name it), `same_route` (`full` with the helper's route model:
+// a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to a point of its disk) and its first
 // 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
 // rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
 // is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
-// `contact` against it the routes' model), `contact_sky` (`contact` with the helper's sky past the first vertex,
+// `full` against it the routes' model), `contact_sky` (`full` with the helper's sky past the first vertex,
 // PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
 static const uint REF_FULL = 0u;
 static const uint REF_SAME_START = 1u;
@@ -921,10 +921,9 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
 // ends it with no light there.
 // The first ray reaches `first_range` (the integral's), the rest RefFarRange. The variant `first_sky` ends at the first ray's
 // answer, `bounce` leaves the sky out of it. (REF_REFLECT never misses at vertex 0: its met test has asked the same ray, so no
-// reflection reads PATH_AMBIENT.) `contact`: the
-// first ray's hit's light (and all beyond it) x ContactShade (the `contact` variant). `helper_sky`: past the first vertex
+// reflection reads PATH_AMBIENT.) `helper_sky`: past the first vertex
 // the sky as the helper's paths take it (PathRadiance: SkyLight x SkyCalibration at the surface left; `contact_sky`).
-float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool contact, bool helper_sky,
+float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool helper_sky,
                    uint2 texel, uint sample_index, inout uint overflow, inout uint cut, inout uint inside) {
   float3 radiance = 0.f;
   float3 throughput = 1.f;
@@ -974,7 +973,6 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
     const float3 hit = surface_point.position;
-    if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
     radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
@@ -1007,9 +1005,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // `same_route`'s light arriving at `origin` along `direction`: the helper's route model (rt_path.hlsli PathRadiance's, the
 // design's 1.2) with the reference's own numbers, starts and uncapped visibility. An escape: the sky as SkyLight x
 // SkyCalibration at the surface the ray left (the first ray's at `origin_normal`, blocked by grass within
-// GRASS_AMBIENT_RANGE); a hit x ContactShade on
-// the first ray; a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
-// sends HitLight's; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
+// GRASS_AMBIENT_RANGE); a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
+// sends HitLight's; an unseen one SunLit's (its one ray to a point of the sun's disk) and its first TORCH_LIGHT_COUNT lights
 // (where UnseenLight takes them: their exact sum, LocalLights' two picks' mean or T2's TorchLight) and goes on
 // path_bounces surfaces: the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli
 // PATH_SEGMENT: its miss the sky, its hit HitLight without relearn, else nothing; CONTROL_PATH_TAIL_KEPT and
@@ -1048,7 +1045,6 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       break;
     }
     const float3 hit = surface_point.position;
-    if (vertex == 0u) throughput *= ContactShade(hit_distance);
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else
@@ -1069,7 +1065,8 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
-    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
+    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f,
+                            float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
       emitted += albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
