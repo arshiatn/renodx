@@ -52,6 +52,9 @@
 //    draws leave without the marks, and after each draw the game's reference is bound again.
 // S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
 //    (all ids 0 then, as before, skin's bit alone there). Report: what one marked draw costs the processor.
+// S3 the marks themselves (12-25, R-2900; bars before their data): bits 0x30 of the stencil. For the rays 0x10 on grass and leaves, 0x20
+//    on units, both on branches and on a ship's skinned sail, whichever of the sail's two rows comes first. For the Light Bounce's
+//    Back-Face Rejection alone 0x10 on grass and leaves, none on a branch, a sail or a unit.
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
@@ -737,6 +740,7 @@ int main(int argc, char** argv) {
     using Marked = marks::MarkedShader;
     static constexpr Marked STRAND = {.mark = marks::MARK_STRAND};
     static constexpr Marked UNIT = {.mark = marks::MARK_UNIT};
+    static constexpr Marked ONE_SIDED = {.mark = marks::MARK_STRAND_ONE_SIDED};
     constexpr char VERTEX[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * 2.f - 1.f, 0.5f, 1.f); }";
     ComPtr<ID3DBlob> code;
     ComPtr<ID3D11VertexShader> vertex_shader;
@@ -766,17 +770,21 @@ int main(int argc, char** argv) {
       const char* bar = "";
       std::vector<Draw> draws;
       float id = 0.f;
-      bool skin = false;  // the game's own bits, marked or not
+      uint8_t mark = 0;           // every asker's
+      uint8_t backface_mark = 0;  // the Back-Face Rejection's alone
+      bool skin = false;          // the game's own bits, marked or not
     };
     const std::vector<Column> columns = {
         {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
-        {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f},
-        {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f},
-        {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f, true},
-        {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f},
-        {"a ship's skinned sail", "S1", {{1, {&UNIT, &STRAND}, writes.Get()}}, 2.f},
+        {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
+        {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
+        {"a branch", "S1", {{1, {&ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
+        {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0, true},
+        {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0},
+        {"a ship's skinned sail", "S1", {{1, {&UNIT, &ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
+        {"the sail, its cloth's row first", "S1", {{1, {&ONE_SIDED, &UNIT}, writes.Get()}}, 2.f, 0x30, 0},
         {"a solid over a leaf", "S1", {{1, {&STRAND}, writes.Get()}, {1, {}, writes.Get()}}, 0.f},
-        {"a leaf over a soldier", "S1", {{3, {&UNIT}, writes.Get()}, {1, {&STRAND}, writes.Get()}}, 2.f},
+        {"a leaf over a soldier", "S1", {{3, {&UNIT}, writes.Get()}, {1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"cloth that takes decals", "S2", {{129, {&STRAND}, writes.Get()}}, 0.f},
         {"a test that asks the reference", "S2", {{1, {&STRAND}, asks_less.Get()}}, 0.f},
     };
@@ -809,15 +817,18 @@ int main(int argc, char** argv) {
     const UINT column_width = W / static_cast<UINT>(columns.size());
     const std::vector<uint32_t> turned(size_t{W} * H, NORMAL_TURNED);
     const std::vector<uint32_t> wrapped(turned.size(), SKIN_WRAPPED & 0x00FFFFFFu);  // no water flag on the solids
-    std::array<std::vector<uint8_t>, 2> stencils;  // without the marks, with them
-    for (const bool wanted : {false, true}) {
+    std::vector<uint8_t> plain_stencil;  // without the marks
+    for (const uint32_t asker : {uint32_t{0}, marks::MARKS_RAYS, marks::MARKS_BACKFACE}) {
+      const bool wanted = asker != 0;
+      const bool backface = asker == marks::MARKS_BACKFACE;
       present(half_rr);
       Fill(gbuffer, 16);
       never_black();
       context->UpdateSubresource(gbuffer.colour[0].Get(), 0, nullptr, turned.data(), W * 4, 0);
       context->UpdateSubresource(gbuffer.colour[2].Get(), 0, nullptr, wrapped.data(), W * 4, 0);
       ClearBridge();
-      marks::SetMarks(marks::MARKS_RAYS, wanted);
+      marks::SetMarks(marks::MARKS_RAYS, asker == marks::MARKS_RAYS);
+      marks::SetMarks(marks::MARKS_BACKFACE, backface);
       context->ClearState();
       context->ClearDepthStencilView(written.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 129);
       context->OMSetRenderTargets(0, nullptr, written.Get());
@@ -829,7 +840,7 @@ int main(int argc, char** argv) {
         context->RSSetViewports(1, &viewport);
         for (const Draw& one : columns[index].draws) CHECK("S1", draw(one, true));
       }
-      if (wanted) {
+      if (asker == marks::MARKS_RAYS) {
         constexpr int DRAWS = 100000;
         const auto time = [&](const Draw& one) {
           LARGE_INTEGER from;
@@ -845,30 +856,39 @@ int main(int argc, char** argv) {
         std::printf("  S2 cost: a marked draw takes %.0f ns more than an unmarked one's %.0f (report)\n", time({.reference = 3, .marked = {&UNIT}, .state = writes.Get()}) - plain, plain);
       }
       context->ClearState();
-      stencils[wanted ? 1 : 0] = Texels(target.texture.Get(), 4);
+      const std::vector<uint8_t> stencil = Texels(target.texture.Get(), 4);
+      if (!wanted) {
+        plain_stencil = stencil;
+      }
       GBuffer marked = gbuffer;
       marked.depth = target;
       sun_draw(marked.depth.dsv.Get(), marked.Bound());
       const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
       for (size_t index = 0; index < columns.size(); ++index) {
-        const float expected = wanted ? columns[index].id : 0.f;
-        const uint16_t expected_half = columns[index].skin ? (wanted ? 0x4700 : HALF_GUIDE_SKIN) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
+        const uint8_t expected_mark = wanted ? (backface ? columns[index].backface_mark : columns[index].mark) : uint8_t{0};
+        const float expected = (expected_mark != 0) ? columns[index].id : 0.f;
+        const char* const bar = !wanted ? "S2" : (backface ? "S3" : columns[index].bar);
+        const uint16_t expected_half = columns[index].skin ? ((expected != 0.f) ? 0x4700 : HALF_GUIDE_SKIN) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
         size_t misses = 0;
         size_t changed = 0;
+        size_t wrong_marks = 0;
         for (size_t y = 0; y < H; ++y) {
           for (size_t x = index * column_width; x < (index + 1) * column_width; ++x) {
             uint16_t id = 0;
             std::memcpy(&id, &normals[((y * W) + x) * 8 + 6], 2);
             misses += (id != expected_half) ? 1 : 0;
-            changed += (((stencils[wanted ? 1 : 0][(((y * W) + x) * 4) + 3] ^ stencils[0][(((y * W) + x) * 4) + 3]) & 0xCF) != 0) ? 1 : 0;
+            const uint8_t byte = stencil[(((y * W) + x) * 4) + 3];
+            changed += (((byte ^ plain_stencil[(((y * W) + x) * 4) + 3]) & 0xCF) != 0) ? 1 : 0;
+            wrong_marks += ((byte & 0x30) != expected_mark) ? 1 : 0;
           }
         }
-        std::printf("  %s %s, %s: id %.0f%s, %zu pixels miss, %zu with the game's bits changed\n", wanted ? columns[index].bar : "S2", columns[index].name,
-                    wanted ? "marks on" : "marks off", expected, columns[index].skin ? " + skin" : "", misses, changed);
-        CHECK(wanted ? columns[index].bar : "S2", misses == 0 && changed == 0);
+        std::printf("  %s %s, %s: id %.0f%s, %zu pixels miss, %zu with the game's bits changed; mark 0x%02X, %zu without it\n", bar, columns[index].name,
+                    !wanted ? "marks off" : (backface ? "marks for Back-Face Rejection" : "marks on"), expected, columns[index].skin ? " + skin" : "", misses, changed, expected_mark, wrong_marks);
+        CHECK(bar, misses == 0 && changed == 0);
+        CHECK("S3", wrong_marks == 0);
       }
     }
-    marks::SetMarks(marks::MARKS_RAYS, false);
+    marks::SetMarks(marks::MARKS_BACKFACE, false);
     context->ClearState();
   }
 

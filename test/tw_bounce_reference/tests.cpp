@@ -72,6 +72,9 @@
 // holds a second one (behind_light, behind_normal, behind_view_depth .bin), with two. For each its mean light and its noise of one frame
 // (<form>.bin, <form>_noise.bin: float rgb and the luminance's standard deviation, a trace texel), beside them the inputs and one raw frame
 // for a second writing of her text (raw_*.bin). `--time N` instead: each form's draw time.
+// `--plants <file>` with `--radiosity`: GT-VBGI's leaf rule instead of the papers' forms (R-2900). The file: one byte a pixel of the frame, 1 =
+// a plant (the game's stencil 0x11 at t48, else 1). Forms: thin (as shipped), no_own (a leaf as deep as a solid), today (no leaf rule), and
+// the planted faults whole, all, up and turned, 64 frames' means each.
 // `--dense` with `--shipped <folder>` [`--frame <planes folder>`]: no gate; each reach's 32-step trace against the same
 // integral marched at nearly every texel of the published disk (2048 steps a side; the shipped slab and S's element), which
 // on the rooms of block A is itself held to the exact E_vis (disk) first.
@@ -1197,7 +1200,7 @@ const Mutation R12 = {"light_bounce_trace.hlsli", "const float thickness = LB.th
 const Mutation GATE = {"light_bounce_trace.hlsli", "if (fresh != 0u) {", "if (fresh != 0u && dot(normal, front) > 0.001f) {"};
 // O1x [OURS-part]: every sample at its exact place on the slice's line, its depth from the four level-0 texels around
 // it where they lie on one plane (B:42-54 BitmaskPlaneDepth); else the nearest texel at its level, as today.
-const Mutation EXACT = {"light_bounce_trace.hlsli", "const BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);",
+const Mutation EXACT = {"light_bounce_trace.hlsli", "BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);",
                         "BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);\n"
                         "          {\n"
                         "            const float2 place = sample_point - 0.5f;\n"
@@ -2898,6 +2901,7 @@ int main(int argc, char** argv) {
   std::string only_take;  // --take
   double speed = 0.05;    // --speed: metres a frame
   bool radiosity = false;
+  std::string plants;     // --plants
   bool light_forms = false;
   int timed_rounds = 0;
   bool first_only = false;
@@ -2911,6 +2915,7 @@ int main(int argc, char** argv) {
     if (arg == "--frame" && i + 1 < argc) recorded = argv[++i];
     if (arg == "--dense") dense = true;
     if (arg == "--radiosity") radiosity = true;
+    if (arg == "--plants" && i + 1 < argc) plants = argv[++i];
     if (arg == "--steps") step_counts = true;
     if (arg == "--trim") trim = true;
     if (arg == "--own" && i + 1 < argc) own = argv[++i];
@@ -3212,7 +3217,25 @@ int main(int argc, char** argv) {
       const Texture light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, 1, light_file.data());
       const Texture normal = Make(WIDTH, HEIGHT, RGBA32, 1, normal_file.data());
       const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, depth_file.data());
-      const Prepared prepared = PrepareFrom({{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 0, passes);
+      Views gbuffer = {{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}};
+      ComPtr<ID3D11Texture2D> stencil;
+      ComPtr<ID3D11ShaderResourceView> stencil_view;
+      if (!plants.empty()) {
+        const auto marks = ReadFile(plants);
+        if (marks.size() != count) {
+          std::printf("%s is not one byte a pixel\n", plants.c_str());
+          return 3;
+        }
+        std::vector<uint32_t> texels(count);
+        for (size_t i = 0; i < count; ++i) texels[i] = (marks[i] != 0 ? 0x11u : 0x01u) << 24;
+        const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R24G8_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        const D3D11_SUBRESOURCE_DATA init = {texels.data(), WIDTH * 4, 0};
+        D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D};
+        view.Texture2D = {0, 1};
+        if (FAILED(device->CreateTexture2D(&desc, &init, &stencil)) || FAILED(device->CreateShaderResourceView(stencil.Get(), &view, &stencil_view))) return 3;
+        gbuffer.emplace_back(48, stencil_view.Get());
+      }
+      const Prepared prepared = PrepareFrom(gbuffer, 0, passes);
       std::vector<size_t> every;  // every trace texel
       std::vector<bool> sky;
       for (const auto& texel : ReadBack(prepared.geometry)) {
@@ -3233,7 +3256,7 @@ int main(int argc, char** argv) {
         const auto behind_light_file = ReadFile(recorded + "\\behind_light.bin");
         const auto behind_normal_file = ReadFile(recorded + "\\behind_normal.bin");
         const auto behind_depth_file = ReadFile(recorded + "\\behind_view_depth.bin");
-        const bool two_layers = behind_light_file.size() == count * 4 && behind_normal_file.size() == count * 4 && behind_depth_file.size() == count * 4;
+        const bool two_layers = plants.empty() && behind_light_file.size() == count * 4 && behind_normal_file.size() == count * 4 && behind_depth_file.size() == count * 4;
         if (two_layers) {
           const auto* lights = reinterpret_cast<const uint32_t*>(behind_light_file.data());
           const auto* normals = reinterpret_cast<const std::array<uint16_t, 2>*>(behind_normal_file.data());
@@ -3291,15 +3314,36 @@ int main(int argc, char** argv) {
           views.emplace_back(51, behind.srv.Get());
           return views;
         };
-        std::vector<Form> forms = {{"vbgi", shipped_published, 20, planes}, {"vbgi_points", shipped_points, 20, planes}, {"vbgi_stored", shipped_published, 20, stored}};
+        std::vector<Form> forms;
         bool whole = true;
+        if (plants.empty()) {
+          forms = {{"vbgi", shipped_published, 20, planes}, {"vbgi_points", shipped_points, 20, planes}, {"vbgi_stored", shipped_published, 20, stored}};
+        } else {
+          const Mutation as_deep = {"light_bounce_trace.hlsli", "if (leaf) body *= 0.17f", "if (false) body *= 0.17f"};
+          const Mutation own_too = {"light_bounce_trace.hlsli", "center.lit_alike && abs(", "false && abs("};
+          const std::vector<std::pair<const char*, std::vector<Mutation>>> leaf_forms = {
+              {"thin", {}},
+              {"no_own", {as_deep}},
+              {"today", {{"light_bounce_trace.hlsli", "const bool leaf = LB.backface > 0.f && source.lit_alike;", "const bool leaf = false;"}}},
+              {"whole", {as_deep, own_too}},
+              {"all", {own_too}},
+              {"up", {{"light_bounce_trace.hlsli", "dot(front, center_face)", "dot(front, normal)"}}},
+              {"turned", {{"light_bounce_trace.hlsli", "if (dot(front, source.normal) > 0.f) source.normal", "if (dot(front, source.normal) < 0.f) source.normal"}}},
+          };
+          for (const auto& [name, changes] : leaf_forms) {
+            bool matched = true;
+            const auto shader = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0", changes, &matched));
+            whole = whole && shader != nullptr && matched;
+            forms.push_back({name, shader, 20, planes});
+          }
+        }
         const auto hers = [&](const std::string& name, const std::vector<Mutation>& changes, double radius, Views views) {
           bool matched = true;
           const auto shader = PixelShader(Compile(HERS, "ps_5_0", changes, &matched));
           whole = whole && shader != nullptr && matched;
           forms.push_back({name, shader, radius, std::move(views)});
         };
-        for (int layers = 1; layers <= (two_layers ? 2 : 1); ++layers) {
+        for (int layers = 1; plants.empty() && layers <= (two_layers ? 2 : 1); ++layers) {
           std::vector<Mutation> changes;
           if (layers == 2) changes.push_back(set_to("LAYERS", 1, 2));
           for (const auto& [text, radius] : {std::pair{"2", 2.}, std::pair{"7", 7.4}, std::pair{"20", 20.}}) {
@@ -3369,15 +3413,17 @@ int main(int argc, char** argv) {
             write(std::format("raw_{}_{}", name, level), texels.data(), texels.size() * sizeof(texels[0]));
           }
         };
-        level_files("light", prepared.shipped_light);
-        level_files("planes", prepared.shipped_planes);
-        level_files("receiver", prepared.geometry);
+        if (plants.empty()) {
+          level_files("light", prepared.shipped_light);
+          level_files("planes", prepared.shipped_planes);
+          level_files("receiver", prepared.geometry);
+        }
         if (two_layers) {
           level_files("behind_light", behind_light);
           level_files("behind", behind);
         }
         const Texture raw = Make(TRACE_WIDTH, TRACE_HEIGHT, RGBA32);
-        for (int layers = 1; layers <= (two_layers ? 2 : 1); ++layers) {
+        for (int layers = 1; plants.empty() && layers <= (two_layers ? 2 : 1); ++layers) {
           for (const bool fault : {false, true}) {
             std::vector<Mutation> changes = {set_to("RAW", 0, 1)};
             if (layers == 2) changes.push_back(set_to("LAYERS", 1, 2));

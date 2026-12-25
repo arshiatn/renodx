@@ -133,7 +133,10 @@ $mutantList = @(
   @{ Name = 'M18'; File = 'anti_aliasing.hpp'; Kills = 'G2'
      Old = "  native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);`n  native->CSSetShader(game_shader.Get(), nullptr, 0);`n  native->CSSetConstantBuffers(0, CONSTANTS"
      New = "  native->Dispatch((bridge.width + 7) / 8, (bridge.height + 7) / 8, 1);`n  native->CSSetShader(game_shader.Get(), nullptr, 0);`n  native->CSSetConstantBuffers(0, CONSTANTS" },
-  @{ Name = 'M19'; File = 'anti_aliasing.hpp'; Kills = 'G2'; Old = 'const UINT rows = std::min(desc.Height, runtime.render_height);'; New = 'const UINT rows = desc.Height;' }
+  @{ Name = 'M19'; File = 'anti_aliasing.hpp'; Kills = 'G2'; Old = 'const UINT rows = std::min(desc.Height, runtime.render_height);'; New = 'const UINT rows = desc.Height;' },
+  # A branch or a unit marked for Back-Face Rejection; a sail whose unit's row came first left without its cloth's mark.
+  @{ Name = 'M20'; File = 'material_id.hpp'; Kills = 'S3'; Old = '  if (wanted == MARKS_BACKFACE && mark != MARK_STRAND) return {};'; New = '' },
+  @{ Name = 'M21'; File = 'material_id.hpp'; Kills = 'S1 S3'; Old = '(reference & mark) == mark'; New = '(reference & mark) != 0' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

@@ -69,6 +69,15 @@
 //     another view leaves NRD's object, its history and the frame's trace; after a camera cut Multi-Bounce has the cut frame's light in the
 //     next frame's prepared light; refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's
 //     release build has it: every other bar runs so then too.
+// 19. (12-25, R-2900; written before its data) Plants light from both sides, through OnSunDraw on bar 14's surfaces with eight columns of
+//     stencil values (1, 0x11, 0x51, 0x21, 0x31, 0x41, 3, 0x81), the game's image with one sample and with four: every level of the
+//     planes has the geometry's depths, with the sign under 0x11 and 0x51 alone; with Back-Face Rejection on, at least 4 of 10 texels
+//     of the farther part 4 to 12 texels from the nearer one, whose far side they see, get light under those two; under the others no texel
+//     of the farther part gets any. Off, the planes are the same and the trace asks nothing of the mark.
+//     Four slices (12-25): with one a texel looks along one line only, and the scene itself gives 0.27 and 0.34 of the texels light (their
+//     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
+//     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
+//     deviations over the random normals).
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -97,6 +106,7 @@
 #include <map>
 #include <random>
 #include <regex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -337,6 +347,8 @@ float Uniform(float low, float high) { return std::uniform_real_distribution<flo
 
 // One size's inputs: the G-buffer, the stencil, the camera, the bounce and Directional's views.
 constexpr std::array<uint8_t, 16> STENCILS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x81, 0x83, 0x41, 0x43, 0x81, 0};
+// A solid, a leaf, grass, a unit, a branch, grass not marked, skin, what takes decals (bar 19).
+constexpr std::array<uint8_t, 8> MARKED_STENCILS = {1, 0x11, 0x51, 0x21, 0x31, 0x41, 3, 0x81};
 struct Scene {
   UINT width = 0;
   UINT height = 0;
@@ -365,6 +377,7 @@ struct SceneOptions {
   bool plain_surface = false;  // one colour, one normal (bar 1's correlation)
   float bounce = 1.f;          // the bounce's largest value
   bool sky = false;            // 3 of 10 pixels without a surface, the light there 10 times as bright (bar 16)
+  std::span<const uint8_t> stencils = STENCILS;  // equal columns
 };
 
 Scene MakeScene(const SceneOptions& options) {
@@ -386,7 +399,7 @@ Scene MakeScene(const SceneOptions& options) {
     const float nz = -std::sqrt(1.f - (nx * nx + ny * ny) * 0.9f);
     normals[index] = byte(nx * 0.5f + 0.5f) | (byte(ny * 0.5f + 0.5f) << 8) | (byte(nz * 0.5f + 0.5f) << 16) | (128u << 24);
     others[index] = 0x40404040u;
-    scene.stencil.push_back(STENCILS[(x * STENCILS.size()) / scene.width]);
+    scene.stencil.push_back(options.stencils[(x * options.stencils.size()) / scene.width]);
     // The skin model's pixels as the game's skin shaders store them (A482BA91): no square root. x 0.7: as bright as the others,
     // whose 1 - reflectance is that on average.
     const bool skin = (scene.stencil.back() & 3) == 3;
@@ -1649,45 +1662,78 @@ void Prepared() {
   module::runtime.settings.bounces = 0.f;
 }
 
-// ---- 14. The samples' planes ----
+// ---- 14, 19. The samples' planes ----
+using Words = std::array<uint32_t, 2>;
+
+std::vector<Words> LevelOf(const module::PreparedTarget& target, UINT level) {
+  D3D11_TEXTURE2D_DESC desc;
+  target.texture->GetDesc(&desc);
+  const UINT width = std::max(1u, desc.Width >> level);
+  const UINT height = std::max(1u, desc.Height >> level);
+  const Texture one = Make(width, height, desc.Format, D3D11_BIND_SHADER_RESOURCE);
+  context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, target.texture.Get(), level, nullptr);
+  return Read<Words>(one.texture.Get());
+}
+
+// The levels under `first` (the prepared geometry's) by light_bounce_levels' rule, one of the four texels above, in turns: the module makes
+// the planes' alone.
+std::vector<std::vector<Words>> LevelsFrom(std::vector<Words> first) {
+  const auto& objects = module::runtime.objects;
+  const auto& settings = module::runtime.settings;
+  D3D11_TEXTURE2D_DESC desc;
+  objects.prepared_geometry.texture->GetDesc(&desc);
+  std::vector<std::vector<Words>> levels = {std::move(first)};
+  for (UINT level = 1; level < objects.prepared_levels; ++level) {
+    const UINT above_width = std::max(1u, desc.Width >> (level - 1));
+    const UINT last_x = std::min(above_width, ((static_cast<UINT>(settings.region_width) - 1) >> (level - 1)) + 1) - 1;
+    const UINT last_y = std::min(std::max(1u, desc.Height >> (level - 1)), ((static_cast<UINT>(settings.region_height) - 1) >> (level - 1)) + 1) - 1;
+    const UINT level_width = std::max(1u, desc.Width >> level);
+    std::vector<Words> words(size_t{level_width} * std::max(1u, desc.Height >> level));
+    for (size_t index = 0; index < words.size(); ++index) {
+      const auto x = static_cast<UINT>(index % level_width);
+      const auto y = static_cast<UINT>(index / level_width);
+      words[index] = levels.back()[(size_t{std::min((y * 2) + (x & 1), last_y)} * above_width) + std::min((x * 2) + (y & 1), last_x)];
+    }
+    levels.push_back(std::move(words));
+  }
+  return levels;
+}
+
+// A camera with a reach on screen.
+ComPtr<ID3D11Buffer> ReachingCamera(const Scene& scene) {
+  std::vector<float> camera = scene.camera_values;
+  camera[6 * 4 + 1] = 1.f;
+  return Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+}
+
+// The game's first standard draw of a frame, the module's trace after it.
+std::vector<Half4> TraceFrame(const Scene& scene, const Texture& light, ID3D11Buffer* camera, float radius, float slices, bool backface) {
+  auto& runtime = module::runtime;
+  ++runtime.frame;
+  runtime.settings.radius = radius;
+  runtime.settings.units_per_metre = 1.f;
+  runtime.settings.thickness = 0.1f;
+  runtime.settings.steps = 16.f;
+  runtime.settings.slices = slices;
+  runtime.settings.frame = 5.f;
+  runtime.settings.backface = backface ? 1.f : 0.f;
+  twattila::material_id::state = {};
+  SetForm(&light, module::FORM_PER_DRAW);
+  SetFrame(scene, light);
+  Sun sun = ALL;
+  sun.standard = true;
+  sun.black = false;
+  sun.camera = camera;
+  DrawSun(scene, light, sun);
+  return Read<Half4>(runtime.objects.traced.texture.Get());
+}
+
 void Faces() {
   const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = 2});
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
-  std::vector<float> camera = scene.camera_values;
-  camera[6 * 4 + 1] = 1.f;  // the reach on screen
-  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
-  Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
-  using Words = std::array<uint32_t, 2>;
-  const auto level_of = [&](const module::PreparedTarget& target, UINT level) {
-    D3D11_TEXTURE2D_DESC desc;
-    target.texture->GetDesc(&desc);
-    const UINT width = std::max(1u, desc.Width >> level);
-    const UINT height = std::max(1u, desc.Height >> level);
-    const Texture one = Make(width, height, desc.Format, D3D11_BIND_SHADER_RESOURCE);
-    context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, target.texture.Get(), level, nullptr);
-    return Read<Words>(one.texture.Get());
-  };
-  // The game's first standard draw of a frame, the module's trace after it.
-  const auto traced = [&](bool backface) {
-    ++runtime.frame;
-    runtime.settings.radius = 1.f;
-    runtime.settings.units_per_metre = 1.f;
-    runtime.settings.thickness = 0.1f;
-    runtime.settings.steps = 16.f;
-    runtime.settings.slices = 1.f;
-    runtime.settings.frame = 5.f;
-    runtime.settings.backface = backface ? 1.f : 0.f;
-    twattila::material_id::state = {};
-    SetForm(&light, module::FORM_PER_DRAW);
-    SetFrame(scene, light);
-    Sun sun = ALL;
-    sun.standard = true;
-    sun.black = false;
-    sun.camera = current.Get();
-    DrawSun(scene, light, sun);
-    return Read<Half4>(objects.traced.texture.Get());
-  };
+  const auto current = ReachingCamera(scene);
+  const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
   // The module's trace shader over its own prepared light, a sample's geometry at t47, the texel's own at t48.
   const auto drawn = [&](const module::PreparedTarget& samples, const module::PreparedTarget& own) {
     D3D11_TEXTURE2D_DESC desc;
@@ -1714,36 +1760,20 @@ void Faces() {
   };
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
-  const auto off = traced(false);
+  const auto off = TraceFrame(scene, light, current.Get(), 1.f, 1.f, false);
   Need(objects.prepared_planes.texture != nullptr, "the planes");
-  // The geometry's levels by light_bounce_levels' rule (one of the four texels above, in turns): the module makes the planes' alone.
-  std::vector<std::vector<Words>> geometry_levels = {level_of(objects.prepared_geometry, 0)};
-  D3D11_TEXTURE2D_DESC first;
-  objects.prepared_geometry.texture->GetDesc(&first);
-  for (UINT level = 1; level < objects.prepared_levels; ++level) {
-    const UINT above_width = std::max(1u, first.Width >> (level - 1));
-    const UINT last_x = std::min(above_width, ((static_cast<UINT>(runtime.settings.region_width) - 1) >> (level - 1)) + 1) - 1;
-    const UINT last_y = std::min(std::max(1u, first.Height >> (level - 1)), ((static_cast<UINT>(runtime.settings.region_height) - 1) >> (level - 1)) + 1) - 1;
-    const UINT level_width = std::max(1u, first.Width >> level);
-    std::vector<Words> words(size_t{level_width} * std::max(1u, first.Height >> level));
-    for (size_t index = 0; index < words.size(); ++index) {
-      const auto x = static_cast<UINT>(index % level_width);
-      const auto y = static_cast<UINT>(index / level_width);
-      words[index] = geometry_levels.back()[(size_t{std::min((y * 2) + (x & 1), last_y)} * above_width) + std::min((x * 2) + (y & 1), last_x)];
-    }
-    geometry_levels.push_back(std::move(words));
-  }
+  const auto geometry_levels = LevelsFrom(LevelOf(objects.prepared_geometry, 0));
   const size_t off_apart = differ(off, drawn(objects.prepared_planes, objects.prepared_geometry));
   Bar(14, off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
       Text("off: %zu texels off the trace on the planes with the geometry's own normals, %zd of %zu lit", off_apart, static_cast<size_t>(lit(off)), off.size()));
 
-  const auto on = traced(true);
+  const auto on = TraceFrame(scene, light, current.Get(), 1.f, 1.f, true);
   size_t depths_apart = 0;
   size_t flat = 0;
   size_t right = 0;
-  const auto planes = level_of(objects.prepared_planes, 0);
+  const auto planes = LevelOf(objects.prepared_planes, 0);
   for (UINT level = 0; level < objects.prepared_levels; ++level) {
-    const auto words = level_of(objects.prepared_planes, level);
+    const auto words = LevelOf(objects.prepared_planes, level);
     for (size_t index = 0; index < words.size(); ++index) depths_apart += words[index][0] != geometry_levels[level][index][0] ? 1 : 0;
   }
   const UINT width = (scene.width + 1) / 2;
@@ -1792,6 +1822,125 @@ void Faces() {
   const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
   Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));
   runtime.settings.backface = 0.f;
+}
+
+// ---- 19. Plants light from both sides ----
+constexpr const char* FOUR_SAMPLES = R"(
+Texture2D<float4> t_from[4] : register(t0);  // the G-buffer's channels, its depth
+void main(float4 position : SV_Position, out float4 o0 : SV_Target0, out float4 o1 : SV_Target1, out float4 o2 : SV_Target2, out float depth : SV_Depth) {
+  o0 = t_from[0].Load(int3(position.xy, 0));
+  o1 = t_from[1].Load(int3(position.xy, 0));
+  o2 = t_from[2].Load(int3(position.xy, 0));
+  depth = t_from[3].Load(int3(position.xy, 0)).x;
+}
+)";
+void Plants() {
+  const Scene single = MakeScene({.width = 1024, .height = 768, .scale = 2, .stencils = MARKED_STENCILS});
+  const auto samples = [&](DXGI_FORMAT format, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {single.width, single.height, 1, 1, format, {4, 0}, D3D11_USAGE_DEFAULT, bind | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    Texture made;
+    Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &made.texture)), "a texture with samples");
+    if (bind == D3D11_BIND_RENDER_TARGET) {
+      Need(SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv))
+               && SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv)),
+           "its views");
+    }
+    return made;
+  };
+  // The same surfaces as the game's MSAA draws them; the stencil a column at a time.
+  Scene four = single;
+  std::array<ID3D11RenderTargetView*, 3> targets = {};
+  for (size_t channel = 0; channel < four.gbuffer.size(); ++channel) {
+    four.gbuffer[channel] = samples(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    targets[channel] = four.gbuffer[channel].rtv.Get();
+  }
+  four.depth = samples(DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
+  D3D11_DEPTH_STENCIL_VIEW_DESC dsv = {DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_DSV_DIMENSION_TEXTURE2DMS, 0, {{0}}};
+  ComPtr<ID3D11DepthStencilView> written;
+  Need(SUCCEEDED(device->CreateDepthStencilView(four.depth.texture.Get(), &dsv, &written)), "the depth view it is drawn by");
+  dsv.Flags = D3D11_DSV_READ_ONLY_DEPTH;
+  Need(SUCCEEDED(device->CreateDepthStencilView(four.depth.texture.Get(), &dsv, four.dsv.ReleaseAndGetAddressOf())), "the depth view of the sun draws");
+  const D3D11_SHADER_RESOURCE_VIEW_DESC srv = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
+  Need(SUCCEEDED(device->CreateShaderResourceView(four.depth.texture.Get(), &srv, four.depth_view.ReleaseAndGetAddressOf())), "the depth channel");
+  D3D11_DEPTH_STENCIL_DESC writes = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS,
+                                     .StencilEnable = TRUE, .StencilReadMask = 0xFF, .StencilWriteMask = 0xFF};
+  writes.FrontFace = {D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
+  writes.BackFace = writes.FrontFace;
+  ComPtr<ID3D11DepthStencilState> writes_state;
+  Need(SUCCEEDED(device->CreateDepthStencilState(&writes, &writes_state)), "a stencil state");
+  context->ClearState();
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+  context->PSSetShader(Pixel(FOUR_SAMPLES, "main").Get(), nullptr, 0);
+  context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), written.Get());
+  const std::array<ID3D11ShaderResourceView*, 4> from = {single.gbuffer[0].srv.Get(), single.gbuffer[1].srv.Get(), single.gbuffer[2].srv.Get(), single.depth_view.Get()};
+  context->PSSetShaderResources(0, static_cast<UINT>(from.size()), from.data());
+  const UINT column_width = single.width / static_cast<UINT>(MARKED_STENCILS.size());
+  for (UINT column = 0; column < MARKED_STENCILS.size(); ++column) {
+    const D3D11_VIEWPORT viewport = {static_cast<float>(column * column_width), 0.f, static_cast<float>(column_width), static_cast<float>(single.height), 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetDepthStencilState(writes_state.Get(), MARKED_STENCILS[column]);
+    context->Draw(3, 0);
+  }
+
+  const auto camera = ReachingCamera(single);
+  const auto& objects = module::runtime.objects;
+  for (const Scene* const scene : {&single, static_cast<const Scene*>(&four)}) {
+    const int count = scene == &four ? 4 : 1;
+    const Texture light = (scene == &four ? samples(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET)
+                                          : Make(scene->width, scene->height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS));
+    for (const bool backface : {false, true}) {
+      // 0.4 m: at most 17 texels here.
+      const auto traced = TraceFrame(*scene, light, camera.Get(), 0.4f, 4.f, backface);
+      const UINT width = scene->width / 2;
+      auto first = LevelOf(objects.prepared_geometry, 0);
+      size_t made_apart = 0;
+      for (size_t index = 0; index < first.size(); ++index) {
+        const uint8_t stencil = scene->stencil[((index / width) * 2 * scene->width) + ((index % width) * 2)];
+        made_apart += (first[index][0] & 0x80000000u) != 0 ? 1 : 0;
+        first[index][0] |= (stencil == 0x11 || stencil == 0x51) ? 0x80000000u : 0u;
+      }
+      const auto wanted = LevelsFrom(std::move(first));
+      size_t apart = 0;
+      size_t signs = 0;
+      for (UINT level = 0; level < objects.prepared_levels; ++level) {
+        const auto words = LevelOf(objects.prepared_planes, level);
+        for (size_t index = 0; index < words.size(); ++index) {
+          apart += words[index][0] != wanted[level][index][0] ? 1 : 0;
+          signs += (words[index][0] & 0x80000000u) != 0 ? 1 : 0;
+        }
+      }
+      Bar(19, apart == 0 && made_apart == 0 && signs > 10000,
+          Text("%d sample(s), Back-Face Rejection %s: %zu depth words of %u levels apart from the geometry's with the sign under 0x11 and 0x51 (%zu signs, %zu in the "
+               "geometry itself)",
+               count, backface ? "on" : "off", apart, objects.prepared_levels, signs, made_apart));
+      if (!backface) continue;
+      std::array<size_t, MARKED_STENCILS.size()> lit = {};       // 4 to 12 texels from the nearer part, 20 from the next column
+      std::array<size_t, MARKED_STENCILS.size()> lit_anywhere = {};
+      size_t judged = 0;
+      for (size_t index = 0; index < traced.size(); ++index) {
+        const size_t row = (index / width) * 2;
+        const size_t column = (index % width) * 2 / column_width;
+        const size_t across = index % (column_width / 2);
+        if (row + 8 >= scene->height / 3 || across < 20 || across + 20 >= column_width / 2) continue;
+        const size_t light_here = Un(traced[index][0]) > 0.f ? 1 : 0;
+        lit_anywhere[column] += light_here;
+        if (row + 24 < scene->height / 3) continue;
+        lit[column] += light_here;
+        judged += column == 0 ? 1 : 0;
+      }
+      bool right = judged == 192;
+      std::string told;
+      for (size_t column = 0; column < MARKED_STENCILS.size(); ++column) {
+        const bool plant = MARKED_STENCILS[column] == 0x11 || MARKED_STENCILS[column] == 0x51;
+        const size_t forecast = (MARKED_STENCILS[column] == 0x11 ? 138 : 150);
+        right = right && (plant ? (lit[column] * 10 >= judged * 4 && lit[column] + 28 >= forecast && lit[column] <= forecast + 28) : lit_anywhere[column] == 0);
+        told += Text(" 0x%02X %zu", MARKED_STENCILS[column], plant ? lit[column] : lit_anywhere[column]);
+      }
+      Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark (138 and 150 +- 28), of all under another:%s", count, judged, told.c_str()));
+    }
+  }
+  module::runtime.settings.backface = 0.f;
 }
 
 // ---- 15. NRD's finished bounce ----
@@ -2490,6 +2639,7 @@ int main(int argc, char** argv) {
 #endif
   Models(root, argv[2]);
   Guides();
+  Plants();  // last: the bars before it keep their random scenes
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
   const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);

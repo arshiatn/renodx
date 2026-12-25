@@ -92,6 +92,15 @@ $faults = @(
   @('M53', 18, $bounce, 'nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};', 'nrd_view = {runtime.display_width, runtime.display_height};'),
   @('M54', 18, $bounce, '.restart = camera_cut::frame_cut.load(std::memory_order_relaxed),', '.restart = false,'),
   @('M55', 18, $bounce, 'inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();', 'inputs[internal::HISTORY_VIEW] = nullptr;'),
+  # Plants light from both sides: a branch read as a plant; the marks not bound, or not with the game's MSAA; grass's own bit not
+  # masked; a level without the mark; a plant's far side not turned to the texel.
+  @('M56', 19, 'light_bounce_planes.ps_5_0.hlsl', '(game_stencil.Load(int3(texel, 0)).g & 0x30u) == 0x10u', '(game_stencil.Load(int3(texel, 0)).g & 0x10u) != 0u', 'light_bounce_planes'),
+  @('M57', 19, $bounce, 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(device.Get(), gbuffer.back(), msaa);', 'ID3D11ShaderResourceView* const stencil = nullptr;'),
+  @('M58', 19, $bounce, 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(device.Get(), gbuffer.back(), msaa);', 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(device.Get(), gbuffer.back());'),
+  @('M59', 19, 'light_bounce_planes.ps_5_0.hlsl', '(game_stencil.Load(int3(texel, 0)).g & 0x30u) == 0x10u', 'game_stencil.Load(int3(texel, 0)).g == 0x11u', 'light_bounce_planes'),
+  @('M60', 19, 'light_bounce_levels.ps_5_0.hlsl', '  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));',
+    "  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));`n  o1.x &= 0x7FFFFFFFu;", 'light_bounce_levels_texel'),
+  @('M61', 19, 'light_bounce_trace.hlsli', 'if (dot(front, source.normal) > 0.f) source.normal = -source.normal;', '', 'light_bounce_trace_screen_reach'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
