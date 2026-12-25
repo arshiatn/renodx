@@ -81,8 +81,8 @@ $mutants = @(
      Edit = '(method == GI_PATHS && (b.unified || tw_unified_mutant == 25) && ' },
   @{ N = 26; Gate = 7; File = 'graphics_page.hpp'; What = 'the rows not taken over'; Anchor = 'return GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn('
      Edit = 'return tw_unified_mutant != 26 && GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(' },
-  @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'the other paths'' Bounces in the mode'; Anchor = '"PathTracingBounces", .section = section, .shown = unless_unified(path_gi),'
-     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && (tw_unified_mutant == 27 || !unified_on()); },' },
+  @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'the other paths'' Bounces in the mode'; Anchor = '"PathTracingBounces", .section = section, .shown = unless_restir_pt(path_gi),'
+     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, restir_pt_on] { return path_gi() && (tw_unified_mutant == 27 || !restir_pt_on()); },' },
   @{ N = 65; Gate = 1; File = 'rt_scene.hpp'; What = 'the mode''s own Bounces not sent'; Anchor = '.path_bounces = restir_pt ? '
      Edit = '.path_bounces = (restir_pt && tw_unified_mutant != 65) ? ' },
   @{ N = 66; Gate = 5; File = 'rt_core.hpp'; What = 'SHaRC''s cache filled for nobody'; Anchor = '(runtime.settings.reflections || !runtime.unified_runs)'
@@ -208,7 +208,15 @@ $mutants = @(
   @{ N = 95; Gate = 6; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'an ambient occlusion method ends the saved ReSTIR PT'; Anchor = "  Values values;`n#else"
      Edit = "  Values values;`n  if (tw_unified_mutant == 95 && b.unified && method != AO_PATHS) values.emplace_back(`"PathTracedUnified`", 0.f);`n#else" },
   @{ N = 96; Gate = 20; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'
-     Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 96);' }
+     Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 96);' },
+  # 110 to 112: the row ReSTIR PT with NRD (113 to 115: kept for its default).
+  @{ N = 110; Gate = 5; File = 'rt_core.hpp'; What = 'the page silent about the Light Bounce alone'; Anchor = '&& !asked(runtime.bounce_pt_ask_frame)) return'
+     Edit = '&& (!asked(runtime.bounce_pt_ask_frame) || tw_unified_mutant == 110)) return' },
+  @{ N = 111; Gate = 7; File = 'graphics_page.hpp'; What = 'ReSTIR GI''s rows shown while ReSTIR PT runs with NRD'; Anchor = 'return unified_on() || rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt_full; };'
+     Edit = 'return unified_on() || (tw_unified_mutant == 112 ? rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt : (tw_unified_mutant != 111 && rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt_full)); };' },
+  # 112's edit is mutant 111's line.
+  @{ N = 112; Gate = 7; File = 'graphics_page.hpp'; What = 'its rows kept after a refusal'; Anchor = '(tw_unified_mutant == 112 ? '
+     Edit = '(tw_unified_mutant == 112 ? ' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

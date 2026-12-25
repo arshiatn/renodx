@@ -636,7 +636,23 @@ static bool State(Scene* scene) {
     core::internal::runtime.unified_ready_tick = GetTickCount64() - 1;
   }
   for (int frame = 0; frame < 5; ++frame) BounceFrame(scene, {});
-  return core::UnifiedStateNow() == FALLS_BACK && late_lines.load() == 1;
+  EXPECT(core::UnifiedStateNow() == FALLS_BACK && late_lines.load() == 1);
+  // The Light Bounce alone by ReSTIR PT, with NRD: the same lines.
+  Restart(scene);
+  scene->settings.unified = false;
+  scene->settings.torch_di = false;
+  scene->settings.bounce_pt = true;
+  scene->settings.bounce_pt_full = true;
+  constexpr FrameIn WITH_NRD = {.reconstructing = false, .nrd = true};
+  BounceFrame(scene, WITH_NRD);
+  BounceFrame(scene, WITH_NRD);
+  const core::UnifiedState starts = core::UnifiedStateNow();
+  paths_run.store(true);
+  BounceFrame(scene, WITH_NRD);
+  BounceFrame(scene, WITH_NRD);
+  const core::UnifiedState runs = core::UnifiedStateNow();
+  paths_run.store(false);
+  return starts == GETTING_READY && runs == RUNS;
 }
 
 // The page's settings over sliders of its own (Page::Apply, as an add-on with every place).
@@ -776,7 +792,25 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.aa.method = 5.f;
   rows.aa.ray_reconstruction = 0.f;
   const bool without_reconstruction = as_without();
+  // ReSTIR PT with NRD, at ReSTIR GI's place: the mode's rows, until the helper refuses it; the first surface's torch rows stay the player's.
+  rows.rays.bounce_pt = 1.f;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  const auto as_restir_pt = [&] {
+    return std::ranges::none_of(HIDDEN, shown) && std::ranges::all_of(OWN, shown) && !enabled("RayTracedLightsInBounce") && !enabled("RayTracedLightShadowRatio")
+           && !enabled("RayTracedLightRatioFollow") && enabled("RayTracedPathTorchLight");
+  };
+  const bool with_nrd = shown("RayTracedBouncePt") && as_restir_pt();
+  core::internal::bounce_pt_full.store(false);
+  const bool refused = shown("RayTracedBouncePt") && as_without() && enabled("RayTracedLightShadowRatio");
+  core::internal::bounce_pt_full.store(true);
+  rows.rays.denoiser = 0.f;
+  const bool built_in = !shown("RayTracedBouncePt") && as_without();
+  rows.rays.denoiser = 1.f;
   rows.aa.ray_reconstruction = 1.f;
+  const bool reconstructed = !shown("RayTracedBouncePt") && as_without();
+  rows.rays.bounce_pt = 0.f;
+  EXPECT(with_nrd && refused && built_in && reconstructed && row("RayTracedBouncePt").default_value == 0.f);
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;

@@ -7783,7 +7783,9 @@ enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, PAUSED, NO_R
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
-  if (runtime.unified_ask_frame == UINT64_MAX || runtime.unified_ask_frame + 1 < runtime.frame) return UnifiedState::NOT_ASKED;
+  // The mode, or the Light Bounce alone.
+  const auto asked = [&runtime](uint64_t frame) { return frame != UINT64_MAX && frame + 1 >= runtime.frame; };
+  if (!asked(runtime.unified_ask_frame) && !asked(runtime.bounce_pt_ask_frame)) return UnifiedState::NOT_ASKED;
   if (runtime.unified_runs) return UnifiedState::RUNS;
   if (runtime.unified_paused) return UnifiedState::PAUSED;
   if (runtime.unified_no_room) return UnifiedState::NO_ROOM;

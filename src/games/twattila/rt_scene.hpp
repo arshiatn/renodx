@@ -172,7 +172,7 @@ struct Sliders {
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m
-  // The Light Bounce alone by ReSTIR PT (a hidden key): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
+  // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
   float light_range = 0.f;  // metres (0: any distance)

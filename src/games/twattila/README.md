@@ -27,6 +27,9 @@
   newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
+- New (64-bit, Experimental, off by default): **ReSTIR PT with NRD** under Global Illumination: with NRD (Ray Reconstruction off), NVIDIA's
+  newest path tracer makes the bounced light of **Path-Traced (ReSTIR GI)**, torches included, at every pixel. It needs about 1 GB more
+  video memory at 4K DLAA; without that room ReSTIR GI goes on. (Not run in game.)
 - New (64-bit): with ray-traced sun shadows, rivers, lakes and the sea in battles take the shadows that fall on the water itself: of
   ships, bridges, trees, walls and smoke, at every Water Quality and with the game's Shadows off too. Before, a river showed the
   shadow of the ground under it, and the sea and placed water stayed fully lit. The picture of your orders on the sea keeps its

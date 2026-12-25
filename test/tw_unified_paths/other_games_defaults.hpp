@@ -93,6 +93,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedAOQuarter", 0.f, 0.f},
     {"row", "RayTracedPathSkyApart", 0.f, 0.f},
     {"row", "RayTracedPathKeptCube", 0.f, 0.f},
+    {"row", "RayTracedBouncePt", 0.f, 0.f},
     {"row", "RayTracedLightBounceRays", 1.f, 1.f},
     {"row", "RayTracedLightBounceResolution", 0.f, 0.f},
     {"row", "RayTracedLightBounceRange", 50.f, 50.f},
