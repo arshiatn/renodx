@@ -253,8 +253,23 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.origin = surface.position;
 #endif
 }
+#if defined(RT_HIT_MATERIALS)
+// The library asks a path's vertex for its normal only where the shape counts: both halves of the shift's Jacobian and the footprints. So it gets the
+// triangle's, not the material's [NV: Falcor 759aad0 ReSTIRPathTracing\ReSTIRPT.slang:259, Shift.slang:307: faceN in both halves; PathTracer.slang:509]; RTXDI
+// FullSample gives it the mapped one, and the move is off by what the two lean apart. The lobes read `normal` themselves. A primary's stays its shading
+// normal: by it the library compares pixels.
+float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return RAB_IsSurfaceValid(surface) ? surface.normal : surface.face_normal; }
+void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) {
+  if (RAB_IsSurfaceValid(surface)) {
+    surface.normal = normal;
+  } else {
+    surface.face_normal = normal;
+  }
+}
+#else
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
+#endif
 float3 RAB_GetSurfaceViewDir(RAB_Surface surface) { return surface.view_direction; }
 float RAB_GetSurfaceLinearDepth(RAB_Surface surface) { return surface.view_depth; }
 // Roughness 1 for every surface. Its one reader is the fixed reconnection mode, which is not ours.
