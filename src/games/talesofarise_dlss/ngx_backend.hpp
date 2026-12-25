@@ -153,20 +153,21 @@ struct Evaluation {
                      | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
 };
 
-// Whether Super Resolution is created at the active input size instead of NVIDIA's optimal one (Backend::Evaluate; the
-// size test, test/tw_ngx_create_size).
+// Whether Super Resolution is created at the active input size instead of NVIDIA's optimal one (Backend::Evaluate, which
+// also asks it whether a feature made at `optimal_*` can take an input of another size; the size test,
+// test/tw_ngx_create_size).
 // src: DLSS_Programming_Guide_Release.pdf 3.2.2 (p. 12): the optimal size is "passed exactly as given" to the create
 // call. That holds for every preset except L / M above the optimal; outside every range the active size (Evaluate's
 // closest mode).
 // src: ibid. 3.2.2.1 (3) (p. 13): presets L and M allocate at the creation size, an input above it reallocates
 // ("severe frame time spikes"), and their cost scales with that size: create at "the maximum target resolution of
 // your dynamic range". For L / M this supersedes 3.2.2's "exactly as given".
-// ours: that range is the active size alone (any size change recreates the feature in Evaluate), so L / M with any
-// input above its selected optimal (Ultra Quality 77 %, every Custom scale between two optimals) are created at the
-// active size, and at or below it keep the optimal.
+// The largest size so far is that maximum: L / M with an input above its selected optimal (Ultra Quality 77 %, every
+// Custom scale between two optimals) are created at the active size, made again once an input is larger, and kept below
+// it [Unity's HDRP DLSSPass.cs:209-219, the same two rules].
 // deviation: from 3.2.2's optimal for L / M above it (3.2.2.1 (3) wins), and not NVIDIA's reported range max (Attila
-// debug41 helper log: Performance at 4K "supported input 1920x1080..3840x2160"), because no input here exceeds the
-// active size and a larger creation only adds L / M cost.
+// debug41 helper log: Performance at 4K "supported input 1920x1080..3840x2160"), because a larger creation only adds
+// L / M cost while no input is that large.
 inline bool CreatesAtActive(bool inside_range, uint32_t preset, uint32_t active_width, uint32_t active_height,
                             unsigned int optimal_width, unsigned int optimal_height) {
   if (!inside_range) return true;
@@ -201,13 +202,19 @@ class Backend {
   NVSDK_NGX_Handle* feature_ = nullptr;
   std::atomic<const char*> status_ = "Not initialized; game TAA";
   std::wstring cache_path_;
-  uint32_t width_ = 0;
+  uint32_t width_ = 0;  // the last evaluation's input
   uint32_t height_ = 0;
   uint32_t output_width_ = 0;
   uint32_t output_height_ = 0;
   Mode mode_ = Mode::DLAA;
   uint32_t preset_ = NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
   int create_flags_ = 0;
+  // What the feature was made with: NGX's sizes at its output size, their mode, the creation size.
+  twattila::dlaa_helper::NgxRenderSizes sizes_ = {};
+  twattila::dlaa_helper::NgxModeChoice choice_;
+  uint32_t created_width_ = 0;
+  uint32_t created_height_ = 0;
+  uint64_t features_released_ = 0;
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;
@@ -359,6 +366,11 @@ class Backend {
     mode_ = std::exchange(other.mode_, Mode::DLAA);
     preset_ = std::exchange(other.preset_, NVSDK_NGX_DLSS_Hint_Render_Preset_Default);
     create_flags_ = std::exchange(other.create_flags_, 0);
+    sizes_ = other.sizes_;
+    choice_ = other.choice_;
+    created_width_ = other.created_width_;
+    created_height_ = other.created_height_;
+    features_released_ += other.features_released_;
     initialized_ = std::exchange(other.initialized_, false);
     failed_ = std::exchange(other.failed_, false);
     first_frame_ = std::exchange(other.first_frame_, true);
@@ -404,6 +416,7 @@ class Backend {
         LogResult("ReleaseFeature", result);
       }
       feature_ = nullptr;
+      ++features_released_;
     }
     if (parameters_ != nullptr) {
       const auto result = NVSDK_NGX_D3D11_DestroyParameters(parameters_);
@@ -455,6 +468,11 @@ class Backend {
 
   bool Unavailable() const {
     return unavailable_;
+  }
+
+  // Features let go so far: their memory stays with D3D11 until the caller's flush.
+  uint64_t FeaturesReleased() const {
+    return features_released_;
   }
 
   // NGX's render sizes at an output size, its runtime started on `device` for them; all zero where DLSS cannot run.
@@ -646,9 +664,27 @@ class Backend {
 #endif
     };
 
-    if (feature_ == nullptr || width_ != evaluation.width || height_ != evaluation.height
-        || output_width_ != output_width || output_height_ != output_height || mode_ != evaluation.mode
-        || preset_ != evaluation.preset || create_flags_ != evaluation.create_flags) {
+    // NGX's Default is judged as the preset it stands for at this scale.
+    const uint32_t model = twattila::upscaler_feed::NamedPreset(evaluation.preset, static_cast<float>(evaluation.width) / static_cast<float>(output_width));
+    bool create_feature = feature_ == nullptr || output_width_ != output_width || output_height_ != output_height
+                          || mode_ != evaluation.mode || preset_ != evaluation.preset || create_flags_ != evaluation.create_flags;
+    if (!create_feature && (width_ != evaluation.width || height_ != evaluation.height)) {
+      // Another input size alone keeps the feature and its history: each evaluation hands its own size over as the render
+      // subrectangle [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:344-354 the drawn size is no reason to
+      // make it anew, :464-465 made at the mode's optimal size, :733-734 each frame's own size; DLSS Programming Guide
+      // 310.9.16 3.2.2, 3.2.2.1]. The mode is this file's choice by the size, so a size nearer to another mode's is a
+      // change of mode, as Streamline's; outside the mode's range the evaluation would fail.
+      const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes_, evaluation.width, evaluation.height, output_width, output_height);
+      create_feature = !choice_.inside_range || choice.mode != choice_.mode
+                       || CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height, created_width_, created_height_)
+                       // L / M cost what they were made for (3.2.2.1 (3)), and NVIDIA's callers make the feature anew when the player
+                       // picks another mode, whatever the size (dlssEntry.cpp:346; Unity's DLSSPass.cs: perfQuality).
+                       // [OURS OP-380: until the bridge tells the pick itself: it tells sizes alone, and no game here changes its own,
+                       // so made larger than this size asks for = another pick.] One pixel more is a late frame's.
+                       || CreatesAtActive(true, model, created_width_, created_height_, std::max(evaluation.width, sizes_[choice.mode].width) + 1,
+                                          std::max(evaluation.height, sizes_[choice.mode].height) + 1);
+    }
+    if (create_feature) {
       // Check only during reconfiguration, not on the per-frame evaluation path.
       const auto sizes = twattila::dlaa_helper::ReadRenderSizes(NGX_DLSS_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
       const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes, evaluation.width, evaluation.height, output_width, output_height);
@@ -668,6 +704,7 @@ class Backend {
         }
         const auto result = NVSDK_NGX_D3D11_ReleaseFeature(feature_);
         feature_ = nullptr;
+        ++features_released_;
         if (NVSDK_NGX_FAILED(result)) {
           return Fail("ReleaseFeature during resize/mode change", result, "DLAA/DLSS reconfiguration failed; game TAA");
         }
@@ -675,9 +712,7 @@ class Backend {
       }
       // Inside NVIDIA's range: the SDK's creation dimensions (the active subrectangle may differ), or the active size
       // for L / M above them. Outside it exactly the active size: NVIDIA reports no dynamic range below 50% (Ultra
-      // Performance min = max = optimal). Scale changes recreate the feature either way. NGX's Default is judged as the
-      // preset it stands for at this scale.
-      const uint32_t model = twattila::upscaler_feed::NamedPreset(evaluation.preset, static_cast<float>(evaluation.width) / static_cast<float>(output_width));
+      // Performance min = max = optimal).
       const bool create_at_active = CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height,
                                                     selected.width, selected.height);
       NVSDK_NGX_DLSS_Create_Params create = {
@@ -707,8 +742,10 @@ class Backend {
         return Fail("CreateFeature returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
                     "DLAA/DLSS creation failed; game TAA");
       }
-      width_ = evaluation.width;
-      height_ = evaluation.height;
+      sizes_ = sizes;
+      choice_ = choice;
+      created_width_ = create.Feature.InWidth;
+      created_height_ = create.Feature.InHeight;
       output_width_ = output_width;
       output_height_ = output_height;
       mode_ = evaluation.mode;
@@ -719,8 +756,8 @@ class Backend {
       inputs << "motion " << formats[2] << ", depth " << formats[1];
       reshade::log::message(reshade::log::level::info,
                             std::format("[Tales DLSS] {}; created at {}x{}; inputs: {}",
-                                        twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, width_, height_, output_width_, output_height_),
-                                        create.Feature.InWidth, create.Feature.InHeight, inputs.str())
+                                        twattila::dlaa_helper::DescribeNgxMode(sizes, choice, preset_, evaluation.width, evaluation.height, output_width_, output_height_),
+                                        created_width_, created_height_, inputs.str())
                                 .c_str());
       // The library NGX loaded, which an override (the NVIDIA app's) can swap for another file or name.
       std::string loaded_line = "[Tales DLSS] Loaded module nvngx_dlss.dll: none under that name";
@@ -732,6 +769,8 @@ class Backend {
       }
       reshade::log::message(reshade::log::level::info, loaded_line.c_str());
     }
+    width_ = evaluation.width;
+    height_ = evaluation.height;
 
     const bool exposure_by_value = evaluation.exposure_texture == nullptr && evaluation.exposure > 0.f;
     if (exposure_by_value && (exposure_texture_ == nullptr || exposure_value_ != evaluation.exposure)) {
