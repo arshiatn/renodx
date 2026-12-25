@@ -2730,7 +2730,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .coloured_shadows_tooltip = "Some sunlight passes through capture flags, in their colour.\n"
                                 "The colour needs Ray Reconstruction or Path Tracing.",
     .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays.",
-    .object_motion_tooltip = "Flags, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
+    .object_motion_tooltip = "Flags, campaign banners, spell waves, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, Light Bounce, ray-traced AO's rate and Bend's shadow softness\n"
                                  "keep their 100% detail, and at half or below the water's reflections too. Looks better, can cost some performance.",
     .dlss_preset_tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest.\n"
@@ -4001,7 +4001,7 @@ bool AttachAddon() {
                                        [] { return twattila::feature_settings::Upscaling(aa_sliders) && water_motion_row != 0.f; },
                                        [] { return rt_sliders.debug_log != 0.f; });
   twwarhammer3::placed_motion::Install();
-  // After those two: they bind what decides here (none of these is a sun draw).
+  // After those above: they bind what decides here (none of these is a sun draw).
   for (const uint32_t& hash : traced_lights::SHADERS) {
     renodx::utils::command_action::Register(
         traced_lights::OnDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &hash);

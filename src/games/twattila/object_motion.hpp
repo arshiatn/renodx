@@ -65,6 +65,7 @@
 // every RIGID_SAMPLE_PERIOD frames, and while moving, which their records' flags (read back) tell; only moving ones are
 // drawn again, and those of a row with MotionShader::waves (flags, cloth, liquids: they move where they stand), every
 // frame [NV: Donut gbuffer_vs.hlsl:101-114, Scene.cpp:1618-1619: every object's last vertex and transform, every frame].
+// MotionShader::every_frame: recorded every frame too, so that what stood has its motion from the first frame it moves in.
 // The host gives each draw its view (MakeView: the frame, the main depth's size, the cameras).
 // A host with Shaders::past_compute_shader (Attila): every rigid draw is recorded and writes its motion, every frame, its
 // objects' last placement found by place (motion_past.hlsli, finished by motion_past.cs: FinishPasts), every motion says
@@ -105,6 +106,7 @@ struct MotionShader {
   std::span<const uint8_t> draw_shader;
   std::span<const uint8_t> places_shader;
   bool waves = false;  // RIGID that also moves by time: drawn again every frame, standing too
+  bool every_frame = false;  // RIGID, few things: recorded and drawn again every frame, standing too [NV: Donut Scene.cpp:1618-1619]
 };
 
 // The game's moving shaders, the motion pixel shaders (motion_wind.ps, motion_unit.ps, motion_capture.ps) and the rigid
@@ -135,6 +137,9 @@ struct Shaders {
   // triangle, for the passes that make the soldiers' motion of them after the draws (soldier_motion.hpp). The rows' in-draw
   // versions are then drawn only while the game's vertex shader's bytes have not come. Empty: nothing changes.
   std::optional<soldier_motion::GeometryNumbers> soldiers;
+  // The placement table: motion.hlsli MOTION_PLACEMENT_CELLS (a power of two) and MOTION_PLACEMENT_SLOTS of the game's shaders.
+  uint32_t placement_cells = 1u << 16;
+  uint32_t placement_slots = 8;
 };
 
 // motion.hlsli's motion_VS (b12): the cameras' view-projection rows, last frame's time, this frame's, the render size;
@@ -208,12 +213,10 @@ constexpr UINT MOTION_RING_SLOTS = 1024;
 constexpr size_t MOTION_RINGS = 64;
 constexpr uint64_t MOTION_RING_FRAMES = 3;
 static_assert(sizeof(MotionConstants) <= MOTION_RING_SLOT_BYTES);
-// motion.hlsli's placement table: cells (a power of two) x slots, each slot a key and four rows; and its bone pool
+// Beside motion.hlsli's placement table (Shaders::placement_cells x placement_slots, each slot a key and four rows) its bone pool
 // (BONE_SOLDIERS x BONE_TEXELS), found by bone key (BONE_SLOTS keys, then the pool's count; and their entries). Last
 // frame's bone keys, entries, pool, placement keys and rows at t11-t15 for the units' motion vertex shaders, this frame's
 // at u4, u5, u3, u1, u2 for motion_unit.ps, which reads the draw's animation texture at t15.
-constexpr UINT PLACEMENT_CELLS = 1u << 16;
-constexpr UINT PLACEMENT_SLOTS = 8;
 constexpr UINT BONE_TEXELS = 288;
 constexpr UINT BONE_SOLDIERS = 16384;
 constexpr UINT BONE_SLOTS = 32768;
@@ -1882,7 +1885,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     mesh_key = MeshKey(index_buffer.Get(), index_offset, arguments);
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
-  // moving; a waving one always (without a record of last frame at this frame's placement: motion.hlsli).
+  // moving; a waving one always (without a record of last frame at this frame's placement: motion.hlsli); both every frame
+  // with MotionShader::every_frame.
   bool record = by_place;
   bool redraw = true;
   if (shader.kind == MotionKind::RIGID && !by_place) {
@@ -1892,8 +1896,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     const auto& mesh = objects.rigid_meshes.try_emplace(mesh_key, RigidMesh{.sample_until = frame + 2}).first->second;
     const bool moving = frame < mesh.moving_until;
-    redraw = moving || shader.waves;
-    record = moving || frame < mesh.sample_until || (frame + mesh_key) % RIGID_SAMPLE_PERIOD < 2;
+    redraw = moving || shader.waves || shader.every_frame;
+    record = moving || shader.every_frame || frame < mesh.sample_until || (frame + mesh_key) % RIGID_SAMPLE_PERIOD < 2;
     if (!record && !redraw) return false;
   }
   // Deformed meshes: one instance (its vertices by vertex).
@@ -2190,11 +2194,12 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       // The units' bone pool only when the addon has units; full floats (half ones moved a still horse's armour by ~1 mm:
       // DLSS shifted it every frame).
       const bool units = static_cast<bool>(objects.unit_pixel_shader);
+      const UINT places = state.shaders.placement_cells * state.shaders.placement_slots;
       bool made = true;
       for (size_t table = 0; table < 2 && made; ++table) {
-        made = make(DXGI_FORMAT_R32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS, 4, &objects.placement_key_srvs[table],
+        made = make(DXGI_FORMAT_R32_UINT, places, 4, &objects.placement_key_srvs[table],
                     &objects.placement_key_uavs[table])
-               && make(DXGI_FORMAT_R32G32B32A32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS * 4, 16, &objects.placement_srvs[table],
+               && make(DXGI_FORMAT_R32G32B32A32_UINT, places * 4, 16, &objects.placement_srvs[table],
                        &objects.placement_uavs[table])
                && (!units
                    || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, BONE_SOLDIERS * BONE_TEXELS, 16, &objects.bone_srvs[table],

@@ -5,9 +5,9 @@
 
 // Motion for things placed by their instance's rows alone: the game gives them no rows of last frame, so nothing in their own draw
 // (object_motion.hpp) can say where they were. Attila's object motion (twattila/object_motion.hpp) records their rows (and the clock of
-// an effect that has its own), finds each one's last ones by mesh and place in the next frame, and draws the moving ones again: their
-// place now and last frame [NV: Donut gbuffer_vs.hlsl:101-114, motion_vectors.hlsli:31-38]. The upscaler's inputs (motion_final.hlsli)
-// take that motion where it is the final surface.
+// an effect that has its own) every frame, finds each one's last ones by mesh and place in the next frame, and draws them again: their
+// place now and last frame [NV: Donut gbuffer_vs.hlsl:101-114, Scene.cpp:1618-1619, motion_vectors.hlsli:31-38]. The upscaler's inputs
+// (motion_final.hlsli) take that motion where it is the final surface.
 #ifndef SRC_GAMES_TWWARHAMMER3_PLACED_MOTION_HPP_
 #define SRC_GAMES_TWWARHAMMER3_PLACED_MOTION_HPP_
 
@@ -26,6 +26,7 @@
 #include "../../utils/directx.hpp"
 #include "../twattila/frame_history.hpp"
 #include "../twattila/object_motion.hpp"
+#include "./placement_table.h"
 
 namespace twwarhammer3::placed_motion {
 
@@ -35,11 +36,11 @@ using twattila::object_motion::MotionKind;
 
 namespace internal {
 
-// None of their pixel shaders writes the game's velocity where these draw.
+// None of their pixel shaders writes the game's velocity where these draw. A handful of draws a frame: every one, every frame.
 constexpr std::array<twattila::object_motion::MotionShader, 3> MOTION_SHADERS = {{
-    {.hash = 0x37734907, .motion_shader = __motion_rigid_tidecall, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_tidecall},  // the waves of spells, by their own clock
-    {.hash = 0x444F1190, .motion_shader = __motion_rigid_capture_flag, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_placed, .waves = true},  // capture flags
-    {.hash = 0x03298FD5, .motion_shader = __motion_rigid_texture_blend, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_placed},  // the campaign map's banners
+    {.hash = 0x37734907, .motion_shader = __motion_rigid_tidecall, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_tidecall, .every_frame = true},  // the waves of spells, by their own clock
+    {.hash = 0x444F1190, .motion_shader = __motion_rigid_capture_flag, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_placed, .every_frame = true},  // capture flags
+    {.hash = 0x03298FD5, .motion_shader = __motion_rigid_texture_blend, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_placed, .every_frame = true},  // the campaign map's banners
 }};
 
 // `camera` into the motion constants: view_projection c10-c13 and prev_view_projection c14-c17 (the cameras, jittered),
@@ -82,7 +83,7 @@ inline bool MotionView(ID3D11Buffer*, twattila::object_motion::View* view) {
 
 }  // namespace internal
 
-// Every present. `active`: an upscaler runs and Object Motion Vectors is on.
+// Every present, after the frame's last upscaler pass. `active`: an upscaler runs and Object Motion Vectors is on.
 inline void OnPresent(bool active) {
   {
     const std::unique_lock lock(internal::state.mutex);
@@ -94,10 +95,13 @@ inline void OnPresent(bool active) {
   const bool turned_off = twattila::object_motion::Active() && !active;
   twattila::object_motion::SetActive(active);
   if (turned_off) {
-    // Its tables and target: about 140 MB at 4K.
+    // Its tables, records and target: about 75 MB at 4K.
     const std::unique_lock lock(twattila::object_motion::internal::state.mutex);
     twattila::object_motion::internal::state.objects = {};
   }
+  // The upscaler, the motion's only reader, is done with it, long before the next frame's first draw: a clear right before a draw loses
+  // 16 x 16 tiles of it on some cards (R-2397).
+  twattila::object_motion::ClearMotionTargets();
 }
 
 // Before the upscaler's inputs are written: the frame's instances matched with last frame's, and the motion of the things drawn again
@@ -129,13 +133,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   twattila::object_motion::OnDestroyDevice(native);
+  // Any device's end: the upscaler's next pass brings the depth again. The depth is never asked for its device: ReShade answers
+  // a texture's GetDevice with its own device object, whose last reference is gone here; letting go of a new one would destroy
+  // it a second time.
   const std::unique_lock lock(internal::state.mutex);
-  if (!internal::state.depth) return;
-  ComPtr<ID3D11Device> owner;
-  internal::state.depth->GetDevice(owner.GetAddressOf());
-  if (owner.Get() == native) {
-    internal::state.depth.Reset();
-  }
+  internal::state.depth.Reset();
 }
 
 inline void Install() {
@@ -144,6 +146,8 @@ inline void Install() {
           .shaders = internal::MOTION_SHADERS,
           .wind_pixel_shader = __motion_wind,
           .rigid_compute_shader = __motion_rigid,
+          .placement_cells = MOTION_PLACEMENT_CELLS,
+          .placement_slots = MOTION_PLACEMENT_SLOTS,
       },
       internal::MotionView);
 }

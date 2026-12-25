@@ -23,7 +23,7 @@ cbuffer motion_rigid : register(b0)
 }
 
 // Further out for a record not found by its prediction: a new fast object (its first frame had no velocity yet).
-static const float BOOTSTRAP_REACH = 2.5f;
+static const float BOOTSTRAP_REACH = max(2.5f, PLACEMENT_REACH);
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -45,7 +45,7 @@ void main(uint3 id : SV_DispatchThreadID)
   float3 previous_position = position;
   float4 previous_rows[3] = rows;
   float previous_clock = clock;
-  float nearest_clock = 0.f;
+  float nearest_pose = 0.f;
   const float scale = PlacementScale(motion_rigid.z);
   if (motion_rigid.y != 0u) {
     float nearest = PLACEMENT_REACH * PLACEMENT_REACH * scale * scale;
@@ -72,10 +72,10 @@ void main(uint3 id : SV_DispatchThreadID)
             if (search == 1 && any(velocity != 0.f)) continue;
             const float3 offset = float3(row0.w, row1.w, row2.w) + velocity - position;
             const float distance_squared = dot(offset, offset);
-            const float clock_apart = abs(MotionRigidClock(candidate_extra) - clock);
-            if (distance_squared < nearest || (distance_squared == nearest && clock_apart < nearest_clock)) {
+            const float pose_apart = abs(MotionRigidClock(candidate_extra) - clock) + MotionTurnApart(rows, row0, row1, row2);
+            if (distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose)) {
               nearest = distance_squared;
-              nearest_clock = clock_apart;
+              nearest_pose = pose_apart;
               previous_clock = MotionRigidClock(candidate_extra);
               previous_rows[0] = row0;
               previous_rows[1] = row1;
@@ -103,6 +103,16 @@ void main(uint3 id : SV_DispatchThreadID)
   const uint4 placed = uint4(mesh, f32tof16(velocity.x) | (f32tof16(velocity.y) << 16), f32tof16(velocity.z), asuint(clock));
 #else
   const uint4 placed = uint4(mesh, asuint(velocity));
+#endif
+#ifdef MOTION_OWN_TURN
+  // Several at one place, each turned its own way: a record each. Each number's sign is brought down first: a product alone keeps it in the
+  // top bit, where those of a turn and of its mirror (a and -a) cancel.
+  [unroll]
+  for (uint axis = 0; axis < 3; ++axis) {
+    const uint3 turn = asuint(rows[axis].xyz);
+    const uint3 mixed = (turn ^ (turn >> 16)) * uint3(2166136261u, 16777619u, 3432918353u);
+    key = (key ^ mixed.x ^ mixed.y ^ mixed.z) * 461845907u;
+  }
 #endif
   MotionRecord(motion_keys, motion_placements, key | 1u, predicted.xz, rows, placed, scale);
 }

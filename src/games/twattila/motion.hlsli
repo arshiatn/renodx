@@ -119,12 +119,21 @@ uint ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<float2> drawn_motion, Te
   return word;
 }
 
-// The table's cells (a power of two) and placements per cell; a unit moves less than PLACEMENT_REACH in a frame, and
-// soldiers stand further apart.
-static const uint PLACEMENT_CELLS = 65536u;
-static const uint PLACEMENT_SLOTS = 8u;
-static const float PLACEMENT_REACH = 0.5f;
-static const float PLACEMENT_CELL = 1.f;
+// The table's cells (a power of two) and placements per cell, as object_motion.hpp Shaders makes them; a unit moves less than
+// PLACEMENT_REACH in a frame, and soldiers stand further apart. A game without soldiers in it says its own before the include.
+#ifndef MOTION_PLACEMENT_CELLS
+#define MOTION_PLACEMENT_CELLS 65536u
+#endif
+#ifndef MOTION_PLACEMENT_SLOTS
+#define MOTION_PLACEMENT_SLOTS 8u
+#endif
+#ifndef MOTION_PLACEMENT_REACH  // soldiers stand further apart than this (OP-393)
+#define MOTION_PLACEMENT_REACH 0.5f
+#endif
+static const uint PLACEMENT_CELLS = MOTION_PLACEMENT_CELLS;
+static const uint PLACEMENT_SLOTS = MOTION_PLACEMENT_SLOTS;
+static const float PLACEMENT_REACH = MOTION_PLACEMENT_REACH;
+static const float PLACEMENT_CELL = 2.f * PLACEMENT_REACH;  // [NV: RTX Remix rtx_draw_call_tracker.cpp:264]
 
 // The cells' and reach's scale: the campaign map's world is about a twentieth of the battle's (its camera's near plane 1,
 // far 500; a city's pieces a tenth of a unit wide), else a city shares a cell's slots and its pieces take a neighbour's
@@ -282,6 +291,21 @@ float MotionRigidClock(uint4 extra)
 #endif
 }
 
+// MOTION_OWN_TURN (a game whose equal things stand at one place, each turned its own way: a banner's sides): how far apart two
+// placements at one place are by turn and size. Of those that match equally well the nearest one is taken, the same one first
+// [NV: RTX Remix rtx_draw_call_tracker.cpp findOrCreateReplacementInstance: the exact transform first]. Without the define: 0.
+float MotionTurnApart(float4 rows[3], float4 row0, float4 row1, float4 row2)
+{
+#ifdef MOTION_OWN_TURN
+  const float3 x = rows[0].xyz - row0.xyz;
+  const float3 y = rows[1].xyz - row1.xyz;
+  const float3 z = rows[2].xyz - row2.xyz;
+  return dot(x, x) + dot(y, y) + dot(z, z);
+#else
+  return 0.f;
+#endif
+}
+
 // Last frame's placement of this draw's mesh nearest `rows`' by that prediction. `clock`: the instance's own now, last
 // frame's on return (none found: now's); of effects at one place (a spell's waves, one started after another) the one with
 // the nearest clock [NV: RTX Remix rtx_draw_call_tracker.cpp:274: of those that match equally well, the nearest pose].
@@ -293,7 +317,7 @@ bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3], inout 
   const float scale = PlacementScale(motion_unit.z);
   const uint first = PlacementCell(int2(floor(position.xz / (PLACEMENT_CELL * scale))), motion_unit.x) * PLACEMENT_SLOTS;
   float nearest = PLACEMENT_REACH * PLACEMENT_REACH * scale * scale;
-  float nearest_clock = 0.f;
+  float nearest_pose = 0.f;
   float previous_clock = clock;
   bool found = false;
   [loop]
@@ -306,10 +330,10 @@ bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3], inout 
     const float4 row2 = asfloat(motion_previous_placements[slot * 4u + 2u]);
     const float3 offset = float3(row0.w, row1.w, row2.w) + MotionRigidVelocity(extra) - position;
     const float distance_squared = dot(offset, offset);
-    const float clock_apart = abs(MotionRigidClock(extra) - clock);
-    if (distance_squared < nearest || (distance_squared == nearest && clock_apart < nearest_clock)) {
+    const float pose_apart = abs(MotionRigidClock(extra) - clock) + MotionTurnApart(rows, row0, row1, row2);
+    if (distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose)) {
       nearest = distance_squared;
-      nearest_clock = clock_apart;
+      nearest_pose = pose_apart;
       previous[0] = row0;
       previous[1] = row1;
       previous[2] = row2;

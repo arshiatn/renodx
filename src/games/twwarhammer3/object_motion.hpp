@@ -24,7 +24,7 @@
 // 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Placed by rows in their vertex stream with
 // nothing in their bytes for where they were, so placed_motion.hpp's: the capture flags (vs 444F1190), vs 03298FD5, which shares the unit
 // banners' pixel shader 1405BFB4, and the waves of spells (vs 37734907).
-// Log Details reads the flags' instance data for a few draws (OnInstanceLog).
+// Log Details reads the flags' and the campaign map's banners' instance data for a few draws (OnInstanceLog).
 #ifndef SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
 #define SRC_GAMES_TWWARHAMMER3_OBJECT_MOTION_HPP_
 
@@ -105,9 +105,19 @@ constexpr std::array<uint32_t, 94> GAP_PS = {
 };
 
 constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
-// OnInstanceLog's capture flags, by their pixel shader, the frames read and the draws read in a frame.
-constexpr uint32_t FLAG_PS = 0x989BED69;
-constexpr uint32_t INSTANCE_LOG_FRAMES = 6;
+// What OnInstanceLog reads: the capture flags by their pixel shader, frame after frame (do instances keep their order?), and the campaign
+// map's banners by their vertex shader, twice a second for half a minute (how fast does an army go in map units, against
+// motion.hlsli MOTION_PLACEMENT_REACH?).
+struct InstanceLogRow {
+  uint32_t hash = 0;
+  const char* what = nullptr;
+  uint32_t frames = 0;
+  uint64_t apart_ms = 0;  // from one frame read to the next
+};
+constexpr std::array<InstanceLogRow, 2> INSTANCE_LOGS = {{
+    {.hash = 0x989BED69, .what = "capture flag (ps 989BED69)", .frames = 6},
+    {.hash = 0x03298FD5, .what = "campaign banner (vs 03298FD5)", .frames = 60, .apart_ms = 500},
+}};
 constexpr uint32_t INSTANCE_LOG_DRAWS = 4;
 constexpr uint32_t INSTANCE_LOG_INSTANCES = 4;
 
@@ -130,14 +140,15 @@ inline std::unordered_map<uint64_t, ComPtr<ID3D11PixelShader>> tested_shaders;
 inline bool (*active)() = nullptr;
 inline bool (*water_active)() = nullptr;
 inline bool (*log_details)() = nullptr;
-// OnInstanceLog: the frames read so far (the early return's test), and on the immediate context alone the last read draw's time and its
-// frame's draws.
+// OnInstanceLog, a row of INSTANCE_LOGS each: the frames read so far (the early return's test), and on the immediate context alone the last
+// read draw's time, its frame's draws and when the next frame may be read.
 struct InstanceLog {
   std::atomic_uint32_t frames = 0;
   uint64_t tick = 0;
+  uint64_t next_tick = 0;
   uint32_t draws = 0;
 };
-inline InstanceLog instance_log;
+inline std::array<InstanceLog, INSTANCE_LOGS.size()> instance_logs;
 inline std::atomic_bool fill_logged = false;
 inline std::atomic_bool fill_refused = false;
 inline std::atomic_bool test_logged = false;
@@ -399,20 +410,24 @@ constexpr auto OnMotionFill = []<typename Context>(Context& command) -> renodx::
   }};
 };
 
-// Log Details: a few capture flags' instance data, as floats, read back (a wait each; INSTANCE_LOG_FRAMES frames of INSTANCE_LOG_DRAWS
+// Log Details: the instance data of a few draws of INSTANCE_LOGS[ROW], as floats, read back (a wait each; its frames of INSTANCE_LOG_DRAWS
 // draws a session): each instance's 120 bytes of vb1 (rows in the first 48, v9 to v14 after them): do instances keep their order and place
-// in the buffer from frame to frame, and which value names a flag?
+// in the buffer from frame to frame, and which value names one?
+template <size_t ROW>
 constexpr auto OnInstanceLog = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  InstanceLog& log = instance_log;
-  if (log.frames.load(std::memory_order_relaxed) > INSTANCE_LOG_FRAMES || !log_details()) return {};
+  constexpr InstanceLogRow READ = INSTANCE_LOGS[ROW];
+  InstanceLog& log = instance_logs[ROW];
+  if (log.frames.load(std::memory_order_relaxed) > READ.frames || !log_details()) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !VelocityBound(native)) return {};
   // A frame's draws come within a few milliseconds; the next frame's later.
   const uint64_t tick = GetTickCount64();
   if (tick > log.tick + 4) {
+    if (tick < log.next_tick) return {};
+    log.next_tick = tick + READ.apart_ms;
     log.draws = 0;
-    if (log.frames.fetch_add(1, std::memory_order_relaxed) >= INSTANCE_LOG_FRAMES) return {};
+    if (log.frames.fetch_add(1, std::memory_order_relaxed) >= READ.frames) return {};
   }
   log.tick = tick;
   if (log.draws++ >= INSTANCE_LOG_DRAWS) return {};
@@ -436,8 +451,8 @@ constexpr auto OnInstanceLog = []<typename Context>(Context& command) -> renodx:
     if (index % (stride / 4) == 0) text += std::format(" | instance {}:", index / (stride / 4));
     text += std::format(" {:.4g}", values[index]);
   }
-  renodx::utils::log::i(std::format("[Warhammer III] Object motion: capture flag (ps 989BED69) instance data at {} ms, frame {} draw {}, buffer {:016X} from byte {}, {} of {} instances, {} bytes each{}",
-                                    tick % 1000000, log.frames.load(std::memory_order_relaxed), log.draws, reinterpret_cast<uint64_t>(buffer.Get()), offset, instances,
+  renodx::utils::log::i(std::format("[Warhammer III] Object motion: {} instance data at {} ms, frame {} draw {}, buffer {:016X} from byte {}, {} of {} instances, {} bytes each{}",
+                                    READ.what, tick % 1000000, log.frames.load(std::memory_order_relaxed), log.draws, reinterpret_cast<uint64_t>(buffer.Get()), offset, instances,
                                     draw_instances, stride, (values.empty() ? ": not read." : text)));
   return {};
 };
@@ -446,7 +461,8 @@ inline void Install(bool (*is_active)(), bool (*is_water_active)(), bool (*is_lo
   active = is_active;
   water_active = is_water_active;
   log_details = is_log_details;
-  renodx::utils::command_action::Register(OnInstanceLog, {.shader_hash = FLAG_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  renodx::utils::command_action::Register(OnInstanceLog<0>, {.shader_hash = INSTANCE_LOGS[0].hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  renodx::utils::command_action::Register(OnInstanceLog<1>, {.shader_hash = INSTANCE_LOGS[1].hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   renodx::utils::pipeline::RegisterOnInitCallback(OnInitPipeline);
   renodx::utils::pipeline::RegisterOnDestroyCallback(OnDestroyPipeline);
   const auto register_draws = [](const auto& hashes) {
@@ -469,7 +485,8 @@ inline void Uninstall() {
   renodx::utils::pipeline::UnregisterOnInitCallback(OnInitPipeline);
   renodx::utils::pipeline::UnregisterOnDestroyCallback(OnDestroyPipeline);
   renodx::utils::command_action::Unregister(OnPixelDraw);
-  renodx::utils::command_action::Unregister(OnInstanceLog);
+  renodx::utils::command_action::Unregister(OnInstanceLog<0>);
+  renodx::utils::command_action::Unregister(OnInstanceLog<1>);
   renodx::utils::command_action::Unregister(OnMotionFill);
   renodx::utils::command_action::Unregister(OnGameMotion);
 }

@@ -17,12 +17,14 @@
 
 - Fixed: **the waves of water spells (Tidecall, the Lore of Mists), capture flags and the banners on the campaign map no longer smear
   with DLSS, FSR and XeSS.** They had the camera's motion only (a capture flag its waving, not its travel): the game keeps nothing of
-  where they were. Now Attila's object motion remembers each one's place, and a wave's own clock, for a frame, and draws the moving
-  ones once more for their motion (NVIDIA's rule, Donut's G-buffer pass). Ray Reconstruction and Frame Generation get the same motion.
+  where they were. Now Attila's object motion remembers each one's place, and a wave's own clock, for a frame, and draws each once
+  more for its motion, every frame, so also in the first frame a standing one moves (NVIDIA's rule, Donut's G-buffer pass). Ray
+  Reconstruction and Frame Generation get the same motion. The game's own motion blur no longer sees a flag's waving.
   Part of Object Motion Vectors (on by default). To see it: such a wave or flag past a still camera, with Upscaling Debug View.
-- Cost: one more draw of each moving one, about 140 MB of video memory at 4K (reckoned, not measured); nothing with the row off.
-- `test/tw_wh3_placed_motion` holds it against the game's own shaders with last frame's places, at 100 %, below 100 % and at the
-  campaign map's scale.
+- Cost: one more draw of each, every frame, and about 75 MB of video memory at 4K (reckoned, not measured); nothing with the row off.
+- `test/tw_wh3_placed_motion` holds it against the game's own shaders with last frame's places, at 100 %, below 100 %, at the campaign
+  map's scale with a fast army, from the first frame they move and with several at one place.
+- Log Details writes the campaign banners' places twice a second for half a minute (how fast an army goes in map units).
 
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 

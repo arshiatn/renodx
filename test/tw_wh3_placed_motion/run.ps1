@@ -31,6 +31,23 @@ if ($Step -in 'all', 'shaders', 'build') {
                  'motion_record_rigid_placed.vs_5_0', 'motion_wind.ps_5_0', 'motion_rigid.cs_5_0', 'dlss_inputs.cs_5_0', 'dlss_scaled_inputs.cs_5_0') {
     @{ Name = $name.Split('.')[0]; Target = $name.Split('.')[1]; File = Join-Path $game "$name.hlsl" }
   }) + @(@{ Name = 'dlss_inputs_no_match'; Target = 'cs_5_0'; File = Join-Path $fault 'dlss_inputs.cs_5_0.hlsl' })
+  # The planted motion shaders: the motion files of both folders with one text changed, by its name behind theirs.
+  $motion = @('motion_rigid_tidecall.vs_5_0', 'motion_rigid_capture_flag.vs_5_0', 'motion_rigid_texture_blend.vs_5_0', 'motion_rigid.cs_5_0')
+  foreach ($plant in @(@{ Name = 'reach'; File = 'twwarhammer3\motion.hlsli'; From = '#define MOTION_PLACEMENT_REACH 3.f'; To = ''; Shaders = $motion },
+                       @{ Name = 'turn'; File = 'twwarhammer3\motion.hlsli'; From = '#define MOTION_OWN_TURN'; To = ''; Shaders = $motion },
+                       @{ Name = 'sign'; File = 'twattila\motion_rigid.cs_5_0.hlsl'; From = '(turn ^ (turn >> 16))'; To = 'turn'; Shaders = @('motion_rigid.cs_5_0') })) {
+    $root = Join-Path $OutDir "plant_$($plant.Name)\games"
+    foreach ($copy in @(@{ Folder = 'twwarhammer3'; Files = 'motion*.hls*', 'placement_table.h' }, @{ Folder = 'twattila'; Files = 'motion.hlsli', 'motion_rigid.cs_5_0.hlsl' })) {
+      New-Item -ItemType Directory -Force -Path (Join-Path $root $copy.Folder) | Out-Null
+      foreach ($files in $copy.Files) { Copy-Item -Path (Join-Path $repo "src\games\$($copy.Folder)\$files") -Destination (Join-Path $root $copy.Folder) -Force }
+    }
+    $text = [IO.File]::ReadAllText((Join-Path $root $plant.File))
+    if (([regex]::Matches($text, [regex]::Escape($plant.From))).Count -ne 1) { throw "$($plant.File) has not '$($plant.From)' once: update run.ps1" }
+    [IO.File]::WriteAllText((Join-Path $root $plant.File), $text.Replace($plant.From, $plant.To))
+    $sources += foreach ($name in $plant.Shaders) {
+      @{ Name = "$($name.Split('.')[0])_$($plant.Name)"; Target = $name.Split('.')[1]; File = Join-Path $root "twwarhammer3\$name.hlsl" }
+    }
+  }
   $header = "#pragma once`n"
   foreach ($source in $sources) {
     $ErrorActionPreference = 'Continue'  # its warnings go to stderr
@@ -60,7 +77,7 @@ if ($Step -in 'all', 'run') {
   }
   $code = $LASTEXITCODE
   $lines
-  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 11 -and @($lines -match '^PASS ').Count -eq 15
+  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 18 -and @($lines -match '^PASS ').Count -eq 27
   Set-Content -LiteralPath $verdict -Value "$(if ($passed) { 'PASS' } else { 'FAIL' }) exit $code, $(@($lines -match '^PASS ').Count) arms as they must be, $(@($lines -match '^FAIL ').Count) not" -Encoding ascii
   if (-not $passed) { throw 'WARHAMMER III PLACED MOTION: failed' }
   'WARHAMMER III PLACED MOTION: ALL PASSED'

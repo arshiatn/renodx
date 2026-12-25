@@ -11,11 +11,16 @@
  * and a wall that stands before some of them. The camera moves, turns and jitters every frame.
  * The truth: the game's own shader with this frame's instances and camera and again with last frame's (stream output); both places drawn with
  * the same indices, their motion worked out per pixel. The game's velocity (what the upscaler gets elsewhere) is made here from the depth.
- * Bars, written before any run, for each thing over frames 8 to 11 of 12 (a mesh's movement is known from the fifth on):
+ * Bars, written before any run, for each thing over frames 3, 4, 10 and 11 of 12 (the first upscaler's pass ends frame 1, so the first draws are
+ * recorded in frame 2 and their motion is known from the next one on):
  *   at least 500 pixels; at most 0.1 % of them more than 0.01 px + 0.2 % of the motion off (the motion is kept as 16-bit floats, cut off);
  *   where nothing of these is drawn, exactly the game's velocity; and what moves on its own moves at least 0.05 px against the camera's.
- * Arms: 100 %, 66 % (both input shaders; all four in one draw), the campaign map's scale at 100 % (a twentieth). Else each thing is a mesh
- * and a draw of its own: what moves is known by mesh, so none hides behind another. Planted faults: each must miss a bar.
+ *   the motion's target is never found uncleared after a present; the placement tables take at most 5 MB.
+ * Arms: 100 %, 66 % (both input shaders; all four in one draw), the campaign map's scale at 100 % (a twentieth); all stand and go from frame 10 on;
+ * two of one mesh at one place, turned a and -a, and two a quarter turn apart, in one draw, standing and then flying; an army on the campaign map at
+ * 0.12 units a frame, every other step 40 % shorter, the camera with it; flags where a battle has them (x -152, y 141, z 334, far 972800: Log
+ * Details of a real one). Else each thing is a mesh and a draw of its own, so none hides behind another. Planted faults: each must miss a bar.
+ * And the game's device ends: the held depth goes without being asked for its device (ReShade's GetDevice hands out its own, a second time gone).
  */
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -62,7 +67,8 @@ constexpr UINT HEIGHT = 2160;
 constexpr UINT FAMILIES = 3;
 constexpr UINT THINGS = 4;
 constexpr UINT FRAMES = 12;
-constexpr UINT FIRST_JUDGED = 8;
+constexpr std::array<UINT, 4> JUDGED = {3, 4, 10, 11};
+constexpr UINT MOST_TABLE_BYTES = 5'000'000;
 constexpr UINT GRID = 49;  // vertices a side
 constexpr UINT WALL_ID = FAMILIES * THINGS;
 constexpr std::array<const char*, THINGS> THING_NAMES = {"stands, clock runs", "turns, clock still", "flies, clock runs", "stands, clock still"};
@@ -385,7 +391,14 @@ struct Arm {
   std::function<void()> plant;      // after the add-on's Install
   bool must_miss = false;
   bool motion_unbound = false;
+  UINT stands_until = 0;            // the last frame in which nothing moves on its own
+  bool pairs = false;               // two at one place, twice
+  bool army = false;                // all go fast along x, the camera with them
+  bool battle_place = false;
+  void (*present)(bool) = placed::OnPresent;
 };
+
+constexpr double ARMY_STEP = 2.4;  // m of a battle: 0.12 units on the campaign map
 
 // A planted fault's view: the add-on's with other copies of the camera's constants.
 std::vector<twattila::frame_history::CameraRun> planted_copies;
@@ -400,6 +413,22 @@ void PlantRows(const std::function<void(std::vector<om::MotionShader>*)>& change
   change(&planted_rows);
   om::internal::state.shaders.shaders = planted_rows;
 }
+// The three things' shaders and the match of a planted copy (run.ps1).
+void PlantShaders(std::span<const uint8_t> wave, std::span<const uint8_t> flag, std::span<const uint8_t> banner, std::span<const uint8_t> match) {
+  PlantRows([&](std::vector<om::MotionShader>* rows) {
+    (*rows)[0].motion_shader = wave;
+    (*rows)[1].motion_shader = flag;
+    (*rows)[2].motion_shader = banner;
+  });
+  om::internal::state.shaders.rigid_compute_shader = match;
+}
+// The present as it was: the target is cleared in the frame's first draw.
+void PresentWithoutClear(bool active) {
+  if (!active) return placed::OnPresent(false);
+  const std::unique_lock lock(placed::internal::state.mutex);
+  ++placed::internal::state.frame;
+  om::SetActive(true);
+}
 void PlantCopies(const std::function<void(std::vector<twattila::frame_history::CameraRun>*)>& change) {
   planted_copies.assign(placed::internal::CAMERA_COPIES.begin(), placed::internal::CAMERA_COPIES.end());
   change(&planted_copies);
@@ -410,7 +439,11 @@ Frame MakeFrame(const Arm& arm, UINT number, const Frame& last) {
   Frame frame;
   const double scale = (arm.campaign ? 0.05 : 1.0);
   const double at = number;
-  const std::array<double, 3> eye = {scale * (100.0 + (0.04 * at)), scale * (3.0 + (0.01 * at)), scale * (-50.0 - (0.03 * at))};
+  const double moving = (number > arm.stands_until ? number - arm.stands_until : 0u);  // frames of what moves on its own
+  double marched = 0.0;
+  for (UINT step = 1; arm.army && step <= number; ++step) marched += ARMY_STEP * (step % 2 == 0 ? 0.6 : 1.0);
+  const std::array<double, 3> middle = (arm.battle_place ? std::array{-152.0, 141.0, 334.0} : std::array{100.0, 3.0, -28.0});
+  const std::array<double, 3> eye = {scale * (middle[0] + (0.04 * at) + (arm.army ? 0.8 * ARMY_STEP * at : 0.0)), scale * (middle[1] + (0.01 * at)), scale * (middle[2] - 22.0 - (0.03 * at))};
   const double yaw = 0.0015 * at;
   const double pitch = 0.0007 * at;
   const std::array<std::array<double, 3>, 3> axes = {{{std::cos(yaw), 0.0, -std::sin(yaw)},
@@ -426,7 +459,7 @@ Frame MakeFrame(const Arm& arm, UINT number, const Frame& last) {
   view[15] = 1.0;
   const double focal = 1.0 / std::tan(0.45);
   const double near_plane = scale;
-  const double far_plane = 500.0 * scale;
+  const double far_plane = (arm.battle_place ? 972800.0 : 500.0 * scale);
   const Matrix projection = {focal * HEIGHT / WIDTH, 0, 0, 0, 0, focal, 0, 0, 0, 0, far_plane / (far_plane - near_plane), -far_plane * near_plane / (far_plane - near_plane), 0, 0, 1, 0};
   frame.view_projection = Multiply(projection, view);
   const uint32_t phase = (number % 8) + 1;
@@ -454,14 +487,22 @@ Frame MakeFrame(const Arm& arm, UINT number, const Frame& last) {
   for (UINT family = 0; family < FAMILIES; ++family) {
     std::array<Instance, THINGS> instances = {};
     for (UINT thing = 0; thing < THINGS; ++thing) {
-      const double angle = (thing == 1 ? 0.03 * at : 0.2 * thing);
-      const std::array<double, 3> place = {100.0 + std::array{-9.0, -3.5, 1.5 + (0.5 * at), 13.0}[thing] + (0.3 * family), 3.0 + (5.0 * (1.0 - family)), -28.0 + (thing == 2 ? 0.3 * at : 0.0)};
+      const bool flies = thing == 2 && !arm.army;
+      double angle = (thing == 1 ? 0.03 * moving : 0.2 * thing);
+      double across_x = std::array{-9.0, -3.5, 1.5, 13.0}[thing] + (flies ? 0.5 * moving : 0.0) + marched;
+      double along_z = (flies ? 0.3 * moving : 0.0);
+      if (arm.pairs) {
+        angle = std::array{0.5, -0.5, 0.4, 0.4 + 1.5707963}[thing];
+        across_x = (thing < 2 ? -7.0 : 4.0) + (0.5 * moving);
+        along_z = 0.3 * moving;
+      }
+      const std::array<double, 3> place = {middle[0] + across_x + (0.3 * family), middle[1] + (5.0 * (1.0 - family)), middle[2] + along_z};
       const auto turn = static_cast<float>(scale * std::cos(angle));
       const auto across = static_cast<float>(scale * std::sin(angle));
       instances[thing] = {.rows = {{{turn, 0.f, across, static_cast<float>(scale * place[0])},
                                     {0.f, static_cast<float>(scale), 0.f, static_cast<float>(scale * place[1])},
                                     {-across, 0.f, turn, static_cast<float>(scale * place[2])}}},
-                          .effect = {{{1.f, 2.f, 3.f, 4.f}, {5.f, 6.f, 7.f, 8.f}, {9.f, 8.f, 7.f, 4.f + static_cast<float>(thing) + (thing == 0 || thing == 2 ? static_cast<float>(at * 0.05) : 0.f)}, {1.f, 1.f, 1.f, 1.f}}},
+                          .effect = {{{1.f, 2.f, 3.f, 4.f}, {5.f, 6.f, 7.f, 8.f}, {9.f, 8.f, 7.f, 4.f + static_cast<float>(arm.pairs ? 0 : thing) + ((thing == 0 || thing == 2) && !arm.pairs ? static_cast<float>(moving * 0.05) : 0.f)}, {1.f, 1.f, 1.f, 1.f}}},
                           .material = {1, 5, 5, 5},
                           .fade = {1.f, 1.f, 1.f, 1.f},
                           .texture_blend = {1.f, 1.f, 1.f, 1.f}};
@@ -503,12 +544,13 @@ ComPtr<ID3D11Buffer> GamePlaces(UINT family, UINT thing, const Frame& frame) {
 
 std::array<ComPtr<ID3D11Buffer>, 2> WallPlaces(const Arm& arm, const Frame& frame, const Frame& last) {
   const double scale = (arm.campaign ? 0.05 : 1.0);
+  const std::array<double, 3> middle = (arm.battle_place ? std::array{-152.0, 141.0, 334.0} : std::array{100.0, 3.0, -28.0});
   std::array<ComPtr<ID3D11Buffer>, 2> made;
   for (size_t which = 0; which < 2; ++which) {
     const Frame& seen = (which == 0 ? frame : last);
     std::vector<std::array<float, 4>> places;
     for (const auto& [x, y] : {std::pair{-2.6, 9.0}, std::pair{-1.9, 9.0}, std::pair{-2.6, -3.0}, std::pair{-1.9, -3.0}}) {
-      const std::array<double, 4> world = {scale * (100.0 + x), scale * y, scale * -35.0, 1.0};
+      const std::array<double, 4> world = {scale * (middle[0] + x), scale * (middle[1] - 3.0 + y), scale * (middle[2] - 7.0), 1.0};
       std::array<double, 4> clip = {};
       for (int row = 0; row < 4; ++row) {
         for (int column = 0; column < 4; ++column) clip[row] += seen.view_projection[(row * 4) + column] * world[column];
@@ -544,9 +586,13 @@ int Run(const Arm& arm) {
   size_t elsewhere = 0;
   size_t elsewhere_wrong = 0;
   size_t redrawn_frames = 0;
+  size_t uncleared_frames = 0;
+  size_t cleared_frames = 0;
+  UINT table_bytes = 0;
   Frame last = MakeFrame(arm, 0, {});
   for (UINT number = 1; number <= FRAMES; ++number) {
-    placed::OnPresent(true);
+    arm.present(true);
+    if (const auto& objects = om::internal::state.objects; objects.motion_size[0] != 0) (objects.motion_cleared ? cleared_frames : uncleared_frames) += 1;
     twattila::frame_history::campaign_frames.store((arm.campaign ? 2u : 0u));
     const Frame frame = MakeFrame(arm, number, last);
     const auto wall = WallPlaces(arm, frame, last);
@@ -623,7 +669,7 @@ int Run(const Arm& arm) {
     context->End(done.Get());
     while (context->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) {}
 
-    if (number >= FIRST_JUDGED && number < FIRST_JUDGED + 4) {
+    if (std::ranges::find(JUDGED, number) != JUDGED.end()) {
       std::vector<std::array<ComPtr<ID3D11Buffer>, 2>> places;
       for (UINT id = 0; id < WALL_ID; ++id) places.push_back({GamePlaces(id / THINGS, id % THINGS, frame), GamePlaces(id / THINGS, id % THINGS, last)});
       places.push_back(wall);
@@ -679,10 +725,16 @@ int Run(const Arm& arm) {
     }
     last = frame;
   }
+  for (const auto& table : om::internal::state.objects.placement_srvs) {
+    if (!table) continue;
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+    table->GetDesc(&desc);
+    table_bytes += (desc.Buffer.NumElements * 16) + desc.Buffer.NumElements;  // four rows and a key a place
+  }
   int missed = 0;
   for (UINT id = 0; id <= WALL_ID; ++id) {
     const Seen& thing = seen[id];
-    const bool moves = id != WALL_ID && (id % THINGS == 1 || id % THINGS == 2 || id / THINGS == 1 || (id / THINGS == 0 && id % THINGS == 0));
+    const bool moves = id != WALL_ID && (arm.pairs || arm.army || id % THINGS == 1 || id % THINGS == 2 || id / THINGS == 1 || (id / THINGS == 0 && id % THINGS == 0));
     const bool good = thing.pixels >= 500 && thing.wrong * 1000 <= thing.pixels && (!moves || thing.own >= 0.05);
     missed += (good ? 0 : 1);
     std::printf("  %s %s: %s, %s: %zu px, %zu wrong, worst %.4f px, up to %.2f px against the camera's\n", (good ? "ok " : "off"), arm.name,
@@ -691,12 +743,15 @@ int Run(const Arm& arm) {
   const bool same_elsewhere = elsewhere != 0 && elsewhere_wrong == 0;
   missed += (same_elsewhere ? 0 : 1);
   std::printf("  %s %s: elsewhere %zu px, %zu not the game's velocity; drawn again in %zu of %u frames\n", (same_elsewhere ? "ok " : "off"), arm.name, elsewhere, elsewhere_wrong, redrawn_frames, FRAMES);
+  const bool own_memory = uncleared_frames == 0 && table_bytes <= MOST_TABLE_BYTES && (arm.must_miss || (cleared_frames != 0 && table_bytes != 0));
+  missed += (own_memory ? 0 : 1);
+  std::printf("  %s %s: its target cleared after %zu presents, not after %zu; its tables %.1f MB\n", (own_memory ? "ok " : "off"), arm.name, cleared_frames, uncleared_frames, table_bytes / 1e6);
   // Off: its tables and target go, and the next run starts anew.
   if (!arm.must_miss && om::internal::state.objects.device == nullptr) {
     ++failures;
     std::printf("FAIL %s: no memory of the add-on's to let go\n", arm.name);
   }
-  placed::OnPresent(false);
+  arm.present(false);
   const bool freed = om::internal::state.objects.device == nullptr && placed::internal::state.depth == nullptr;
   const bool silent = placed::BeforeUpscaler(context.Get(), rig.depth.view.Get()) == nullptr;
   // No bar of a planted arm's: a failure of its own.
@@ -706,6 +761,41 @@ int Run(const Arm& arm) {
   }
   placed::Uninstall();
   return missed;
+}
+
+// A depth that counts how often it is asked for its device. Never on a device: held and let go alone.
+struct CountedDepth final : ID3D11Resource {
+  ULONG references = 1;
+  int asked = 0;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+  ULONG STDMETHODCALLTYPE Release() override { return --references; }
+  void STDMETHODCALLTYPE GetDevice(ID3D11Device** owner) override {
+    ++asked;
+    device.CopyTo(owner);
+  }
+  HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return DXGI_ERROR_NOT_FOUND; }
+  HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+  void STDMETHODCALLTYPE GetType(D3D11_RESOURCE_DIMENSION* dimension) override { *dimension = D3D11_RESOURCE_DIMENSION_TEXTURE2D; }
+  void STDMETHODCALLTYPE SetEvictionPriority(UINT) override {}
+  UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
+};
+
+// The held depth at the end of the game's device by `end`: gone, never asked for its device.
+bool DepthGoesUnasked(void (*end)(reshade::api::device*)) {
+  CountedDepth depth;
+  mock::Device owner;
+  owner.native = device;
+  placed::internal::state.depth = &depth;
+  end(&owner);
+  const bool held = placed::internal::state.depth != nullptr;
+  placed::internal::state.depth.Reset();
+  std::printf("  the device's end: the depth %s, asked for its device %d times, %lu references left of 1\n", (held ? "STAYS" : "goes"), depth.asked, depth.references);
+  return !held && depth.asked == 0 && depth.references == 1;
 }
 
 }  // namespace
@@ -728,6 +818,10 @@ int main(int argc, char** argv) try {
       {.name = "66 %", .render_size = BELOW, .one_draw = true, .inputs = __dlss_inputs},
       {.name = "66 %, after the tone mapper", .render_size = BELOW, .one_draw = true, .inputs = __dlss_scaled_inputs},
       {.name = "campaign map", .campaign = true, .inputs = __dlss_inputs},
+      {.name = "all stand, then go", .inputs = __dlss_inputs, .stands_until = 9},
+      {.name = "several at one place", .one_draw = true, .inputs = __dlss_inputs, .stands_until = 9, .pairs = true},
+      {.name = "campaign map, a fast army", .campaign = true, .one_draw = true, .inputs = __dlss_inputs, .army = true},
+      {.name = "where a battle has them", .inputs = __dlss_inputs, .battle_place = true},
       {.name = "PLANTED no jitters", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->resize(3); }); }, .must_miss = true},
       {.name = "PLANTED last frame's jitter is this one's", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->back().source = (64 * 16) + 4; }); }, .must_miss = true},
       {.name = "PLANTED last frame's time is now", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { (*copies)[1].source = 35 * 16; }); }, .must_miss = true},
@@ -737,7 +831,25 @@ int main(int argc, char** argv) try {
          copies->push_back({.destination = 64, .source = 10 * 16, .bytes = 64});
        }); }, .must_miss = true},
       {.name = "PLANTED the wave's clock not recorded", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[0].record_shader = __motion_record_rigid_placed; }); }, .must_miss = true},
-      {.name = "PLANTED a standing flag's waving not asked for", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[1].waves = false; }); }, .must_miss = true},
+      {.name = "PLANTED a standing flag's waving not asked for", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[1].every_frame = false; }); }, .must_miss = true},
+      {.name = "PLANTED only what moved is looked at", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) {
+         for (auto& row : *rows) row.every_frame = false;
+         (*rows)[1].waves = true;  // as before
+       }); }, .must_miss = true, .stands_until = 9},
+      {.name = "PLANTED one record a place, whatever its turn", .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
+         PlantShaders(__motion_rigid_tidecall_turn, __motion_rigid_capture_flag_turn, __motion_rigid_texture_blend_turn, __motion_rigid_turn);
+       }, .must_miss = true, .stands_until = 9, .pairs = true},
+      {.name = "PLANTED a turn's sign in the key's top bit", .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
+         om::internal::state.shaders.rigid_compute_shader = __motion_rigid_sign;
+       }, .must_miss = true, .stands_until = 9, .pairs = true},
+      {.name = "PLANTED the soldiers' reach", .campaign = true, .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
+         PlantShaders(__motion_rigid_tidecall_reach, __motion_rigid_capture_flag_reach, __motion_rigid_texture_blend_reach, __motion_rigid_reach);
+       }, .must_miss = true, .army = true},
+      {.name = "PLANTED the target cleared in the first draw", .inputs = __dlss_inputs, .must_miss = true, .present = PresentWithoutClear},
+      {.name = "PLANTED the tables as large as Attila's", .inputs = __dlss_inputs, .plant = [] {
+         om::internal::state.shaders.placement_cells = om::Shaders{}.placement_cells;
+         om::internal::state.shaders.placement_slots = om::Shaders{}.placement_slots;
+       }, .must_miss = true},
       {.name = "PLANTED a flag drawn as a banner", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { (*rows)[1].motion_shader = __motion_rigid_texture_blend; }); }, .must_miss = true},
       {.name = "PLANTED no rows (as before)", .inputs = __dlss_inputs, .plant = [] { PlantRows([](Rows* rows) { rows->clear(); }); }, .must_miss = true},
       {.name = "PLANTED the upscaler's inputs without it", .inputs = __dlss_inputs, .must_miss = true, .motion_unbound = true},
@@ -749,6 +861,14 @@ int main(int argc, char** argv) try {
     failures += (good ? 0 : 1);
     std::printf("%s %s: %d bars missed%s\n", (good ? "PASS" : "FAIL"), arm.name, missed, (arm.must_miss ? " (must miss)" : ""));
   }
+  const bool goes = DepthGoesUnasked(&placed::OnDestroyDevice);
+  const bool planted_goes = DepthGoesUnasked([](reshade::api::device* ending) {
+    ComPtr<ID3D11Device> owner;
+    placed::internal::state.depth->GetDevice(owner.GetAddressOf());
+    if (owner.Get() == reinterpret_cast<ID3D11Device*>(ending->get_native())) placed::internal::state.depth.Reset();
+  });
+  failures += (goes ? 0 : 1) + (planted_goes ? 1 : 0);
+  std::printf("%s the game's device ends\n%s PLANTED the depth asked for its device\n", (goes ? "PASS" : "FAIL"), (planted_goes ? "FAIL" : "PASS"));
   std::printf("%s (%d failures)\n", (failures == 0 ? "ALL PASS" : "FAILED"), failures);
   return failures == 0 ? 0 : 1;
 } catch (const std::exception& error) {
