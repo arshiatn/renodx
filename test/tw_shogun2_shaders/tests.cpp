@@ -10,7 +10,7 @@
 // 3. upscale_output and its Upscaling Debug View (TestOutput).
 // 4. sss_foliage_depth, Light Through Foliage's depth (TestFoliage).
 // 5-6. rt_capture_tree_billboard, _3k and rt_capture_imposter against the game's csos (TestBillboard, TestImposter; their folder third).
-// 7. rt_water_plane (TestWaterPlane). 8-9. ocean00-03 and waterplane00-01 against the game's csos (TestWaters).
+// 7. rt_water_plane (TestWaterPlane). 8-9. waterplane00-01 against the game's csos (TestWaters).
 // 10. rt_capture / rt_rows_cascade_rigid and _variant against the game's 0xAC25DAB8 / 0x7B067623 / 0x124C85A5 / 0xB0E006EE
 //     (TestPlacedShadow).
 // 11. rt_capture_cascade_cloth / imposter / tree / far_tree / unit through Pharaoh's outside-view geometry shaders against the
@@ -30,14 +30,14 @@
 // 20. Light Through Banners' replay against the game's cloth G-buffer draw 0xBDFF60D4 + 0x0FBCC65A (TestBannerReplay; the csos'
 //     folder third).
 // 21. ssrresolve00 against the game's 0xF87ECE85: unbound the game's, the rays' AO in place of the game's, one occlusion on
-//     the environment under Ray-Traced Specular Occlusion, the radiance (t9) unread under the rays' reflections (TestResolve;
-//     the csos' folder third).
+//     the environment under Ray-Traced Specular Occlusion, the radiance (t9) unread under the rays' reflections, water without rays of its
+//     own the game's (TestResolve; the csos' folder third).
 // 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target, the traced sun into its shadow mask, for their other readers)
 //     (TestAmbientIntoGame).
 // 23. rt_guides (TestGuides), its roughness against the game's 0xF87ECE85 (TestRoughnessGuide; the csos' folder third).
 // 24. The glow's passes (glowbright00, glowblur00 / 01, hdrflare00) and waterrefraction00 against the game's (TestGlow; the csos' folder
 //     third).
-// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21, 22, 23 or 24: that part
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 7, 13, 17, 19, 21, 22, 23 or 24: that part
 // alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
@@ -871,12 +871,13 @@ static void TestImposter(const std::string& games, const std::string& folder) {
               checked, turned_differs);
 }
 
-// 7. rt_water_plane (Ray-Traced Water Reflections' water surface) for a camera 50 m over the sea (the plane y 0) looking
-//    down: the seabed half (y -3) and the sky's far depth get the plane's depth (the CPU's), the water's guides (normal up,
-//    specular 0.02, roughness 0.03) and mask 1; on the land half (y +2) a band of water plane mesh (y 2.5, nearer: its depth)
-//    is water too, a band under the land (y 1) is not; the rest of the land keeps its depth and guides, mask 0. CONTROL: a
-//    plane over the camera and no meshes mark nothing. On the game's 3840 x 2160 (the 64 x 64's halves, sky quarter and bands
-//    as screen fractions).
+// 7. rt_water_plane (Ray-Traced Water Reflections' water surface) for a camera 50 m over the sea (the plane y 0) looking down, 3840 x 2160,
+//    in columns: open sea over its bed (y -3; the sky's far depth in the top eighth), waves already in the depth (y 1), a river under a
+//    mesh (y 2.5 over its bed at 2), and land with the marks 1 and 33: at y -3 under the sea's plane (a hollow), and at y 2 with a mesh
+//    drawn over it. Where the water's mark (64, alone or with others) stands: the plane's, the waves' or the mesh's depth (the CPU's), the
+//    guides of water with its own normal and roughness (0 the sea's, 0.05 the river's), mask 1; land keeps its depth and guides, mask 0.
+//    With no plane and no meshes (the water in the game's depth) every depth is the scene's, the water marked as before. CONTROL: a plane
+//    over the camera moves no depth.
 static std::array<std::array<double, 4>, 4> Inverse(std::array<std::array<double, 4>, 4> matrix) {
   std::array<std::array<double, 4>, 4> inverse = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
   for (int column = 0; column < 4; ++column) {
@@ -970,30 +971,53 @@ static void TestWaterPlane(const std::string& games) {
   const auto shader = Compile(games + "/twshogun2completeedition/rt_water_plane.cs_5_0.hlsl");
   constexpr UINT WIDTH = 3840;
   constexpr UINT HEIGHT = 2160;
-  const auto camera_buffer = DownCamera(WIDTH, HEIGHT);
-  const auto depth_at = DownDepth;
   constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
+  constexpr double PI = 3.14159265358979;
+  enum Column : UINT { SEA, WAVES, RIVER, HOLLOW, LAND, COLUMNS };
   std::vector<float> depth(PIXELS);
   std::vector<float> meshes(PIXELS, 1.f);
-  std::vector<float> expected(PIXELS);  // the water's depth, or 0: land
-  for (UINT y = 0; y < HEIGHT; ++y) {
-    for (UINT x = 0; x < WIDTH; ++x) {
-      const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
-      const bool sea = ((x + 0.5) / WIDTH * 2.0) - 1.0 < 0.0;
-      const bool sky = 1.0 - ((y + 0.5) / HEIGHT * 2.0) > 0.75;
-      depth[pixel] = sky ? 1.f : depth_at(sea ? -3.0 : 2.0);
-      // The mesh bands: rows 20-27 and 28-31 of the 64 before, as fractions of the height.
-      if (!sea && !sky && y >= HEIGHT * 20 / 64 && y < HEIGHT * 32 / 64) meshes[pixel] = depth_at((y < HEIGHT * 28 / 64) ? 2.5 : 1.0);
-      expected[pixel] = (sky || sea) ? depth_at(0.0) : ((meshes[pixel] < depth[pixel]) ? meshes[pixel] : 0.f);
-    }
+  std::vector<float> expected(PIXELS);  // the surface's depth
+  std::vector<float> normal_angles(PIXELS * 4);
+  std::vector<float> constants(PIXELS * 4);
+  const auto column_of = [](size_t pixel) { return static_cast<Column>((pixel % WIDTH) * COLUMNS / WIDTH); };
+  const auto is_water = [&](size_t pixel) { return column_of(pixel) <= RIVER; };
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    const Column column = column_of(pixel);
+    const bool sky = column == SEA && pixel / WIDTH < HEIGHT / 8;
+    constexpr std::array<double, COLUMNS> SCENE = {-3.0, 1.0, 2.0, -3.0, 2.0};
+    depth[pixel] = sky ? 1.f : DownDepth(SCENE[column]);
+    if (column == RIVER || column == LAND) meshes[pixel] = DownDepth(2.5);
+    expected[pixel] = (column == SEA) ? DownDepth(0.0) : ((column == RIVER) ? meshes[pixel] : depth[pixel]);
+    normal_angles[pixel * 4] = 0.8f + (0.15f * static_cast<float>(pixel % 16) / 16.f);
+    normal_angles[(pixel * 4) + 1] = static_cast<float>((pixel / WIDTH) % 7) / 7.f;
+    constexpr std::array<float, 3> WATER_MARKS = {64.f, 65.f, 193.f};
+    constexpr std::array<float, 2> LAND_MARKS = {1.f, 33.f};
+    constants[(pixel * 4) + 1] = (column == RIVER) ? 0.05f : (is_water(pixel) ? 0.f : 0.8f);
+    constants[(pixel * 4) + 3] = (is_water(pixel) ? WATER_MARKS[pixel % 3] : LAND_MARKS[pixel % 2]) / 255.f;
   }
-  const auto depth_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
-  const auto meshes_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, meshes.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
-  size_t marked = 0, by_mesh = 0, bad = 0, control_marked = 0, soft_bad = 0;
-  // The control, then Softer Water Reflections' roughness (0.06: the water's guide 15 / 255, the rest as without it).
-  for (const int variant : {0, 1, 2}) {
-    const bool control = variant == 1;
-    const bool soft = variant == 2;
+  const auto single = [&](const std::vector<float>& data) {
+    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, data.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+  };
+  const auto wide = [&](const std::vector<float>& data) {
+    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, data.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  };
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> inputs = {single(depth), single(meshes), wide(normal_angles), wide(constants)};
+  const std::array<ID3D11ShaderResourceView*, 4> bound_inputs = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get(), inputs[3].Get()};
+  const auto camera_buffer = DownCamera(WIDTH, HEIGHT);
+  struct Variant {
+    const char* name;
+    float plane_height;  // the sea's plane: y = it
+    bool sea;
+    bool meshes;
+    bool soft;
+  };
+  constexpr std::array<Variant, 4> VARIANTS = {{
+      {.name = "the sea's plane and the river's mesh", .sea = true, .meshes = true},
+      {.name = "the water in the game's depth"},
+      {.name = "CONTROL: a plane over the camera", .plane_height = 60.f, .sea = true},
+      {.name = "Softer Water Reflections", .sea = true, .meshes = true, .soft = true},
+  }};
+  for (const auto& variant : VARIANTS) {
     const std::vector<uint8_t> grey(PIXELS * 4, 0x80);
     const std::vector<float> nines(PIXELS * 4, 9.f);
     const std::array<ComPtr<ID3D11Texture2D>, 6> targets = {
@@ -1009,51 +1033,54 @@ static void TestWaterPlane(const std::string& games) {
       views[index] = Uav(targets[index].Get());
       bound[index] = views[index].Get();
     }
-    const std::array<uint32_t, 12> plane = {0u, Bits(1.f), 0u, Bits(control ? -60.f : 0.f), WIDTH, HEIGHT, 1u, control ? 0u : 1u,
-                                            Bits(soft ? 0.06f : 0.f)};
+    const std::array<uint32_t, 12> plane = {0u, Bits(1.f), 0u, Bits(-variant.plane_height), WIDTH, HEIGHT, variant.sea ? 1u : 0u, variant.meshes ? 1u : 0u,
+                                            Bits(variant.soft ? 0.06f : 0.f)};
     const auto plane_buffer = Constants(plane.data(), sizeof(plane));
     const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), plane_buffer.Get()};
-    const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth_view.Get(), meshes_view.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 2, inputs.data());
+    context->CSSetShaderResources(0, static_cast<UINT>(bound_inputs.size()), bound_inputs.data());
     context->CSSetConstantBuffers(0, 2, buffers.data());
     context->CSSetUnorderedAccessViews(0, 6, bound.data(), nullptr);
     context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
     const auto surface = Read(targets[0].Get(), 4);
+    const auto diffuse = Read(targets[1].Get(), 4);
     const auto specular = Read(targets[2].Get(), 4);
     const auto normals = Read(targets[3].Get(), 16);
     const auto roughness = Read(targets[4].Get(), 1);
     const auto mask = Read(targets[5].Get(), 1);
-    for (size_t pixel = 0; pixel < depth.size(); ++pixel) {
+    size_t depth_bad = 0, guides_bad = 0, land_bad = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       float surface_depth = 0.f;
       std::array<float, 4> normal = {};
       std::memcpy(&surface_depth, surface.data() + (pixel * 4), 4);
       std::memcpy(normal.data(), normals.data() + (pixel * 16), 16);
-      if (control) {
-        control_marked += (mask[pixel] != 0 || surface_depth != depth[pixel]) ? 1 : 0;
+      if (!is_water(pixel)) {
+        const bool kept = surface_depth == depth[pixel] && mask[pixel] == 0 && normal[1] == 9.f && roughness[pixel] == 0x80 && specular[pixel * 4] == 0x80
+                          && diffuse[pixel * 4] == 0x80;
+        land_bad += kept ? 0 : 1;
         continue;
       }
-      if (soft) {
-        soft_bad += (roughness[pixel] != ((expected[pixel] != 0.f) ? 15 : 0x80)) ? 1 : 0;
-        continue;
+      depth_bad += (std::fabs(surface_depth - (variant.meshes ? expected[pixel] : depth[pixel])) < 1e-5f) ? 0 : 1;
+      const double tilt = (normal_angles[pixel * 4] * PI) - (PI / 2.0);
+      const double turn = (normal_angles[(pixel * 4) + 1] * 2.0 * PI) - PI;
+      const std::array<double, 3> water_normal = {std::cos(turn) * std::cos(tilt), std::sin(tilt), std::sin(turn) * std::cos(tilt)};
+      const auto to_camera = DownToCamera(static_cast<UINT>(pixel % WIDTH), static_cast<UINT>(pixel / WIDTH), WIDTH, HEIGHT);
+      double n_dot_v = 0.0;
+      bool good = mask[pixel] == 255 && diffuse[pixel * 4] == 0;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        n_dot_v += water_normal[axis] * to_camera[axis];
+        good = good && std::fabs(normal[axis] - water_normal[axis]) < 1e-3;
       }
-      marked += (mask[pixel] == 255) ? 1 : 0;
-      by_mesh += (mask[pixel] == 255 && meshes[pixel] == surface_depth) ? 1 : 0;
-      const double specular_guide =
-          SpecularGuide(0.02, 0.02, 0.03, DownToCamera(static_cast<UINT>(pixel % WIDTH), static_cast<UINT>(pixel / WIDTH), WIDTH, HEIGHT)[1]);
-      const bool water_ok = std::fabs(surface_depth - expected[pixel]) < 1e-5f && mask[pixel] == 255 && normal[0] == 0.f && normal[1] == 1.f
-                            && normal[2] == 0.f && roughness[pixel] == 8 && std::fabs(specular[pixel * 4] - specular_guide) <= 1.0;
-      const bool land_ok = surface_depth == depth[pixel] && mask[pixel] == 0 && normal[1] == 9.f && roughness[pixel] == 0x80 && specular[pixel * 4] == 0x80;
-      bad += ((expected[pixel] != 0.f) ? water_ok : land_ok) ? 0 : 1;
+      const double rough = std::max(static_cast<double>(constants[(pixel * 4) + 1]), variant.soft ? 0.06 : 0.0);
+      good = good && std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0
+             && std::fabs(specular[pixel * 4] - SpecularGuide(0.02, 0.02, rough, n_dot_v)) <= 1.0;
+      guides_bad += good ? 0 : 1;
     }
+    CHECK(depth_bad == 0 && guides_bad == 0 && land_bad == 0, "rt_water_plane, %s: %zu depths and %zu guides of water wrong, %zu pixels of land", variant.name, depth_bad,
+          guides_bad, land_bad);
+    std::printf("rt_water_plane %ux%u, %s: water's depth %zu, guides %zu, land %zu apart\n", WIDTH, HEIGHT, variant.name, depth_bad, guides_bad, land_bad);
   }
-  const auto water = static_cast<size_t>(std::ranges::count_if(expected, [](float value) { return value != 0.f; }));
-  CHECK(bad == 0 && marked == water && by_mesh > 0, "%zu pixels wrong, %zu marked of %zu (%zu by the meshes)", bad, marked, water, by_mesh);
-  CHECK(control_marked == 0, "CONTROL: %zu pixels marked under a plane over the camera, no meshes", control_marked);
-  CHECK(soft_bad == 0, "Softer Water Reflections: %zu pixels' roughness not 15 on water / kept elsewhere", soft_bad);
-  std::printf("rt_water_plane %ux%u: %zu water pixels (%zu the meshes') their depth and guides, the rest kept; 0 in the control; "
-              "Softer Water Reflections' roughness 0.06 on them alone\n", WIDTH, HEIGHT, marked, by_mesh);
 }
 
 // 23. rt_guides (Ray Reconstruction's and the rays' guides) on a synthetic G-buffer: roughness and metal by the pixel's column, the
@@ -1278,7 +1305,7 @@ static void TestRoughnessGuide(const std::string& games, const std::string& fold
 }
 
 // A water pixel shader of the game's and ours (shaders/), what their draw needs: the vertex shader giving their inputs,
-// the slots of their textures by kind, the cbuffers at b3 and (not empty) b4.
+// the slots of their textures by kind, the cbuffer at b3.
 struct WaterShader {
   const char* hash;
   const wchar_t* ours;
@@ -1289,8 +1316,7 @@ struct WaterShader {
   UINT cube_slot;
   std::vector<UINT> cube_array_slots;  // the probe grid's 4 cubes
   UINT samplers;
-  std::vector<float> scalars;        // b3
-  std::vector<float> ocean_scalars;  // b4 (ocean ultra's ocean_PS)
+  std::vector<float> scalars;  // b3
 };
 
 // #include from the folders of the files opened so far, the latest first, as fxc finds shared.h's ../../shaders/renodx.hlsl
@@ -1321,11 +1347,9 @@ class FolderInclude : public ID3DInclude {
   std::vector<std::filesystem::path> folders_;
 };
 
-// 8-9. shaders/ocean00-03 and waterplane00-01 (the rays' reflection in the water's pixel shaders: every water quality) against
-//      the game's (0x16ADFD60's, 0x6B8954A6's, 0x5487502A's, 0xE73D4A5E's, 0x9B9EC116's, 0x892D56F9's csos) on a 3840 x 2160 target, same inputs, in the probe and the sky branch: the rays unbound, bound with no
-//      hits (share 0), or flagged off (b10 0: CONTROL): the five outputs the game's; the rays' light (share 1, flags 1): the
-//      colour changes where the mask is 1 and nowhere else. waterplane00 / 01's Water Clarity and Caustics (b13): at clarity 1,
-//      caustics 0 the game's outputs; clarity 4 and caustics 1 each change the colour (CONTROL that they reach it).
+// 8-9. shaders/waterplane00-01 (rivers and lakes at every water quality) against the game's (0x9B9EC116's, 0x892D56F9's csos) on a
+//      3840 x 2160 target, same inputs, in the probe and the sky branch: the five outputs the game's without the add-on's b13 and at Water
+//      Clarity 1, Water Caustics 0; clarity 4 and caustics 1 each change the colour (CONTROL that they reach it).
 static void TestWater(const std::string& games, const std::string& folder, const WaterShader& water) {
   if (!only_water.empty() && only_water != water.hash) return;
   std::ifstream file(folder + "/0x" + water.hash + ".ps_5_0.cso", std::ios::binary);
@@ -1427,29 +1451,8 @@ static void TestWater(const std::string& games, const std::string& folder, const
   const auto camera_buffer = Constants(camera.data(), sizeof(camera));
   const auto lighting_buffer = Constants(lighting.data(), sizeof(lighting));
   const auto scalars_buffer = Constants(water.scalars.data(), static_cast<UINT>(water.scalars.size() * sizeof(float)));
-  const auto ocean_buffer = water.ocean_scalars.empty()
-                                ? ComPtr<ID3D11Buffer>()
-                                : Constants(water.ocean_scalars.data(), static_cast<UINT>(water.ocean_scalars.size() * sizeof(float)));
-  std::vector<float> traced(static_cast<size_t>(WIDTH) * HEIGHT * 4);
-  std::vector<float> mask(static_cast<size_t>(WIDTH) * HEIGHT);
-  for (size_t pixel = 0; pixel < mask.size(); ++pixel) {
-    traced[(pixel * 4) + 0] = 3.f;
-    traced[(pixel * 4) + 1] = 0.5f;
-    traced[(pixel * 4) + 2] = 0.1f;
-    mask[pixel] = ((pixel % WIDTH) < WIDTH / 2) ? 1.f : 0.f;
-  }
-  const auto mask_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, mask.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
-  const auto traced_with = [&](float share) {
-    for (size_t pixel = 0; pixel < mask.size(); ++pixel) traced[(pixel * 4) + 3] = share;
-    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, traced.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
-  };
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 2> rays = {traced_with(0.f), traced_with(1.f)};
-  const std::array<uint32_t, 4> flags_on = {1u, 0u, 0u, 0u};
-  const std::array<uint32_t, 4> flags_off = {};
-  const std::array<ComPtr<ID3D11Buffer>, 2> flags = {Constants(flags_off.data(), 16), Constants(flags_on.data(), 16)};
   // One pass: its five outputs (RGBA x 3, then two singles), as floats.
-  const auto run = [&](ID3D11PixelShader* pixel_shader, ID3D11Buffer* environment_buffer, ID3D11ShaderResourceView* rays_view, ID3D11Buffer* flag,
-                       ID3D11Buffer* injection = nullptr) {
+  const auto run = [&](ID3D11PixelShader* pixel_shader, ID3D11Buffer* environment_buffer, ID3D11Buffer* injection = nullptr) {
     std::array<ComPtr<ID3D11Texture2D>, 5> outputs;
     std::array<ComPtr<ID3D11RenderTargetView>, 5> targets;
     std::array<ID3D11RenderTargetView*, 5> bound = {};
@@ -1460,8 +1463,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
     }
     std::array<ID3D11ShaderResourceView*, 16> bound_views = {};
     for (size_t index = 0; index < views.size(); ++index) bound_views[index] = views[index].Get();
-    const std::array<ID3D11Buffer*, 5> buffers = {camera_buffer.Get(), environment_buffer, lighting_buffer.Get(), scalars_buffer.Get(),
-                                                  ocean_buffer.Get()};
+    const std::array<ID3D11Buffer*, 4> buffers = {camera_buffer.Get(), environment_buffer, lighting_buffer.Get(), scalars_buffer.Get()};
     const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
@@ -1469,11 +1471,6 @@ static void TestWater(const std::string& games, const std::string& folder, const
     context->PSSetShaderResources(0, view_count, bound_views.data());
     context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
     context->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
-    if (rays_view != nullptr) {
-      context->PSSetShaderResources(45, 1, mask_view.GetAddressOf());
-      context->PSSetShaderResources(47, 1, &rays_view);
-      context->PSSetConstantBuffers(10, 1, &flag);
-    }
     if (injection != nullptr) context->PSSetConstantBuffers(13, 1, &injection);
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(5, bound.data(), nullptr);
@@ -1496,9 +1493,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
     return result;
   };
   const auto same = [](float x, float y) { return (std::isnan(x) && std::isnan(y)) || std::fabs(x - y) <= (1e-4f * std::max(std::fabs(x), std::fabs(y))) + 1e-5f; };
-  size_t differs_unbound = 0, differs_kept = 0, changed = 0, changed_outside = 0, control_changed = 0;
-  const bool water_rows = std::wcsncmp(water.ours, L"waterplane", 10) == 0;
-  size_t differs_neutral = 0, clearer = 0, caustics = 0;
+  size_t differs_unbound = 0, differs_neutral = 0, clearer = 0, caustics = 0;
   const auto injection = [](float clarity, float strength) {
     ShaderInjectData data = {};
     data.water_clarity = clarity;
@@ -1511,12 +1506,12 @@ static void TestWater(const std::string& games, const std::string& folder, const
   const std::array<ComPtr<ID3D11Buffer>, 3> water_settings = {injection(1.f, 0.f), injection(4.f, 0.f), injection(1.f, 1.f)};
   // NVIDIA's driver (RTX 5090, 12-01) runs each of these pixel shaders, the game's and ours alike, as one of two compiled
   // variants at whole draws (their refactoringAllowed; R-641's class): the same inputs come out two ways, 828694 values
-  // apart bit for bit in ocean01's sky branch (343 of them past `same`), any draw either way, and in the same variant ours
+  // apart bit for bit in the ultra sea's sky branch (343 of them past `same`), any draw either way, and in the same variant ours
   // is the game's to the bit (R-650's A/A). So each pass of ours is judged against the reference variant it matches;
   // while none does, the reference and that pass are drawn again (8 tries), and only a proven flip (a reference unequal
   // bit for bit to every variant seen, or the pass unequal to its earlier draw) or one variant seen so far may try again
   // (fx34_ 12-01: a pass stayed in the second variant while one redraw of the reference stayed in the first).
-  // A pass in a variant not yet seen is off its reference by the variant gap alone, so a dead setting or ray path could
+  // A pass in a variant not yet seen is off its reference by the variant gap alone, so a dead setting could
   // count that gap as a change: a live change must exceed 1 in 1000 of the values it covers (ours: the gaps seen are
   // 157-343 values of 116 million, the live changes millions), and every gap seen must stay 10 times below that floor.
   size_t largest_gap = 0;
@@ -1548,87 +1543,39 @@ static void TestWater(const std::string& games, const std::string& folder, const
   for (const float probes : {1.f, 0.f}) {
     environment[17] = probes;  // g_specular_probes_count
     const auto environment_buffer = Constants(environment.data(), sizeof(environment));
-    const auto draw_reference = [&] { return run(game.Get(), environment_buffer.Get(), nullptr, nullptr); };
+    const auto draw_reference = [&] { return run(game.Get(), environment_buffer.Get()); };
     std::vector<Pass> variants = {draw_reference()};
-    // The water rows' passes first (each pass about 0.5 GB at 4K: fewer held at once).
-    if (water_rows) {
-      const auto draw_neutral = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[0].Get()); };
-      Pass neutral = draw_neutral();
-      differs_neutral += off(neutral, variants[matched(&variants, &neutral, draw_reference, draw_neutral, every_value)], every_value);
-      // The CONTROLs' changes against every variant seen (a variant alone is no change).
-      for (const auto& [setting, count] : {std::pair{1, &clearer}, std::pair{2, &caustics}}) {
-        const Pass changed_pass = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[setting].Get());
-        size_t fewest = SIZE_MAX;
-        for (const Pass& variant : variants) {
-          fewest = std::min(fewest, off(changed_pass, variant, every_value));
-        }
-        *count += fewest;
-      }
-    }
-    const auto draw_unbound = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr); };
-    const auto draw_no_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[0].Get(), flags[1].Get()); };
-    const auto draw_control = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[0].Get()); };
-    const auto draw_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[1].Get()); };
-    const auto outside_rays = [&](size_t output, size_t value) { return output != 0 || mask[value / 4] <= 0.5f; };
+    const auto draw_unbound = [&] { return run(ours.Get(), environment_buffer.Get()); };
+    const auto draw_neutral = [&] { return run(ours.Get(), environment_buffer.Get(), water_settings[0].Get()); };
     Pass unbound = draw_unbound();
-    Pass no_hits = draw_no_hits();
-    Pass control = draw_control();
-    Pass hits = draw_hits();
-    const size_t unbound_variant = matched(&variants, &unbound, draw_reference, draw_unbound, every_value);
-    const size_t no_hits_variant = matched(&variants, &no_hits, draw_reference, draw_no_hits, every_value);
-    const size_t control_variant = matched(&variants, &control, draw_reference, draw_control, every_value);
-    const size_t hits_variant = matched(&variants, &hits, draw_reference, draw_hits, outside_rays);
-    for (size_t output = 0; output < 5; ++output) {
-      const size_t channels = (output < 3) ? 4 : 1;
-      for (size_t value = 0; value < variants[0][output].size(); ++value) {
-        const bool masked = mask[value / channels] > 0.5f;
-        const float expected = variants[unbound_variant][output][value];
-        differs_unbound += same(unbound[output][value], expected) ? 0 : 1;
-        differs_kept += same(no_hits[output][value], variants[no_hits_variant][output][value]) ? 0 : 1;
-        control_changed += same(control[output][value], variants[control_variant][output][value]) ? 0 : 1;
-        const bool hit_changed = !same(hits[output][value], variants[hits_variant][output][value]);
-        changed += (masked && output == 0 && hit_changed) ? 1 : 0;
-        changed_outside += ((!masked || output != 0) && hit_changed) ? 1 : 0;
+    differs_unbound += off(unbound, variants[matched(&variants, &unbound, draw_reference, draw_unbound, every_value)], every_value);
+    Pass neutral = draw_neutral();
+    differs_neutral += off(neutral, variants[matched(&variants, &neutral, draw_reference, draw_neutral, every_value)], every_value);
+    // The CONTROLs' changes against every variant seen (a variant alone is no change).
+    for (const auto& [setting, count] : {std::pair{1, &clearer}, std::pair{2, &caustics}}) {
+      const Pass changed_pass = run(ours.Get(), environment_buffer.Get(), water_settings[setting].Get());
+      size_t fewest = SIZE_MAX;
+      for (const Pass& variant : variants) {
+        fewest = std::min(fewest, off(changed_pass, variant, every_value));
       }
+      *count += fewest;
     }
     std::printf("%ls probes %g: %zu reference variant(s) seen\n", water.ours, probes, variants.size());
   }
   const std::string name(water.ours, water.ours + std::wcslen(water.ours));
-  CHECK(differs_unbound == 0 && differs_kept == 0, "%s: %zu values differ unbound, %zu with no hits", name.c_str(), differs_unbound, differs_kept);
-  // The floors over both probe settings: output 0's masked half (4 values a pixel), and whole passes (14 values a pixel).
-  const size_t masked_floor = (size_t{2} * WIDTH * HEIGHT * 2) / 1000;
+  // The floor over both probe settings: whole passes (14 values a pixel).
   const size_t pass_floor = (size_t{2} * WIDTH * HEIGHT * 14) / 1000;
-  CHECK(largest_gap * 10 < masked_floor, "%s: a variant gap of %zu values, past 1/10 of the %zu floor", name.c_str(), largest_gap, masked_floor);
-  CHECK(changed > masked_floor && changed_outside == 0, "%s: %zu colour values changed under the mask (floor %zu), %zu elsewhere", name.c_str(),
-        changed, masked_floor, changed_outside);
-  CHECK(control_changed == 0, "CONTROL %s: %zu values changed with the flags off", name.c_str(), control_changed);
-  if (water_rows) {
-    CHECK(differs_neutral == 0, "%s: %zu values differ at clarity 1, caustics 0", name.c_str(), differs_neutral);
-    CHECK(clearer > pass_floor && caustics > pass_floor, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu (floor %zu)", name.c_str(),
-          clearer, caustics, pass_floor);
-    std::printf("%s: clarity 1, caustics 0 the game's; clarity 4 changes %zu values, caustics 1 %zu\n", name.c_str(), clearer, caustics);
-  }
+  CHECK(largest_gap * 10 < pass_floor, "%s: a variant gap of %zu values, past 1/10 of the %zu floor", name.c_str(), largest_gap, pass_floor);
+  CHECK(differs_unbound == 0 && differs_neutral == 0, "%s: %zu values differ without b13, %zu at clarity 1, caustics 0", name.c_str(), differs_unbound,
+        differs_neutral);
+  CHECK(clearer > pass_floor && caustics > pass_floor, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu (floor %zu)", name.c_str(),
+        clearer, caustics, pass_floor);
   std::printf("  %.2f GB private, peak %.2f\n", tw_test::PrivateGb(false), tw_test::PrivateGb(true));
-  std::printf("%s %ux%u, probe and sky branches: the game's outputs unbound / no hits / flags off; %zu colour values the rays' under the mask\n",
-              name.c_str(), WIDTH, HEIGHT, changed);
+  std::printf("%s %ux%u, probe and sky branches: the game's outputs without b13 and at clarity 1, caustics 0; clarity 4 changes %zu values, caustics 1 %zu\n",
+              name.c_str(), WIDTH, HEIGHT, clearer, caustics);
 }
 
 static void TestWaters(const std::string& games, const std::string& folder) {
-  // The ocean's inputs: COLOR0 and TEXCOORD0-6 (v2 its world position, v7 the view's way and distance).
-  const char* ocean_vertex =
-      "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float3 c : COLOR0, out float4 t0 : TEXCOORD0, out float4 t1 : TEXCOORD1,\n"
-      "          out float4 t2 : TEXCOORD2, out float4 t3 : TEXCOORD3, out float4 t4 : TEXCOORD4, out float4 t5 : TEXCOORD5, out float4 t6 : TEXCOORD6) {\n"
-      "  const float2 uv = float2((id << 1) & 2, id & 2);\n"
-      "  p = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);\n"
-      "  c = float3(uv, 0.5);\n"
-      "  t0 = float4(uv.x * 40 - 20, 0.5, uv.y * 40 - 20, 1);\n"
-      "  t1 = p;\n"
-      "  t2 = float4(uv * 0.5, 0.5, 1);\n"
-      "  t3 = float4(0.8, uv, 0);\n"
-      "  t4 = float4(uv * 3, uv * 2);\n"
-      "  t5 = float4(normalize(float3(uv.x - 0.5, -0.4, uv.y - 0.5)), 30);\n"
-      "  t6 = float4(uv, 10, 1);\n"
-      "}\n";
   // The water plane's: TEXCOORD0-6 (v1-v2 its UVs, v4 its world position, v7 the overlay's projection).
   const char* plane_vertex =
       "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float4 t0 : TEXCOORD0, out float4 t1 : TEXCOORD1,\n"
@@ -1643,20 +1590,6 @@ static void TestWaters(const std::string& games, const std::string& folder) {
       "  t5 = float4(uv, 10, 1);\n"
       "  t6 = float4(uv * 0.5, 0.5, 1);\n"
       "}\n";
-  TestWater(games, folder,
-            {.hash = "16ADFD60", .ours = L"ocean00_0x16ADFD60", .vertex_source = ocean_vertex, .plain_slots = {0, 1, 2, 3, 7, 8, 9, 10, 11},
-             .harmonics_slot = 7, .single_slots = {12}, .cube_slot = 4, .cube_array_slots = {5, 6}, .samplers = 9, .scalars = {0.3f, 0.7f, 0.f, 0.f}});
-  TestWater(games, folder,
-            {.hash = "6B8954A6", .ours = L"ocean01_0x6B8954A6", .vertex_source = ocean_vertex, .plain_slots = {0, 1, 2, 3, 7, 8, 9, 10, 11},
-             .harmonics_slot = 7, .single_slots = {12}, .cube_slot = 4, .cube_array_slots = {5, 6}, .samplers = 9, .scalars = {0.3f, 0.7f, 0.f, 0.f},
-             .ocean_scalars = {0.02f, 50.f, 0.5f, 0.3f, 0.1f, 2.f, 0.f, 0.f}});
-  // Low (no harmonics: its slot past the textures) and medium water quality.
-  TestWater(games, folder,
-            {.hash = "5487502A", .ours = L"ocean02_0x5487502A", .vertex_source = ocean_vertex, .plain_slots = {0, 1, 2, 6, 7, 8},
-             .harmonics_slot = 16, .single_slots = {}, .cube_slot = 3, .cube_array_slots = {4, 5}, .samplers = 8, .scalars = {0.3f, 0.7f, 0.f, 0.f}});
-  TestWater(games, folder,
-            {.hash = "E73D4A5E", .ours = L"ocean03_0xE73D4A5E", .vertex_source = ocean_vertex, .plain_slots = {0, 1, 2, 3, 7, 8, 9, 10, 11},
-             .harmonics_slot = 7, .single_slots = {12}, .cube_slot = 4, .cube_array_slots = {5, 6}, .samplers = 9, .scalars = {0.3f, 0.7f, 0.f, 0.f}});
   // The black border's limits (x, then z) inside the picture (-20 to 20), each side its own.
   const std::vector<float> plane_scalars = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.f, 1.f, -12.f, 6.f, -15.f, 11.f, 0.f};
   TestWater(games, folder,
@@ -3716,12 +3649,13 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
 //     t_ssao 0.37; (c) Ray-Traced Specular Occlusion at t46 (0.6) with no confidence (hit 0): the environment the sun light
 //     draws added (the game's output with full confidence and no reflection: G1 = -environment) taken off, 0.6 x the open
 //     one (the same with t_ssao 1: G1') put back: G1 - 0.6 G1'. CONTROL: the version before (0.6 x the AO'd environment:
-//     G1 x 0.4, the game's AO under the rays' occlusion) differs. (d) With t46 bound the reflection's hit (full confidence,
+//     G1 x 0.4, the game's AO under the rays' occlusion) differs. The water's mask (t45) is bound here, as while the rays left from it. (d) With t46 bound the reflection's hit (full confidence,
 //     the random t9 less the black one's output) is the same over the random t_ssao and t_ssao 1: no AO on it. CONTROL:
-//     without t46 (the game's) the random AO changes it. (e) With the rays' reflections at t47 (and the sea's mask at t45
-//     both ways: 0 and 1) the output is the same over the random t9 and a black one: the preconvolve copy (cs50_preconvolve_copy
+//     without t46 (the game's) the random AO changes it. (e) With the rays' reflections at t47 (and the water's mask
+//     at t45) the output is the same over the random t9 and a black one: the preconvolve copy (cs50_preconvolve_copy
 //     0xBC3CB71D, t9's only writer; its other readers the mip chain left out under the rays) is unread then. CONTROL:
-//     without t47 the random t9 changes the output.
+//     without t47 the random t9 changes the output. (f) With t46 and t47 bound and no mask (Ray-Traced Water Reflections off, or not traced):
+//     water (the mark 64) is the game's output, the rest what it is with the mask. CONTROL: with the mask water is not the game's.
 static void TestResolve(const std::string& games, const std::string& folder) {
   std::ifstream file(folder + "/0xF87ECE85.cs_5_0.cso", std::ios::binary);
   const std::vector<char> game_code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -3823,7 +3757,7 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     ID3D11ShaderResourceView* ambient = nullptr;   // t41
     ID3D11ShaderResourceView* specular_occlusion = nullptr;  // t46
     ID3D11ShaderResourceView* reflection = nullptr;          // t47 (the rays' reflections)
-    ID3D11ShaderResourceView* water = nullptr;               // t45 (the sea's mask)
+    ID3D11ShaderResourceView* water = nullptr;               // t45 (the water's mask)
   };
   const auto run = [&](ID3D11ComputeShader* shader, const Inputs& inputs) {
     const auto output = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
@@ -3869,9 +3803,10 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   CHECK(ambient_apart == 0 && ambient_shown > 0, "t41 0.37: %zu values off the game's with t_ssao 0.37 (%zu apart from the random AO's)",
         ambient_apart, ambient_shown);
   // (c)
+  const auto water_mask = plain(std::vector<float>(PIXELS * 4, 1.f));
   const auto environment_ao = run(game.Get(), {.hit = full_confidence.Get(), .radiance = black.Get()});
   const auto environment_open = run(game.Get(), {.ssao = open.Get(), .hit = full_confidence.Get(), .radiance = black.Get()});
-  const auto occluded = run(ours.Get(), {.hit = no_confidence.Get(), .specular_occlusion = occlusion.Get()});
+  const auto occluded = run(ours.Get(), {.hit = no_confidence.Get(), .specular_occlusion = occlusion.Get(), .water = water_mask.Get()});
   std::vector<float> expected(occluded.size());
   std::vector<float> stacked(occluded.size());
   for (size_t value = 0; value < occluded.size(); ++value) {
@@ -3884,8 +3819,8 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   CHECK(stacked_apart > 0, "CONTROL: t46 0.6 gave 0.6 x the AO'd environment");
   // (d) The hit's share: the output with the random t9 less the one with t9 black, at each AO.
   const auto hit_apart = [&](ID3D11ShaderResourceView* specular_occlusion) {
-    const Inputs random_ao = {.hit = full_confidence.Get(), .specular_occlusion = specular_occlusion};
-    const Inputs open_ao = {.ssao = open.Get(), .hit = full_confidence.Get(), .specular_occlusion = specular_occlusion};
+    const Inputs random_ao = {.hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
+    const Inputs open_ao = {.ssao = open.Get(), .hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
     Inputs random_black = random_ao;
     Inputs open_black = open_ao;
     random_black.radiance = open_black.radiance = black.Get();
@@ -3908,20 +3843,35 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   CHECK(hit_game_apart > 0, "CONTROL: without t46 the random AO left the hit as with AO 1");
   // (e)
   const auto traced_reflection = plain(values(PIXELS * 4));
-  const auto sea = plain(std::vector<float>(PIXELS * 4, 1.f));
-  size_t radiance_apart = 0;
-  for (ID3D11ShaderResourceView* water : {black.Get(), sea.Get()}) {
-    const Inputs rays = {.hit = full_confidence.Get(), .reflection = traced_reflection.Get(), .water = water};
-    Inputs rays_black = rays;
-    rays_black.radiance = black.Get();
-    radiance_apart += apart(run(ours.Get(), rays), run(ours.Get(), rays_black));
-  }
+  const Inputs rays = {.hit = full_confidence.Get(), .reflection = traced_reflection.Get(), .water = water_mask.Get()};
+  Inputs rays_black = rays;
+  rays_black.radiance = black.Get();
+  const size_t radiance_apart = apart(run(ours.Get(), rays), run(ours.Get(), rays_black));
   const size_t radiance_shown = apart(run(ours.Get(), lit), run(ours.Get(), {.hit = full_confidence.Get(), .radiance = black.Get()}));
   CHECK(radiance_apart == 0 && radiance_shown > 0, "t47 bound: the random t9 %zu values off a black t9 (without t47 %zu)", radiance_apart,
         radiance_shown);
+  // (f)
+  const Inputs both = {.hit = full_confidence.Get(), .specular_occlusion = occlusion.Get(), .reflection = traced_reflection.Get(), .water = water_mask.Get()};
+  Inputs no_mask = both;
+  no_mask.water = nullptr;
+  const auto with_mask = run(ours.Get(), both);
+  const auto without_mask = run(ours.Get(), no_mask);
+  size_t water_apart = 0, land_apart = 0, water_shown = 0;
+  for (size_t value = 0; value < without_mask.size(); ++value) {
+    if ((static_cast<uint32_t>(FLAGS[(value / 3) % FLAGS.size()]) & 64u) != 0u) {
+      water_apart += same(without_mask[value], game_lit[value]) ? 0 : 1;
+      water_shown += same(with_mask[value], game_lit[value]) ? 0 : 1;
+    } else {
+      land_apart += same(without_mask[value], with_mask[value]) ? 0 : 1;
+    }
+  }
+  CHECK(water_apart == 0 && land_apart == 0, "no water's mask: %zu values of water off the game's, %zu of the rest off the rays'", water_apart, land_apart);
+  CHECK(water_shown > 0, "CONTROL: with the water's mask the water is the game's all the same");
+  std::printf("ssrresolve00: without the water's mask water is the game's (%zu apart), the rest the rays' (%zu apart); with it %zu values of water the rays'\n",
+              water_apart, land_apart, water_shown);
   std::printf("ssrresolve00: unbound the game's (%zu of %zu values lit, 0 apart); t41 0.37 = t_ssao 0.37 (%zu apart; %zu apart from the random "
               "AO); t46 0.6 the open environment x 0.6 (%zu apart; the AO'd one's %zu apart); t46: the hit without the AO (%zu of %zu shown "
-              "apart; without t46 %zu apart); t47: t9 unread (%zu apart over the sea's mask 0 and 1; without t47 %zu apart)\n",
+              "apart; without t46 %zu apart); t47: t9 unread (%zu apart; without t47 %zu apart)\n",
               lit_values, game_lit.size(), ambient_apart, ambient_shown, occlusion_apart, stacked_apart, hit_occluded_apart, hit_shown,
               hit_game_apart, radiance_apart, radiance_shown);
 }
@@ -4442,7 +4392,9 @@ int main(int argc, char** argv) {
   const std::string games = std::string(argv[1]) + "/src/games";
   if (argc > 4 && std::strlen(argv[4]) != 8) {
     const std::string part = argv[4];
-    if (part == "11") {
+    if (part == "7") {
+      TestWaterPlane(games);
+    } else if (part == "11") {
       TestCascadeLeaves(games, argv[3]);
     } else if (part == "13") {
       TestSunTint(games);
@@ -4460,7 +4412,7 @@ int main(int argc, char** argv) {
     } else if (part == "24") {
       TestGlow(games, argv[3]);
     } else {
-      std::printf("no part %s by itself (11, 13, 17, 19, 21, 22, 23, 24)\n", part.c_str());
+      std::printf("no part %s by itself (7, 11, 13, 17, 19, 21, 22, 23, 24)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);

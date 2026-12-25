@@ -1,8 +1,5 @@
 // waterplane.hlsl ps30_battle_high / medium / ultra_water_quality (decompiled): rivers and lakes in battles.
-// Ray-Traced Water Reflections (Experimental; ray_tracing.hpp WaterSurface / OnWaterDraw): where the rays left from the
-// water's own surface (b10, and rt_water_plane's mask at t45), their reflection replaces the environment probes' (and the
-// sky's where the game reads the sky alone) for the share of rays that met something; the rest as the game's.
-// Water Clarity and Water Caustics (Experimental; water.hlsli).
+// Water Clarity and Water Caustics (Experimental; water.hlsli). Its reflections: ssrresolve00, after it.
 #include "../shared.h"
 
 cbuffer camera_VS_PS : register(b0)
@@ -108,9 +105,6 @@ Texture2D<float4> t_cloud_shadow : register(t5);
 Texture2D<float4> t_diffuse : register(t6);
 Texture2D<float4> t_normal : register(t7);
 Texture2D<float4> t_terrain_refraction : register(t8);
-Texture2D<float> t_rt_water : register(t45);  // rt_water_plane's mask (unbound: 0)
-
-#include "../../twattila/rt_reflection.hlsli"
 
 
 // 3Dmigoto declarations
@@ -147,7 +141,6 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
-  const bool rt_water = RtReflectionsBound() && RtWaterReflections() && t_rt_water.Load(int3(v0.xy, 0)) > 0.5f;
   r0.xy = g_texel_offset + v0.xy;
   r0.xy = float2(-0.5,-0.5) + r0.xy;
   r0.zw = float2(-1,-1) + screen_size.xy;
@@ -316,7 +309,6 @@ void main(
       r6.xyz = g_specular_probe_lerp * r7.xyz + r6.xyz;
     }
     r6.xyz = r5.www ? r6.xyz : r8.xyz;
-    if (rt_water) r6.xyz = RtReflection(v0.xy, r6.xyz);
     r5.w = cmp(0 < sun_specular);
     r6.w = dot(-sun_direction.xyz, r10.xyz);
     r6.w = max(-1, r6.w);
@@ -425,7 +417,6 @@ void main(
     r8.xyz = r8.xyz + -r7.xyz;
     r7.xyz = r9.xyz * r8.xyz + r7.xyz;
     r6.xyz = min(g_sky_exposure_clamp_threshold_falloff.yyy, r7.xyz);
-    if (rt_water) r6.xyz = RtReflection(v0.xy, r6.xyz);
   }
   r1.w = dot(r4.xyz, r2.xzw);
   r3.w = r1.w + r1.w;

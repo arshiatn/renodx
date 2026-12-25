@@ -31,6 +31,11 @@
 //    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
 //    on the back buffer, on a target nobody saw being made and without a target; not on the scene's own 16-bit target. The callback
 //    itself, from the draw's first bound view, for both of their shaders.
+// 5. The rays leave from the water (TestWaterSurface): a frame as the game draws it: the sun light draw, a water draw (a river's, the sea's)
+//    whose mark, normal and roughness stand in the G-buffer, the reflections' first pass. With Ray-Traced Water Reflections on the reflections
+//    are asked for there and not before, from a depth that holds this frame's water (the river's mesh, the sea's plane, or what the game's depth
+//    has where the draw wrote it) and the scene elsewhere; the resolve gets the mask and the game's march is left out. With the row off the
+//    march stays and the resolve gets no mask.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -932,6 +937,232 @@ void TestMenuFigures() {
   }
 }
 
+// ---- 5. The water.
+
+ComPtr<ID3D11UnorderedAccessView> Uav(ID3D11Resource* resource) {
+  ComPtr<ID3D11UnorderedAccessView> view;
+  device->CreateUnorderedAccessView(resource, nullptr, view.GetAddressOf());
+  return view;
+}
+
+twattila::dlaa_bridge::Texture Shared(UINT width, UINT height, DXGI_FORMAT format) {
+  twattila::dlaa_bridge::Texture shared = {.texture = Texture(width, height, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+  shared.srv = View(shared.texture.Get());
+  shared.uav = Uav(shared.texture.Get());
+  return shared;
+}
+
+// One texel of an R32_FLOAT or R8G8B8A8_UNORM texture (its four bytes).
+template <typename T>
+T Texel(ID3D11Texture2D* texture, UINT x, UINT y) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Width = desc.Height = 1;
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+  const D3D11_BOX box = {.left = x, .top = y, .front = 0, .right = x + 1, .bottom = y + 1, .back = 1};
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture, 0, &box);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  T value = {};
+  std::memcpy(&value, mapped.pData, 4);
+  context->Unmap(staging.Get(), 0);
+  return value;
+}
+
+// A made frame's G-buffer as the sun light draw has it bound, the bridge's guides and what the reflections' request needs of the runtime. The
+// helper is told as gone: a request ends unanswered, what was made for it stays.
+struct WaterFrame {
+  static constexpr float SCENE_DEPTH = 0.5f;
+  static constexpr UINT LAND_X = 200;
+  static constexpr UINT WATER_X = 1500;  // from 1000 on the marks are the water's
+  ComPtr<ID3D11Texture2D> colour = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11Texture2D> constants = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11Texture2D> normal = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11Texture2D> depth = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL);
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  ComPtr<ID3D11DepthStencilView> depth_target;
+  ComPtr<ID3D11Buffer> camera;
+
+  WaterFrame() {
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+    const D3D11_DEPTH_STENCIL_VIEW_DESC target = {.Format = DXGI_FORMAT_D32_FLOAT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+    device->CreateShaderResourceView(depth.Get(), &view, depth_view.GetAddressOf());
+    device->CreateDepthStencilView(depth.Get(), &target, depth_target.GetAddressOf());
+    // camera_VS_PS: every matrix the identity (a place is its screen place), the camera 5 above it.
+    std::array<float, 44 * 4> rows = {0.f, 5.f, 0.f, 0.f};
+    for (int matrix = 0; matrix < 8; ++matrix) {
+      for (int row = 0; row < 4; ++row) rows[((2 + (matrix * 4) + row) * 4) + row] = 1.f;
+    }
+    const std::array<float, 4> viewport = {RENDER[0], RENDER[1], 1.f / RENDER[0], 1.f / RENDER[1]};
+    std::ranges::copy(viewport, rows.begin() + (38 * 4));
+    camera = Buffer(rows.data(), sizeof(rows), D3D11_BIND_CONSTANT_BUFFER);
+    bridge.guides = true;
+    bridge.failed = true;
+    bridge.diffuse_albedo = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    bridge.specular_albedo = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    bridge.normals = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.roughness = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+    bridge.rt_positions = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.rt_sun = Shared(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.rt_reflection = Shared(16, 16, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    auto& runtime = core::runtime;
+    device->CreateComputeShader(__rt_positions.data(), __rt_positions.size(), nullptr, runtime.objects.positions_shader.ReleaseAndGetAddressOf());
+    runtime.objects.constants = Buffer(nullptr, 96, D3D11_BIND_CONSTANT_BUFFER);
+    runtime.positions = {.inverse_view_projection = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}, .size = {RENDER[0], RENDER[1], 0, 0}};
+    core::active = true;
+    rays::internal::state.render_size = RENDER;
+  }
+  ~WaterFrame() {
+    context->ClearState();
+    core::active = false;
+    core::runtime.objects = {};
+    core::runtime.settings = {};
+    rays::internal::state.settings = {};
+    bridge.guides = bridge.failed = false;
+    for (auto* texture : {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_reflection}) {
+      *texture = {};
+    }
+  }
+  WaterFrame(const WaterFrame&) = delete;
+  WaterFrame& operator=(const WaterFrame&) = delete;
+
+  // `bytes` in every texel from column `left` on.
+  static void Fill(ID3D11Texture2D* texture, UINT left, std::array<uint8_t, 4> bytes) {
+    std::vector<std::array<uint8_t, 4>> texels(size_t{WIDTH - left} * HEIGHT, bytes);
+    const D3D11_BOX box = {.left = left, .top = 0, .front = 0, .right = WIDTH, .bottom = HEIGHT, .back = 1};
+    context->UpdateSubresource(texture, 0, &box, texels.data(), (WIDTH - left) * 4, 0);
+  }
+
+  // A new frame up to and with its sun light draw: grey land, matte.
+  void Begin(bool water_reflections) {
+    auto& state = rays::internal::state;
+    ++state.frame;
+    ++core::runtime.frame;
+    core::runtime.traced_frame = core::runtime.frame;
+    core::runtime.settings = {.reflections = true, .water_reflections = water_reflections};
+    state.settings = core::runtime.settings;
+    Fill(colour.Get(), 0, {0x80, 0x80, 0x80, 0xFF});
+    Fill(constants.Get(), 0, {0, 0xCC, 0xFF, 1});
+    Fill(normal.Get(), 0, {0xFF, 0x80, 0, 0});
+    context->ClearState();
+    context->ClearDepthStencilView(depth_target.Get(), D3D11_CLEAR_DEPTH, SCENE_DEPTH, 0);
+    const auto& draw = rays::SUN_DRAWS[0];
+    const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {View(normal.Get()), View(colour.Get()), View(constants.Get())};
+    const std::array<ID3D11ShaderResourceView*, 4> gbuffer = {views[0].Get(), views[1].Get(), views[2].Get(), depth_view.Get()};
+    context->PSSetShaderResources(draw.gbuffer_slot, static_cast<UINT>(gbuffer.size()), gbuffer.data());
+    context->PSSetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = 4, .instance_count = 1}};
+    command.callback_data = &draw;
+    if (const auto result = rays::internal::OnSunDraw(command); result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+    context->ClearState();
+  }
+
+  // The reflections' first pass: whether the game's march runs after it, and whether the resolve gets the mask.
+  std::pair<bool, bool> Reflect() {
+    context->ClearState();
+    context->CSSetShaderResources(0, 1, depth_view.GetAddressOf());
+    context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    rays::WaterSurface(&mock_list);
+    rays::BindWaterMask(&mock_list, true);
+    ComPtr<ID3D11ShaderResourceView> mask;
+    context->CSGetShaderResources(45, 1, mask.GetAddressOf());
+    rays::BindWaterMask(&mock_list, false);
+    context->ClearState();
+    return {rays::WaterKeepsMarch(), static_cast<bool>(mask)};
+  }
+};
+
+void TestWaterSurface() {
+  constexpr float MESH_DEPTH = 0.4f;
+  constexpr float DRAWN_DEPTH = 0.45f;  // what a water draw that writes its depth left in the game's
+  WaterFrame frame;
+  // The river's own shader: its place from b2, through the camera's projection (b0).
+  constexpr std::string_view SOURCE =
+      "cbuffer c : register(b0) { float4 rows[14]; }\n"
+      "cbuffer w : register(b2) { float4 world; }\n"
+      "float4 main(uint id : SV_VertexID) : SV_Position { const float2 uv = float2((id << 1) & 2, id & 2);\n"
+      "  return float4(uv * float2(2, -2) + float2(-1, 1), world.z * rows[12].z, 1); }\n";
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), errors.GetAddressOf());
+  ComPtr<ID3D11VertexShader> river_shader;
+  device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, river_shader.GetAddressOf());
+  const std::array<float, 4> river_world = {0.f, 0.f, MESH_DEPTH, 0.f};
+  const auto river_buffer = Buffer(river_world.data(), sizeof(river_world), D3D11_BIND_CONSTANT_BUFFER);
+  // ocean_VS: c1 the sea's plane, y = 0.
+  const std::array<float, 8> sea_values = {0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+  const auto sea_buffer = Buffer(sea_values.data(), sizeof(sea_values), D3D11_BIND_CONSTANT_BUFFER);
+  std::array<ComPtr<ID3D11DepthStencilState>, 2> depth_states;  // the depth left as it was, written
+  for (size_t written = 0; written < depth_states.size(); ++written) {
+    const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = (written != 0) ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO,
+                                           .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+    device->CreateDepthStencilState(&desc, depth_states[written].GetAddressOf());
+  }
+  constexpr UINT ROW = RENDER[1] - 100;  // screen height y < 0: under the sea's plane
+  constexpr float SCREEN_Y = 1.f - (2.f * (ROW + 0.5f) / RENDER[1]);
+  constexpr float SEA_DEPTH = WaterFrame::SCENE_DEPTH * 5.f / (5.f - SCREEN_Y);  // the way from the camera (0, 5, 0) to the scene, cut at y = 0
+  struct WaterCase {
+    const char* name;
+    bool sea;
+    bool written;    // the draw writes its depth
+    bool row = true;  // Ray-Traced Water Reflections
+    float depth;     // where the rays leave from
+  };
+  constexpr std::array<WaterCase, 6> CASES = {{
+      {.name = "a river that leaves the depth", .sea = false, .written = false, .depth = MESH_DEPTH},
+      {.name = "a river that writes its depth", .sea = false, .written = true, .depth = DRAWN_DEPTH},
+      {.name = "the sea that leaves the depth", .sea = true, .written = false, .depth = SEA_DEPTH},
+      {.name = "the sea that writes its depth", .sea = true, .written = true, .depth = DRAWN_DEPTH},
+      {.name = "a river, the row off", .sea = false, .written = false, .row = false, .depth = 0.f},
+      {.name = "a river, on again", .sea = false, .written = false, .depth = MESH_DEPTH},
+  }};
+  auto& state = rays::internal::state;
+  for (const auto& water : CASES) {
+    // The sea's plane comes by the GPU's copy, asked for at one draw and read at a later one.
+    const int frames = (water.sea && !water.written) ? 20 : 1;
+    std::pair<bool, bool> reflected;
+    for (int index = 0; index < frames; ++index) {
+      frame.Begin(water.row);
+      WaterFrame::Fill(frame.constants.Get(), 1000, {0, 0, 0xFF, 64});  // what the water's pixel shader writes there: smooth, the mark
+      context->OMSetRenderTargets(0, nullptr, frame.depth_target.Get());
+      if (water.written) context->ClearDepthStencilView(frame.depth_target.Get(), D3D11_CLEAR_DEPTH, DRAWN_DEPTH, 0);
+      context->OMSetDepthStencilState(depth_states[water.written ? 1 : 0].Get(), 0);
+      if (water.sea) {
+        context->VSSetConstantBuffers(1, 1, sea_buffer.GetAddressOf());
+        rays::OnSeaDraw(&mock_list);
+        context->Flush();
+        Sleep(5);
+      } else {
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(river_shader.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(2, 1, river_buffer.GetAddressOf());
+        action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+        rays::OnWaterDraw(command);
+      }
+      reflected = frame.Reflect();
+    }
+    const auto [march, mask] = reflected;
+    if (!water.row) {
+      Check(march && !mask, "water: %s: the game's march %s, the water's mask %s", water.name, march ? "stays" : "is left out", mask ? "bound" : "not bound");
+      continue;
+    }
+    if (!state.water.depth) {
+      Check(false, "water: %s: no water's depth was made", water.name);
+      continue;
+    }
+    const float water_depth = Texel<float>(state.water.depth.Get(), WaterFrame::WATER_X, ROW);
+    const float land_depth = Texel<float>(state.water.depth.Get(), WaterFrame::LAND_X, ROW);
+    const float land = water.written ? DRAWN_DEPTH : WaterFrame::SCENE_DEPTH;
+    Check(!march && mask && std::fabs(water_depth - water.depth) < 1e-5f && land_depth == land,
+          "water: %s: the rays leave from the water: %s, its depth %.5f (%.5f), the land's %.5f (%.5f), the mask %s", water.name, march ? "no" : "yes", water_depth,
+          water.depth, land_depth, land, mask ? "bound" : "not bound");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -961,6 +1192,7 @@ int main(int argc, char** argv) {
   TestCampaignTree();
   TestSunMask();
   TestMenuFigures();
+  TestWaterSurface();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

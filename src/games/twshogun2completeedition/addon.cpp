@@ -779,12 +779,8 @@ void BuildRuntimeData() {
       CustomShaderEntry(0x13C66077),  // ssrfilter00 (hit buffer blur x)
       CustomShaderEntry(0x073A6CF3),  // ssrfilter01 (hit buffer blur y)
       CustomShaderEntry(0xF87ECE85),  // ssrresolve00 (reflection colour)
-      CustomShaderEntry(0x16ADFD60),  // ocean00 (ocean high: Ray-Traced Water Reflections)
-      CustomShaderEntry(0x6B8954A6),  // ocean01 (ocean ultra: Ray-Traced Water Reflections)
-      CustomShaderEntry(0x5487502A),  // ocean02 (ocean low: Ray-Traced Water Reflections)
-      CustomShaderEntry(0xE73D4A5E),  // ocean03 (ocean medium: Ray-Traced Water Reflections)
-      CustomShaderEntry(0x9B9EC116),  // waterplane00 (battle waterplane high / medium / ultra: Ray-Traced Water Reflections)
-      CustomShaderEntry(0x892D56F9),  // waterplane01 (battle waterplane low: Ray-Traced Water Reflections)
+      CustomShaderEntry(0x9B9EC116),  // waterplane00 (battle waterplane high / medium / ultra: Water Clarity, Water Caustics)
+      CustomShaderEntry(0x892D56F9),  // waterplane01 (battle waterplane low: Water Clarity, Water Caustics)
       CustomShaderEntry(0xA00FE3A3),  // ssao00 (ambient occlusion line sweeps)
       CustomShaderEntry(0x98BB1159),  // ssao01 (ambient occlusion collect: the Visibility Bitmask AO)
       CustomShaderEntry(0x5CBF4FB6),  // pointlight00
@@ -853,17 +849,18 @@ void BuildRuntimeData() {
   // (ssrhiz00 and its levels, cs 0xE2CE69ED), the lit scene's copy into the radiance (cs50_preconvolve_copy 0xBC3CB71D:
   // read by the scene's mip chain and the resolve's t9 alone, which the rays' light replaces: test/tw_shogun2_shaders
   // part 21 (e)), the scene's and the hit buffer's mip chains (cs 0x13A7F7D0, 0x4B546569, 0x80196ECA: generic, left out
-  // only between the HiZ and the resolve), the march (ssrray00) and its blurs.
+  // only between the HiZ and the resolve), the march (ssrray00) and its blurs. All of it runs while the water has no rays of its own
+  // (WaterKeepsMarch): the resolve then takes the march there.
   custom_shaders[0x97624E56].on_draw = [](auto* cmd_list) {
     reflection_passes = ray_tracing_installed;
     if (ray_tracing_installed) twshogun2::ray_tracing::WaterSurface(cmd_list);
-    return !ray_tracing_installed || twattila::rt_scene::OnReflectionMarch(cmd_list);
+    return !ray_tracing_installed || twattila::rt_scene::OnReflectionMarch(cmd_list) || twshogun2::ray_tracing::WaterKeepsMarch();
   };
   custom_shaders[0xF87ECE85].on_draw = [](auto* cmd_list) {
     reflection_passes = false;
     if (ray_tracing_installed) {
       twattila::rt_scene::BindReflections(cmd_list, true, true);
-      twshogun2::ray_tracing::BindWaterMask(cmd_list, true, true);
+      twshogun2::ray_tracing::BindWaterMask(cmd_list, true);
       twshogun2::ray_tracing::BindResolveAmbient(cmd_list, true);
     }
     return true;
@@ -871,28 +868,33 @@ void BuildRuntimeData() {
   custom_shaders[0xF87ECE85].on_drawn = [](auto* cmd_list) {
     if (!ray_tracing_installed) return;
     twattila::rt_scene::BindReflections(cmd_list, true, false);
-    twshogun2::ray_tracing::BindWaterMask(cmd_list, true, false);
+    twshogun2::ray_tracing::BindWaterMask(cmd_list, false);
     twshogun2::ray_tracing::BindResolveAmbient(cmd_list, false);
     twshogun2::ray_tracing::KeepColor(cmd_list);
   };
-  // Ray-Traced Water Reflections (ray_tracing.hpp OnSeaDraw): the sea's plane, the rays' reflections for shaders/ocean00-03.
+  // Ray-Traced Water Reflections (ray_tracing.hpp OnSeaDraw): the sea's plane from its draw, the game's own shader kept.
   for (const uint32_t hash : {0x16ADFD60u, 0x6B8954A6u, 0x5487502Au, 0xE73D4A5Eu}) {
-    custom_shaders[hash].on_draw = [](auto* cmd_list) {
-      if (ray_tracing_installed) twshogun2::ray_tracing::OnSeaDraw(cmd_list, true);
-      return true;
-    };
-    custom_shaders[hash].on_drawn = [](auto* cmd_list) {
-      if (ray_tracing_installed) twshogun2::ray_tracing::OnSeaDraw(cmd_list, false);
+    custom_shaders[hash] = {
+        .crc32 = hash,
+        .on_replace = [](reshade::api::command_list*) { return false; },
+        .on_draw = [](auto* cmd_list) {
+          if (ray_tracing_installed) twshogun2::ray_tracing::OnSeaDraw(cmd_list);
+          return true;
+        },
     };
   }
   for (const uint32_t hash : {0x5C0AF498u, 0x13C66077u, 0x073A6CF3u}) {
-    custom_shaders[hash].on_draw = [](auto* cmd_list) { return !ray_tracing_installed || twattila::rt_scene::OnReflectionMarch(cmd_list); };
+    custom_shaders[hash].on_draw = [](auto* cmd_list) {
+      return !ray_tracing_installed || twattila::rt_scene::OnReflectionMarch(cmd_list) || twshogun2::ray_tracing::WaterKeepsMarch();
+    };
   }
   for (const uint32_t hash : {0xE2CE69EDu, 0xBC3CB71Du, 0x13A7F7D0u, 0x4B546569u, 0x80196ECAu}) {
     custom_shaders[hash] = {
         .crc32 = hash,
         .on_replace = [](reshade::api::command_list*) { return false; },
-        .on_draw = [](auto* cmd_list) { return !reflection_passes || twattila::rt_scene::OnReflectionMarch(cmd_list); },
+        .on_draw = [](auto* cmd_list) {
+          return !reflection_passes || twattila::rt_scene::OnReflectionMarch(cmd_list) || twshogun2::ray_tracing::WaterKeepsMarch();
+        },
     };
   }
 

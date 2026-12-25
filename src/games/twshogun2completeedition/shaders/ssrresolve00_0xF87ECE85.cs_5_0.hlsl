@@ -15,6 +15,8 @@
 // (ray_tracing.hpp BindResolveAmbient). Under Specular Occlusion the reflection's hit (the march's or the rays') takes
 // the material's own occlusion alone, not the AO as well (as Attila's ssr00 / ssr01: the rays' occlusion is the
 // specular's one method there). Unbound, the game's bytes.
+// Water (the G-buffer's mark 64) is drawn before this pass and reflects in it: it takes the rays and their occlusion only where they left
+// from its own surface (Ray-Traced Water Reflections), else the game's march and environment.
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -83,8 +85,7 @@ RWTexture2D<float3> t_out_radiance : register(u0);
 #include "./ssr.hlsli"
 #include "./rt_sun.hlsli"
 #include "../../twattila/rt_reflection.hlsli"
-// Ray-Traced Water Reflections' mask (ray_tracing.hpp WaterSurface; unbound: 0): there the rays left from the sea above
-// this surface, so it keeps the environment alone (the sea drawn over it reflects them).
+// Ray-Traced Water Reflections' mask (ray_tracing.hpp BindWaterMask): bound while this frame's rays left from the water.
 Texture2D<float> t_rt_water : register(t45);
 
 
@@ -195,8 +196,11 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       r0.xy = min(r0.xy, (g_viewport_dimensions.xy - 0.5f * exp2(ceil(r3.w))) * screen_size.zw);
     }
     r7.xyw = t_in_radiance.SampleLevel(s_trilinear_sampler_s, r0.xy, r3.w).xyz;
-    const bool rt_reflected = RtReflectionsBound();
-    const float4 rt_traced = (rt_reflected && t_rt_water.Load(int3(rt_texel, 0)) < 0.5f) ? t_rt_reflection.Load(int3(rt_texel, 0)) : 0.f;
+    uint rt_water_width, rt_water_height;
+    t_rt_water.GetDimensions(rt_water_width, rt_water_height);
+    const bool rt_own_surface = r2.y == 0 || rt_water_width != 0u;  // r2.y: water
+    const bool rt_reflected = RtReflectionsBound() && rt_own_surface;
+    const float4 rt_traced = rt_reflected ? t_rt_reflection.Load(int3(rt_texel, 0)) : 0.f;
     if (rt_reflected) r7.xyw = rt_traced.rgb;
     r3.x = RtInPlace(t_rt_ambient, rt_texel, t_ssao.SampleLevel(s_ssao_s, r0.zw, 0).x);
     r0.y = (int)r3.y | 1;
@@ -283,7 +287,8 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     }
     uint rt_occlusion_width, rt_occlusion_height;
     t_rt_specular_occlusion.GetDimensions(rt_occlusion_width, rt_occlusion_height);
-    const float3 rt_open_environment = RtOccludedEnvironment(rt_texel, (rt_occlusion_width != 0u) ? rt_environment_open : r1.xzw);
+    if (!rt_own_surface) rt_occlusion_width = 0u;
+    const float3 rt_open_environment = (rt_occlusion_width != 0u) ? RtOccludedEnvironment(rt_texel, rt_environment_open) : r1.xzw;
     if (rt_occlusion_width != 0u) r0.x = rt_material_occlusion;
     r0.x = -1 + r0.x;
     r0.x = r2.w * r0.x + 1;

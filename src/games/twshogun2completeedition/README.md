@@ -34,7 +34,8 @@ What a player notices:
 - **Ray-traced sun shadows** now stand in for the game's shadow maps (**Rays replace shadow maps** on by default), and the
   soldiers, trees and objects they need cast them by default. Off: the darker of both, as before. On the campaign map it is always
   the darker of both: its ground is not in the rays yet.
-- **Ray-traced water reflections** work on the sea (they never started there).
+- **Ray-traced water reflections** work on the sea, rivers and lakes and on the campaign map's water: the rays leave from the waves (they
+  left from the bottom under the water). Off: water keeps the game's own reflections beside the rays (it lost them).
 - With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
   map, also where it had none).
 - In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
@@ -913,7 +914,8 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 - **Ray-traced sea reflections** (Experimental, off; with ray-traced reflections): the sea (ocean, water quality High)
   is drawn after the reflections with no G-buffer of its own, so before them rt_water_plane puts its plane (its vertex
   shader's decal projection plane, from the last frame's draw) into a copy of the depth with the water's guides and a
-  mask; the rays leave from it, the resolve keeps the environment under the sea, and the sea's pixel shader (ocean00)
+  mask; the rays leave from it, the resolve keeps the environment under the sea, and the sea's pixel shader (ocean00, gone since:
+  the water is drawn before the reflections, whose resolve reflects on it)
   takes their reflection in place of the probes' / the sky's where they met something. Rivers and lakes (waterplane)
   keep the game's.
 - **Sprite soldier shadows** (Experimental, off): the far soldiers' cards turn to the sun in the ray-traced scene

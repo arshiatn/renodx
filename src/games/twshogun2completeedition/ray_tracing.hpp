@@ -199,7 +199,7 @@ constexpr std::array<uint32_t, 2> POINT_LIGHT_SHADERS = {0x5CBF4FB6, 0x57139F8D}
 // The battle fog's light (fog01, battlefog ps40_main_inscattering: the sun's part through rt_fog.hlsli's RtFogSun).
 constexpr uint32_t FOG_LIGHT_SHADER = 0x4355E897;
 // The battles' rivers and lakes (waterplane ps30_battle_high / medium / ultra_water_quality, ps30_battle_low_water_quality):
-// Ray-Traced Water Reflections.
+// Ray-Traced Water Reflections, where their draws leave the game's depth as it was (OnWaterDraw).
 constexpr std::array<uint32_t, 2> WATER_PLANE_SHADERS = {0x9B9EC116, 0x892D56F9};
 
 namespace internal {
@@ -239,7 +239,7 @@ constexpr std::array<uint32_t, 8> SUN_OFFSETS = {0, 12, 0, 0, 4, 0, 0, 0};
 constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 
 // Ray-Traced Water Reflections' objects (WaterSurface): rt_water_plane, its constants, the water's depth (R32) and mask
-// (R8) at the depth's size, the replayed water meshes' depth (D32) and its states.
+// (R8) at the depth's size, the water meshes' depth where the game's has it not (D32) and its states.
 struct Water {
   ComPtr<ID3D11ComputeShader> shader;
   ComPtr<ID3D11Buffer> constants;
@@ -256,7 +256,7 @@ struct Water {
   ComPtr<ID3D11ShaderResourceView> mask_view;
 };
 
-// A battle water plane's draw (waterplane, rivers and lakes) kept for the next frame's WaterSurface: its mesh and vertex
+// A battle water plane's draw (waterplane, rivers and lakes) kept for this frame's WaterSurface: its mesh and vertex
 // shader, a copy of its g_world (waterplane_VS, b2), its draw's numbers (`indices` null: not indexed).
 struct WaterDraw {
   ComPtr<ID3D11InputLayout> layout;
@@ -316,8 +316,12 @@ struct State {
   ID3D11Buffer* ambient_source = nullptr;  // compared only
   ComPtr<ID3D11Buffer> game_lighting;
   UINT game_lighting_slot = 0;
+  // The sun light draw's G-buffer (normal, colour, constants, depth) and camera: the lit decals and the water write on in it.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  ComPtr<ID3D11Buffer> gbuffer_camera;
+  uint64_t gbuffer_frame = UINT64_MAX;
   // Ray-Traced Water Reflections: the sea's plane (its normal up) from its last draw, the frame of it, the frame the rays
-  // left from it (its mask valid).
+  // left from the water (its mask valid).
   std::array<float, 4> sea_plane = {};
   uint64_t sea_frame = UINT64_MAX;
   // Where the game filled the sea's buffer before its uploads were watched: a copy on the way from the GPU, the plane of the
@@ -330,6 +334,11 @@ struct State {
   std::vector<WaterDraw> water_draws;
   size_t water_draw_count = 0;
   uint64_t water_draws_frame = UINT64_MAX;
+  // Whether the last sea draw and the last water plane draw wrote their depth: the reflections' first pass then reads it.
+  bool sea_in_depth = false;
+  bool planes_in_depth = false;
+  bool sea_depth_logged = false;
+  bool planes_depth_logged = false;
 };
 static State state;
 
@@ -348,6 +357,16 @@ inline bool Camera(ID3D11Buffer* buffer, twattila::rt_scene::Camera* camera) {
   const std::unique_lock lock(state.mutex);
   state.render_size = {static_cast<UINT>(rows[CAMERA_VIEWPORT][0]), static_cast<UINT>(rows[CAMERA_VIEWPORT][1])};
   return true;
+}
+
+// Whether the draw about to run writes its depth.
+inline bool WritesDepth(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  UINT stencil_reference = 0;
+  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
+  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+  if (depth_state) depth_state->GetDesc(&depth_desc);
+  return depth_desc.DepthEnable != FALSE && depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
 }
 
 // A G-buffer draw (rt0-2 RGBA16F and the depth, depth written, unblended) of the main view (its depth the sun draws'
@@ -388,20 +407,13 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->rigid = true;
     return true;
   }
-  ComPtr<ID3D11DepthStencilState> depth_state;
-  UINT stencil_reference = 0;
-  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
-  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
-  if (depth_state) depth_state->GetDesc(&depth_desc);
   ComPtr<ID3D11BlendState> blend_state;
   std::array<float, 4> blend_factor = {};
   UINT sample_mask = 0;
   native->OMGetBlendState(blend_state.GetAddressOf(), blend_factor.data(), &sample_mask);
   D3D11_BLEND_DESC blend_desc = {};
   if (blend_state) blend_state->GetDesc(&blend_desc);
-  if (!depth_desc.DepthEnable || depth_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL || blend_desc.RenderTarget[0].BlendEnable) {
-    return false;
-  }
+  if (!WritesDepth(native) || blend_desc.RenderTarget[0].BlendEnable) return false;
   ComPtr<ID3D11Resource> depth_resource;
   depth_view->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> depth_texture;
@@ -749,6 +761,11 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
     const std::unique_lock lock(state.mutex);
     state.depth_size = {depth_desc.Width, depth_desc.Height};
     state.campaign = draw.lighting_slot == CAMPAIGN_LIGHTING_SLOT;
+    for (UINT index = 0; index < state.gbuffer.size(); ++index) {
+      native->PSGetShaderResources(draw.gbuffer_slot + index, 1, state.gbuffer[index].ReleaseAndGetAddressOf());
+    }
+    state.gbuffer_camera = camera_buffer;
+    state.gbuffer_frame = state.frame;
   }
   WriteSun(native, draw);
   // Coloured Shadows: the helper colours the sun's filter by the albedo guide where the screen shows the cloth.
@@ -913,13 +930,16 @@ inline void KeepColor(reshade::api::command_list* cmd_list) {
   bridge.color_square_root = false;
 }
 
-// Ray-Traced Water Reflections (Experimental): the sea (ocean low 5487502A, medium E73D4A5E, high 16ADFD60, ultra 6B8954A6) and
-// the battles' rivers and lakes (waterplane, 9B9EC116 and low 892D56F9) are drawn forward after the reflections with no
-// G-buffer of their own. Before the reflections' first pass (ssrhiz00: its t0 the depth, b0 the camera), with water drawn in the last frame, the water planes' meshes are drawn
-// again depth-only with this frame's camera (OnWaterDraw's records) and rt_water_plane puts the sea's plane and them into a
-// copy of the depth with the water's guides and a mask; the reflections are traced from it (rt_core Reflections: the
-// positions again). The resolve leaves the mask's pixels to the environment (shaders/ssrresolve00), the water takes the
-// rays' reflection there (shaders/ocean00-03, waterplane00-01).
+// Ray-Traced Water Reflections (Experimental). Every water (the sea: ocean low 5487502A, medium E73D4A5E, high 16ADFD60, ultra 6B8954A6;
+// rivers and lakes: waterplane 9B9EC116, low 892D56F9; the campaign map's F7103E54, 630BA7A4) is drawn after the sun light draw and before the
+// reflections (32 of 32 frame traces that have them) and writes its normal, roughness and mark (64) into the G-buffer, which the game's own
+// reflections read. The rays leave from that surface, as from every other one in the G-buffer [NV: RTXPT RTReflections.hlsl:40-74, place,
+// normal and roughness of the G-buffer at its reflection pass], and Ray Reconstruction is told it too [NV: DLSS-RR Integration Guide
+// 310.9.16, 3.4.1: the guides toward a strongly reflecting water surface]: before the reflections' first pass (ssrhiz00: its t0 the depth,
+// b0 the camera) rt_water_plane writes the marked pixels' guides, their depth and a mask, and the reflections are traced from it (rt_core
+// Reflections: the positions again). Where a water's draw leaves the game's depth as it was, its depth comes from the sea's plane
+// (OnSeaDraw) and the water planes' meshes, drawn here depth-only (OnWaterDraw's records). The resolve takes the rays there as everywhere
+// (shaders/ssrresolve00).
 inline void WaterSurface(reshade::api::command_list* cmd_list) {
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -939,14 +959,15 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
   native->GetDevice(device.GetAddressOf());
   auto& state = internal::state;
   internal::Water water;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   std::vector<internal::WaterDraw> draws;
   std::array<uint32_t, 12> constants = {};
   {
     const std::unique_lock lock(state.mutex);
     const auto& size = state.render_size;
-    const bool sea = state.sea_frame + 1 >= state.frame && state.sea_frame != UINT64_MAX;
-    const size_t draw_count = (state.water_draws_frame + 1 == state.frame) ? state.water_draw_count : 0u;
-    if (!(state.settings.reflections && state.settings.water_reflections) || !(sea || draw_count != 0) || size[0] == 0
+    const bool sea = state.sea_frame == state.frame && !state.sea_in_depth;
+    const size_t draw_count = (state.water_draws_frame == state.frame && !state.planes_in_depth) ? state.water_draw_count : 0u;
+    if (!(state.settings.reflections && state.settings.water_reflections) || state.gbuffer_frame != state.frame || size[0] == 0
         || desc.SampleDesc.Count != 1 || desc.Width < size[0] || desc.Height < size[1] || !internal::PrepareObjects(native)) {
       return;
     }
@@ -990,6 +1011,7 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
       }
     }
     water = kept;
+    gbuffer = state.gbuffer;
     const auto& plane = state.sea_plane;
     constants = {std::bit_cast<uint32_t>(plane[0]), std::bit_cast<uint32_t>(plane[1]), std::bit_cast<uint32_t>(plane[2]),
                  std::bit_cast<uint32_t>(plane[3]), size[0], size[1], sea ? 1u : 0u, draws.empty() ? 0u : 1u,
@@ -1038,13 +1060,13 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
     native->UpdateSubresource(water.constants.Get(), 0, nullptr, constants.data(), 0, 0);
     native->CSSetShader(water.shader.Get(), nullptr, 0);
     native->CSSetConstantBuffers(0, 2, buffers);
-    const std::array<ID3D11ShaderResourceView*, 2> inputs = {depth.Get(), water.meshes_view.Get()};
+    const std::array<ID3D11ShaderResourceView*, 4> inputs = {depth.Get(), water.meshes_view.Get(), gbuffer[0].Get(), gbuffer[2].Get()};
     native->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(targets.size()), targets.data(), nullptr);
     native->Dispatch((constants[4] + 7) / 8, (constants[5] + 7) / 8, 1);
     // Unbound here: the private state keeps its bindings, the depth and guides are read elsewhere.
     targets = {};
-    const std::array<ID3D11ShaderResourceView*, 2> no_inputs = {};
+    const std::array<ID3D11ShaderResourceView*, 4> no_inputs = {};
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(targets.size()), targets.data(), nullptr);
     native->CSSetShaderResources(0, static_cast<UINT>(no_inputs.size()), no_inputs.data());
   }
@@ -1057,6 +1079,12 @@ inline void WaterSurface(reshade::api::command_list* cmd_list) {
   }
   const std::unique_lock lock(state.mutex);
   state.water_frame = traced ? state.frame : UINT64_MAX;
+}
+
+// The game's own march is still needed: this frame's rays did not leave from the water (its row off, or not traced).
+inline bool WaterKeepsMarch() {
+  const std::unique_lock lock(internal::state.mutex);
+  return internal::state.water_frame != internal::state.frame;
 }
 
 // The rays stand in for the game's SSAO this frame, the answer every game shares (rt_core AmbientReplacedNow, as it was last
@@ -1094,9 +1122,8 @@ inline void BindResolveAmbient(reshade::api::command_list* cmd_list, bool bind) 
   native->CSSetShaderResources(internal::VISIBILITY_SLOT + 1, 1, &ambient);
 }
 
-// rt_water_plane's mask at t45 (this frame's, where the rays left from the sea) for the resolve (`compute`) or the sea's
-// draw; `bind` false: unbound.
-inline void BindWaterMask(reshade::api::command_list* cmd_list, bool compute, bool bind) {
+// rt_water_plane's mask at t45 for the resolve, while this frame's rays left from the water; `bind` false: unbound.
+inline void BindWaterMask(reshade::api::command_list* cmd_list, bool bind) {
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return;
@@ -1105,22 +1132,25 @@ inline void BindWaterMask(reshade::api::command_list* cmd_list, bool compute, bo
     const std::unique_lock lock(internal::state.mutex);
     if (internal::state.water_frame == internal::state.frame) mask = internal::state.water.mask_view;
   }
-  if (compute) {
-    native->CSSetShaderResources(45, 1, mask.GetAddressOf());
-  } else {
-    native->PSSetShaderResources(45, 1, mask.GetAddressOf());
-  }
+  native->CSSetShaderResources(45, 1, mask.GetAddressOf());
 }
 
-// The sea's draw (ocean low 5487502A, medium E73D4A5E, high 16ADFD60, ultra 6B8954A6): its plane for the next frame's WaterSurface (ocean_VS at VS b1:
-// c1, g_decal_ocean_projection_plane, taken with its normal up), the rays' reflections (b10, t46 / t47) and the water mask
-// for its pixel shader (shaders/ocean00-03); `bind` false after it: unbound.
-inline void OnSeaDraw(reshade::api::command_list* cmd_list, bool bind) {
+// The sea's draw (ocean low 5487502A, medium E73D4A5E, high 16ADFD60, ultra 6B8954A6): whether it writes its depth; if not, its plane for
+// this frame's WaterSurface (ocean_VS at VS b1: c1, g_decal_ocean_projection_plane, taken with its normal up).
+inline void OnSeaDraw(reshade::api::command_list* cmd_list) {
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.sea_in_depth = internal::WritesDepth(native);
+    if (!std::exchange(internal::state.sea_depth_logged, true)) {
+      renodx::utils::log::i("[Shogun 2] Ray-traced water reflections: the sea's depth is ", (internal::state.sea_in_depth ? "" : "not "), "in the game's.");
+    }
+    if (internal::state.sea_in_depth) return;
+  }
   ComPtr<ID3D11Buffer> ocean;
-  if (bind) native->VSGetConstantBuffers(1, 1, ocean.GetAddressOf());
+  native->VSGetConstantBuffers(1, 1, ocean.GetAddressOf());
   std::array<float, 4> plane = {};
   bool read = false;
   if (ocean) {
@@ -1168,13 +1198,10 @@ inline void OnSeaDraw(reshade::api::command_list* cmd_list, bool bind) {
       internal::state.sea_frame = internal::state.frame;
     }
   }
-  twattila::rt_scene::BindReflections(cmd_list, false, bind);
-  BindWaterMask(cmd_list, false, bind);
 }
 
 // A battle water plane's draw (waterplane high / medium / ultra 9B9EC116, low 892D56F9; the main view's, with the reflections and the
-// water's on): kept for the next frame's WaterSurface (internal::WaterDraw), the rays' reflections and the water mask bound
-// for its pixel shader (shaders/waterplane00, 01), unbound after.
+// water's on): kept for this frame's WaterSurface (internal::WaterDraw), unless it writes its depth.
 constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   constexpr bool INDEXED = std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>;
@@ -1204,6 +1231,12 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
           || state.depth_size != std::array<UINT, 2>{depth_desc.Width, depth_desc.Height}) {
         return {};
       }
+      state.planes_in_depth = internal::WritesDepth(native);
+      if (!std::exchange(state.planes_depth_logged, true)) {
+        renodx::utils::log::i("[Shogun 2] Ray-traced water reflections: the rivers' and lakes' depth is ", (state.planes_in_depth ? "" : "not "),
+                              "in the game's.");
+      }
+      if (state.planes_in_depth) return {};
       if (state.water_draws_frame != state.frame) {
         state.water_draws_frame = state.frame;
         state.water_draw_count = 0;
@@ -1239,12 +1272,7 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
       }
       ++state.water_draw_count;
     }
-    twattila::rt_scene::BindReflections(command.cmd_list, false, true);
-    BindWaterMask(command.cmd_list, false, true);
-    return {.post_callback = [](Context& command, const void*) {
-      twattila::rt_scene::BindReflections(command.cmd_list, false, false);
-      BindWaterMask(command.cmd_list, false, false);
-    }};
+    return {};
   }
 };
 
@@ -1348,6 +1376,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::state.ambient_lighting.Reset();
     internal::state.ambient_lighting_bytes = 0;
     internal::state.game_lighting.Reset();
+    internal::state.gbuffer = {};
+    internal::state.gbuffer_camera.Reset();
     internal::state.sea_copy.Reset();
     internal::state.sea_copied.reset();
     internal::state.water = {};
