@@ -16856,7 +16856,7 @@ class RtScene12 {
                                   asked, (ahead ? " ahead of need" : ""), cluster_room_, retry->frame - frame);
       return true;
     };
-    // The most a growth may ask for now: while it waits nothing more, but smaller rooms for what nothing stands in for.
+    // The most a growth may ask for now: while it waits nothing more, but a step a frame for what nothing stands in for.
     const auto room_limit = [&](const AllocationRetry& retry) {
       const bool ahead = std::addressof(retry) == std::addressof(cluster_ahead_retry_);
       return (ahead && retry.Waits(frame)) ? cluster_room_ : retry.Limit(frame, cluster_room_, cluster_limit_);
