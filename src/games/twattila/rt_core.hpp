@@ -2782,7 +2782,7 @@ inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader&
   if (sampler) sampler->GetDesc(&desc);
   const bool border_u = desc.AddressU == D3D11_TEXTURE_ADDRESS_BORDER;
   const bool border_v = desc.AddressV == D3D11_TEXTURE_ADDRESS_BORDER;
-  if ((border_u != border_v || (border_u && desc.BorderColor[shader.mask_channel] != 0.f)) && !std::exchange(runtime.border_mask_logged, true)) {
+  if ((border_u || border_v) && desc.BorderColor[shader.mask_channel] != 0.f && !std::exchange(runtime.border_mask_logged, true)) {
     renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its mask's sampler has a border the rays do not know (modes {} and {}, colour {}; said once).",
                                       shader.hash, static_cast<int>(desc.AddressU), static_cast<int>(desc.AddressV), desc.BorderColor[shader.mask_channel]));
   }
