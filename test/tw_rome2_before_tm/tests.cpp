@@ -10,15 +10,15 @@
 // R2  hdr_to_screen (t01-t08, t11-t14; Rendering Mode SDR and PsychoV35) and the depth of field's first pass (dof00, dof03):
 //     100 %: the shader before the change, byte for byte.
 //     After, 50 %: the shader before the change within 1e-3 of the value or of 1 (dof00: with the heat haze's width at 0).
-//     New, 50 %, garbage in the textures beyond the share: the shader before the change at 100 % whose haze and depth textures are
-//     only the render size's picture, within the same at every pixel: corners, last column and last row included.
-//     dof00, After, 50 %: the same at 100 % on a display of half the size (the haze's width follows the share).
-//     Controls (each over the bar): dof00 before the change there; the new place without the haze's share, and without the depth's,
-//     and with the depth read a sixteenth of a texel beside.
+//     New, 50 %, garbage in the textures beyond the share: the shader before the change at 100 %, its haze and depth read at half
+//     their place in textures whose last texels go on beyond the share, byte for byte: corners, last column and last row included.
+//     dof00, After, 50 %: the same at 100 % on a display of half the size, within 1e-3 (the haze's width follows the share).
+//     Controls (each over ten times 1e-3): dof00 before the change there; the new place without the haze's share, and without the
+//     depth's, and with the depth read a sixteenth of a texel beside.
 //     The haze's line of the reference is the game's own (2C229891 and its five sisters: one `mad place, haze, 0.02, place`): the
 //     shaders before the change multiplied by the sliders behind the constant, and fxc rounded haze x 0.02 once more.
-//     Where the two read textures of different sizes (new; dof00 at half the display) D3D11 lets a sampler round a place near an edge
-//     to either side: there a texel may be the reference's, its reads SAMPLER_STEP beside; at new for at most NEAR_AN_EDGE texels.
+//     The reference reads textures of the same size: a sampler rounds a place beside a texel's edge by the texture's size. (Measured
+//     on an RTX 5090, one place in a texture of 1920 and at its half in one of 3840: another texel up to 0.43 of a 256th behind the edge.)
 // R2b The god rays' chain: the mask (ours), the game's two blurs with its own bytes, t03. At 100 % the mask is the game's, byte for
 //     byte (three pictures of the sky, three places of the sun, one of them outside the view). After and new, 100 and 50 %: the light's
 //     centre and a wall's edge beside the sun stand within 0.005 of the view of their places. (The game's blur is 0.0042 wide in the
@@ -77,11 +77,6 @@ constexpr UINT RENDER_W = W / 2;
 constexpr UINT RENDER_H = H / 2;
 constexpr float BAR = 1e-3f;
 constexpr float PLACE_BAR = 0.005f;
-// D3D11.3's functional specification 3.2.4.1 + 7.18.7: a sampler takes a place as 16.8 fixed point, within 0.6 of a 256th of a texel
-// where 0.5 is exact. So 0.1 to either side of an edge both answers are right, and a read 0.2 beside gives the other one.
-constexpr float SAMPLER_STEP = 0.2f / 256.f;
-constexpr float LAST_BIT = 1.f / 16777216.f;  // of a place in the view
-constexpr size_t NEAR_AN_EDGE = size_t(2. * SAMPLER_STEP * W * H);  // both axes
 
 int failures = 0;
 #define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
@@ -152,10 +147,12 @@ int Compile(const std::filesystem::path& before, const std::filesystem::path& af
     const bool haze = (name == "t02" || name == "t03" || name == "t05" || name == "t07" || name == "t13" || name == "t14");
     if (haze) edits.emplace_back("* SI.uvdistort * DrawRenderShare()", "");
     jobs.push_back({.name = name + "_before", .source = before / shaders / screen.file, .edits = edits});
-    // Its reads beside: the depth's by g_camera_temp0.xy, the depth of field's of the picture by .zw (a constant no shader here uses).
-    edits.emplace_back("gbuffer_channel_4_sampler_s, r0.xy,", "gbuffer_channel_4_sampler_s, r0.xy + g_camera_temp0.xy,");
-    if (name.starts_with("dof")) edits.emplace_back("input_sampler_s, r0.xy,", "input_sampler_s, r0.xy + g_camera_temp0.zw,");
-    jobs.push_back({.name = name + "_beside", .source = before / shaders / screen.file, .edits = edits});
+    // Its reads in a part of the textures: the haze's and the depth's places x g_camera_temp0.x, the depth of field's of the picture x .y
+    // (a constant no shader here uses).
+    edits.emplace_back("gbuffer_channel_4_sampler_s, r0.xy,", "gbuffer_channel_4_sampler_s, r0.xy * g_camera_temp0.x,");
+    if (haze || name == "dof00") edits.emplace_back("distortion_sampler_s, r0.xy,", "distortion_sampler_s, r0.xy * g_camera_temp0.x,");
+    if (name.starts_with("dof")) edits.emplace_back("input_sampler_s, r0.xy,", "input_sampler_s, r0.xy * g_camera_temp0.y,");
+    jobs.push_back({.name = name + "_part", .source = before / shaders / screen.file, .edits = edits});
     edits.clear();
     if (haze) edits = {{"* SI.uvdistort * DrawRenderShare()", ""}, {"0.0199999996", "0.00999999978"}};
     jobs.push_back({.name = name + "_before_half", .source = before / shaders / screen.file, .edits = edits});
@@ -342,10 +339,9 @@ void Draw(const Shader& shader, const Views& views, const Values& values, const 
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
-// Two RGBA16F pictures: the texels that are not the same bits, and the furthest value apart over the value or 1. `beside`: the
-// truth with its reads SAMPLER_STEP beside; a texel is as far off as from the nearest of them all.
+// Two RGBA16F pictures: the texels that are not the same bits, and the furthest value apart over the value or 1.
 struct Off { size_t texels = 0; float furthest = 0.f; UINT x = 0; UINT y = 0; bool empty = true; };
-Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& truth, UINT width, std::span<const std::vector<uint8_t>> beside = {}) {
+Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& truth, UINT width) {
   Off off;
   if (picture.empty() || picture.size() != truth.size()) return {.furthest = std::numeric_limits<float>::infinity()};
   for (size_t texel = 0; texel < picture.size() / 8; ++texel) {
@@ -356,24 +352,15 @@ Off Compare(const std::vector<uint8_t>& picture, const std::vector<uint8_t>& tru
     if (want[0] != 0 || want[3] != 0) off.empty = false;
     if (have == want) continue;
     ++off.texels;
-    const auto apart = [&have](const std::array<HALF, 4>& other) {
-      float most = 0.f;
-      for (size_t channel = 0; channel < 4; ++channel) {
-        if (have[channel] == other[channel]) continue;
-        const float b = XMConvertHalfToFloat(other[channel]);
-        const float value = std::abs(XMConvertHalfToFloat(have[channel]) - b) / std::max(1.f, std::abs(b));
-        most = (std::isnan(value) ? std::numeric_limits<float>::infinity() : std::max(most, value));
-      }
-      return most;
-    };
-    float nearest = apart(want);
-    for (const auto& moved : beside) {
-      if (nearest <= BAR || moved.size() != picture.size()) continue;
-      std::memcpy(want.data(), &moved[texel * 8], 8);
-      nearest = std::min(nearest, apart(want));
+    float apart = 0.f;
+    for (size_t channel = 0; channel < 4; ++channel) {
+      if (have[channel] == want[channel]) continue;
+      const float b = XMConvertHalfToFloat(want[channel]);
+      const float value = std::abs(XMConvertHalfToFloat(have[channel]) - b) / std::max(1.f, std::abs(b));
+      apart = (std::isnan(value) ? std::numeric_limits<float>::infinity() : std::max(apart, value));
     }
-    if (nearest > off.furthest) {
-      off.furthest = nearest;
+    if (apart > off.furthest) {
+      off.furthest = apart;
       off.x = static_cast<UINT>(texel % width);
       off.y = static_cast<UINT>(texel / width);
     }
@@ -503,12 +490,10 @@ int main(int count, char** arguments) {
     return values;
   };
 
-  // The heat haze (every texel its own) and the depth (in blocks of four) of a frame of 1920 x 1080: alone in a texture of their size, in the corner of a
-  // display-size one with their last texels repeated beyond it, and there with garbage beyond it.
+  // The heat haze (every texel its own) and the depth (in blocks of four) of a frame of 1920 x 1080 in the corner of a display-size
+  // texture, with their last texels repeated beyond it, and with garbage beyond it.
   const auto haze_texel = [](UINT x, UINT y) { return Packed(Noise(x, y, 1), Noise(x, y, 2), 0.5f + (0.5f * Noise(x, y, 3)), 1.f); };
   const auto depth_texel = [](UINT x, UINT y) { return 0.1f + (0.5f * float(x) / float(RENDER_W)) + (0.35f * Noise(x / 4, y / 4, 4)); };
-  const Texture haze_alone = Make(RENDER_W, RENDER_H, DXGI_FORMAT_R8G8B8A8_UNORM, Fill<uint32_t>(RENDER_W, RENDER_H, haze_texel).data());
-  const Texture depth_alone = Make(RENDER_W, RENDER_H, DXGI_FORMAT_R32_FLOAT, Fill<float>(RENDER_W, RENDER_H, depth_texel).data());
   const auto held = [](const auto& texel) { return [&texel](UINT x, UINT y) { return texel(std::min(x, RENDER_W - 1), std::min(y, RENDER_H - 1)); }; };
   const Texture haze_held = Make(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, Fill<uint32_t>(W, H, held(haze_texel)).data());
   const Texture depth_held = Make(W, H, DXGI_FORMAT_R32_FLOAT, Fill<float>(W, H, held(depth_texel)).data());
@@ -518,11 +503,10 @@ int main(int count, char** arguments) {
   const Texture depth_corner = Make(W, H, DXGI_FORMAT_R32_FLOAT, Fill<float>(W, H, [&](UINT x, UINT y) {
                                       return (x < RENDER_W && y < RENDER_H) ? depth_texel(x, y) : (((x + y) & 1) != 0 ? 0.f : 1.f);
                                     }).data());
-  // The picture (the display's size; dof00's half-size display: its corner), the god rays, the fog of war, the film grain.
+  // The picture (the display's size; dof00's half-size display: its corner, held), the god rays, the fog of war, the film grain.
   const auto picture_texel = [](UINT x, UINT y) { return Packed(Noise(x, y, 5), Noise(x / 3, y / 3, 6), float(x) / float(W), Noise(x, y, 7)); };
   const Texture picture = Make(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, Fill<uint32_t>(W, H, picture_texel).data());
   const Texture picture_held = Make(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, Fill<uint32_t>(W, H, held(picture_texel)).data());
-  const Texture picture_alone = Make(RENDER_W, RENDER_H, DXGI_FORMAT_R8G8B8A8_UNORM, Fill<uint32_t>(RENDER_W, RENDER_H, picture_texel).data());
   const Texture rays_picture = Make(W, H, DXGI_FORMAT_R8_UNORM, Fill<uint8_t>(W, H, [](UINT x, UINT y) { return uint8_t(Noise(x / 8, y / 8, 8) * 255.f); }).data());
   const Texture fog = Make(1024, 1024, DXGI_FORMAT_R8_UNORM, Fill<uint8_t>(1024, 1024, [](UINT x, UINT y) { return uint8_t(Noise(x / 16, y / 16, 9) * 255.f); }).data());
   const Texture grain = Make(128, 128, DXGI_FORMAT_R8_UNORM, Fill<uint8_t>(128, 128, [](UINT x, UINT y) { return uint8_t(Noise(x, y, 10) * 255.f); }).data());
@@ -531,7 +515,6 @@ int main(int count, char** arguments) {
                  {"input_sampler", &frame}, {"god_rays_sampler", &rays_picture}, {"s_fog_of_war_mask", &fog}, {"grain_sampler", &grain}};
   };
   const Texture output = Make(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
-  const Texture small_output = Make(RENDER_W, RENDER_H, DXGI_FORMAT_R16G16B16A16_FLOAT);
   if (failures != 0) return failures;
 
   // R2.
@@ -544,16 +527,12 @@ int main(int count, char** arguments) {
     Draw(shader, views, values, sliders, output, width, height);
     return Read(output, width, height);
   };
-  // `draw`'s picture with the reference's reads beside, to the four corners; the haze's and the depth's textures have the render size.
-  const auto beside = [](bool picture_too, const auto& draw) {
-    std::array<std::vector<uint8_t>, 4> pictures;
-    for (size_t corner = 0; corner < pictures.size(); ++corner) {
-      const float x = ((corner & 1) != 0 ? 1.f : -1.f) * ((SAMPLER_STEP / float(RENDER_W)) + LAST_BIT);
-      const float y = ((corner & 2) != 0 ? 1.f : -1.f) * ((SAMPLER_STEP / float(RENDER_H)) + LAST_BIT);
-      pictures[corner] = draw(std::vector<float>{x, y, picture_too ? x : 0.f, picture_too ? y : 0.f});
-    }
-    return pictures;
-  };
+  // The references with the haze and the depth in half the texture: at the display's size, and on a display of half the size, whose
+  // picture stands there too.
+  Values whole_part = whole;
+  whole_part["g_camera_temp0"] = {0.5f, 1.f};
+  Values half_display = constants(RENDER_W, RENDER_H, nullptr);
+  half_display["g_camera_temp0"] = {0.5f, 0.5f};
   const Shader fault_haze = Load(csos / "fault_haze.cso");
   const Shader fault_depth = Load(csos / "fault_depth.cso");
   const Shader fault_beside = Load(csos / "fault_beside.cso");
@@ -561,9 +540,9 @@ int main(int count, char** arguments) {
     const std::string name = screen.name;
     const Shader before = Load(csos / (name + "_before.cso"));
     const Shader before_half = Load(csos / (name + "_before_half.cso"));
-    const Shader before_beside = Load(csos / (name + "_beside.cso"));
+    const Shader before_part = Load(csos / (name + "_part.cso"));
     const Shader after = Load(csos / (name + ".cso"));
-    if (!before.made || !before_half.made || !before_beside.made || !after.made) continue;
+    if (!before.made || !before_half.made || !before_part.made || !after.made) continue;
     const bool depth_of_field = name.starts_with("dof");
     for (const float mode : {0.f, 3.f}) {
       if (depth_of_field && mode != 0.f) continue;
@@ -572,19 +551,9 @@ int main(int count, char** arguments) {
       const Off at_100 = Compare(drawn(after, screen_views(haze_held, depth_held, picture), whole, sliders, false),
                                  drawn(before, screen_views(haze_held, depth_held, picture), whole, sliders, false), W);
       CHECK("R2", at_100.texels == 0 && at_100.furthest == 0.f && !at_100.empty);
-      const std::vector<uint8_t> truth = drawn(before, screen_views(haze_alone, depth_alone, picture), whole, sliders, false);
-      const std::vector<uint8_t> picture_new = drawn(after, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false);
-      Off at_new = Compare(picture_new, truth, W);
-      std::array<std::vector<uint8_t>, 4> truth_beside;
-      if (at_new.texels != 0) {
-        truth_beside = beside(false, [&](std::vector<float> moved) {
-          Values values = whole;
-          values["g_camera_temp0"] = std::move(moved);
-          return drawn(before_beside, screen_views(haze_alone, depth_alone, picture), values, sliders, false);
-        });
-        at_new = Compare(picture_new, truth, W, truth_beside);
-      }
-      CHECK("R2", at_new.furthest <= BAR && at_new.texels <= NEAR_AN_EDGE && !at_new.empty);
+      const std::vector<uint8_t> truth = drawn(before_part, screen_views(haze_held, depth_held, picture), whole_part, sliders, false);
+      const Off at_new = Compare(drawn(after, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W);
+      CHECK("R2", at_new.texels == 0 && at_new.furthest == 0.f && !at_new.empty);
       ShaderInjectData still = sliders;
       if (name == "dof00") still.uvdistort = 0.f;
       const Off at_after = Compare(drawn(after, screen_views(haze_held, depth_held, picture), after_half, still, true),
@@ -594,28 +563,20 @@ int main(int count, char** arguments) {
                   (depth_of_field ? "" : (mode == 0.f ? ", SDR" : ", PsychoV35")), at_100.texels, at_new.furthest, at_new.x, at_new.y, at_new.texels, at_after.furthest,
                   at_after.x, at_after.y, at_after.texels);
       if (name == "dof00") {
-        const auto half_size_at = [&](std::vector<float> moved) {
-          Values values = constants(RENDER_W, RENDER_H, nullptr);
-          values["g_camera_temp0"] = std::move(moved);
-          Draw(before_beside, screen_views(haze_alone, depth_alone, picture_alone), values, sliders, small_output, RENDER_W, RENDER_H);
-          return Read(small_output, RENDER_W, RENDER_H);
-        };
-        const std::vector<uint8_t> half_size = half_size_at(std::vector<float>(4));
-        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W, beside(true, half_size_at));
+        const std::vector<uint8_t> half_size = drawn(before_part, screen_views(haze_held, depth_held, picture_held), half_display, sliders, true);
+        const Off haze_width = Compare(drawn(after, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
         const Off old_width = Compare(drawn(before, screen_views(haze_held, depth_held, picture_held), after_half, sliders, true), half_size, RENDER_W);
         std::printf("  R2 dof00, the haze's width at After, 50 %%: %.6f off a half-size display's, before the change %.6f\n", haze_width.furthest, old_width.furthest);
         CHECK("R2", haze_width.furthest <= BAR);
         CHECK("R2", old_width.furthest > 10.f * BAR);
       }
       if (name == "t03" && mode == 0.f) {
-        for (const auto& [fault, shader] : {std::pair{"the haze", &fault_haze}, std::pair{"the depth", &fault_depth}}) {
-          const Off off = Compare(drawn(*shader, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W, truth_beside);
-          std::printf("  R2 planted: %s without the frame's share: %.6f off, %zu texels%s\n", fault, off.furthest, off.texels, off.furthest > 10.f * BAR ? ": killed" : "");
+        for (const auto& [fault, shader] : {std::pair{"the haze without the frame's share", &fault_haze}, std::pair{"the depth without the frame's share", &fault_depth},
+                                            std::pair{"the depth a sixteenth of a texel beside", &fault_beside}}) {
+          const Off off = Compare(drawn(*shader, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W);
+          std::printf("  R2 planted: %s: %.6f off, %zu texels%s\n", fault, off.furthest, off.texels, off.furthest > 10.f * BAR ? ": killed" : "");
           CHECK("R2", off.furthest > 10.f * BAR);
         }
-        const Off off = Compare(drawn(fault_beside, screen_views(haze_corner, depth_corner, picture), new_half, sliders, false), truth, W, truth_beside);
-        std::printf("  R2 planted: the depth a sixteenth of a texel beside: %.6f off, %zu texels%s\n", off.furthest, off.texels, off.texels > NEAR_AN_EDGE ? ": killed" : "");
-        CHECK("R2", off.texels > NEAR_AN_EDGE);
       }
     }
   }
