@@ -8,12 +8,13 @@
 # run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. -Parts: the parts to run, a comma list of
 # their numbers (tests.cpp's WARHAMMER_SHADERS_PARTS, e.g. '5'); '' = all.
 param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
-      [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$OutDir = '',
+      [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$Rome2Dump = '', [string]$OutDir = '',
       [switch]$NoLock, [ValidatePattern('^(\d+(,\d+)*)?$')][string]$Parts = '')
-# Warhammer II's, Pharaoh's and Troy's dumps (part 25's A50883CE, BAF987B3, F9B80B32): by default the folders next to $Dump.
+# Warhammer II's, Pharaoh's, Troy's (part 25's A50883CE, BAF987B3, F9B80B32) and Rome II's (part 41) dumps: by default the folders next to $Dump.
 if ($Wh2Dump -eq '') { $Wh2Dump = $Dump -replace 'twwarhammer_pack', 'twwarhammer2_pack' }
 if ($PharaohDump -eq '') { $PharaohDump = $Dump -replace 'twwarhammer_pack', 'twpharaohdynasties_pack' }
 if ($TroyDump -eq '') { $TroyDump = $Dump -replace 'twwarhammer_pack', 'twtroy_pack' }
+if ($Rome2Dump -eq '') { $Rome2Dump = $Dump -replace 'twwarhammer_pack', 'twrome2_pack' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -77,7 +78,7 @@ if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test compile failed' }
 $callerParts = $env:WARHAMMER_SHADERS_PARTS
 $env:WARHAMMER_SHADERS_PARTS = $Parts
 try {
-  Invoke-OnCard (Join-Path $testBuild 'warhammer_shaders.exe') @($repairRoot, $Dump, $Wh2Dump, $PharaohDump, $TroyDump) -Minutes 4 -VramGb 1.5 -RamGb 3 -NoLock:$NoLock
+  Invoke-OnCard (Join-Path $testBuild 'warhammer_shaders.exe') @($repairRoot, $Dump, $Wh2Dump, $PharaohDump, $TroyDump, $Rome2Dump) -Minutes 4 -VramGb 1.5 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test failed' }
 } finally {
   $env:WARHAMMER_SHADERS_PARTS = $callerParts

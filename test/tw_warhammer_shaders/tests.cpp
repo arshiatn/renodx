@@ -238,9 +238,9 @@
 //    Fog Strength 0.5 and Fog & Sky Smoothing 2 (the fogs), Depth of Field 0.5 (the CoCs) each change over 1 in 1000
 //    of the values, every variant gap seen 10 times below that floor.
 // 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, 9DD90B27,
-//    F550D451 and 0764179D, nothing at t42 / b9), 8 lights each at gamma 1 and 2.2, the spot lights with and without their light
-//    shaft: at 100% the game's bytes on a 4 x 4 G-buffer (within 1e-4); the same view in the corner of 8 x 8 targets with cb12 0.5
-//    our 100% picture bit for bit, and in 6 x 6 targets with cb12 2 / 3 our 100% picture bit for bit at that uv (the last column's
+//    F550D451 and 0764179D, both games' skin builds and Warhammer's spot lights, nothing at t42 / b9), 8 lights each at gamma 1
+//    and 2.2, the spot lights with and without their light shaft: at 100% the game's bytes on a 4 x 4 G-buffer (within 1e-4); the
+//    same view in the corner of 8 x 8 targets with cb12 0.5 our 100% picture bit for bit, and in 6 x 6 targets with cb12 2 / 3 our 100% picture bit for bit at that uv (the last column's
 //    and row's one rounding step of 2^-24 off, named). CONTROL: 8 x 8 with cb12 unbound (as it was) differs.
 // 37. The ground in the rays (the build's embed: Warhammer's 4 rt_capture_terrain_custom*, Warhammer II's 2) from 256 random
 //    vertices: at any camera the lower of the two heights the game's own bytes draw it at, the camera over it (no push) and 1 km
@@ -256,6 +256,13 @@
 //    pixels of random constants and textures: nothing at t43 the game's bytes; t43 1 the same bits, Fog Strength 2 (b8) twice the light;
 //    t43 0.5 half the light where the camera ray's march lies between the clear distance and 400 m, the whole light at pixels nearer than
 //    the clear distance and where the march starts past 400 m; t44's torch light added. CONTROL: the game's bytes take no t43.
+// 41. Torch and Fire Shadows' tables (read from the add-ons' source: Rome II's 42 point light builds, Warhammer's 32 and Warhammer II's
+//    24 point and spot light builds): each build's own bytes, the game's torch shadow map open, against its plain build's (1e-4) and
+//    against the shader of ours that draws it (1e-4; Rome II as tools/tw/rome2/lights_r3: 5e-3 or 1e-6); the map closed darkens the
+//    builds listed with a map and no other; under the rays' mask (t42, b9) ours is black, or its own bits, or its own bits for a light
+//    0.3 m away (a spot light's shaft stays); the falloff the table says, from the light at three reaches; and the instances' semantics
+//    rt_scene reads, against the game's vertex shaders. WARHAMMER_SHADERS_LIGHT_ROOT: another tree for the tables and our light shaders
+//    (planted faults).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -5582,10 +5589,19 @@ static void TestLowFogShadows(const std::string& root, const std::string& wh2_du
 }
 
 // A light shader's bytes over a view of 4 x 4 pixels in the corner of `size` x `size` targets, cb12's shares `share` (0:
-// unbound), its view's uv moved by `nudge`, its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
+// unbound), its view's uv moved by `nudge`, its constants by name from the game's bytes (`game`; also from `inputs`) and its inputs by their
+// semantics (`inputs`), the game's torch shadow map and the rays' mask as `shadows` says (by default the map open, nothing at t42 / b9).
 using LightInputs = std::vector<std::pair<std::string, Float4>>;
+struct LightShadows {
+  float map = FLT_MAX;                                             // the game's torch shadow map's depth everywhere
+  D3D11_COMPARISON_FUNC comparison = D3D11_COMPARISON_ALWAYS;      // its comparison sampler's
+  float soft_edges = 0.f;                                          // g_shadow_soft_edges
+  bool traced = false;                                             // t42 `word` everywhere, b9 one light at `light`
+  uint32_t word = 0;
+  Float4 light = {};
+};
 static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::span<const uint8_t> game, const LightInputs& inputs, uint32_t seed, UINT size,
-                                         float share, float gamma, const std::array<float, 2>& nudge = {}) {
+                                         float share, float gamma, const std::array<float, 2>& nudge = {}, const LightShadows& shadows = {}) {
   constexpr UINT VIEW = 4;
   ComPtr<ID3D11PixelShader> shader;
   ComPtr<ID3D11ShaderReflection> reflection;
@@ -5612,7 +5628,11 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
     outputs += ", out float4 v" + std::to_string(index) + " : " + semantic;
     body += " v" + std::to_string(index) + " = g_inputs[" + std::to_string(index) + "];";
   }
-  const auto vertex_code = CompileText(outputs + ") {" + body + " }", "light view vertex", "main", "vs_5_0");
+  static std::map<std::string, ComPtr<ID3DBlob>> vertex_codes;
+  auto& vertex_code = vertex_codes[outputs + body];
+  if (!vertex_code) {
+    vertex_code = CompileText(outputs + ") {" + body + " }", "light view vertex", "main", "vs_5_0");
+  }
   ComPtr<ID3D11VertexShader> vertex_shader;
   device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf());
 
@@ -5639,8 +5659,14 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
       {"g_inv_gamma_output", 0, {1.f / gamma}},
       {"g_hdr_on", 0, {1.f}},
       {"time_in_sec", 0, {3.f}},
+      {"g_shadow_buffer_size", 0, {1024.f, 1024.f, 1.f / 1024.f, 1.f / 1024.f}},
+      {"g_shadow_soft_edges", 0, {shadows.soft_edges}},
+      {"g_light_proj_zw", 0, {1.f, -0.1f}},
+      {"g_light_width", 0, {0.02f}},
+      {"g_point_light_shadow_map_sample_bias", 0, {0.99f}},
   };
   std::vector<ComPtr<ID3D11Buffer>> buffers;
+  std::vector<ComPtr<ID3D11SamplerState>> samplers;
   std::vector<ComPtr<ID3D11ShaderResourceView>> views;
   for (UINT index = 0; index < desc.BoundResources; ++index) {
     D3D11_SHADER_INPUT_BIND_DESC bind = {};
@@ -5658,11 +5684,33 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
           if (std::strcmp(constant.name, variable_desc.Name) != 0) continue;
           std::ranges::copy(constant.values, data.begin() + static_cast<ptrdiff_t>(variable_desc.StartOffset / 4));
         }
+        const auto given = std::ranges::find(inputs, std::string(variable_desc.Name), &std::pair<std::string, Float4>::first);
+        if (given != inputs.end()) {
+          std::copy_n(given->second.begin(), std::min<UINT>(variable_desc.Size / 4, 4), data.begin() + static_cast<ptrdiff_t>(variable_desc.StartOffset / 4));
+        }
       }
       buffers.push_back(Constants(data.data(), static_cast<UINT>(data.size() * 4)));
       context->PSSetConstantBuffers(bind.BindPoint, 1, buffers.back().GetAddressOf());
+    } else if (bind.Type == D3D_SIT_SAMPLER && name.starts_with("s_point_light_shadow_map")) {
+      const bool compares = (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0;
+      const D3D11_SAMPLER_DESC sampler_desc = {.Filter = compares ? D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_POINT,
+                                               .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .ComparisonFunc = compares ? shadows.comparison : D3D11_COMPARISON_NEVER,
+                                               .MaxLOD = D3D11_FLOAT32_MAX};
+      device->CreateSamplerState(&sampler_desc, samplers.emplace_back().GetAddressOf());
+      context->PSSetSamplers(bind.BindPoint, 1, samplers.back().GetAddressOf());
     } else if (bind.Type == D3D_SIT_TEXTURE) {
-      if (name.starts_with("gbuffer_channel_")) {
+      if (name == "t_point_light_shadow_map") {
+        const D3D11_TEXTURE2D_DESC map_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
+                                               .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+        std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
+        faces.fill({.pSysMem = &shadows.map, .SysMemPitch = 4});
+        ComPtr<ID3D11Texture2D> map;
+        device->CreateTexture2D(&map_desc, faces.data(), map.GetAddressOf());
+        device->CreateShaderResourceView(map.Get(), nullptr, views.emplace_back().GetAddressOf());
+      } else if (name.starts_with("gbuffer_channel_")) {
         views.push_back(View(size, size, gbuffer[name[16] - '1']));
       } else {
         std::vector<Float4> texels;  // the spot lights' gobo and light shaft noise
@@ -5676,6 +5724,22 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
     const std::array<float, 4> shares = {share, share, share, share};
     buffers.push_back(Constants(shares.data(), sizeof(shares)));
     context->PSSetConstantBuffers(12, 1, buffers.back().GetAddressOf());
+  }
+  if (shadows.traced) {
+    // rt_local_lights.hlsli: b9 128 positions, the count, 128 colours; t42 a word a pixel.
+    std::array<Float4, 257> lights = {};
+    lights[0] = shadows.light;
+    lights[128][0] = std::bit_cast<float>(1u);
+    buffers.push_back(Constants(lights.data(), sizeof(lights)));
+    context->PSSetConstantBuffers(9, 1, buffers.back().GetAddressOf());
+    const std::vector<uint32_t> words(static_cast<size_t>(size) * size, shadows.word);
+    const D3D11_TEXTURE2D_DESC mask_desc = {.Width = size, .Height = size, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1},
+                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA mask_data = {.pSysMem = words.data(), .SysMemPitch = size * 4};
+    ComPtr<ID3D11Texture2D> mask;
+    device->CreateTexture2D(&mask_desc, &mask_data, mask.GetAddressOf());
+    device->CreateShaderResourceView(mask.Get(), nullptr, views.emplace_back().GetAddressOf());
+    context->PSSetShaderResources(42, 1, views.back().GetAddressOf());
   }
   const auto input_constants = Constants(values.data(), sizeof(values));
   const auto target = Texture(size, size, nullptr, D3D11_BIND_RENDER_TARGET);
@@ -5696,6 +5760,25 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
   return view;
 }
 
+// Parts 36's and 41's light of run `run` (its colour x `brightness`), as the vertex shaders hand it over and as Rome II's point_light_PS holds it.
+static LightInputs LightRunInputs(uint32_t run, bool spot, float brightness = 1.f) {
+  const float turn = static_cast<float>(run) * 0.8f;
+  const Float4 place = {std::sin(turn), std::cos(turn), -0.5f - (0.25f * static_cast<float>(run % 3)), 2.f + (0.5f * static_cast<float>(run))};
+  const Float4 colour = {15000.f * brightness, 5764.7f * brightness, 1529.4f * brightness, 1.f};
+  if (!spot) {
+    return {{"POSITION1", colour}, {"POSITION2", place}, {"g_light_position", place}, {"g_light_colour", colour}, {"g_light_radius", {place[3]}}};
+  }
+  // Its way (TEXCOORD3) from its place to the middle of the pixels' world; the other shafts' runs without one.
+  const std::array<float, 3> way = {-place[0], -place[1], 0.5f - place[2]};
+  const float length = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
+  return {{"TEXCOORD1", {place[0], place[1], place[2], 1.f}},
+          {"TEXCOORD2", {0.1f, 0.2f, 0.3f, 0.9273618f}},
+          {"TEXCOORD3", {way[0] / length, way[1] / length, way[2] / length, 0.f}},
+          {"TEXCOORD4", {place[3] + 1.f, 1.5f, 0.95f, 0.3f}},
+          {"TEXCOORD5", {colour[0], colour[1], colour[2], 1.2f}},
+          {"TEXCOORD6", {0.5f, 0.5f, static_cast<float>(run % 2), 0.5f}}};
+}
+
 // Part 36.
 static void TestLightRenderShare(const std::string& root, const std::string& dump, const std::string& wh2_dump) {
   struct Light {
@@ -5703,8 +5786,10 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     bool warhammer_2;
     bool spot;
   };
-  constexpr std::array<Light, 6> LIGHTS = {{{0xD0C67938, false, false}, {0x5D1695BC, false, false}, {0xD96A8DC3, true, false}, {0x9DD90B27, true, false},
-                                            {0xF550D451, true, true}, {0x0764179D, true, true}}};
+  constexpr std::array<Light, 16> LIGHTS = {{{0xD0C67938, false, false}, {0x5D1695BC, false, false}, {0xD96A8DC3, true, false}, {0x9DD90B27, true, false},
+                                             {0xF550D451, true, true}, {0x0764179D, true, true}, {0x5B4DA225, false, false}, {0x2BD69947, false, false},
+                                             {0x1A9C88C2, false, true}, {0xEA9E3CF4, false, true}, {0x3B0C50E5, false, true}, {0xD852EC35, false, true},
+                                             {0x6DA25AC3, true, false}, {0x28199759, true, false}, {0x50DB7F72, true, true}, {0x7C5BE9F7, true, true}}};
   for (size_t index = 0; index < LIGHTS.size() * 2; ++index) {
     const auto& light = LIGHTS[index % LIGHTS.size()];
     const float gamma = (index < LIGHTS.size()) ? 1.f : 2.2f;
@@ -5721,20 +5806,7 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     int control = 0;
     float largest = 0.f;
     for (uint32_t run = 0; run < 8; ++run) {
-      const float turn = static_cast<float>(run) * 0.8f;
-      const Float4 place = {std::sin(turn), std::cos(turn), -0.5f - (0.25f * static_cast<float>(run % 3)), 2.f + (0.5f * static_cast<float>(run))};
-      LightInputs inputs = {{"POSITION1", {15000.f, 5764.7f, 1529.4f, 1.f}}, {"POSITION2", place}};
-      if (light.spot) {
-        // Its way (TEXCOORD3) from its place to the middle of the pixels' world; the other shafts' runs without one.
-        const std::array<float, 3> way = {-place[0], -place[1], 0.5f - place[2]};
-        const float length = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
-        inputs = {{"TEXCOORD1", {place[0], place[1], place[2], 1.f}},
-                  {"TEXCOORD2", {0.1f, 0.2f, 0.3f, 0.9273618f}},
-                  {"TEXCOORD3", {way[0] / length, way[1] / length, way[2] / length, 0.f}},
-                  {"TEXCOORD4", {place[3] + 1.f, 1.5f, 0.95f, 0.3f}},
-                  {"TEXCOORD5", {15000.f, 5764.7f, 1529.4f, 1.2f}},
-                  {"TEXCOORD6", {0.5f, 0.5f, static_cast<float>(run % 2), 0.5f}}};
-      }
+      const auto inputs = LightRunInputs(run, light.spot);
       const auto expected = DrawLightView(game, game, inputs, run, 4, 0.f, gamma);
       const auto full = DrawLightView(ours, game, inputs, run, 4, 0.f, gamma);
       const auto half = DrawLightView(ours, game, inputs, run, 8, 0.5f, gamma);
@@ -5777,6 +5849,209 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     std::printf("render share: %s gamma %.1f, %d values (%d lit): 100%% off the game's %d (largest %.3g); 50%% not our 100%% to the bit %d; 67%% not to the bit with the "
                 "last column's / row's uv %+d / %+d steps of 2^-24: %d (0 / 0 steps: %d); CONTROL 50%% without its share: %d differ\n",
                 name, gamma, values, lit, game_misses, largest, half_differ, (step / 3) - 1, (step % 3) - 1, *third_least, third_misses[4], control);
+  }
+}
+
+// Part 41.
+// `text` between `from` and `to`, from `at` on; `at` past it, npos (and "") when there is no more.
+static std::string NextBetween(const std::string& text, const std::string& from, const std::string& to, size_t* at) {
+  const size_t start = text.find(from, *at);
+  const size_t end = (start == std::string::npos) ? start : text.find(to, start + from.size());
+  *at = end;
+  return (end == std::string::npos) ? std::string() : text.substr(start + from.size(), end - start - from.size());
+}
+
+static std::vector<uint32_t> HashesIn(const std::string& text) {
+  std::vector<uint32_t> hashes;
+  for (size_t at = text.find("0x"); at != std::string::npos; at = text.find("0x", at + 2)) {
+    hashes.push_back(static_cast<uint32_t>(std::stoul(text.substr(at + 2, 8), nullptr, 16)));
+  }
+  return hashes;
+}
+
+// The number after the first `name` in `text`.
+static uint32_t NumberAfter(const std::string& text, const std::string& name) {
+  const size_t at = text.find(name);
+  return (at == std::string::npos) ? UINT_MAX : static_cast<uint32_t>(std::stoul(text.substr(at + name.size())));
+}
+
+static void TestLightBuilds(const std::string& root, const std::string& game_name, const std::string& dump, size_t build_count, size_t mapped_count,
+                            size_t linear_count, size_t spot_count) {
+  const char* other_root = std::getenv("WARHAMMER_SHADERS_LIGHT_ROOT");
+  const std::string tree = (other_root != nullptr) ? std::string(other_root) : root;
+  const std::string source = ReadText(tree + "/src/games/" + game_name + "/addon.cpp");
+  const bool rome = game_name == "twrome2";
+  struct Build {
+    uint32_t game;
+    uint32_t ours;  // the build whose shader of ours draws it
+    bool mapped;
+    bool spot;
+  };
+  std::vector<Build> builds;
+  std::vector<uint32_t> linear;
+  if (rome) {
+    size_t at = 0;
+    const auto games = HashesIn(NextBetween(source, "> POINT_LIGHT_SHADERS = {", "};", &at));
+    linear = HashesIn(NextBetween(source, "> LINEAR_FALLOFF_LIGHT_SHADERS = {", "};", &at));
+    const auto ours = HashesIn(NextBetween(source, "> RAY_TRACED_LIGHT_SHADERS = {", "};", &at));
+    CHECK(games.size() == ours.size(), "%s: %zu light builds, %zu shaders of ours", game_name.c_str(), games.size(), ours.size());
+    if (games.size() != ours.size()) return;
+    for (size_t index = 0; index < games.size(); ++index) {
+      builds.push_back({.game = games[index], .ours = ours[index], .mapped = index >= games.size() - mapped_count, .spot = false});
+    }
+  } else {
+    size_t at = 0;
+    linear = HashesIn(NextBetween(source, "InstallLinearFalloff(", ");", &at));
+    at = 0;
+    for (auto call = NextBetween(source, "InstallLightRays<", ");", &at); at != std::string::npos; call = NextBetween(source, "InstallLightRays<", ");", &at)) {
+      size_t using_at = 0;
+      const auto ours = HashesIn(NextBetween(source, "using " + call.substr(0, call.find('>')) + " = RaysShader<", ",", &using_at));
+      const size_t mapped_from = call.find("}), ");
+      CHECK(ours.size() == 1 && mapped_from != std::string::npos, "%s: the light shaders' call %s", game_name.c_str(), call.c_str());
+      if (ours.size() != 1 || mapped_from == std::string::npos) return;
+      const bool spot = call.find("&SPOT_LIGHTS") != std::string::npos;
+      for (const uint32_t hash : HashesIn(call.substr(0, mapped_from))) builds.push_back({.game = hash, .ours = ours[0], .mapped = false, .spot = spot});
+      for (const uint32_t hash : HashesIn(call.substr(mapped_from))) builds.push_back({.game = hash, .ours = ours[0], .mapped = true, .spot = spot});
+    }
+  }
+  std::set<uint32_t> different;
+  for (const auto& build : builds) different.insert(build.game);
+  CHECK(builds.size() == build_count && different.size() == build_count && std::ranges::count(builds, true, &Build::mapped) == static_cast<ptrdiff_t>(mapped_count)
+            && linear.size() == linear_count && std::ranges::count(builds, true, &Build::spot) == static_cast<ptrdiff_t>(spot_count),
+        "%s: %zu light builds (%zu different), %zu with linear falloff", game_name.c_str(), builds.size(), different.size(), linear.size());
+
+  size_t values = 0;
+  size_t values_lit = 0;
+  size_t values_judged = 0;  // of the falloff
+  float largest_twin = 0.f;
+  float largest_ours = 0.f;
+  size_t good = 0;
+  for (const auto& build : builds) {
+    char name[16];
+    std::snprintf(name, sizeof(name), "%08X", build.ours);
+    const auto game = GameBytes(dump, build.game);
+    const auto twin = GameBytes(dump, build.ours);
+    const auto ours = Bytes(tree + "/build/" + game_name + ".include/embed/0x" + name + ".cso");
+    int lit = 0;
+    int twin_misses = 0;
+    int our_misses = 0;
+    int blocked = 0;
+    int unmoved = 0;
+    int dark_misses = 0;
+    int bright_misses = 0;
+    int far_misses = 0;
+    int linear_votes = 0;
+    int squared_votes = 0;
+    int no_votes = 0;
+    int build_values = 0;
+    for (uint32_t run = 0; run < 8; ++run) {
+      // Half the runs dim: Rome II's low-detail builds end at 1.
+      const float brightness = (run < 4) ? 1.f : 4e-5f;
+      auto inputs = LightRunInputs(run, build.spot, brightness);
+      const auto place = std::ranges::find(inputs, std::string(build.spot ? "TEXCOORD1" : "POSITION2"), &std::pair<std::string, Float4>::first)->second;
+      const float soft_edges = static_cast<float>(run % 2);
+      const auto open = DrawLightView(game, game, inputs, run, 4, 0.f, 1.f, {}, {.soft_edges = soft_edges});
+      const auto closed = DrawLightView(game, game, inputs, run, 4, 0.f, 1.f, {}, {.map = 0.f, .comparison = D3D11_COMPARISON_NEVER, .soft_edges = soft_edges});
+      const auto plain = DrawLightView(twin, twin, inputs, run, 4, 0.f, 1.f);
+      const auto drawn = DrawLightView(ours, game, inputs, run, 4, 0.f, 1.f);
+      const auto dark = DrawLightView(ours, game, inputs, run, 4, 0.f, 1.f, {}, {.traced = true, .word = 0u, .light = place});
+      const auto bright = DrawLightView(ours, game, inputs, run, 4, 0.f, 1.f, {}, {.traced = true, .word = UINT_MAX, .light = place});
+      const auto far_light = DrawLightView(ours, game, inputs, run, 4, 0.f, 1.f, {}, {.traced = true, .word = 0u, .light = {place[0] + 0.3f, place[1], place[2], place[3]}});
+      const bool all = open.size() == 16 && closed.size() == 16 && plain.size() == 16 && drawn.size() == 16 && dark.size() == 16 && bright.size() == 16 && far_light.size() == 16;
+      CHECK(all, "light builds %s %08X: the draws", game_name.c_str(), build.game);
+      if (!all) return;
+      // The falloff by the light at three reaches: its value (or its square root) goes with 1 / reach on a straight line.
+      std::array<std::vector<Float4>, 3> reaches;
+      if (!build.spot) {
+        inputs = LightRunInputs(run, false, 4e-5f);
+        for (size_t reach = 0; reach < reaches.size(); ++reach) {
+          for (auto& [semantic, value] : inputs) {
+            if (semantic == "POSITION2") value[3] = 4.f * static_cast<float>(1u << reach);
+            if (semantic == "g_light_radius") value[0] = 4.f * static_cast<float>(1u << reach);
+          }
+          reaches[reach] = DrawLightView(game, game, inputs, run, 4, 0.f, 1.f, {}, {.soft_edges = soft_edges});
+        }
+      }
+      for (size_t pixel = 0; pixel < 16; ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          ++build_values;
+          const float want = open[pixel][channel];
+          const float plain_off = std::fabs(plain[pixel][channel] - want);
+          const float our_off = std::fabs(drawn[pixel][channel] - want);
+          // Rome II's decompiled copies: tools/tw/rome2/lights_r3's bar (7CB7BB8A's compiler reorders: 0.124 % off its own game bytes).
+          const bool right = rome ? (our_off <= 5e-3f * std::fabs(want) || our_off <= 1e-6f) : Near(drawn[pixel][channel], want, 1e-4f);
+          twin_misses += (std::isfinite(want) && Near(plain[pixel][channel], want, 1e-4f)) ? 0 : 1;
+          our_misses += (std::isfinite(want) && right) ? 0 : 1;
+          if (want > 0.f) {
+            ++lit;
+            largest_twin = std::max(largest_twin, plain_off / want);
+            largest_ours = std::max(largest_ours, our_off / want);
+            blocked += (closed[pixel][channel] < 0.5f * want) ? 1 : 0;
+          }
+          unmoved += (std::memcmp(&closed[pixel][channel], &open[pixel][channel], 4) == 0) ? 1 : 0;
+          // A spot light's shaft (the odd runs) is drawn after the rays' visibility.
+          const bool shaft = build.spot && run % 2 == 1;
+          dark_misses += (shaft ? dark[pixel][channel] <= drawn[pixel][channel] : dark[pixel][channel] == 0.f) ? 0 : 1;
+          bright_misses += (std::memcmp(&bright[pixel][channel], &drawn[pixel][channel], 4) == 0) ? 0 : 1;
+          far_misses += (std::memcmp(&far_light[pixel][channel], &drawn[pixel][channel], 4) == 0) ? 0 : 1;
+          if (build.spot) continue;
+          const std::array<float, 3> light = {reaches[0][pixel][channel], reaches[1][pixel][channel], reaches[2][pixel][channel]};
+          if (!(light[0] > 1e-5f && light[2] < 0.99f)) continue;
+          const float straight = std::fabs(((light[1] - light[0]) / (2.f * (light[2] - light[1]))) - 1.f);
+          const float straight_root = std::fabs(((std::sqrt(light[1]) - std::sqrt(light[0])) / (2.f * (std::sqrt(light[2]) - std::sqrt(light[1])))) - 1.f);
+          if (straight < 1e-2f && straight_root > 2e-2f) ++linear_votes;
+          else if (straight_root < 1e-2f && straight > 2e-2f) ++squared_votes;
+          else ++no_votes;
+        }
+      }
+    }
+    const bool is_linear = std::ranges::find(linear, build.game) != linear.end();
+    const int votes = is_linear ? linear_votes : squared_votes;
+    const int other_votes = is_linear ? squared_votes : linear_votes;
+    const bool ok = lit > build_values / 4 && twin_misses == 0 && our_misses == 0 && (build.mapped ? blocked > lit / 2 : unmoved == build_values) && dark_misses == 0
+                    && bright_misses == 0 && far_misses == 0 && (build.spot || (votes > build_values / 8 && other_votes == 0 && no_votes < votes / 4));
+    CHECK(ok,
+          "light build %s %08X drawn by %08X (%s falloff%s): of %d values %d lit; %d off its plain build, %d off ours; the map closed: %d dark, %d unmoved; the rays: %d not "
+          "dark, %d not lit, %d of another light; falloff votes %d linear, %d squared, %d neither",
+          game_name.c_str(), build.game, build.ours, is_linear ? "linear" : "squared", build.mapped ? ", map" : "", build_values, lit, twin_misses, our_misses, blocked, unmoved,
+          dark_misses, bright_misses, far_misses, linear_votes, squared_votes, no_votes);
+    good += ok ? 1 : 0;
+    values += static_cast<size_t>(build_values);
+    values_lit += static_cast<size_t>(lit);
+    values_judged += static_cast<size_t>(votes);
+  }
+  std::printf("light builds %s: %zu of %zu right, %zu values (%zu lit): off the plain build by at most %.3g, ours by %.3g; %zu values judge the falloff\n", game_name.c_str(),
+              good, builds.size(), values, values_lit, largest_twin, largest_ours, values_judged);
+  if (rome) return;  // its light stands in b2 (above: g_light_position, g_light_colour, g_light_radius by name)
+
+  // Where rt_scene reads an instance's light, against what the game's vertex shader hands the pixel shader from it.
+  const std::array<float, 256> no_camera = {};
+  const auto camera = Constants(no_camera.data(), sizeof(no_camera));
+  const std::array<ID3D11Buffer*, 1> constants = {camera.Get()};
+  const bool first_game = game_name == "twwarhammer";
+  for (const bool spot : {false, true}) {
+    size_t at = 0;
+    const auto instances = spot ? NextBetween(source, "SPOT_LIGHTS = {", "}", &at)
+                                : NextBetween(ReadText(tree + "/src/games/twattila/rt_scene.hpp"), "struct LightInstances {", "bool shadows_only", &at);
+    const uint32_t colour = NumberAfter(instances, "colour = ");
+    const uint32_t position = NumberAfter(instances, "position = ");
+    // POSITION0 the volume's corner; then the instance, packed (Warhammer's and Warhammer II's strides 32 and 76).
+    const std::vector<size_t> starts = spot ? std::vector<size_t>{0, 3, 6, 10, 14, 18} : std::vector<size_t>{0, 3, 7};
+    std::vector<float> vertex(spot ? 22 : 11);
+    for (size_t index = 0; index < vertex.size(); ++index) vertex[index] = 1.f + (0.37f * static_cast<float>(index));
+    const auto code = GameBytes(dump, spot ? (first_game ? 0xF0C3E3A1u : 0x5E0BC81Eu) : (first_game ? 0xB5B5BFA4u : 0xD2A0FF23u));
+    const auto streamed = spot ? StreamOut(code, code, std::array<Streamed, 3>{{{"TEXCOORD", 1, 3}, {"TEXCOORD", 4, 1}, {"TEXCOORD", 5, 3}}}, vertex, constants)
+                               : StreamOut(code, code, std::array<Streamed, 2>{{{"POSITION", 2, 4}, {"POSITION", 1, 3}}}, vertex, constants);
+    const bool read = streamed.size() == 7 && colour < starts.size() && position < starts.size();
+    CHECK(read, "%s %s lights: %zu streamed values, colour %u, position %u", game_name.c_str(), spot ? "spot" : "point", streamed.size(), colour, position);
+    if (!read) continue;
+    int misses = 0;
+    for (size_t part = 0; part < 4; ++part) misses += (streamed[part] == vertex[starts[position] + part]) ? 0 : 1;
+    for (size_t part = 0; part < 3; ++part) misses += (streamed[4 + part] == vertex[starts[colour] + part]) ? 0 : 1;
+    CHECK(misses == 0, "%s %s lights: POSITION%u its place and reach, POSITION%u its colour: %d of 7 not the light the game draws", game_name.c_str(),
+          spot ? "spot" : "point", position, colour, misses);
+    std::printf("light builds %s: the %s lights' instances, place and reach POSITION%u, colour POSITION%u: %d of 7 values not the game's\n", game_name.c_str(),
+                spot ? "spot" : "point", position, colour, misses);
   }
 }
 
@@ -6070,8 +6345,8 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
 }
 
 int main(int argc, char** argv) {
-  if (argc < 6) {
-    std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder> <Pharaoh's> <Troy's>\n");
+  if (argc < 7) {
+    std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder> <Pharaoh's> <Troy's> <Rome II's>\n");
     return 2;
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -6152,6 +6427,11 @@ int main(int argc, char** argv) {
       {38, [&] { TestCutOutMasks(games, argv[2], "twwarhammer", 101), TestCutOutMasks(games, argv[3], "twwarhammer2", 125); }},
       {39, [&] { TestShadowlessSuns(games, argv[2], "twwarhammer", 7), TestShadowlessSuns(games, argv[3], "twwarhammer2", 7); }},
       {40, [&] { TestLowFogShadows(argv[1], argv[3]); }},
+      {41, [&] {
+         TestLightBuilds(argv[1], "twrome2", argv[6], 42, 16, 20, 0);
+         TestLightBuilds(argv[1], "twwarhammer", argv[2], 32, 8, 10, 12);
+         TestLightBuilds(argv[1], "twwarhammer2", argv[3], 24, 8, 8, 8);
+       }},
   };
   int ran = 0;
   for (const auto& [number, part] : parts) {
@@ -6160,7 +6440,7 @@ int main(int argc, char** argv) {
       ++ran;
     }
   }
-  CHECK(ran == (only.empty() ? 40 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
+  CHECK(ran == (only.empty() ? 41 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }
