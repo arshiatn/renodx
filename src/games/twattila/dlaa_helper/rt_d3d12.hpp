@@ -6205,6 +6205,7 @@ class RtScene12 {
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
   // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_reflect_reservoir, rt_fog, rt_lights,
   // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_soft, rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
+  // rt_cache_fill runs only where a pass asks the screen's light (RENODX_TW_TEST_SCREEN_LIGHT=1: in every frame).
   // SwapStem's stems and their pipelines (the first nine: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
   // control the first eight: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
   // CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or read the ray starts at
@@ -8333,7 +8334,8 @@ class RtScene12 {
         // Only in frames whose passes can ask what the surfaces on the screen send back (rt_path.hlsli SeenDiffuseLight): this sky and the
         // own radiance cache's light. With SHaRC and in ReSTIR PT none does [NV: RTXPT 1.9.0 PathTracerHandleHit.hlsli:357-376: a hit asks
         // SHaRC; dxvk-remix a437ee8 integrator_indirect.slangh:1024: the screen's light at a hit only without NRC and SHaRC]. A pass that
-        // asked all the same (screen_light_frame_) has both again from the next frame on: that one frame takes the open sky and dark cells.
+        // asked all the same (screen_light_frame_) has both again from the next frame on: that one frame takes the open sky and dark cells,
+        // and the next frame's cells start from the open sky (CACHE_BLEND).
         const bool asks_sharc = sharc_path_pipeline_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
 #if defined(RENODX_REFERENCE)
         constexpr bool screen_light = true;  // rt_reference.hlsli asks in every mode

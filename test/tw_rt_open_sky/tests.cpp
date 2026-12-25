@@ -83,13 +83,13 @@
 //    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
 // 14. The mark and every start on marked ground, in the text (part 12 has a mark of its own and asks rt_trace and rt_lights
 //    alone). CONTROL: each file without its text must fail.
-// 15b. The fill of the frames whose passes ask no screen's light (rt_cache_fill CACHE_BASES_ONLY): the same cells, base colours and
-//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs MUTANT_BASE_BY_LIGHT, MUTANT_BASES_NO_FIT (where the
-//    shade is learned), MUTANT_OLD_LIGHT_STAYS.
 // 15. The learned lighting (R-2886, R-2887; the helper's own rt_cache_fill and rt_cache_resolve, one frame from nothing learned) on a
 //    ground of two base colours, half of it in the sun of Attila's day (50 / 29.6 / 17.2, 53 over the base colour at most): without the
 //    game's sun light it learns that sun and the shade within 1 %; with it and Path-Traced Ambient off it takes the game's; with both
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
+// 15b. The fill of the frames whose passes ask no screen's light (rt_cache_fill CACHE_BASES_ONLY): the same cells, base colours and
+//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs MUTANT_BASE_BY_LIGHT, MUTANT_BASES_NO_FIT (where the
+//    shade is learned), MUTANT_OLD_LIGHT_STAYS.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
 // 17. The whole reflections' lobe about a normal map's normal (R-2538; the ground's plane known, its normals tilted 30 degrees away

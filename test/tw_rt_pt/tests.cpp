@@ -740,6 +740,13 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     Check(holds && outputs[0].marked == 0, std::format("P-3b: PT_SKY_UNREAD{}: the paths, reflections and distances {}, {} pixels of own_sky written", (shines ? " with the shine" : ""),
                                                        (holds ? "the same bits" : "DIFFER"), outputs[0].marked));
     Check(outputs[1].marked == static_cast<ptrdiff_t>(surfaces), std::format("P-3b control: without it {} of {} surfaces write own_sky", outputs[1].marked, surfaces));
+    // And a pass that would write 0 leaves it: the bit stops the write itself.
+    PtFrame kept = frame;
+    kept.lobes = shines;
+    kept.sky_unread = true;
+    if (!picture.Run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"}, MakePtConstants(kept), first, first)) return Check(false, "P-3b: the pass that writes 0");
+    const auto held = std::ranges::count_if(picture.OwnSky(), [](const Row4& row) { return row[3] != 0.f; });
+    Check(held == static_cast<ptrdiff_t>(surfaces), std::format("P-3b: with the bit {} of {} surfaces keep own_sky over a pass that writes 0", held, surfaces));
   }
 
   // Item 22b: the module's paths take the lamps whatever Torch Light in Path-Traced GI says (its default: off).
