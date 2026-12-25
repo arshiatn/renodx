@@ -83,7 +83,8 @@ constexpr std::array<uint32_t, 6> SKINNED_MASKED_SHADERS = {0x00E012F5, 0x75224F
 
 // The masked depth prepass's pixel shaders (tools\toa\rt_tests\scan_masked.py over the 3Dmigoto dumps): alpha-tested
 // against t0's alpha at a TEXCOORD (scaled by a material register), times a material opacity factor, below 0.3333
-// discarded; dithered LOD fades only (opaque for rays); one never draws.
+// discarded; dithered LOD fades only and a noise picture's fine holes (12F0B9A2, 53DA3379, 922F503E, 9F45485B: UV x 10, no shape):
+// opaque for rays; one never draws.
 enum class Opacity : uint8_t {
   MASK,
   DITHER,
@@ -100,12 +101,12 @@ struct MaskedShader {
   uint8_t alpha_slot = NO_REGISTER;
   uint8_t alpha_register = 0;
   uint8_t alpha_component = 0;
-  // Seven shaders multiply by a second factor of the same buffer. In another register than the first (two of them, which
+  // Eight shaders multiply by a second factor of the same buffer. In another register than the first (two of them, which
   // have no UV scale), the alpha is clamped to 1 between the two.
   uint8_t alpha_register_2 = NO_REGISTER;
   uint8_t alpha_component_2 = 0;
 };
-constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
+constexpr std::array<MaskedShader, 96> MASKED_SHADERS = {{
     {.hash = 0x0008DC5F, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
     {.hash = 0x0014F7CE, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 1},
     {.hash = 0x0226F779, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
@@ -113,6 +114,7 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x07F803CB, .uv_index = 0},
     {.hash = 0x0DDE8604, .opacity = Opacity::DITHER},
     {.hash = 0x0FCABB5A, .opacity = Opacity::DITHER},
+    {.hash = 0x12F0B9A2, .opacity = Opacity::DITHER},
     {.hash = 0x13CDC0CE, .opacity = Opacity::DITHER},
     {.hash = 0x140F37A4, .uv_index = 0, .alpha_slot = 2, .alpha_register = 12, .alpha_component = 3},
     {.hash = 0x14D57477, .opacity = Opacity::DITHER},
@@ -132,6 +134,7 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x501CA4C9, .opacity = Opacity::DITHER},
     {.hash = 0x50293663, .uv_index = 0},
     {.hash = 0x50ABC826, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0x53DA3379, .opacity = Opacity::DITHER},
     {.hash = 0x54BEB679, .opacity = Opacity::DITHER},
     {.hash = 0x58C47F7E, .opacity = Opacity::DITHER},
     {.hash = 0x5BF1BB94, .uv_index = 0, .uv_slot = 2, .uv_register = 3, .uv_components = 4, .alpha_slot = 2, .alpha_register = 13, .alpha_component = 0},
@@ -142,6 +145,7 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x645FAB59, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
     {.hash = 0x65C1D32E, .uv_index = 0, .uv_slot = 2, .uv_register = 12, .uv_components = 10, .alpha_slot = 2, .alpha_register = 15, .alpha_component = 1},
     {.hash = 0x665F2310, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0x6947F06E, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2},
     {.hash = 0x6CD79653, .opacity = Opacity::DITHER},
     {.hash = 0x6E3B9F09, .opacity = Opacity::DITHER},
     {.hash = 0x6E4D6998, .opacity = Opacity::DITHER},
@@ -149,7 +153,9 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x7363B362, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
     {.hash = 0x757450FD, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0x76D2308E, .opacity = Opacity::DITHER},
+    {.hash = 0x77054A28, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0x7A310992, .opacity = Opacity::DITHER},
+    {.hash = 0x7F3925C0, .uv_index = 0, .alpha_slot = 1, .alpha_register = 14, .alpha_component = 0},
     {.hash = 0x83783196, .opacity = Opacity::DITHER},
     {.hash = 0x86F98187, .opacity = Opacity::DITHER},
     {.hash = 0x88473ADB, .opacity = Opacity::DITHER},
@@ -158,10 +164,12 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x8CA4E46D, .uv_index = 0, .alpha_slot = 1, .alpha_register = 8, .alpha_component = 2},
     {.hash = 0x8CC58B5E, .uv_index = 0, .uv_slot = 1, .uv_register = 3, .uv_components = 4, .alpha_slot = 1, .alpha_register = 16, .alpha_component = 3},
     {.hash = 0x9027DB17, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0x922F503E, .opacity = Opacity::DITHER},
     {.hash = 0x987A2EA4, .uv_index = 0, .alpha_slot = 1, .alpha_register = 12, .alpha_component = 3},
     {.hash = 0x98EC55A5, .opacity = Opacity::DITHER},
     {.hash = 0x9A5A1D71, .uv_index = 0, .alpha_slot = 1, .alpha_register = 8, .alpha_component = 2},
     {.hash = 0x9E6606BD, .uv_index = 0, .uv_slot = 2, .uv_register = 11, .uv_components = 10, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 0},
+    {.hash = 0x9F45485B, .opacity = Opacity::DITHER},
     {.hash = 0xA506B05A, .uv_index = 0, .uv_slot = 2, .uv_register = 11, .uv_components = 10, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 0},
     {.hash = 0xA5762F5F, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 8, .alpha_component = 0},
     {.hash = 0xB05C06FB, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 8, .alpha_component = 0},
