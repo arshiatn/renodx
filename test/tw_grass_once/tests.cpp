@@ -10,7 +10,8 @@
 //                                      and beside it, on pictures of their own, the add-on's hook's and the planted ones'
 // Exit 0: every bar holds; 1: one fails; 2: arguments, files, the device.
 // The bars, written before the first run:
-//   G1  after the depth pass and the colour pass of all the frame's grass the depth and the three targets are the game's, bit for bit.
+//   G1  after the depth pass and the colour pass of all the frame's grass the depth and the three targets are the game's, bit for bit; so are the
+//       targets of our motion, depth and drawn normal where the frame has them (5 to 7, in both passes: the recording's shaders write them).
 //       Where they are not (a blade's other side has its corners the other way round: the card's rounding): the game's own draws are made with each
 //       triangle's corners the other way round, its other faces culled and one stencil rule for both, and ours may be no further off than that: at
 //       most 1.25 times its texels, no more steps in any channel. (12-25, before the first run of both faces' one stencil: the triangles begun one
@@ -183,7 +184,7 @@ struct OtherLists {
 
 enum Arm : size_t { OURS, TURNED, OVER_OURS, CULLED, COLOUR_CULLED, BLADE_MISSING, FIRST_KEPT, STENCIL_KEPT, ARMS };
 
-// An arm's own depth and targets, the game's as they were before the first grass draw.
+// An arm's own depth and targets (JudgeFrame's live_targets), the game's as they were before the first grass draw into them.
 struct Pictures {
   ComPtr<ID3D11Texture2D> depth;
   std::vector<ComPtr<ID3D11Texture2D>> targets;
@@ -283,11 +284,10 @@ static int JudgeFrame(const fs::path& folder) {
                without_grass = draw_arms::Kept(live_depth.Get());
                for (auto& arm : arms) arm.depth = draw_arms::Kept(live_depth.Get());
              }
-             if (live_targets.empty()) {
-               live_targets = bound_targets();
-               for (auto& arm : arms) {
-                 for (const auto& target : live_targets) arm.targets.push_back(draw_arms::Kept(target.Get()));
-               }
+             for (const auto& target : bound_targets()) {
+               if (std::ranges::find(live_targets, target) != live_targets.end()) continue;
+               live_targets.push_back(target);
+               for (auto& arm : arms) arm.targets.push_back(draw_arms::Kept(target.Get()));
              }
            },
        .after =
@@ -295,14 +295,14 @@ static int JudgeFrame(const fs::path& folder) {
              if (!grass(event)) return;
              const Bound bound = Now();
              const auto targets = bound_targets();
-             if (draw_arms::TextureOf(bound.depth.Get()) != live_depth || (!targets.empty() && targets != live_targets)) {
-               throw std::runtime_error("a grass draw into other pictures than the first");
-             }
-             const bool colour = !targets.empty();
+             if (draw_arms::TextureOf(bound.depth.Get()) != live_depth) throw std::runtime_error("a grass draw over another depth than the first");
+             std::vector<size_t> places;  // the draw's targets among live_targets
+             for (const auto& target : targets) places.push_back(static_cast<size_t>(std::ranges::find(live_targets, target) - live_targets.begin()));
              const json& draw = event["host"]["draw"];
              const Arguments game = {.index_count = draw["index_count"], .instance_count = draw["instance_count"], .first_index = draw["first_index"],
                                      .vertex_offset = draw["vertex_offset"], .first_instance = draw["first_instance"]};
              const uint32_t pixel_shader = draw_arms::EventShader(event, "ps");
+             const bool colour = pixel_shader != twattila::grass_fade::PREFILL_HASH;
              const auto theirs_depth = draw_arms::Kept(live_depth.Get());
              std::vector<ComPtr<ID3D11Texture2D>> theirs;
              for (const auto& target : targets) theirs.push_back(draw_arms::Kept(target.Get()));
@@ -367,7 +367,7 @@ static int JudgeFrame(const fs::path& folder) {
              kept_first.index_count = other.count;
              for (size_t arm = 0; arm < arms.size(); ++arm) {
                context->CopyResource(live_depth.Get(), arms[arm].depth.Get());
-               for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(targets[index].Get(), arms[arm].targets[index].Get());
+               for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(targets[index].Get(), arms[arm].targets[places[index]].Get());
                if (arm == OURS || (arm == OVER_OURS && !colour)) {
                  const HookDraw drawn = DrawHooked(&list, pixel_shader, game);
                  if (arm == OURS) {
@@ -388,7 +388,7 @@ static int JudgeFrame(const fs::path& folder) {
                  DrawOther(other.once.Get(), culls_none.Get(), (arm == STENCIL_KEPT ? nullptr : both_tested.Get()), (arm == FIRST_KEPT ? kept_first : listed));
                }
                context->CopyResource(arms[arm].depth.Get(), live_depth.Get());
-               for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(arms[arm].targets[index].Get(), targets[index].Get());
+               for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(arms[arm].targets[places[index]].Get(), targets[index].Get());
              }
              context->CopyResource(live_depth.Get(), theirs_depth.Get());
              for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(targets[index].Get(), theirs[index].Get());
