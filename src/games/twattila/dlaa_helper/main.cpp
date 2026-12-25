@@ -987,7 +987,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Their end (their queue's wait, AMD's or Intel's own threads, the window's) on a thread of its own, so that no request the game
   // waits for holds it. The object is that thread's alone from here on [AMD: FidelityFX 2.4.0 frame-interpolation-api.md, Thread
   // safety: a context's calls "must be externally synchronized"]. The process's end does not wait for it.
-  // Counted while it runs: the next frame generation starts once none does (open_generation).
+  // Counted while it runs: the next frame generation starts once none does (generation_before_lives).
   const auto generations_ending = std::make_shared<std::atomic<uint32_t>>(0u);
   // RENODX_TW_TEST_FG_END_MS=<ms> (tests only) holds each end that long first.
   std::array<wchar_t, 16> end_delay = {};
@@ -1020,6 +1020,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       object = parked_generations.erase(object);
     }
   };
+  // A frame generation of before that has not ended: parked while its chain is still made, or ending beside the requests.
+  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_FORGETS_PARKED leaves the parked ones out.
+  const auto generation_before_lives = [&] {
+#if !defined(CONTROL_FG_SWITCH_FORGETS_PARKED)
+    if (!parked_generations.empty()) return true;
+#endif
+    return generations_ending->load(std::memory_order_acquire) != 0;
+  };
   const auto new_upscaler = [&] {
     if (upscaler->Making() && !upscaler->Lost()) {
       parked_upscalers.push_back(std::move(upscaler));
@@ -1037,7 +1045,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     adapter_description.VendorId = std::wcstoul(fake.data(), nullptr, 16);
   }
   bool generation_open = false;
-  bool generation_waits = false;  // for the end of the one before (generations_ending)
+  bool generation_waits = false;  // for the end of the one before (generation_before_lives)
   uint32_t opened_generation = 0;
   // A lost scene's replacement: the addon is told to capture its scene again (one rt_device step) when the new scene opens,
   // at once or, a removed device's, on the next set (R-1539). Told at the replacement, what it captured and the cluster
@@ -1750,7 +1758,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // the end; until then they pass without it, the game's own image shown.
       // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_WAITS_FOR_NONE starts it beside the end.
 #if !defined(CONTROL_FG_SWITCH_WAITS_FOR_NONE)
-      if (generations_ending->load(std::memory_order_acquire) != 0) {
+      if (generation_before_lives()) {
         generation_waits = true;
         break;
       }
@@ -2597,7 +2605,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     publish_fence();
     // A GPU reset removed frame generation's device: a new one on this set (until then requests pass without it).
     if (generation_open && generation_lost()) open_generation();
-    if (generation_waits && generations_ending->load(std::memory_order_acquire) == 0) open_generation();
+    if (generation_waits && !generation_before_lives()) open_generation();
     const auto now = std::chrono::steady_clock::now();
     // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
     // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or

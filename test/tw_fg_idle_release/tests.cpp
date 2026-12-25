@@ -28,7 +28,8 @@
 //    Must fail it: a helper of before.
 // W8 the next maker starts only once the FSR or XeSS chain before it has ended [Intel: xess_fg_developer_guide_english.md, Compatibility
 //    with Third-Party Frame Generation Software]: XeSS to FSR, FSR to XeSS and XeSS to DLSS, each end held 1.5 s
-//    (RENODX_TW_TEST_FG_END_MS). Must fail it: CONTROL_FG_SWITCH_WAITS_FOR_NONE.
+//    (RENODX_TW_TEST_FG_END_MS); XeSS to FSR also while XeSS's chain is still being made. Must fail it:
+//    CONTROL_FG_SWITCH_WAITS_FOR_NONE, and CONTROL_FG_SWITCH_FORGETS_PARKED by the latter alone.
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
@@ -322,6 +323,13 @@ int Child(bool switch_part) {
             std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} ms; XeSS's start took its request {} ms)", (beside.empty() ? -1 : beside.back()),
                         (starts.empty() ? -1 : starts.back())));
       check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after XeSS");
+      // Away from XeSS while its chain is still being made (parked): W8 reads this switch's order too.
+      const auto xess_starts = [&] { return Numbers(ReadLog(), "Frame generation (XeSS) started", " in ").size(); };
+      const size_t starts_before = xess_starts();
+      backend = bridge_api::FG_BACKEND_XESS;
+      for (const ULONGLONG switched = GetTickCount64(); xess_starts() == starts_before && GetTickCount64() - switched < 30000;) frame(true);
+      std::printf("  XeSS left while it says: %s\n", bridge_api::FrameGenerationStatus().c_str());
+      check(xess_starts() == starts_before + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after an XeSS chain still being made");
     }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
     const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
