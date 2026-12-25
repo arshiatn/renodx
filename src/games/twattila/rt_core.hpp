@@ -6883,8 +6883,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // caller's history then, which holds the stand-in's light alone (emptied as it took over: light_bounce.hpp).
   const bool from_history = resolved && !traced_kept;
   // A last bounce with the torches' matte light in it is shown only where no other of it is in the picture: not where the game lights
-  // them, nor after a torch draw's own request.
-  const bool torches_once = !runtime.bounce_summed || (runtime.di_frame == runtime.frame && runtime.di_requested_frame != runtime.frame);
+  // them, nor after a torch draw's own request. Nor any last bounce across a camera cut: it is the old view's [NV: DLSS Programming
+  // Guide 310.9.16 3.13: every history ends there].
+  const bool torches_once = (!runtime.bounce_summed || (runtime.di_frame == runtime.frame && runtime.di_requested_frame != runtime.frame))
+                            && !camera_cut::frame_cut.load(std::memory_order_relaxed);
   const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame
                         && runtime.bounce_call_layout == layout && runtime.bounce_resolved == resolved && torches_once;
   if (held != nullptr) {
@@ -8686,7 +8688,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::active.load(std::memory_order_relaxed)) return false;
   internal::Trace(native, depth, camera);
-  return internal::runtime.traced_frame == internal::runtime.frame;
+  const bool traced = internal::runtime.traced_frame == internal::runtime.frame;
+  // The last bounce is not shown across a camera cut (TraceLightBounce): said here, before the game's sky passes ask.
+  if (!traced && camera_cut::frame_cut.load(std::memory_order_relaxed)) internal::KeepGameAmbient();
+  return traced;
 }
 
 // This frame's trace went out and its picture is not used yet: the next frame's is to go out too (a host that asks less often after a miss).

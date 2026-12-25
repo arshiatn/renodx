@@ -1346,9 +1346,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
     anti_aliasing::NoteMainCamera(camera.Get());
-    if (!internal::Trace(native, depth.Get(), camera.Get()) && runtime.bounce_summed) {
-      // The game lights the torches then, so the last bounce, with their light in it, is not shown again (TraceLightBounce): said here,
-      // before this draw's own ambient light is taken out (OnPathAmbientDraw).
+    if (!internal::Trace(native, depth.Get(), camera.Get()) && (runtime.bounce_summed || camera_cut::frame_cut.load(std::memory_order_relaxed))) {
+      // The game lights the torches then, so the last bounce, with their light in it, is not shown again (TraceLightBounce), nor the old
+      // view's at a camera cut: said here, before this draw's own ambient light is taken out (OnPathAmbientDraw).
       internal::KeepGameAmbient();
     }
   }

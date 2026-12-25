@@ -40,6 +40,7 @@
 // Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
 // N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
 // N3: a resolved bounce on screen is this frame's, or in a miss the last traced one's, also right after a held frame.
+// Part 1g (C1): a missed bounce on a camera cut keeps nothing of the old view's: the game's ambient light stays.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -618,6 +619,37 @@ int main() {
     const std::unique_lock lock(core::runtime.mutex);
     core::runtime.traced_size = {RENDER_WIDTH, RENDER_HEIGHT};
     core::runtime.bounce_sh_asked = false;
+  }
+  // Part 1g (C1): a refused request on a camera cut: the last bounce is the old view's, so it is not kept and the game's ambient light stays
+  // for the draws after it. The same frame without a cut keeps it (the control).
+  for (const bool cut : {false, true}) {
+    start_again();
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.lights_in_bounce = 0;
+      core::runtime.bounced_lights.clear();
+      core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+      core::runtime.bounced_frame = 0;
+    }
+    clear_traced(0.f);
+    bool traced_rays = false;
+    for (uint64_t frame = 1; frame <= 6; ++frame) {
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = true;
+      settings.path_tracing = true;
+      settings.path_ambient = true;
+      twattila::rt_scene::Update(settings);
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::runtime.traced_frame = frame;
+      }
+      twattila::camera_cut::frame_cut.store(cut && frame == 6);
+      next_answer.store(frame == 6 ? Answer::REFUSE : Answer::TRACE);
+      bool held = frame != 1;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
+    }
+    CHECK("C1", traced_rays == !cut && twattila::rt_scene::PathsReplaceAmbient() == !cut);
+    twattila::camera_cut::frame_cut.store(false);
   }
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
