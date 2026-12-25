@@ -23,7 +23,8 @@
 // The map along w: base + linear_part . w + quadratic . (w x w), a row each per colour.
 struct EnvFit {
   uint2 changed;  // the bake's predicate, 64 bits: 0: the map stands
-  // Written every frame, also when the map stands. [OURS OP-449: they live beside the map, the shaders' constants have no room]
+  // Written every frame, also when the map stands. Beside the map, as Falcor 2 keeps its environment light's scale in the lights'
+  // buffer with the map's handles [NV: Falcor 2 slang\falcor2\render\lights\env_map_light.slang:7-13, :36, light_system.slang:9].
   uint form;    // ENV_FORM_*; 0: no map
   float scale;  // what every read of the map is multiplied by, as RTXPT's ColorMultiplier
   float4 base;

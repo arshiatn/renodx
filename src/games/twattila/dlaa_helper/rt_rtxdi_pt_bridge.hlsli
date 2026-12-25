@@ -64,6 +64,11 @@
 #define RAB_LightSample RabRegirLightSample
 #define RAB_EmptyLightSample RabRegirEmptyLightSample
 #define RAB_LoadLightInfo RabRegirLoadLightInfo
+// The sky's map at MIP 0 at every vertex, as RTXDI's paths read theirs [NV: RTXDI FullSample RAB_LightSampling.hlsli:133]: a kept
+// sky is read again for each surface that takes it over (RAB_GetPTSampleTargetPdfForSurface, PtShift), where no bounce is counted.
+#if !defined(MUTANT_SKY_MIPS)
+#define SKY_MIP_0
+#endif
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample

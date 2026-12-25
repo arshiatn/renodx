@@ -7586,6 +7586,11 @@ class RtScene12 {
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       // The Light Bounce's request says the sky's form (with Path-Traced Ambient, the paths' sky alone). The reflections name none: they
       // keep it, also in a frame whose Light Bounce was missed.
+#if defined(CONTROL_SKY_MAP)
+      if (SkyFault() == 1) {
+        EnsureSkyMap();
+      } else
+#endif
       if (!reflections) {
         const bool own_sky = path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0;
         BakeSky(list, own_sky ? std::min((restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u, 2u) : 0u);
@@ -9394,7 +9399,7 @@ class RtScene12 {
                                     .radiance_scale = constants.sharc_radiance_scale,
                                     .depth_3 = sharc_depth_3,
                                     .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
-                                    .sky_form = sky_form_,
+                                    .sky_form = ((SkyFault() == 5) ? 0u : sky_form_),
                                     .size = {width, height}};
             sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {
           bool keeps = false;
@@ -10505,6 +10510,13 @@ class RtScene12 {
       barriers.clear();
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+#if defined(CONTROL_SKY_MAP)
+      if (SkyFault() == 1 && env_fit_ && !reflections) {
+        const D3D12_RESOURCE_BARRIER read = Transition(env_fit_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &read);
+        BakeSky(list, (restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u);
+      }
+#endif
       Stamp(list, slot_index * STAMPS + 5);
       Resolve(list, slot_index);
       if (const HRESULT closed = list->Close(); FAILED(closed)) {
@@ -14364,9 +14376,25 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC ENV_FIT_VIEW = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                    .Buffer = {.NumElements = 1, .StructureByteStride = 224}};
+  // The planted faults tw_helper_lifetime -ControlSkyHelper must catch, only in a helper built with CONTROL_SKY_MAP
+  // (RENODX_TW_CONTROL_DEFINES): RENODX_TW_CONTROL_SKY_MAP=1 the bake behind the paths, 2 its predicate turned round, 3 the map's view
+  // not in its place (t21 null: a view of another kind there is undefined on the card), 4 the blocks not copied into the map, 5 the
+  // light cache kept at a new form.
+#if defined(CONTROL_SKY_MAP)
+  static uint32_t SkyFault() {
+    static const uint32_t fault = [] {
+      std::array<wchar_t, 8> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_CONTROL_SKY_MAP", value.data(), static_cast<DWORD>(value.size()));
+      return static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+    }();
+    return fault;
+  }
+#else
+  static constexpr uint32_t SkyFault() { return 0; }
+#endif
   // They, or null ones, into the live table (0) or the reference's (1).
   void WriteSkyViews(UINT table) const {
-    device_->CreateShaderResourceView(env_map_.Get(), &ENV_MAP_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENV_MAP));
+    device_->CreateShaderResourceView((SkyFault() == 3) ? nullptr : env_map_.Get(), &ENV_MAP_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENV_MAP));
     device_->CreateShaderResourceView(env_importance_.Get(), &ENV_IMPORTANCE_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENV_IMPORTANCE));
     device_->CreateShaderResourceView(env_fit_.Get(), &ENV_FIT_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENV_FIT));
   }
@@ -15809,6 +15837,7 @@ class RtScene12 {
     // RENODX_TW_TEST_SKY_MAP_ROOM=1 (tests): as with no memory for the cube.
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_SKY_MAP_ROOM", nullptr, 0) != 0) return refuse("no memory for it");
 #endif
+    const auto started = std::chrono::steady_clock::now();
     if (!sky_bake_.heap) {
       // The bake's table (rt_env_bake.hlsl): t2, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
       // EnvMapBaker.cpp:173-179].
@@ -15912,7 +15941,8 @@ class RtScene12 {
       device_->CreateShaderResourceView(cube.Get(), &source, place(SkyBake::ENCODER_TABLES + (mip * 2)));
       six_faces(blocks.Get(), mip, SkyBake::ENCODER_TABLES + (mip * 2) + 1);
     }
-    slow_report_ += std::format("{}[TW ray tracing] The sky's map: made.\n{}", slow_report_.empty() ? "" : "\n", MemoryLine(memory_adapter_.Get(), "the sky's map made"));
+    slow_report_ += std::format("{}[TW ray tracing] The sky's map: made in {:.1f} ms.\n{}", slow_report_.empty() ? "" : "\n",
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(), MemoryLine(memory_adapter_.Get(), "the sky's map made"));
     return true;
   }
 
@@ -15959,7 +15989,7 @@ class RtScene12 {
     if (form == 0u) return;
 
     // Skipped by the GPU where the map stands. No barrier is: each state below is right either way.
-    list->SetPredication(env_fit_.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+    list->SetPredication(env_fit_.Get(), 0, (SkyFault() == 2) ? D3D12_PREDICATION_OP_NOT_EQUAL_ZERO : D3D12_PREDICATION_OP_EQUAL_ZERO);
     const auto groups = [](uint32_t side) { return static_cast<UINT>((side + 7) / 8); };
     dispatch(SkyBake::BASE, 0, groups(ENV_CUBE_SIZE / 2), groups(ENV_CUBE_SIZE / 2), 6);
     for (uint32_t mip = 1; mip + 1 < ENV_CUBE_MIPS; ++mip) {
@@ -15975,7 +16005,7 @@ class RtScene12 {
     }
     barriers = {Transition(env_blocks_.Get(), WRITTEN, D3D12_RESOURCE_STATE_COPY_SOURCE), Transition(env_map_.Get(), SHADER_READ, D3D12_RESOURCE_STATE_COPY_DEST)};
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    for (UINT subresource = 0; subresource < 6 * ENV_CUBE_MIPS; ++subresource) {
+    for (UINT subresource = 0; subresource < 6 * ENV_CUBE_MIPS && SkyFault() != 4; ++subresource) {
       const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = env_map_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
       const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = env_blocks_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = subresource};
       list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);

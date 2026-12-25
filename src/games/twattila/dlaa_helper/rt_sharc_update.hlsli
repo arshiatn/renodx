@@ -91,7 +91,8 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(SHARC_ROOM)
         const float3 sky = SharcInput(RoomSky());
 #else
-        // The map's MIP 0 at every vertex [NV: RTXPT Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
+        // The map's MIP 0 at every vertex [NV: dxvk-remix integrator_indirect.slangh:386, whose update this is; RTXPT
+        // Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
         const float3 sky = SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
 #endif
         arriving += throughput * sky;

@@ -903,7 +903,7 @@ int main(int argc, char** argv) {
     const std::string update_file = "rt_sharc_update.hlsli";
     outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
     outside_faults.push_back(lit_fault("no path goes through cloth", update_file, "const bool through = transmittance > 0.f &&", "const bool through = false &&"));
-    outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal))", "0.f"));
+    outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal))", "0.f"));
     outside_faults.push_back(lit_fault("the hit's colour a tenth too bright", update_file, "const float3 colour = HitColour(position, normal);", "const float3 colour = 1.1f * HitColour(position, normal);"));
     struct Case {
       const char* name;
@@ -1297,7 +1297,7 @@ int main(int argc, char** argv) {
          "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
          "                                    .depth_3 = sharc_depth_3,\n"
          "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
-         "                                    .sky_form = sky_form_,\n"
+         "                                    .sky_form = ((SkyFault() == 5) ? 0u : sky_form_),\n"
          "                                    .size = {width, height}};\n"
          "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},

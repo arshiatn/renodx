@@ -1895,9 +1895,13 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
                 float3 leaving_normal, float3 shade, out float3 sky) {
   sky = 0.f;
   if (vertex > 0u) {
+#if defined(SKY_MIP_0)
+    const float mip = 0.f;
+#else
     // Every surface the path left sent it on diffusely but a reflection's first [NV: RTXPT PathTracer.hlsli:276-277].
-    const uint diffuse_bounces = vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u);
-    sky = throughput * SkyLight(direction, shade, EnvMip(diffuse_bounces)) * SkyCalibration(leaving_normal);
+    const float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+#endif
+    sky = throughput * SkyLight(direction, shade, mip) * SkyCalibration(leaving_normal);
   } else if (FirstSkyOpen(origin, direction, range)) {
     sky = SkyLight(direction, shade, 0.f) * first_calibration;
   } else {
