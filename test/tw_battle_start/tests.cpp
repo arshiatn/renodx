@@ -786,6 +786,25 @@ int RunCase(std::string_view name) {
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
     return end();
   }
+  if (name == "start_refused") {
+    // Bars of 12-25 12:5x (DLSQ's SHOULD 3), before any run: no folder for NVIDIA's cache (Windows' own word for it names one that is not
+    // there), so DLSS can not start: FSR has every frame, the player is told, and no choice asks for DLSS again.
+    std::array<wchar_t, MAX_PATH> kept = {};
+    GetEnvironmentVariableW(L"TMP", kept.data(), static_cast<DWORD>(kept.size()));
+    SetEnvironmentVariableW(L"TMP", L"C:\\renodx-tw-no-such-folder\\cache");
+    Check(!DlssRefused({.preset = PRESET_K}), "DLSS is asked for");
+    for (const auto started = Clock::now(); !DlssRefused({.preset = PRESET_K}) && MsSince(started) < 20000.0;) menus.Evaluate(false);
+    SetEnvironmentVariableW(L"TMP", kept.data());
+    std::printf("  %s\n", bridge.dlss_refusal.text.c_str());
+    Check(bridge.dlss_refusal.refused == DLSS_REFUSED_START && Lines("CreateDirectoryW NGX cache") == 1, "DLSS that can not start counts as refused");
+    menus.upscaler = UPSCALER_FSR;
+    menus.EvaluateSoon(false, "FSR in its place");
+    bool all = true;
+    for (unsigned frame = 0; frame < 40; ++frame) all = DlssRefused({.preset = PRESET_K}) && menus.Evaluate(false) && all;
+    Check(all, "every frame behind it has FSR");
+    Check(DlssRefused({.preset = 12, .quality = 1.f}) && Lines("CreateDirectoryW NGX cache") == 1, "another choice does not ask again");
+    return end();
+  }
   if (name == "evaluation_fails") {
     // Bars of 12-25 11:5x (DLSB's SHOULD 4), before any run: NVIDIA's 30th evaluation fails on a live device (the helper's test switch):
     // DLSS counts as refused at once, FSR has every frame, and another preset has DLSS again.
