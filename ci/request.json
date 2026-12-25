@@ -1,11 +1,23 @@
 {
- "commit": "d1408a91b0d118d9ea1c2df9f6ae12cd0f554198",
- "epoch": 1798159533,
- "asked": 1798162078,
+ "commit": "573ab3e3a81a8a1d6448d36190b380ffd6b4e623",
+ "epoch": 1798152385,
+ "asked": 1798162177,
  "jobs": [
   {
-   "target": "twattila",
+   "target": "expeditionsrome",
    "arch": "x64"
+  },
+  {
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "twwarhammer3",
+   "arch": "x64"
+  },
+  {
+   "target": "twrome2",
+   "arch": "x86"
   }
  ],
  "rows": [],
