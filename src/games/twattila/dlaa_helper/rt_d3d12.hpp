@@ -17025,7 +17025,7 @@ class RtScene12 {
       }
       return true;
     };
-    // The most a growth may ask for now: while it waits nothing more, but smaller rooms for what nothing stands in for.
+    // The most a growth may ask for now: while it waits nothing more, but a step a frame for what nothing stands in for.
     const auto room_limit = [&](const AllocationRetry& retry) {
       const bool ahead = std::addressof(retry) == std::addressof(cluster_ahead_retry_);
       return (ahead && retry.Waits(frame)) ? cluster_room_ : retry.Limit(frame, cluster_room_, cluster_limit_);
@@ -17040,14 +17040,17 @@ class RtScene12 {
     const auto room_grown = [&](std::string_view how, bool spare, bool more_clusters) {
       if (more_clusters) {
         cluster_needed_retry_.Given(frame);
-        if (spare) {
-          cluster_ahead_retry_.failures = 0;
-        }
       }
-      slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now, for {} repaired ones{} ({} MB: {}).\n{}",
+      const bool step = more_clusters && cluster_needed_retry_.Waits(frame);
+      if (more_clusters && spare && !step) {
+        cluster_ahead_retry_.failures = 0;
+      }
+      slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now, for {} repaired ones{} ({} MB: {}).",
                                   (slow_report_.empty() ? "" : "\n"), cluster_room_, cluster_repairs_, how,
-                                  ClusterBytes() >> 20, ClusterRoomBuffers(),
-                                  MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth"));
+                                  ClusterBytes() >> 20, ClusterRoomBuffers());
+      // A step a frame: its line alone, the memory and the need with details only.
+      if (step && !details_) return;
+      slow_report_ += "\n" + MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth");
       need_event_ = "a Mega Geometry room growth";
     };
     // The worker's room (waited for where it is still being made). No memory for it: a request may still ask for what nothing stands in for.
@@ -17064,9 +17067,12 @@ class RtScene12 {
         room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1), !made->exact, cluster_room_ > room_now);
         return;
       }
-      // The second try's refusal: the first one's wait goes on.
+      // The second try's refusal: the first one's wait goes on. While what nothing stands in for waits too, it was that one's step (room_limit):
+      // told there, so that this request doesn't ask the card for it once more.
       if (!made->exact) {
         room_refused(&cluster_ahead_retry_, made->room);
+      } else if (cluster_needed_retry_.Waits(frame) && made->room > cluster_room_) {
+        room_refused(&cluster_needed_retry_, made->room);
       }
     };
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -17779,10 +17785,17 @@ class RtScene12 {
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
     // The sway's copies of the arguments and the CLASes' addresses, at the room just grown.
     uint32_t sway_flags = 0;
+    // Outside the reserved room, so a larger one is a new one: made once for all clusters asked for, else a room that grows by a step a frame
+    // (AllocationRetry) would make them anew each frame [NV: vk_lod_clusters 5da505b scene_streaming_utils.cpp:204-215, what is held per
+    // cluster is made once, for the most]. No memory for that many: for the room.
+    const auto grow_sway = [&](ComPtr<ID3D12Resource>* buffer, uint64_t cluster_bytes) {
+      if (*buffer && (*buffer)->GetDesc().Width >= cluster_room_ * cluster_bytes) return true;
+      return GrowBuffer(buffer, std::max(cluster_room_, ExactRoom(clusters_wanted_, cluster_limit_)) * cluster_bytes) || GrowBuffer(buffer, cluster_room_ * cluster_bytes);
+    };
     if (sway_pipeline_ && version >= 18
         && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
-        && GrowBuffer(std::addressof(sway_arguments_), ArgumentsLayout{.room = cluster_room_}.Bytes())
-        && GrowBuffer(std::addressof(sway_lists_), uint64_t{cluster_room_} * 8)
+        && grow_sway(std::addressof(sway_arguments_), ArgumentsLayout{.room = 1}.Bytes())
+        && grow_sway(std::addressof(sway_lists_), 8)
         && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
       sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
       need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
@@ -17790,7 +17803,7 @@ class RtScene12 {
       need_.sway_range = shared.rt_sway_range;
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    if (cluster_room_ != room_before) {
+    if (cluster_room_ != room_before && (details_ || !cluster_needed_retry_.Waits(frame))) {
       slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: the room grew from {} to {} clusters, {:.2f} ms of request {}.", (slow_report_.empty() ? "" : "\n"),
                                   room_before, cluster_room_, room_took.count(), own_value_ + 1);
     }

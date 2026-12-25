@@ -201,27 +201,39 @@ inline constexpr uint32_t SecondRoom(uint64_t wanted, uint32_t limit) { return E
 
 // No memory for what a thing asked for: that thing alone waits, 60 frames at first, twice as many after each further refusal (3,840 at
 // most), then asks again; memory for it sets the count to 0 [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-194, :215-224, :226,
-// rtx_asset_replacer.h:86-87]. Meanwhile a smaller room is still of use to what nothing stands in for: half of the refused growth, in whole
-// steps, then half of that; those tries don't lengthen the wait.
-// [OURS OP-431: under what is needed, as soldiers come in one by one; half of the growth, one size a request; after NV: RTX Remix
-// dxvk_memory.cpp:666-667, whose smaller sizes come at once and never go under the need]
+// rtx_asset_replacer.h:86-87]. Meanwhile the room grows by one fixed step a frame for what nothing stands in for, until a step is refused:
+// what came stays, also under what is needed, as soldiers come in one by one [NV: vk_lod_clusters 5da505b scene_streaming.cpp:519-550,
+// :2640-2666, scene_streaming_utils.cpp:252-271, docs/clas_allocation.md:15-24, a step for the newest finished request of a frame. Her step
+// is 128 MiB of CLASes (ClusterBudget::STEP_BYTES); the count of clusters, which she never grows, takes CLUSTER_STEP (OP-431)]. The steps
+// change nothing about the wait.
 struct AllocationRetry {
-  uint32_t frame = 0;  // the first that may ask again
+  uint32_t frame = 0;  // the first that may ask for all of it again
   uint32_t failures = 0;
-  uint32_t most = 0;  // the largest room still asked for while it waits
+  uint32_t step_frame = 0;  // while it waits: the first that may ask for a step
 
   [[nodiscard]] constexpr bool Waits(uint32_t now) const { return static_cast<int32_t>(frame - now) > 0; }
   constexpr void Refused(uint32_t now, uint32_t room, uint32_t asked) {
-    if (!Waits(now)) {
-      frame = now + (60u << std::min(failures, 6u));
-      ++failures;
+    if (Waits(now)) {
+      step_frame = frame;
+      return;
     }
-    most = room + ((std::max(asked, room) - room) / 2 / CLUSTER_STEP * CLUSTER_STEP);
+    frame = now + (60u << std::min(failures, 6u));
+    ++failures;
+    step_frame = ((asked > room + CLUSTER_STEP) ? (now + 1) : frame);
   }
-  // The most to ask for now: all of `limit`, or while it waits the smaller room that is left to try.
-  [[nodiscard]] constexpr uint32_t Limit(uint32_t now, uint32_t room, uint32_t limit) const { return (Waits(now) ? std::max(room, most) : limit); }
-  // A room came. During the wait it is only a part of what was asked, so the count stays.
-  constexpr void Given(uint32_t now) { failures = (Waits(now) ? failures : 0); }
+  // The most to ask for now: all of `limit`, or while it waits the next step.
+  [[nodiscard]] constexpr uint32_t Limit(uint32_t now, uint32_t room, uint32_t limit) const {
+    if (!Waits(now)) return limit;
+    return (static_cast<int32_t>(step_frame - now) > 0) ? room : std::min(room + CLUSTER_STEP, limit);
+  }
+  // A room came. During the wait it is only a part of what was asked: the count stays, and the next step is the next frame's.
+  constexpr void Given(uint32_t now) {
+    if (Waits(now)) {
+      step_frame = now + 1;
+    } else {
+      failures = 0;
+    }
+  }
 };
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has

@@ -1309,13 +1309,15 @@ void TestNumbers() {
           "memory: none for plants whose room was refused");
   }
   // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, never forget a refusal,
-  // ask for no smaller room meanwhile, go on with the same smaller one, or end the count with a smaller one.
+  // take no step meanwhile, one only, all in one frame, ask again for a refused one each frame, or end the count with a step.
   {
     enum class Form : uint8_t { WAITS,
                                 EACH_FRAME,
                                 COUNT_KEPT,
-                                NOTHING_SMALLER,
-                                SMALLER_FOREVER,
+                                NO_STEPS,
+                                ONE_STEP,
+                                STEPS_AT_ONCE,
+                                STEPS_FOREVER,
                                 PART_ENDS_COUNT };
     struct Card {
       uint32_t free_from = 0;  // the first frame with memory for a growth
@@ -1326,7 +1328,7 @@ void TestNumbers() {
       std::vector<uint32_t> asked;                       // the frames that asked for room for all
       std::vector<std::pair<uint32_t, uint32_t>> rooms;  // the frame of each growth, its room
       uint32_t drawn = 0;                                // the first frame with room for all
-      uint32_t tries = 0;                                // how often the card was asked, for smaller rooms too
+      uint32_t tries = 0;                                // how often the card was asked, for steps too
       AllocationRetry needed;                            // cluster_needed_retry_, cluster_ahead_retry_
       AllocationRetry ahead;
     };
@@ -1348,11 +1350,11 @@ void TestNumbers() {
           if (now < card.free_from || question.asked > card.fits) {
             AllocationRetry& retry = (spare ? result.ahead : result.needed);
             retry.Refused(frame, room, question.asked);
-            if (form == Form::NOTHING_SMALLER) {
-              retry.most = room;
+            if (form == Form::NO_STEPS) {
+              retry.step_frame = retry.frame;
             }
-            if (form == Form::SMALLER_FOREVER) {
-              retry.most = std::max(retry.most, room + CLUSTER_STEP);
+            if (form == Form::STEPS_FOREVER) {
+              retry.step_frame = frame + 1;
             }
             if (form == Form::EACH_FRAME) {
               retry.frame = frame + 1;
@@ -1363,12 +1365,17 @@ void TestNumbers() {
           room = question.asked;
           result.rooms.emplace_back(now, room);
           if (form == Form::COUNT_KEPT) continue;
+          result.needed.Given(frame);
+          if (form == Form::ONE_STEP) {
+            result.needed.step_frame = result.needed.frame;
+          }
+          if (form == Form::STEPS_AT_ONCE) {
+            result.needed.step_frame = frame;
+          }
           if (form == Form::PART_ENDS_COUNT) {
             result.needed.failures = 0;
-          } else {
-            result.needed.Given(frame);
           }
-          if (spare) {
+          if (spare && !result.needed.Waits(frame)) {
             result.ahead.failures = 0;
           }
         }
@@ -1389,20 +1396,30 @@ void TestNumbers() {
       Check(kept.needed.failures + kept.ahead.failures != 0, "retry: a count that memory doesn't end isn't seen");
       const Told never = told(Form::WAITS, 100000, needed, {.free_from = UINT32_MAX}, start, 12000);
       Check(never.asked == std::vector<uint32_t>{0, 60, 180, 420, 900, 1860, 3780, 7620, 11460} && never.rooms.empty() && never.drawn == 0, "retry: 3,840 frames at most");
-      Check(never.tries == ((needed != 0) ? 45 : 9), "retry: a wait's smaller tries end");
+      Check(never.tries == ((needed != 0) ? 27 : 9), "retry: one refused step a wait");
     }
-    // 200,000 soldiers' clusters, the card holds 150,000: 262,144 and 204,800 are refused, half of that growth comes a frame later; the
-    // same again after the wait.
+    // 200,000 soldiers' clusters, the card holds 150,000: 262,144 and 204,800 are refused, then 8,192 more come each frame up to 147,456;
+    // the 15th step is refused, the one after the wait too.
     const Card short_card = {.fits = 150000, .limit = 262144};
-    const std::vector<std::pair<uint32_t, uint32_t>> halves = {{1, 114688}, {62, 131072}};
-    Check(told(Form::WAITS, 200000, 200000, short_card, 1, 100).rooms == halves, "retry: a smaller room for soldiers meanwhile");
-    Check(told(Form::NOTHING_SMALLER, 200000, 200000, short_card, 1, 100).rooms != halves, "retry: no smaller room meanwhile isn't seen");
+    std::vector<std::pair<uint32_t, uint32_t>> steps;
+    for (uint32_t step = 1; step <= 14; ++step) steps.emplace_back(step, 32768 + (step * 8192));
+    for (const uint32_t start : {1u, UINT32_MAX - 5}) {
+      Check(told(Form::WAITS, 200000, 200000, short_card, start, 100).rooms == steps, "retry: a step a frame for soldiers meanwhile");
+    }
+    Check(told(Form::NO_STEPS, 200000, 200000, short_card, 1, 100).rooms != steps, "retry: no step meanwhile isn't seen");
+    Check(told(Form::ONE_STEP, 200000, 200000, short_card, 1, 100).rooms != steps, "retry: one step a wait isn't seen");
+    Check(told(Form::STEPS_AT_ONCE, 200000, 200000, short_card, 1, 100).rooms != steps, "retry: all steps in one frame aren't seen");
     Check(told(Form::WAITS, 200000, 0, short_card, 1, 100).rooms.empty(), "retry: plants with a still copy wait with what they have");
-    Check(told(Form::SMALLER_FOREVER, 100000, 100000, {.free_from = UINT32_MAX}, 1, 12000).tries > 10000, "retry: a card asked each frame isn't seen");
-    // The same card for 1,000 frames: a room that came during the wait doesn't shorten the next one.
+    Check(told(Form::STEPS_FOREVER, 100000, 100000, {.free_from = UINT32_MAX}, 1, 12000).tries > 10000, "retry: a card asked each frame isn't seen");
+    // Memory from the second frame on, a card's limit of 100,000 clusters between two steps: the last step ends there.
+    const Told limited = told(Form::WAITS, 200000, 200000, {.free_from = 1, .limit = 100000}, 1, 50);
+    Check(limited.rooms.size() == 9 && limited.rooms.back() == std::pair{9u, 100000u}, "retry: no step past the card's limit");
+    // One step more is wanted and refused: it is not asked for again before the wait ends.
+    Check(told(Form::WAITS, 40000, 40000, {.fits = 32768, .limit = 40960}, 1, 60).tries == 1, "retry: a refused step isn't asked for twice");
+    // The short card for 1,000 frames: a room that came during the wait doesn't shorten the next one.
     const std::vector<uint32_t> doubled = {0, 60, 180, 420, 900};
-    Check(told(Form::WAITS, 200000, 200000, short_card, 1, 1000).asked == doubled, "retry: the wait doubles beside smaller rooms");
-    Check(told(Form::PART_ENDS_COUNT, 200000, 200000, short_card, 1, 1000).asked != doubled, "retry: a count ended by a smaller room isn't seen");
+    Check(told(Form::WAITS, 200000, 200000, short_card, 1, 1000).asked == doubled, "retry: the wait doubles beside steps");
+    Check(told(Form::PART_ENDS_COUNT, 200000, 200000, short_card, 1, 1000).asked != doubled, "retry: a count ended by a step isn't seen");
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
     Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
           "retry: soldiers ask beside waiting plants");
