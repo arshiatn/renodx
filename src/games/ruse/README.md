@@ -15,6 +15,10 @@ tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips a
 | PsychoV35 | Recommended (its preset button). Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
 | Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). The default for new players; Reset selects it. |
 
+HDR lightning is brighter: the four cloud-sector shaders (`0x8FBB5AAF`, `0xCA9A2150`, `0xF2B905E0`, `0xF80FFA4F`) cut the
+scene under the clouds and the sum of their lightning at 1; in the HDR modes that limit is above all the scene can hold,
+in SDR it stays the game's (always on, no row; `cloud_sector`, `ru_scene_patches.py` `patch_cloud_sector`).
+
 The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or
 Auto (default: HDR10 with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
 (Peak, Paper White and UI at the back buffer's 203-nit white). A first start without Windows HDR takes the SDR preset;
@@ -184,6 +188,9 @@ Offline checks (tools/nontw/ruse/scripts, outside the repo):
 - `ru_scene_patches.py`: every patched scene shader = the game's at its neutral texel, different at an active one; the
   shadow patches free of the shadow map at alpha 0. `ru_d3d9_validate.py`: the D3D9 runtime accepts each (NULLREF
   device, with a refused control).
+- `test/tw_ruse_bridge/run.ps1 -Clouds` (no GPU): the cloud sectors. In SDR the game's bits, in each HDR mode its alpha and
+  its own sums without their limits; no census shader with such a limit left out; accepted by the D3D9 runtime. Four planted
+  faults (alpha's limit gone, 1 in every mode, the mode not read, a shader missing) must be seen.
 - `test/tw_psychov35` part 6 (GPU): grey, slope, markers and Extended's ramp for the three grades.
 - `test/tw_ruse_bridge/run.ps1 -V35` (GPU): the V35 fit; PsychoV35 at Musa's own sliders is the game's SDR below white
   (grey and colour 0.0 % off at the median map's grade), so the add-on keeps them.

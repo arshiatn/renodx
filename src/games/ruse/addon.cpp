@@ -948,6 +948,10 @@ void BuildRuntimeData() {
   for (auto& [hash, shader] : custom_shaders) {
     shader.on_draw = OnFrameShaderDraw;
   }
+  // The scene's highlights under the cloud sectors and their lightning: the game ends them at 1, now Rendering Mode SDR alone does.
+  for (const auto& [hash, code] : ruse::ray_tracing::CLOUD_SECTOR_SHADERS) {
+    custom_shaders[hash] = {.crc32 = hash, .code = code};
+  }
   // The bridge (bridge.hpp): the final post's HDRParam (c11.x) for the next frame's write-back, its depth (no scene
   // depth), its target for frame generation's HUD-less image; under the game's Render size reduction the post once more at
   // the display's size.
@@ -2245,6 +2249,7 @@ void ConfigureAddon() {
            {"sprite light", ruse::ray_tracing::SPRITE_LIGHT_SHADERS},
            {"water reflections", ruse::ray_tracing::WATER_REFLECTION_SHADERS},
            {"water reflections with guides", ruse::ray_tracing::WATER_REFLECTION_GUIDE_SHADERS},
+           {"cloud sectors", ruse::ray_tracing::CLOUD_SECTOR_SHADERS},
        }) {
     const auto installed = std::ranges::count_if(shaders, [](const ruse::ray_tracing::PatchedShader& shader) {
       const auto found = custom_shaders.find(shader.hash);

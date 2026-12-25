@@ -12,7 +12,7 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
+# (sprites.cpp), likewise. -Clouds: the cloud sectors' shaders in the SM3 interpreter and the D3D9 runtime, no exe, no GPU. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
 # swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
@@ -33,6 +33,7 @@ param(
   [switch]$Options,
   [switch]$Light,
   [switch]$Sprites,
+  [switch]$Clouds,
   [switch]$Motion,
   [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
@@ -54,6 +55,24 @@ $testBuild = $Build
 $scripts = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\scripts'
 if ($Helper -eq '') { $Helper = Join-Path $repairRoot 'build\tw_dlaa_helper' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+if ($Clouds) {
+  $generator = @('-I', (Join-Path $scripts 'ru_scene_patches.py'), (Split-Path $Census), (Join-Path $repairRoot 'src\games\ruse'), (Join-Path $testBuild 'clouds'))
+  # The add-on's files are the ones the patch makes today, and none is left out; then the patch's proof, which must see each planted fault.
+  & py @generator --clouds
+  if ($LASTEXITCODE -ne 0) { throw 'The cloud sectors'' files are not the patch''s, or one is missing' }
+  & py @generator --clouds --fault=missing
+  if ($LASTEXITCODE -eq 0) { throw 'A cloud sector left out is not seen' }
+  & py @generator --only=CLOUD_SECTOR_SHADERS --prove
+  if ($LASTEXITCODE -ne 0) { throw 'The cloud sectors'' proof failed' }
+  foreach ($planted in 'flash', 'limit', 'mode') {
+    & py @generator --only=CLOUD_SECTOR_SHADERS "--fault=$planted"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $planted" }
+  }
+  & py -I (Join-Path $scripts 'ru_d3d9_validate.py') (Join-Path $repairRoot 'src\games\ruse\cloud_sector')
+  if ($LASTEXITCODE -ne 0) { throw 'The D3D9 runtime refuses a cloud sector''s shader' }
+  'R.U.S.E. cloud sectors: PASS'
+  return
+}
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 Set-Location -LiteralPath $testBuild

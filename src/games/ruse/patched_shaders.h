@@ -2201,4 +2201,12 @@ inline const std::array<PatchedShader, 1> SPRITE_LIGHT_SHADERS = {{
     {0x160B4220, __sprite_light_160B4220},
 }};
 
+// The cloud sectors: no texture; the scene's colour under the clouds and their lightning limited to 1 in SDR alone (c201.x).
+inline const std::array<PatchedShader, 4> CLOUD_SECTOR_SHADERS = {{
+    {0x8FBB5AAF, __cloud_sector_8FBB5AAF},
+    {0xCA9A2150, __cloud_sector_CA9A2150},
+    {0xF2B905E0, __cloud_sector_F2B905E0},
+    {0xF80FFA4F, __cloud_sector_F80FFA4F},
+}};
+
 }  // namespace ruse::ray_tracing
