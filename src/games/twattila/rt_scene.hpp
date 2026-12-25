@@ -420,9 +420,14 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
     }
   }
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above, and with ReSTIR
-  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone.
+  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone. Its denoiser refused, ReSTIR GI goes on at the player's own
+  // resolution [OURS OP-294].
+  const bool pair_refused = [] {
+    const std::shared_lock lock(internal::runtime.mutex);
+    return internal::PairRefused();
+  }();
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || unified_nrd));
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused)));
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).

@@ -7833,8 +7833,7 @@ inline void Update(const Settings& settings) {
   material_id::SetMarks(material_id::MARKS_RAYS, nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion));
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
-  // ReSTIR PT's bounce comes cleaned by a denoiser of its own (RT_NRD_OFF_PAIR), whatever the other bounces' said.
-  dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && ((nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0 || runtime.unified_runs);
+  dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   internal::torch_pair_wanted.store(nrd && settings.torch_di && settings.local_lights && !internal::PairRefused()
                                         && (internal::UnifiedAsked() || internal::PairOnHybrid()),
                                     std::memory_order_relaxed);

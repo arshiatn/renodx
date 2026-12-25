@@ -1194,7 +1194,22 @@ static bool NrdTorches(Scene* scene) {
   scene->settings.unified = scene->settings.path_ambient = scene->settings.torch_di = true;
   EXPECT(passes({.name = "K2", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
   EXPECT(passes(NORMAL));
-  // The helper could not make the denoiser: neither is asked.
+  // The helper's last Light Bounce went out as it came (its denoiser refused, or NRD refused the camera): ours smooths it, though ReSTIR
+  // PT runs.
+  paths_run.store(true);
+  EXPECT(passes(NORMAL));
+  EXPECT(passes(NORMAL));  // its trace reads that ReSTIR PT ran
+  EXPECT(bridge.nrd_bounce);
+  bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_BOUNCE;
+  Present(scene);
+  EXPECT(!bridge.nrd_bounce);
+  paths_run.store(false);
+  // The helper could not make the denoiser: neither is asked, and ReSTIR GI goes on at the player's own resolution.
+  const auto pixels_a_texel = [&] {
+    aa::Settings configured;
+    core::Configure(scene->settings, &configured);
+    return twattila::light_bounce::internal::runtime.settings.scale;
+  };
   bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR;
   Present(scene);
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
@@ -1202,7 +1217,9 @@ static bool NrdTorches(Scene* scene) {
   EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
   Present(scene);
   EXPECT(core::UnifiedStateNow() == core::UnifiedState::FALLS_BACK);  // the page's line, though nothing asks for the mode any more
+  EXPECT(pixels_a_texel() == 2.f);
   bridge.shared->rt_nrd_off = 0;  // a new battle: the helper takes its refusal back
+  EXPECT(pixels_a_texel() == 1.f);
   Present(scene);
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto again = Asked(1);

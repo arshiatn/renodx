@@ -190,7 +190,18 @@ $mutants = @(
   @{ N = 80; Gate = 17; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) return'
      Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 80) return' },
   @{ N = 81; Gate = 17; File = 'rt_core.hpp'; What = 'the frame after a missed trace has the sky twice'; Anchor = 'if (!torches_once) {'
-     Edit = 'if (!torches_once && tw_unified_mutant != 81) {' }
+     Edit = 'if (!torches_once && tw_unified_mutant != 81) {' },
+  # 141: paths_nrd_1225's.
+  @{ N = 142; Gate = 17; File = 'rt_core.hpp'; What = 'a raw bounce taken for cleaned because ReSTIR PT runs'; Anchor = '(nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;'
+     Edit = '((nrd_off & (tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)) == 0 || (runtime.unified_runs && tw_unified_mutant == 142));' },
+  # 143's edit is mutant 142's line.
+  @{ N = 143; Gate = 17; File = 'rt_core.hpp'; What = 'the answer of the wrong denoiser read'; Anchor = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)'
+     Edit = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)' },
+  @{ N = 144; Gate = 17; File = 'rt_scene.hpp'; What = 'ReSTIR GI at every pixel in the refused mode''s place'; Anchor = '(unified_nrd && !pair_refused)'
+     Edit = '(unified_nrd && tw_unified_mutant != 145 && (!pair_refused || tw_unified_mutant == 144))' },
+  # 145's edit is mutant 144's line.
+  @{ N = 145; Gate = 17; File = 'rt_scene.hpp'; What = 'the mode with NRD at the row''s resolution'; Anchor = '(unified_nrd && tw_unified_mutant != 145'
+     Edit = '(unified_nrd && tw_unified_mutant != 145' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
