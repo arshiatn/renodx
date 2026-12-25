@@ -432,6 +432,7 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t known = 0;
     std::array<uint32_t, 2> answered = {};
     uint32_t features = WARM_RAY_TRACING;
+    uint32_t reconstruct = 0;
     uint32_t expected_mode = RENDER_SIZES_PERFORMANCE;
   };
   constexpr uint32_t DLSS_KNOWN = 1u << RENDER_SIZES_DLSS;
@@ -443,9 +444,9 @@ int wmain(int argc, wchar_t** argv) {
       {.name = "FSR 50 % after DLSS ran", .known = DLSS_KNOWN, .answered = {3840, 2160}},
       {.name = "FSR at 1440p, sizes of 4K", .size = {1280, 720}, .told = {2560, 1440}, .known = DLSS_KNOWN, .answered = {3840, 2160}},
       {.name = "full 1440p, sizes of 4K", .size = {2560, 1440}, .told = {2560, 1440}, .known = DLSS_KNOWN, .answered = {3840, 2160}, .expected_mode = RENDER_SIZES_DLAA},
-      {.name = "DLSS's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_DLSS | WARM_RAY_TRACING},
-      {.name = "Ray Reconstruction's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_RECONSTRUCTION, .expected_mode = RENDER_SIZES_BALANCED},
-      {.name = "Ray Reconstruction's not known", .known = DLSS_KNOWN, .answered = {3840, 2160}, .features = WARM_RECONSTRUCTION},
+      {.name = "DLSS's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING},
+      {.name = "Ray Reconstruction's sizes", .known = DLSS_KNOWN | RR_KNOWN, .answered = {3840, 2160}, .features = WARM_DLSS | WARM_RECONSTRUCTION, .reconstruct = 1, .expected_mode = RENDER_SIZES_BALANCED},
+      {.name = "Ray Reconstruction's not known", .known = DLSS_KNOWN, .answered = {3840, 2160}, .features = WARM_DLSS | WARM_RECONSTRUCTION, .reconstruct = 1},
       {.name = "an unknown feature's bit", .known = 4u, .answered = {3840, 2160}},
       {.name = "display not told", .told = {}, .known = DLSS_KNOWN, .answered = {3840, 2160}},
       {.name = "nothing told or known", .told = {}, .expected_mode = RENDER_SIZES_DLAA},
@@ -462,6 +463,7 @@ int wmain(int argc, wchar_t** argv) {
     shared.warm_output_width = test.told[0];
     shared.warm_output_height = test.told[1];
     shared.warm_features = test.features;
+    shared.ray_reconstruction = test.reconstruct;
     shared.render_sizes_known = test.known;
     shared.render_sizes_output_width = test.answered[0];
     shared.render_sizes_output_height = test.answered[1];

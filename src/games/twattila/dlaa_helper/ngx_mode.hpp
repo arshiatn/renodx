@@ -106,7 +106,7 @@ inline NgxModeChoice ChooseNgxMode(const NgxRenderSizes& sizes, uint32_t width, 
 }
 
 // The frame's mode, for the rows that follow it (rt_d3d12.hpp NeeatMode): by the sizes NGX gave for this display, Ray
-// Reconstruction's where the settings ask for it, else DLSS's; by NVIDIA's shares where it gave none (FSR and XeSS never
+// Reconstruction's where it ran last, else DLSS's; by NVIDIA's shares where it gave none (FSR and XeSS never
 // ask it, on any card; theirs is the paths' filter, their torches are not picked here): RTXPT's preset is the one its player
 // picks [NV: 303b408 SampleUI.cpp:54-83]. DLAA at full size, and for an add-on older than the sizes.
 inline uint32_t FrameNgxMode(const dlaa_bridge::Shared& shared, uint32_t version) {
@@ -119,7 +119,7 @@ inline uint32_t FrameNgxMode(const dlaa_bridge::Shared& shared, uint32_t version
   const uint32_t known = shared.render_sizes_known & ((1u << dlaa_bridge::RENDER_SIZES_FEATURES) - 1u);
   NgxRenderSizes sizes = {};
   if (known != 0 && display == answered) {
-    const bool reconstruct = version >= 41 && (shared.warm_features & dlaa_bridge::WARM_RECONSTRUCTION) != 0;
+    const bool reconstruct = shared.ray_reconstruction != 0;
     const uint32_t wanted = (reconstruct ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS);
     const uint32_t feature = ((known & (1u << wanted)) != 0) ? wanted : static_cast<uint32_t>(std::countr_zero(known));
     std::ranges::copy(shared.render_sizes[feature], sizes.begin());

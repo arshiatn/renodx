@@ -1858,15 +1858,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
     log_memory("the idle release", false);
   };
+  // What the add-on's settings ask for (v41, WARM_*) keeps its runtime. An add-on that tells nothing keeps its 10 s: DLSS turned off
+  // there sends no request and no empty set (Ryse, Tales, Expeditions Rome, Shogun 2, Divinity EE), so its last request would hold the
+  // memory for the session.
+  const auto told = [&] { return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0; };
+  const auto settings_ask = [&](uint32_t feature) { return told() && (shared->warm_features & feature) != 0; };
   // DLSS's D3D11 objects let go (R-648: 1.3-1.9 GB stayed with Ray Reconstruction or FSR after DLAA, until an empty set).
   // NGX preserves the immediate context's state (NVIDIA's DLSS Programming Guide 5.2.5, p. 43), but a released feature's
   // memory stays with D3D11 / its driver, which defer destruction, until ClearState + Flush + Trim; under Ray
   // Reconstruction or FSR / XeSS (D3D12) no D3D11 work follows to flush it. Src: Microsoft's ID3D11DeviceContext::Flush
   // remarks (synchronous destruction: release all references, ClearState, then Flush) and IDXGIDevice3::Trim (the
   // driver's internal buffers, after ClearState).
-  // `release_feature`: the feature and NGX go first (backend.Reset: NVIDIA's DLSS Programming Guide 5.5 order, no
-  // evaluation still running), else the feature the request just made again (Evaluate let the one before go). The textures
-  // stay with the set: the game's, opened here. Its line: this process's video memory / private bytes at each step.
+  // `release_feature`: the feature goes first (NVIDIA's DLSS Programming Guide 5.5 order, no evaluation still running), NGX with it
+  // unless the settings still ask for DLSS (also with Ray Reconstruction on: a switch back then makes the feature alone, R-2956) or
+  // Streamline runs (its next evaluation crashes after an NGX shutdown: release_idle, Ray Reconstruction's), else the feature the
+  // request just made again (Evaluate let the one before go). The textures stay with the set: the game's, opened here.
+  // Its line: this process's video memory / private bytes at each step.
   const auto release_super_resolution = [&](std::string_view why, bool release_feature) {
     const auto private_mb = [] {
       PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
@@ -1877,10 +1884,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const std::string before = std::format("{} / {} MB", video_memory_mb(), private_mb());
     std::string feature_released;
     if (release_feature) {
-      backend.Reset();
+      // A failed one starts again whole.
+      if ((settings_ask(twattila::dlaa_bridge::WARM_DLSS) || streamline_used) && !backend.Failed()) {
+        backend.ReleaseFeature();
+      } else {
+        backend.Reset();
+      }
       super_resolution_ran = false;
       motion_xy.Release();
-      feature_released = std::format(", {} / {} after NGX's release", video_memory_mb(), private_mb());
+      feature_released = std::format(", {} / {} after NGX's release in {} ms", video_memory_mb(), private_mb(), ms_since(started));
     }
     context->ClearState();
     context->Flush();
@@ -1893,16 +1905,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (twattila::dlaa_helper::MemoryMapOn()) {
       log_memory(why, false);
     }
-  };
-  // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
-  // addon that tells nothing keeps its 10 s: DLSS turned off there sends no request and no empty set (Ryse, Tales, Expeditions
-  // Rome, Shogun 2, Divinity EE), so its last request would hold the memory for the session.
-  const auto chosen_features = [&]() -> uint32_t {
-    return (version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0) ? shared->warm_features : 0u;
-  };
-  const auto reconstruction_chosen = [&] {
-    using namespace twattila::dlaa_bridge;
-    return (chosen_features() & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
   };
   // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
   std::array<wchar_t, 4> free_reconstruction = {};
@@ -1942,13 +1944,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto release_reason = [](std::chrono::steady_clock::time_point used) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
+    // DLSS's runtime alone: made ahead, or kept as its feature went (another anti-aliasing's empty set comes before the add-on tells that
+    // DLSS is no longer asked for). Not beside Streamline, as Ray Reconstruction's below.
+    if (told() && !settings_ask(twattila::dlaa_bridge::WARM_DLSS) && !super_resolution_ran && backend.Settled() && !backend.Failed()
+        && !streamline_used) {
+      release_super_resolution("no longer asked for by the settings", true);
+    }
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
-    // Chosen, its runtime and feature stay between battles (R-2431; made again: 1.5 s, the feature alone 0.13 to 0.22 s of the
-    // game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed; RTX Remix
-    // a437ee8 releases one that is off, its NGX goes with the device (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device: held,
-    // it would refuse the next one made (MakeOwnDevice).
-    const bool keep_reconstruction = reconstruction_chosen() && !reconstruction->Lost();
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION)
+    // Asked for, its runtime stays, and its feature until another upscaler's next request (R-2431; made again: 1.5 s, the feature alone
+    // 0.13 to 0.22 s of the game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed;
+    // RTX Remix a437ee8 releases it in the first frame of another upscaler (rtx_context.cpp:451-465), its NGX with the device
+    // (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device, asked for or made ahead: held, it would refuse the next one made
+    // (MakeOwnDevice).
+    const bool keep_reconstruction = settings_ask(twattila::dlaa_bridge::WARM_RECONSTRUCTION) && !reconstruction->Lost();
+    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE
+        && (reconstruction->Lost() || !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION))
         && (!keep_reconstruction || test_free_reconstruction)) {
       reconstruction_live = false;
       const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
@@ -2393,7 +2403,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool reconstruction_asked = false;
     bool scene_asked = false;
     // An addon that says what its settings will ask for (v41) ends the look: made below.
-    const auto told = [&] { return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0; };
     while (!set_read && !told() && std::chrono::steady_clock::now() < look_until) {
       if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0) {
         set_has_color = shared->color != 0;
@@ -2674,7 +2683,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!rays_without_dlss || now - rt_used > std::chrono::seconds(1)) {
         rays_without_dlss = now;
       }
-      dlss_left = super_resolution_ran && now - *rays_without_dlss > IDLE_RELEASE && (chosen_features() & twattila::dlaa_bridge::WARM_DLSS) == 0;
+      dlss_left = super_resolution_ran && now - *rays_without_dlss > IDLE_RELEASE && !settings_ask(twattila::dlaa_bridge::WARM_DLSS);
       rt_used = now;
       if (scene_idle) {
         scene_idle = false;

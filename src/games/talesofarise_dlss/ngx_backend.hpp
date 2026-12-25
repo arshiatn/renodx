@@ -407,10 +407,10 @@ class Backend {
     idle_fence_.Detach();
   }
 
-  void Reset() {
-    if (ShutdownInProgress()) {
-      Abandon();
-    }
+  // The feature alone, NGX kept on its device [NV: RTX Remix a437ee8 rtx_context.cpp:451-465, the upscaler before is released, NGX goes
+  // with the device; Streamline sl.dlss_d dlss_dEntry.cpp:1180-1206]. Its memory goes with it (FreeMemOnReleaseFeature, set at its
+  // creation); the next Evaluate makes it again.
+  void ReleaseFeature() {
     if (feature_ != nullptr) {
       // NVIDIA's guide 5.5: no evaluation of the feature may still run (a removed device runs none). The marker follows
       // everything this device queued (also a failed create's or evaluation's recording); a failed Signal leaves the
@@ -427,6 +427,14 @@ class Backend {
       feature_ = nullptr;
       ++features_released_;
     }
+    first_frame_ = true;
+  }
+
+  void Reset() {
+    if (ShutdownInProgress()) {
+      Abandon();
+    }
+    ReleaseFeature();
     if (parameters_ != nullptr) {
       const auto result = NVSDK_NGX_D3D11_DestroyParameters(parameters_);
       if (NVSDK_NGX_FAILED(result)) {
