@@ -97,7 +97,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const uint sheet_record = record;
 #endif
   picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), sheet.transmittance);
-  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), 0.f);
+  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), side);
   picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), 0.f);
   picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, query.CommittedRayT(), sheet, pixel));
 #else

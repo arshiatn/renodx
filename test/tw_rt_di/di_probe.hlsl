@@ -27,7 +27,8 @@ RWStructuredBuffer<float4> probe_out : register(u1, space9);
 #if defined(PROBE_TORCH)
 // TorchLight (rt_path.hlsli) at a point, frame after frame (from 1), summed by block of BLOCK_FRAMES frames: a block's
 // (sum, sum of squares, the exact light: every light's LightArriving where its ray gets through, frame 1 alone). PROBE_LIST: the
-// lights of the whole list (else b4's: a repository without one).
+// lights of the whole list (else b4's: a repository without one). PROBE_LEAF: the point is one of a cloth, lit from both sides. At every
+// second point the rays toward a light behind it start 1 m under the floor, which stops them all: from the wrong start they would get through.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   uint points;
@@ -38,7 +39,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   SceneRayFlags();
   const float3 surface = probe_in[id.x * 2u].xyz;
   const float3 normal = probe_in[id.x * 2u + 1u].xyz;
+#if defined(PROBE_LEAF)
+  const float3 behind = float3(surface.x, ((id.x & 1u) != 0u) ? surface.y : -1.f, surface.z);
+  const float light = Luminance(TorchLight(surface, normal, uint4(id.xy, frame, DIM_PROBE_LIGHTS), THIN_TRANSMITTANCE, behind));
+#else
   const float light = Luminance(TorchLight(surface, normal, uint4(id.xy, frame, DIM_PROBE_LIGHTS)));
+#endif
   float exact = 0.f;
   if (frame == 1u) {
     [loop]
@@ -54,7 +60,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
       const float arriving = Luminance(LightArriving(index, surface, normal, direction, light_distance));
 #endif
+#if defined(PROBE_LEAF)
+      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += (1.f - THIN_TRANSMITTANCE) * arriving;
+      const float at_back = Luminance(ListedLightArriving(index, surface, -normal, direction, light_distance));
+      if (at_back > 0.f && !NEE_OCCLUDED(behind, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += THIN_TRANSMITTANCE * at_back;
+#else
       if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += arriving;
+#endif
     }
   }
   probe_out[((frame - 1u) / BLOCK_FRAMES) * points + id.x] += float4(light, light * light, exact, 0.f);

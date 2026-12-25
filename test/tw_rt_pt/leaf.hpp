@@ -36,7 +36,7 @@ class LeafTest {
       for (const Kind& kind : KINDS) {
         for (const std::string mutant : {"", "MUTANT_LEAF_WHOLE_FRONT"}) IsOneMaterial(kind, mutant);
         if (kind.sun) continue;
-        for (const std::string mutant : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START"}) IsOneMaterial(kind, mutant);
+        for (const std::string mutant : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START", AS_A_WALL}) IsOneMaterial(kind, mutant);
       }
       picture_.sun_up = picture_.lamps_lit = true;
       picture_.LightWithRealTorches(false);
@@ -53,6 +53,7 @@ class LeafTest {
     bool real;
   };
   static constexpr std::array KINDS = {Kind{"the sun's", true, false}, Kind{"the lamps'", false, false}, Kind{"real torches'", false, true}};
+  static constexpr const char* AS_A_WALL = "MUTANT_LEAF_WHOLE_FRONT and MUTANT_LEAF_BACK_DARK";  // two defines
   static constexpr size_t ROWS = 4;  // a pixel's
   static constexpr uint32_t FRAMES = 4;
 
@@ -67,9 +68,12 @@ class LeafTest {
   // A sheet gives back a solid surface's light times the share of its draws that leave in front, and that of one turned to the back times
   // the share that leaves there, within 1 %: the same light from one direction or from a white sky leaves it alike. The sun is on one side,
   // the lamps on both, a sheet's sides in turn alike. With the whole front it gives 1.54 times that under the sun (cloth; leaves 1.33) and
-  // 1.35 (1.25) under the lamps; with nothing from behind, or with that ray started in front of the sheet, 0.65 (0.75).
+  // 1.35 (1.25) under the lamps; with nothing from behind, or with that ray started in front of the sheet, 0.65 (0.75). Under the lamps each
+  // side is judged alone too: with the front whole AND nothing from behind, a wall's light, the two sides' sum stays within 0.2 % of right,
+  // the right side alone gives 0.91 (0.93), the left 1.08 (1.06); of real torches 0.88 (0.91) and 1.11 (1.07).
   void IsOneMaterial(const Kind& kind, const std::string& mutant) {
     const bool by_sun = kind.sun;
+    const bool as_a_wall = mutant == AS_A_WALL;
     picture_.sun_up = by_sun;
     picture_.lamps_lit = !by_sun;
     picture_.LightWithRealTorches(kind.real);
@@ -77,13 +81,20 @@ class LeafTest {
     // For the exact picture's route form: no bounce, and a camera that does not show the sheet, or the screen answers for it.
     look_away_ = true;
     picture_.path_bounces = 0;
-    const bool ran = Pass(LEAF, {"LEAF_SAMPLES", mutant}, 1);
+    std::vector<std::string> defines = {"LEAF_SAMPLES", mutant};
+    if (as_a_wall) defines = {"LEAF_SAMPLES", "MUTANT_LEAF_WHOLE_FRONT", "MUTANT_LEAF_BACK_DARK"};
+    const bool ran = Pass(LEAF, defines, 1);
     look_away_ = false;
     picture_.path_bounces = 1;
     if (!ran) return Check(false, test + ": the pass");
     const std::vector<Row4> rows = picture_.Rows(PICTURE_PIXELS * ROWS);
-    for (const bool behind : {false, true}) {
+    struct Part {
+      bool behind;
+      float side;  // of the sheet that is seen: 0 both
+    };
+    for (const auto& [behind, side] : {Part{false, 0.f}, Part{true, 0.f}, Part{false, -1.f}, Part{false, 1.f}}) {
       if (behind && (!by_sun || !mutant.empty())) continue;
+      if (side == 0.f ? as_a_wall : (by_sun || !(mutant.empty() || as_a_wall))) continue;
       size_t points = 0;
       double passed = 0.;
       std::array<double, 4> sheet = {};
@@ -91,7 +102,7 @@ class LeafTest {
       std::array<double, 4> turned = {};
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
         const Row4* const row = &rows[pixel * ROWS];
-        if (row[0][0] == 0.f || (row[0][1] != 0.f) != behind) continue;
+        if (row[0][0] == 0.f || (row[0][1] != 0.f) != behind || (side != 0.f && row[1][3] != side)) continue;
         ++points;
         passed += row[0][2] / 64.;
         for (size_t who = 0; who < 3; ++who) {
@@ -113,9 +124,13 @@ class LeafTest {
         if ((who % 2 == 1 && kind.real) || (who >= 2 && !by_sun && !mutant.empty())) continue;
         const double expected = (solid[who] * (1. - through)) + (turned[who] * through);
         const double ratio = sheet[who] / expected;
-        const std::string text = std::format("{}, {}, {}: {:.4f} of what its draws give ({:.4f} of them pass through, {} points)", test, !by_sun ? "on both sides" : (behind ? "from behind" : "in front"), NAMES[who], ratio, through, points);
-        const bool enough = points >= 10'000 && expected > 0. && (by_sun || std::min(solid[who], turned[who]) >= 0.8 * std::max(solid[who], turned[who]));
-        const bool caught = (mutant == "MUTANT_LEAF_WHOLE_FRONT") ? ratio > (by_sun ? 1.3 : 1.2) : ratio < 0.8;
+        const char* seen = behind ? "from behind" : "in front";
+        if (!by_sun) seen = (side == 0.f) ? "on both sides" : ((side < 0.f) ? "on the left side" : "on the right side");
+        const std::string text = std::format("{}, {}, {}: {:.4f} of what its draws give ({:.4f} of them pass through, {} points)", test, seen, NAMES[who], ratio, through, points);
+        const bool enough = points >= 10'000 && expected > 0. && (by_sun || side != 0.f || std::min(solid[who], turned[who]) >= 0.8 * std::max(solid[who], turned[who]));
+        bool caught = ratio < 0.8;
+        if (mutant == "MUTANT_LEAF_WHOLE_FRONT") caught = ratio > (by_sun ? 1.3 : 1.2);
+        if (as_a_wall) caught = std::abs(ratio - 1.) > 0.04;
         Check(enough && (mutant.empty() ? std::abs(ratio - 1.) <= 0.01 : caught), text);
       }
     }

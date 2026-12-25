@@ -2255,12 +2255,13 @@ int main(int argc, char** argv) {
       return regir;
     };
     // `root` another repository (before R-2379: uniform candidates, no powers); empty: this one.
-    const auto torch = [&](const std::string& root, const Shader& powers_build, const std::array<std::string, 2>& change, const Cells& scene, Torch* found) {
+    const auto torch = [&](const std::string& root, const Shader& powers_build, const std::array<std::string, 2>& change, const Cells& scene, Torch* found, const std::vector<std::wstring>& more = {}) {
       const bool by_power = root.empty();
       Shader build = {.file = L"rt_regir_presample.hlsl", .defines = {}, .repository = root};
       Shader paths = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
                       .defines = {L"PROBE_TORCH", L"BLOCK_FRAMES=" + std::to_wstring(BLOCK_FRAMES)}, .repository = root};
       if (by_power) paths.defines.emplace_back(L"PROBE_LIST");
+      paths.defines.insert(paths.defines.end(), more.begin(), more.end());
       if (!change[0].empty()) build.mutant = {BRIDGE, change[0], change[1]};
       Pass cells_pass;
       Pass torch_pass;
@@ -2368,6 +2369,18 @@ int main(int argc, char** argv) {
       part17 = part17 && caught;
       std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 3)\n", caught ? "PASS" : "FAIL",
                   lights_left_out, left_out.mean, left_out.error);
+    }
+    // The same pick at a cloth (di_probe.hlsl PROBE_LEAF): its side, its share, its ray's start. Without the walls the faults give 0.83,
+    // 1.44 and 1.17 of the sum.
+    for (const std::wstring fault : {L"", L"MUTANT_LEAF_BACK_DARK", L"MUTANT_LEAF_WHOLE_FRONT", L"MUTANT_LEAF_TORCH_START"}) {
+      std::vector<std::wstring> more = {L"PROBE_LEAF"};
+      if (!fault.empty()) more.push_back(fault);
+      Torch cloth;
+      CHECK(torch({}, powers_shader, {}, {0.5f, 1.7f, 128}, &cloth, more));
+      const bool passed = fault.empty() ? (std::abs(cloth.mean - 1.0) <= 3.0 * cloth.error && 3.0 * cloth.error <= 0.005) : (std::abs(cloth.mean - 1.0) > 0.05);
+      part17 = part17 && passed;
+      std::printf("%s 17 at a cloth%s%ls: %.5f of the exact sum (standard error %.5f)%s\n", passed ? "PASS" : "FAIL", fault.empty() ? "" : ", fault ", fault.c_str(), cloth.mean,
+                  cloth.error, fault.empty() ? "" : "; must be off by over 0.05");
     }
     failures += part17 ? 0 : 1;
 
