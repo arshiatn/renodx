@@ -1398,6 +1398,7 @@ struct Runtime {
   uint64_t bounce_pt_tick = 0;
   uint32_t bounce_pt_full_asks = 0;
   std::array<uint32_t, 4> bounce_pt_form = {};
+  bool bounce_pt_short = false;  // its rows came back for want of room, not by time
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -6677,8 +6678,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       bounce_pt_full.store(true, std::memory_order_relaxed);
     } else if (now - runtime.bounce_pt_tick > 1000) {  // a menu stood between
       runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+    } else if (runtime.bounce_pt_short && !runtime.unified_no_room) {  // the helper sees room: asked at every pixel once more
+      runtime.bounce_pt_short = false;
+      runtime.bounce_pt_full_asks = 0;
+      runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+      bounce_pt_full.store(true, std::memory_order_relaxed);
     } else if (runtime.bounce_pt_full_asks >= BOUNCE_PT_ANSWER_FRAMES && (runtime.unified_no_room || now >= runtime.bounce_pt_until)) {
       if (bounce_pt_full.exchange(false, std::memory_order_relaxed)) {
+        runtime.bounce_pt_short = runtime.unified_no_room;
         renodx::utils::log::w("[Total War] ", pt_name, ": ", (runtime.unified_no_room ? "too little free video memory" : "it does not run"),
                               ", the Light Bounce goes on at its own resolution.");
       }
