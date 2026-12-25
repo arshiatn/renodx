@@ -84,9 +84,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // degrees.
   picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
   picture_roughness[pixel] = 0.5f;
-  const int column = int(floor((position.x + 3.25f) / 1.3f));
-  if (surface_point.face_normal.y > 0.99f && abs(position.y) < 0.001f && column >= 0 && column < 5 && position.z >= 0.3f && position.z < 5.5f) {
-    const bool second = position.z >= 2.f;
+  const float3 on_map = GlobalPlace(position);
+  const int column = int(floor((on_map.x + 3.25f) / 1.3f));
+  if (surface_point.face_normal.y > 0.99f && abs(on_map.y) < 0.001f && column >= 0 && column < 5 && on_map.z >= 0.3f && on_map.z < 5.5f) {
+    const bool second = on_map.z >= 2.f;
     const uint rough_codes[4] = {0u, 13u, 77u, 224u};
     const bool turned = second && column == 4;
     const bool dark = !second && column == 4;

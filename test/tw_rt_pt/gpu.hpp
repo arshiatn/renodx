@@ -14,6 +14,7 @@
 #include <dxgi1_6.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -46,6 +47,44 @@ struct Kernel {
   ComPtr<ID3D12ShaderReflection> reflection;
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> pipeline;
+};
+
+// A planted fault: `from`, which stands once in an included file, and what stands there instead.
+struct TextChange {
+  std::string file;
+  std::string from;
+  std::string to;
+};
+class ChangedIncludes final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  ChangedIncludes(IDxcUtils* utils, IDxcIncludeHandler* files, const std::vector<TextChange>& changes) : utils_(utils), files_(files), changes_(changes) {}
+
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlob> loaded;
+    if (const HRESULT found = files_->LoadSource(name, &loaded); FAILED(found)) return found;
+    const std::string file = std::filesystem::path(name).filename().string();
+    std::string text(static_cast<const char*>(loaded->GetBufferPointer()), loaded->GetBufferSize());
+    bool changed = false;
+    for (const TextChange& change : changes_) {
+      if (change.file != file) continue;
+      const size_t at = text.find(change.from);
+      if (at == std::string::npos || text.find(change.from, at + 1) != std::string::npos) {
+        std::printf("not once in %s: %s\n", file.c_str(), change.from.c_str());
+        return E_FAIL;
+      }
+      text.replace(at, change.from.size(), change.to);
+      changed = true;
+    }
+    if (!changed) return loaded.CopyTo(source);
+    ComPtr<IDxcBlobEncoding> written;
+    const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &written);
+    return FAILED(made) ? made : written.CopyTo(IID_PPV_ARGS(source));
+  }
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+  std::vector<TextChange> changes_;
 };
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
@@ -231,7 +270,7 @@ class Gpu {
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
   // what its reflection names.
-  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
+  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const std::vector<TextChange>& changes = {}) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
@@ -253,7 +292,8 @@ class Gpu {
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {

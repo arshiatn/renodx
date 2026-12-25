@@ -35,6 +35,7 @@
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
+#include "../tw_haze_curve.hpp"
 #include "./gpu.hpp"
 
 namespace tw_rt_pt {
@@ -226,6 +227,8 @@ class Picture {
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
+  std::vector<TextChange> changes;    // and with these planted faults
+  std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: no `fog_sky`)
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
@@ -324,10 +327,11 @@ class Picture {
     }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
+    for (const TextChange& change : changes) name += " " + change.from + change.to;
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, file.empty() ? std::vector<TextChange>{} : changes)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -337,18 +341,22 @@ class Picture {
     if (sky_cube) {
       for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
     }
+    if (haze) {
+      std::ranges::copy(*haze, sun.begin() + tw_haze::FOG_TEXEL);
+    }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
     constexpr uint32_t PATH_LIGHT = 256;
     constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
+    constexpr uint32_t PATH_REFLECT_FOG = 16384;
     constexpr uint32_t PATH_AMBIENT = 262144;
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | (haze ? PATH_REFLECT_FOG : 0u),
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);

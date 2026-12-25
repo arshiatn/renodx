@@ -62,6 +62,9 @@
 // 21, 22. Parts 14 and 15 with the places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter
 //    pixel (2.5 mm here) off a scene that lies where it is drawn, the same bars, and a body that comes 4 mm a frame: past the new start, less
 //    than half of the old one's 13 mm.
+// 23. The game's haze (R-2855): the furnace under a ceiling 6 m up with the battle fog on each first part, against the test's own sums over
+//    each texel's way from the camera and its rays'; and the copy the reflections take holds the bytes of a frame without the haze, for
+//    they put it on that light themselves.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -97,6 +100,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
+#include "../tw_haze_curve.hpp"
 #include "../tw_shader_cache.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -122,6 +126,7 @@ constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_REUSE = 1024u;
 constexpr uint32_t PATH_REUSE_HISTORY = 2048u;
 constexpr uint32_t PATH_REUSE_PARITY = 4096u;
+constexpr uint32_t PATH_REFLECT_FOG = 16384u;
 constexpr uint32_t PATH_AMBIENT = 262144u;
 constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
@@ -681,6 +686,14 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> guide_specular = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> render_motion = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
   const ComPtr<ID3D12Resource> sun = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> fog_sky = [&] {  // the fog's cube, black; without one there is no haze
+    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 1, .Height = 1, .DepthOrArraySize = 6, .MipLevels = 1,
+                                      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
+    ComPtr<ID3D12Resource> cube;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&cube));
+    return cube;
+  }();
   const ComPtr<ID3D12Resource> reservoirs = buffer(uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers * sizeof(RTXDI_PackedGIReservoir),
                                                    D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   const ComPtr<ID3D12Resource> offsets = buffer(uint64_t{OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -692,6 +705,10 @@ int main(int argc, char** argv) {
   sun_texels[5] = {10.f, 10.f, 10.f, 1.f};
   sun_texels[6] = {2.f, 2.f, 2.f, 1.f};
   sun_texels[4].w = 1.44f;
+  for (size_t texel = 0; texel < tw_haze::MISTY_HIGH.size(); ++texel) {  // read with PATH_REFLECT_FOG alone
+    const auto& [x, y, z, w] = tw_haze::MISTY_HIGH[texel];
+    sun_texels[tw_haze::FOG_TEXEL + texel] = {x, y, z, w};
+  }
   {
     std::vector<uint8_t> pairs(offset_table.size());
     rtxdi::FillNeighborOffsetBuffer(pairs.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
@@ -720,6 +737,7 @@ int main(int argc, char** argv) {
            {"guide_specular_albedo", {guide_specular.Get()}},
            {"render_motion", {render_motion.Get()}},
            {"sun", {sun.Get()}},
+           {"fog_sky", {fog_sky.Get()}},
            {"gi_reservoirs", {reservoirs.Get()}},
            {"gi_offsets", {offsets.Get()}}};
   // The ambient cube's light from `direction`, and the game's ambient on an open surface facing `normal` (rt_path.hlsli AmbientCube,
@@ -813,6 +831,7 @@ int main(int argc, char** argv) {
   const Scene ceiling = level_plane(1400.f, 2.f, 10.f, 1500.f);
   const Scene near_ceiling = level_plane(0.f, 2.f, 10.f, 1500.f);
   const Scene low_ceiling = level_plane(0.f, 0.1f, 10.f, 1500.f);
+  const Scene high_ceiling = level_plane(0.f, 6.f, 10.f, 3000.f);
   const Scene card = level_plane(0.f, 1.f, 10.f, 1500.f);
   const Scene high_card = level_plane(0.f, 110.f, 10.f, 1500.f);  // over the texels' own samples, 100 m up
   const Scene grass = level_plane(0.f, 0.1f, 10.f, 1500.f, 0x20);        // rt_scene.hlsli GRASS_STILL's
@@ -838,6 +857,7 @@ int main(int argc, char** argv) {
     bool ray_traced = false;                // the ray-traced bias correction
     bool from_eye = false;                  // places from the camera (at CAMERA_HEIGHT), the scene too
     bool history = true;
+    bool haze = false;                      // the game's fog on the first parts (PATH_REFLECT_FOG)
     float plant = 1.f;
     std::array<float, 3> direction = {0.f, 1.f, 0.f};
     std::array<float, 3> light = {1.f, 1.f, 1.f};
@@ -929,7 +949,8 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
       set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
       set(pass, "Paths", "bounce_scale", SCALE);
-      set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u));
+      set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u)
+                                               | (step.haze ? PATH_REFLECT_FOG : 0u));
       set(pass, "Paths", "bounce_range", step.range);
       set(pass, "Paths", "sky_range", step.range);
       if (pass != &made) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
@@ -1047,6 +1068,34 @@ int main(int argc, char** argv) {
     const double under_low = mean_bounce();
     std::printf("   the sky %.5f, the ceiling %.5f, at the origin %.5f (Ray Traced %.5f), 0.1 m up %.5f (1 +- %.3f)\n", sky, under, under_near, under_traced, under_low, FURNACE_TOLERANCE);
     return std::ranges::all_of(std::array{sky, under, under_near, under_traced, under_low}, [](double mean) { return std::abs(mean - 1.0) <= FURNACE_TOLERANCE; });
+  };
+  const auto part_haze = [&]() {
+    double known = 0.0;
+    size_t counted = 0;
+    for (size_t index = 0; index < TEXELS; index += 1009, ++counted) {
+      const std::array<double, 3> place = {LEFT + ((static_cast<double>(index % BOUNCE_WIDTH) + 0.5) * TEXEL), 0.0, (static_cast<double>(index / BOUNCE_WIDTH) + 0.5) * TEXEL};
+      known += tw_haze::ArrivingFromPlane(tw_haze::MISTY_HIGH, {0.0, CAMERA_HEIGHT, 0.0}, place, 6.0, 1.0);
+    }
+    known /= static_cast<double>(counted);
+    const double basic = furnace(high_ceiling, {.sample = Sample::Ceiling, .haze = true, .ceiling = 6.f});
+    const double traced = furnace(high_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .haze = true, .ceiling = 6.f});
+    // One frame's samples twice, the haze off and on.
+    std::array<std::vector<Float4>, 2> places;
+    std::array<std::vector<std::array<uint32_t, 4>>, 2> lights;
+    for (const bool haze : {false, true}) {
+      frame = 100;
+      const uint32_t kept_set = run_frame(high_ceiling, {.sample = Sample::Ceiling, .history = false, .haze = haze, .ceiling = 6.f});
+      read(samples[kept_set].Get(), &places[haze ? 1 : 0]);
+      read(data[kept_set].Get(), &lights[haze ? 1 : 0]);
+    }
+    size_t other = 0;
+    size_t lit = 0;
+    for (size_t index = 0; index < TEXELS; ++index) {
+      lit += (places[0][index].w > 0.f) ? 1 : 0;
+      other += (std::memcmp(&places[0][index], &places[1][index], sizeof(Float4)) != 0 || lights[0][index] != lights[1][index]) ? 1 : 0;
+    }
+    std::printf("   the ceiling through the haze %.5f (Ray Traced %.5f), known %.5f (+- 1 %%); the reflections' copy: %zu of %zu lit texels other than without it\n", basic, traced, known, other, lit);
+    return std::abs((basic / known) - 1.0) <= 0.01 && std::abs((traced / known) - 1.0) <= 0.01 && known > 1.1 && lit > TEXELS / 2 && other == 0;
   };
   const auto part_motion = [&]() {
     // The share of the inner texels that hold last frame's sample of the texel the permutation names around `motion` (texels) from
@@ -1908,7 +1957,7 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 23> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 24> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1930,7 +1979,8 @@ int main(int argc, char** argv) {
                                                                                {"19 the tests' arm", part_fresh},
                                                                                {"20 NRD's hit distances", part_nrd_distances},
                                                                                {"21 beside a plate, places from the eye", part_plate_eye},
-                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye}}};
+                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye},
+                                                                               {"23 the furnace through the game's haze", part_haze}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1984,6 +2034,14 @@ int main(int argc, char** argv) {
       {"2e the light faded from near", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return (sample_distance > FirstRange()) ? 0.f : light * ContactShade(sample_distance);", 2},
       {"2e no reach", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return light;", 7},
       {"2e the sky without the receiver's calibration", "rt_gi_bridge.hlsli", "return light * SkyCalibration(surface.normal);", "return light;", 10},
+      {"2g the haze's own light left out", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
+       "return there * FogBetween(surface.position, surface.position + direction * sample_distance, true).left;", 23},
+      {"2g the haze's dimming left out", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
+       "return there + FogBetween(surface.position, surface.position + direction * sample_distance, true).light;", 23},
+      {"2g the haze as if nobody saw the surface", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
+       "const FogOnWay fog = FogBetween(surface.position, surface.position + direction * sample_distance, false);\n  return there * fog.left + fog.light;", 23},
+      {"2g the haze in the reflections' copy", "rt_gi_temporal.hlsl", "GiLightAt(surface, filtered.radiance, sample_distance)",
+       "GiLightShown(surface, filtered.radiance, (EyePlace(filtered.position) - surface.position) / sample_distance, sample_distance)", 23},
       {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},
       {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 10},
       {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && ", "", 7},

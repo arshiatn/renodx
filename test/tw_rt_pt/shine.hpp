@@ -13,6 +13,12 @@
 // the hit distance of a pixel's own draw told for the path it took. The kernels without the shine's code (PT_MATTE) give every bit of
 // the whole ones' in a frame without it; planted fault: a frame with it runs them.
 //
+// The part `haze` (R-2673): the same room through the game's battle fog on every part of a path, every reuse on. Paths of three
+// surfaces of 0.5 with a light of 0.5 under a fog that leaves half of a later part's light and adds 1.5 (tw_haze_curve.hpp HALF): 1.59375
+// from everywhere, a mirror's 1.6484375. Paths of one surface with a light of 1 under MISTY: the test's own sums of the curve over the
+// directions, its places from the map's origin and from the camera. Planted faults: the haze's own light or its dimming left out, a part
+// past the kept point dimmed with the path's weight, a reuse that forgets the way's haze, the first part taken for a later one.
+//
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
 // reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
 // the paths a frame: the faint tiles' shine is 4 % of the light in a few of the draws, too noisy for LIMIT in 640 times at 256 x 144.
@@ -29,12 +35,14 @@
 #include <cstring>
 #include <format>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../tw_haze_curve.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -48,14 +56,7 @@ class ShineTest {
   ShineTest(Gpu* gpu, std::string repository, std::string include, uint32_t set) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)), first_index_(500'000 + (set * 8 * 65'536)) {}
 
   void Run() {
-    // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
-    environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
-    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
-    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
-    namespace table = twattila::dlaa_helper::lobe_weight;
-    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
-    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
-    if (!gpu_->Execute()) return Check(false, "Shine: the cube");
+    if (!Tables()) return Check(false, "Shine: the cube");
     if (!LARGE_PICTURE) {
       SumsAgree();
     }
@@ -76,13 +77,56 @@ class ShineTest {
     KeepsItsHistory();
     TellsItsDistance();
     OntoItself();
-    MatteKernels();
+    MatteKernels(std::nullopt);
+  }
+
+  // The part `haze`.
+  void RunHaze() {
+    if (!Tables()) return Check(false, "Haze: the cube");
+    const std::string bridge = "rt_rtxdi_pt_bridge.hlsli";
+    const TextChange target = {bridge, "left = FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left;", "left = 1.f;"};
+    const Case three = {.name = "a room through haze, three surfaces", .room = true, .haze = tw_haze::HALF, .surfaces = 3};
+    const Case bent = {.name = "a room through haze that bends with the way", .room = true, .haze = tw_haze::MISTY};
+    Judge(three);
+    Case look = three;
+    look.name += ", Game's Look";
+    look.whole = false;
+    Judge(look);
+    Judge(bent);
+    Case from_eye = bent;
+    from_eye.name += ", places from the camera";
+    from_eye.from_eye = true;
+    Judge(from_eye);
+    const auto faulty = [this](Case at, const std::string& name, const std::vector<TextChange>& changes) {
+      at.mutant = name;
+      at.changes = changes;
+      Judge(at);
+    };
+    faulty(three, "FAULT_HAZE_NOT_ITS_LIGHT", {{bridge, "const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light;", "const float3 own = 0.f;"}});
+    faulty(three, "FAULT_HAZE_NOT_DIMMED", {target, {bridge, "suffix_left *= fog.left;", ""}, {bridge, "ctx.MultiplyPathThroughput(fog.left);", ""}});
+    faulty(three, "FAULT_HAZE_SUFFIX_IN_WEIGHT", {{bridge, "if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {", "if (false) {"}});
+    faulty(bent, "FAULT_HAZE_NOT_IN_TARGET", {target});
+    faulty(bent, "FAULT_HAZE_FIRST_PART_LATER", {{target.file, target.from, "left = FogBetween(PT_LEAVING_PLACE(surface), position, false).left;"},
+                                                {bridge, "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary)", "FogBetween(PT_LEAVING_PLACE(from), surface_point.position, false)"}});
+    MatteKernels(tw_haze::MISTY);
   }
 
  private:
   using Vector = std::array<double, 3>;
+  // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
+  bool Tables() {
+    environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
+    namespace table = twattila::dlaa_helper::lobe_weight;
+    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
+    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
+    return gpu_->Execute();
+  }
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;
+  static constexpr Vector ROOM_LOW = {-8., 0., -4.};  // Picture::CreateRoom
+  static constexpr Vector ROOM_HIGH = {8., 6., 10.};
   // The standard error a tile's light is judged with. At 1280 x 720 two sets of seeds then differ by less than a third of LIMIT: that is
   // 2.4 times their difference's own error, 0.0014.
   static constexpr double NOISE = LARGE_PICTURE ? 0.001 : LIMIT / 3.;
@@ -101,6 +145,20 @@ class ShineTest {
     bool room = false;
     bool whole = true;  // PT_SHINE_WHOLE
     std::string mutant;
+    std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
+    uint32_t surfaces = 1;                            // of a path in the room: of 0.5 with a light of 0.5 where there are more
+    bool from_eye = false;                            // the shaders' places from the camera
+    std::vector<TextChange> changes = {};             // `mutant`'s
+
+    // The haze's light changes with the direction: summed, but for a mirror, whose path goes on.
+    bool Bent() const { return haze && *haze != tw_haze::HALF; }
+    double Colour() const { return (surfaces > 1) ? 0.5 : 1.; }
+    // What arrives from every wall of the room, by a path of `count` surfaces.
+    double Light(uint32_t count) const {
+      double light = Colour();
+      for (uint32_t surface = 1; surface < count; ++surface) light = Colour() * (1. + (haze ? (0.5 * light) + 1.5 : light));
+      return light;
+    }
   };
   // What a pixel sends of a light of 1 from everywhere above the ground.
   struct Sent {
@@ -135,7 +193,9 @@ class ShineTest {
   // STEPS x STEPS half vectors spaced by the facets' own density, closer toward the grazing ones, where the lobe bends most (evenly
   // spaced, 100 x 100 were 0.14 % over at F0 1 and roughness 0.3); the matte part as many directions spaced by the cosine. The ground's
   // plane lets nothing through from below. RTXPT's lobe (material_shine.hlsli), written again from its papers.
-  static Sent SentBy(const Vector& drawn, const Vector& view, double roughness, double f0, uint32_t steps) {
+  // `light`: what arrives from a direction.
+  template <typename Light>
+  static Sent SentBy(const Vector& drawn, const Vector& view, double roughness, double f0, uint32_t steps, const Light& light) {
     const Vector normal = LobeNormalOf(drawn, view);
     const Vector other = (std::abs(normal[0]) < 0.9) ? Vector{1., 0., 0.} : Vector{0., 0., 1.};
     Vector across = {(normal[1] * other[2]) - (normal[2] * other[1]), (normal[2] * other[0]) - (normal[0] * other[2]), (normal[0] * other[1]) - (normal[1] * other[0])};
@@ -143,7 +203,11 @@ class ShineTest {
     for (double& part : across) part /= length;
     const Vector along = {(normal[1] * across[2]) - (normal[2] * across[1]), (normal[2] * across[0]) - (normal[0] * across[2]), (normal[0] * across[1]) - (normal[1] * across[0])};
     const Vector v = {Dot(view, across), Dot(view, along), Dot(view, normal)};
-    const auto height = [&](const Vector& l) { return (l[0] * across[1]) + (l[1] * along[1]) + (l[2] * normal[1]); };
+    const auto in_room = [&](const Vector& l) {
+      Vector way;
+      for (size_t axis = 0; axis < 3; ++axis) way[axis] = (l[0] * across[axis]) + (l[1] * along[axis]) + (l[2] * normal[axis]);
+      return way;
+    };
     const auto fresnel = [&](double cosine) { return f0 + ((std::min(50. * f0, 1.) - f0) * std::pow(1. - cosine, 5.)); };
     const double alpha = roughness * roughness;
     const bool mirror = roughness < 0.04;
@@ -158,7 +222,8 @@ class ShineTest {
       for (uint32_t column = 0; column < steps; ++column) {
         const double angle = (column + 0.5) * 2. * 3.14159265358979 / steps;
         const double matte_sine = std::sqrt(share);
-        sent.matte += (height({matte_sine * std::cos(angle), matte_sine * std::sin(angle), rest}) > 0.) ? part : 0.;
+        const Vector matte_way = in_room({matte_sine * std::cos(angle), matte_sine * std::sin(angle), rest});
+        sent.matte += (matte_way[1] > 0.) ? part * light(matte_way) : 0.;
         if (mirror) continue;
         const double facet = std::sqrt((1. - share) / (1. + (((alpha * alpha) - 1.) * share)));
         const double sine = std::sqrt(std::max(1. - (facet * facet), 0.));
@@ -168,9 +233,11 @@ class ShineTest {
         if (v_dot_h <= 0. || l[2] < 1e-6) continue;
         const double weight = part * v_dot_h / ((1. + masking(v[2]) + masking(l[2])) * v[2] * facet);
         whole_lobe += weight;
-        if (height(l) <= 0.) continue;
-        sent.shine += weight * bounces * fresnel(v_dot_h);
-        sent.look += weight;
+        const Vector way = in_room(l);
+        if (way[1] <= 0.) continue;
+        const double arriving = light(way);
+        sent.shine += weight * bounces * fresnel(v_dot_h) * arriving;
+        sent.look += weight * arriving;
       }
     }
     const double count = double{static_cast<double>(steps)} * steps;
@@ -188,8 +255,8 @@ class ShineTest {
         for (const double z : {-0.5, -1.2}) {
           const double length = std::sqrt(1.09 + (z * z));
           const Vector view = {0.3 / length, 1. / length, z / length};
-          const Sent few = SentBy(normal, view, roughness, 0.04, 100);
-          const Sent many = SentBy(normal, view, roughness, 0.04, 400);
+          const Sent few = SentBy(normal, view, roughness, 0.04, 100, [](const Vector&) { return 1.; });
+          const Sent many = SentBy(normal, view, roughness, 0.04, 400, [](const Vector&) { return 1.; });
           for (const auto& [a, b] : {std::pair{few.matte, many.matte}, std::pair{few.shine, many.shine}, std::pair{few.look, many.look}}) worst = std::max(worst, std::abs((a / b) - 1.));
         }
       }
@@ -207,7 +274,12 @@ class ShineTest {
     picture->more_defines = {"PICTURE_FLAT", "PICTURE_SHINE"};
     if (at.room) {
       picture->module_defines = {"PATH_PROBE", "PT_TEST_FURNACE"};
-      picture->probe_mode = 19u | (200u << 16);  // rt_path.hlsli PROBE_FURNACE, a light of 1
+      picture->probe_mode = 19u | (static_cast<uint32_t>(200. * at.Colour()) << 16);  // rt_path.hlsli PROBE_FURNACE, a light and a colour
+    }
+    picture->haze = at.haze;
+    picture->changes = at.changes;
+    if (at.from_eye) {
+      picture->scene_eye = CameraAt(FRAMES - 1).eye;
     }
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
@@ -219,7 +291,7 @@ class ShineTest {
     chain->frame.lobes = true;
     chain->frame.shine_whole = at.whole;
     chain->frame.sky_first = !at.room;
-    twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain->frame);
+    twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, at.surfaces, &chain->frame);
     chain->frame.arm = PtArm::UNBIASED;
   }
 
@@ -270,6 +342,11 @@ class ShineTest {
       const std::vector<float> distances = picture.HitDistance();
       if (seeds == 0) {
         positions = picture.Positions();
+        if (at.from_eye) {
+          for (Row4& position : positions) {
+            for (size_t axis = 0; axis < 3; ++axis) position[axis] += last.eye[axis];
+          }
+        }
         const std::vector<Row4> normals = picture.Normals();
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
@@ -280,11 +357,29 @@ class ShineTest {
           for (double& part : view) part /= length;
           return view;
         };
+        // Of the light of 1 a wall of the room sends to a pixel's surface, what arrives through haze.
+        const auto through_haze = [&](size_t pixel) {
+          const Vector from = {positions[pixel][0], positions[pixel][1], positions[pixel][2]};
+          return [&at, &last, from](const Vector& way) {
+            double leg = 1e9;
+            for (size_t axis = 0; axis < 3; ++axis) {
+              if (std::abs(way[axis]) > 1e-9) leg = std::min(leg, ((way[axis] > 0. ? ROOM_HIGH : ROOM_LOW)[axis] - from[axis]) / way[axis]);
+            }
+            return tw_haze::Arriving(*at.haze, {last.eye[0], last.eye[1], last.eye[2]}, from, {from[0] + (leg * way[0]), from[1] + (leg * way[1]), from[2] + (leg * way[2])}, 1.);
+          };
+        };
+        constexpr uint32_t HAZE_STEPS = 50;  // the curve is smooth: as good as 200 (SumsAgree's room)
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           const size_t region = RegionOf(positions[pixel]);
           if (region == REGIONS) continue;
           const Vector view = view_from(pixel);
           Sent sent = {.matte = 1.};
+          if (region == GROUND && at.Bent()) {
+            sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, through_haze(pixel));
+            sent.shine = 0.;
+          } else if (region == GROUND) {
+            sent.matte = at.room ? at.Light(at.surfaces) : 1.;
+          }
           if (region != GROUND) {
             // At 1280 x 720 a block of 5 x 5 pixels of one tile takes its middle one's sums: over it they are as good as straight.
             constexpr size_t BLOCK = LARGE_PICTURE ? 5 : 1;
@@ -292,13 +387,21 @@ class ShineTest {
             const size_t middle_y = (pixel / PICTURE_WIDTH / BLOCK * BLOCK) + (BLOCK / 2);
             const size_t middle = (middle_y * PICTURE_WIDTH) + middle_x;
             const size_t summed = (RegionOf(positions[middle]) == region) ? middle : pixel;
-            const auto [known, fresh] = sums_.try_emplace({summed, region});
-            if (fresh) {
-              known->second = SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), 100);
+            const auto sum = [&](uint32_t steps, const auto& light) {
+              return SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), steps, light);
+            };
+            if (at.Bent()) {
+              sent = sum(HAZE_STEPS, through_haze(summed));
+            } else {
+              const auto [known, fresh] = sums_.try_emplace({summed, region});
+              if (fresh) {
+                known->second = sum(100, [](const Vector&) { return 1.; });
+              }
+              sent = known->second;
+              sent.matte *= at.room ? at.Light(at.surfaces) : 1.;
             }
-            sent = known->second;
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
-            const double light = at.room ? (roughness[pixel] == 0 ? 2. : 1.) : 2.;
+            const double light = !at.room ? 2. : at.Bent() ? 1. : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0));
             sent.shine = light * (at.whole ? sent.shine : sent.look);
           }
           of[pixel].push_back(region);
@@ -364,6 +467,7 @@ class ShineTest {
       const bool alone = region >= MIRROR && region < TILES - 1;  // no base colour, no matte light
       for (const bool shine : {false, true}) {
         if (shine ? region == GROUND : alone) continue;
+        if (shine && at.Bent() && (region == 0 || region == MIRROR || region == STEEP)) continue;  // no sum for a mirror's second way
         const double expected = shine ? seen.expected.shine : seen.expected.matte;
         const Mean mean = MeanOf(shine ? seen.shine : seen.matte);
         const double share = mean.value / expected;
@@ -390,6 +494,9 @@ class ShineTest {
         } else if (at.mutant == "MUTANT_SHINE_PRESET_CUT" && region == DARK) {
           ++looked_at;
           caught += (share < 0.5) ? 1 : 0;
+        } else if (!at.changes.empty() && region == GROUND) {
+          ++looked_at;
+          caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
         }
       }
     }
@@ -575,9 +682,11 @@ class ShineTest {
 
   // A frame without the shine runs kernels without its code (rt_pt_common.hlsli PT_MATTE). The tiles keep their F0, the lamps, the sun and
   // the sky are lit, all presets, the shipped decorrelation: all that a frame leaves must be the whole kernels', bit for bit.
-  void MatteKernels() const {
+  // With `haze`, in the room and with three surfaces: its sums stand in another order there, so the lights may part by the last bits, and a
+  // reuse's choice by them: no pixel in a thousand by more than 0.1 %.
+  void MatteKernels(const std::optional<tw_haze::Fog>& haze) const {
     using twattila::dlaa_helper::PtQuality;
-    const Case at = {.name = "the kernels without its code"};
+    const Case at = {.name = "the kernels without its code", .room = haze.has_value(), .haze = haze, .surfaces = haze ? 3u : 1u};
     for (const bool shines : {false, true}) {  // true: the planted fault, a frame with the shine runs them too
       for (const auto& [quality, preset] : {std::pair{PtQuality::MEDIUM, "Medium"}, std::pair{PtQuality::FAST, "Fast"}, std::pair{PtQuality::ULTRA, "Ultra"}}) {
         struct Left {
@@ -599,7 +708,7 @@ class ShineTest {
           Set(at, &chain);
           chain.frame.lobes = shines;
           chain.frame.shine_whole = shines;
-          twattila::dlaa_helper::SetPtQuality(quality, 1, &chain.frame);
+          twattila::dlaa_helper::SetPtQuality(quality, at.surfaces, &chain.frame);
           chain.frame.arm = PtArm::SHIPPED;
           chain.Restart(500'000);
           for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
@@ -613,6 +722,7 @@ class ShineTest {
         const auto& [whole, without] = left;
         size_t lit = 0;
         size_t other = 0;
+        size_t apart = 0;  // by more than 0.1 % of the light
         double most = 0.;  // of the light, the largest change
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           lit += (whole.bounce[pixel][1] > 0.f) ? 1 : 0;
@@ -622,10 +732,12 @@ class ShineTest {
                             && std::memcmp(&whole.stored[pixel], &without.stored[pixel], sizeof(Stored)) == 0;
           if (same) continue;
           ++other;
-          most = std::max(most, std::abs(double{whole.bounce[pixel][1]} - without.bounce[pixel][1]));
+          const double change = std::abs(double{whole.bounce[pixel][1]} - without.bounce[pixel][1]);
+          apart += (change > 1e-3 * whole.bounce[pixel][1]) ? 1 : 0;
+          most = std::max(most, change);
         }
-        const std::string text = std::format("Shine, the kernels without its code, {}: {} of {} pixels differ from the whole kernels' ({} lit, the light by at most {:.2e})", preset, other, size_t{PICTURE_PIXELS}, lit, most);
-        Check(shines ? (other >= 10000) : (lit >= 10000 && other == 0), (shines ? "planted fault, they run with the shine on: " : "") + text);
+        const std::string text = std::format("{}, the kernels without the shine's code, {}: {} of {} pixels differ from the whole kernels' ({} lit, the light by at most {:.2e}, {} by more than 0.1 %)", haze ? "Haze" : "Shine", preset, other, size_t{PICTURE_PIXELS}, lit, most, apart);
+        Check(shines ? (other >= 10000) : (lit >= 10000 && (haze ? apart * 1000 <= lit : other == 0)), (shines ? "planted fault, they run with the shine on: " : "") + text);
       }
     }
   }

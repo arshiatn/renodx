@@ -31,14 +31,16 @@ namespace tw_rt_pt {
 
 class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
+  static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
 
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
-  // T-1.
-  bool StoredLight() {
-    const View view = {.name = "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES};
-    for (const std::string fault : {"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"}) {
+  // T-1; and once more through the game's haze, which halves the light of every part past the kept point.
+  bool StoredLight() { return StoredLight(std::nullopt, {"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"}) && StoredLight(tw_haze::HALF, {"LAB_KEPT_WAY_TRACED", HAZE_FORGOTTEN}); }
+  bool StoredLight(const std::optional<tw_haze::Fog>& haze, const std::vector<std::string>& faults) {
+    const View view = {.name = haze ? "last_still_haze" : "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .haze = haze};
+    for (const std::string& fault : faults) {
       Tally first;  // paths of last frame, by class
       Tally older;
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
@@ -60,9 +62,9 @@ class LastSceneLight {
         if (!ran) return false;
       }
       const bool good = fault == "LAB_KEPT_WAY_TRACED";
-      Check(good ? Whole(first, 6) : Missed(first), std::format("T-1 {}: light traced anew against the stored, paths of last frame:{} (report:{})", good ? "as built" : fault, Told(first), Told(head_on)));
+      Check(good ? Whole(first, 6) : Missed(first), std::format("T-1{} {}: light traced anew against the stored, paths of last frame:{} (report:{})", haze ? " through haze" : "", good ? "as built" : fault, Told(first), Told(head_on)));
       if (good) {
-        Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
+        Check(Whole(older, 1), std::format("T-1{}: paths traced anew before, 1e-6:{}", haze ? " through haze" : "", Told(older)));
       }
     }
     return true;
@@ -186,6 +188,9 @@ class LastSceneLight {
     }
     if (fault.starts_with("MUTANT")) {
       form.module_defines.emplace_back("LAB_KEPT_WAY_TRACED");
+    }
+    if (fault == HAZE_FORGOTTEN) {
+      form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};
     }
     return stage_->Play(view, form, start, frames, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain*) {
       if (number < JUDGED_FROM) return true;
