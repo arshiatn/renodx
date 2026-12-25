@@ -52,7 +52,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
   // The haze's own light waits in the two outputs for the last pass (rt_pt_final.hlsl), the matte one still with the base colour in it.
-  if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f);
+  if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = StoredHalf(float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f));
   if (PT_SHINE_ON) {
     if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);
 #if !defined(PT_MATTE)

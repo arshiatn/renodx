@@ -154,6 +154,7 @@ static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
 static const uint PATH_REFLECT_FOG = 16384u;            // the game's fog on every part of a path but the camera's own (FogBetween)
+static const uint PATH_REUSE_HAZE = 1024u;              // a reflections request's: this frame's reservoirs were chosen through the haze (the Light Bounce's PATH_REUSE: another request's word)
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
 // A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
@@ -4818,7 +4819,7 @@ void ReflectPixel(uint2 id) {
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && (Luminance(sample_light) > 0.f || (path_flags & PATH_REFLECT_FOG) != 0u)) {  // with haze RTXDI's passes keep a black sample too
+            && (Luminance(sample_light) > 0.f || (path_flags & PATH_REUSE_HAZE) != 0u)) {  // RTXDI's passes with the haze in their target keep a black sample too
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
