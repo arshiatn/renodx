@@ -633,7 +633,7 @@ void RefAddState(uint word, uint value) {
 // Returned: 0 that gap, 1 a surface, 2 one more than REF_OFF_PIXEL of the distance before or behind what the pixel shows (with grass in
 // the ray a blade the game faded or cut out there), told apart with a mask given by name or REF_GRASS_HITS: a judge leaves such pixels out.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
-// point without a triangle, PathTracerHelpers.hlsli:34-38).
+// point without a triangle, PathTracerHelpers.hlsli:34-38). `masked`: the met surface is a cut-out's (RECORD_MASKED).
 // [NV: the camera's ray against what the raster drew is right within 0.1 % of the distance: vk_lod_clusters
 // render_pathtrace_raygen.glsl:499 (--hybridmatchcheck).] A fixed length will not do: a place from the 24-bit depth is itself 2 cm off
 // at 156 m on Attila's maps and 23 cm at 1000 m (one depth step and the rounding of the game's clip z), under 0.1 % up to 7 km.
@@ -642,7 +642,8 @@ static const float REF_OFF_PIXEL = MUTANT_REF_OFF_PIXEL;
 #else
 static const float REF_OFF_PIXEL = 1e-3f;
 #endif
-uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
+uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, out bool masked,
+                inout uint overflow) {
   const float3 camera = Camera();
   const float3 to_surface = position.xyz - camera;
   const float3 direction = to_surface / max(length(to_surface), 1e-6f);
@@ -664,6 +665,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
 #endif
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
+  masked = met && ((records[record_index].z >> 16) & RECORD_MASKED) != 0u;
   if (!met) {
     surface_point.position = surface;
     surface_point.error_scale = length(eye.xyz) + max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
@@ -809,11 +811,25 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 #define REF_ROUTE_WHOLE false
 #endif
 
+// What the draw gave the primary surface, for its rays' starts: its triangle (NO_DRAWN_FACE: every ray leaves from the start), the start past
+// that triangle's far side, and whether the start is the drawn place itself (REF_SAME_START), which RayStart leaves.
+struct RefPrimaryStart {
+  DrawnFace face;
+  float3 behind;
+  bool at_place;
+};
+static const RefPrimaryStart REF_NO_PRIMARY = (RefPrimaryStart)0;
+float3 RefStartToward(float3 origin, RefPrimaryStart primary, float3 direction) {
+  if (primary.at_place) return RayStart(origin, primary.face, direction) + direction * RayBegin(primary.face, PATH_RAY_TMIN);  // (RefNearest begins at 0)
+  return UnderTriangle(primary.face, direction) ? primary.behind : origin;
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
 // (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
 // with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point.
-float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+// With `primary` what the draw gave a pixel's own surface counts: a light under a solid's triangle gives nothing, a plant's comes from the far side.
+float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, RefPrimaryStart primary, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
   [loop]
@@ -828,10 +844,21 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
     } else {
       arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     }
-    if (all(arriving <= 0.f)) continue;
-    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
+    if (all(arriving <= 0.f) || UnderFace(primary.face, direction)) continue;
+    float3 start = surface;
+    if (any(primary.face.normal != 0.f)) {  // aimed again from where the ray leaves
+      const float3 place = surface + direction * light_distance;
+      start = RefStartToward(surface, primary, direction);
+      direction = place - start;
+      light_distance = length(direction);
+      direction /= max(light_distance, 1e-6f);
+    }
+    if (RefLightReaches(index, start, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
   }
   return total;
+}
+float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+  return RefLights(surface, normal, whole, on_disk, u, REF_NO_PRIMARY, overflow);
 }
 
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)

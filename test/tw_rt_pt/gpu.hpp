@@ -48,6 +48,44 @@ struct Kernel {
   ComPtr<ID3D12PipelineState> pipeline;
 };
 
+// A planted fault: a text that stands once in the shader source `file`, and what a build reads there instead.
+struct Fault {
+  std::string file;
+  std::string from;
+  std::string to;
+};
+
+// dxc's files from disk, with a fault's text in its own.
+class FaultySources : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  FaultySources(IDxcUtils* utils, IDxcIncludeHandler* files, const Fault* fault) : utils_(utils), files_(files), fault_(fault) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlob> read;
+    if (const HRESULT loaded = files_->LoadSource(name, &read); FAILED(loaded)) return loaded;
+    if (fault_ == nullptr || !std::wstring(name).ends_with(std::wstring(fault_->file.begin(), fault_->file.end()))) {
+      *source = read.Detach();
+      return S_OK;
+    }
+    std::string text(static_cast<const char*>(read->GetBufferPointer()), read->GetBufferSize());
+    std::erase(text, '\r');
+    const size_t at = text.find(fault_->from);
+    if (at == std::string::npos || text.find(fault_->from, at + 1) != std::string::npos) {
+      std::printf("a planted fault's text is not once in %s: %s\n", fault_->file.c_str(), fault_->from.c_str());
+      return E_INVALIDARG;
+    }
+    text.replace(at, fault_->from.size(), fault_->to);
+    ComPtr<IDxcBlobEncoding> changed;
+    if (const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed); FAILED(made)) return made;
+    *source = changed.Detach();
+    return S_OK;
+  }
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+  const Fault* fault_;
+};
+
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
 // A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
@@ -231,7 +269,7 @@ class Gpu {
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
   // what its reflection names.
-  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
+  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const Fault* fault = nullptr) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
@@ -246,14 +284,15 @@ class Gpu {
       arguments.push_back(L"-D");
       arguments.push_back(define.c_str());
     }
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(utils_->LoadFile(wide_path.c_str(), nullptr, &source))) {
+    const ComPtr<FaultySources> sources = Microsoft::WRL::Make<FaultySources>(utils_.Get(), includes_.Get(), fault);
+    ComPtr<IDxcBlob> source;
+    if (FAILED(sources->LoadSource(wide_path.c_str(), &source))) {
       std::printf("no file %s\n", path.c_str());
       return false;
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), sources.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {

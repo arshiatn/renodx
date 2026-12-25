@@ -10,7 +10,9 @@
 // `ambient` (section 9's truth TN). Ours where RTXPT's scene is not this one:
 //   [OURS-2] leaves alpha-tested; grass only within GRASS_AMBIENT_RANGE inside Grass Shadow Range (rt_trace's rule);
 //   [OURS-3] smoke never occludes (NO_GRASS_SMOKE);
-//   [OURS-4] the start: StartPast(RayOrigin(...)) (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);
+//   [OURS-4] the start: where the draw gave its triangle the drawn place, left by vk_lod_clusters' offsetRay (rt_scene.hlsli RayStart), a solid's ray
+//            under that triangle blocked and counted, as RTXPT's, which meets it (:80-93); elsewhere StartPast(RayOrigin(...))
+//            (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);
 //   [OURS-5] the normal: the G-buffer's where the request carries this frame's guides [NV: :66], else the depth's
 //            (CONTROL_AO_HALF_DEPTH_NORMAL: always the depth's), turned to the side the camera sees as RTXPT's is (NrdNormal);
 //   [OURS-6] the hash: the helper's Random (pcg4d), white per texel and frame, lanes (h, frame, DIM_AO_HALF + 2r (+ 1));
@@ -54,9 +56,16 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #if defined(CONTROL_AO_HALF_START_NV)
   const float3 origin = position.xyz + normal * 0.01f;
+  const DrawnFace face = NO_DRAWN_FACE;
 #else
   const float4 start_place = StartPlace(position);
-  const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  const DrawnFace face = DrawnFaceAt(int2(pixel), start_place);
+  float3 origin;
+  if (any(face.normal != 0.f)) {
+    origin = PastHidden(start_place);
+  } else {
+    origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  }
 #endif
   uint escaped = 0u;
   bool card_asked = false;
@@ -68,9 +77,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     // raytrace_beauty_gi.rgen.hlsl:472-473], else the card blocks half of an upright blade's rays, whose normal is the ground's.
     // Every other ray as RTXPT's, from the one start, traced also where it points below the depth's plane (RTAOTrace.hlsl:80-93):
     // what no card is found at (a sail, grass past Grass Ray Tracing Range) is not dark for it.
-    float3 start = origin;
+    // Where the draw named the plant no ray asks for the card, and a solid's ray under its own triangle is blocked by it: no ray, it counts.
+    if (UnderFace(face, direction)) continue;
+    float3 start = RayStart(origin, face, direction);
 #if !defined(MUTANT_AO_HALF_ONE_START)
-    if (dot(depth_normal, direction) < 0.f) {
+    if (all(face.normal == 0.f) && dot(depth_normal, direction) < 0.f) {
       if (!card_asked) {
         card_asked = true;
         card = ShowsCard(position, LEAVES | GRASS | GRASS_STILL);
@@ -81,11 +92,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     RayDesc ao_ray;
     ao_ray.Origin = start;
     ao_ray.Direction = direction;
-    ao_ray.TMin = 0.f;
+    ao_ray.TMin = RayBegin(face, AMBIENT_RAY_TMIN);
     ao_ray.TMax = ambient_range;
     OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
     if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
       ++escaped;
     }
   }

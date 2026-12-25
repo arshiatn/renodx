@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -550,6 +551,7 @@ class TemporalTest {
   }
 
  private:
+  friend class FaceTest;  // its planes (faces.hpp)
   static void WithoutBoilingFilter(PtConstants* constants) { constants->restirPT.boilingFilter.enableBoilingFilter = 0; }
   static double Share(size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
   static bool Failed(const std::string& what) {
@@ -572,15 +574,57 @@ class TemporalTest {
     return axis != 3 && path.ReconnectionLength() == 2 && std::abs(std::bit_cast<float>(path.words[axis]) - position[axis]) < 1e-3f;
   }
 
-  // A matte primary surface has no face rule (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some of its paths end on it: their share, none
-  // where it shines, which brings NVIDIA's rule there too (a roughness of 0.5 and F0 0.04), and none without the rule where the normal
-  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
+  // Whether such a path ends on its own pixel's triangle or behind it: from a drawn place a ray under the triangle leaves on its far side (rt_scene.hlsli RayStart),
+  // so without the face rule it goes on behind it.
+  static bool NotBeforeItsFace(const Stored& path, const Row4& position, const Row4& eye) {
+    const size_t axis = PlaneOf(position);
+    const float side = (axis != 3 && eye[axis] >= position[axis]) ? 1.f : -1.f;
+    return axis != 3 && path.ReconnectionLength() == 2 && (std::bit_cast<float>(path.words[axis]) - position[axis]) * side < 1e-3f;
+  }
+
+  // The picture's own planes as the draws give them, toward the eye; none where the plane is not clear.
+  static std::vector<uint32_t> DrawnPlanes(const std::vector<Row4>& positions, const Row4& eye) {
+    std::vector<uint32_t> texels(positions.size());
+    for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+      const size_t axis = (positions[pixel][3] > 0.f) ? PlaneOf(positions[pixel]) : 3;
+      if (axis == 3) continue;
+      std::array<double, 3> normal = {};
+      normal[axis] = (eye[axis] >= positions[pixel][axis]) ? 1. : -1.;
+      texels[pixel] = tw_test::DrawnNormal(normal, false);
+    }
+    return texels;
+  }
+
+  // How many paths end on their own pixel's triangle. With the draws' normals none, whatever the surface: NVIDIA's face rule at every solid [NV: RTXDI FullSample
+  // RAB_Surface.hlsli:316]. Without them (every other game, rt_rtxdi_pt_bridge.hlsli [OURS OP-256]) a matte surface has no rule: some of its paths do, none where it
+  // shines and none where the normal map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
   void LeavesItsFace() {
-    for (const auto& [shines, flat] : std::vector<std::pair<bool, bool>>{{true, false}, {false, true}, {false, false}}) {
-      picture_->more_defines = flat ? std::vector<std::string>{"PICTURE_FLAT"} : (shines ? std::vector<std::string>{"PICTURE_F0=0.2314f"} : std::vector<std::string>{});
+    struct Look {
+      const char* name;
+      std::vector<std::string> picture;
+      bool shines = false;
+      bool drawn = false;
+      bool own = false;  // some of the paths must end there
+      std::vector<std::string> mutant;
+    };
+    const std::vector<Look> looks = {{.name = "a shiny surface, which has the face rule", .picture = {"PICTURE_F0=0.2314f"}, .shines = true},
+                                     {.name = "no face rule, the face's own normal", .picture = {"PICTURE_FLAT"}},
+                                     {.name = "as it is, no drawn normal, no face rule there", .own = true},
+                                     {.name = "drawn, a shiny surface", .picture = {"PICTURE_F0=0.2314f"}, .shines = true, .drawn = true},
+                                     {.name = "drawn, the face's own normal", .picture = {"PICTURE_FLAT"}, .drawn = true},
+                                     {.name = "drawn, as it is", .drawn = true},
+                                     {.name = "control: drawn, as it is, without the rule", .drawn = true, .own = true, .mutant = {"MUTANT_NO_FIRST_FACE_RULE"}}};
+    for (const Look& look : looks) {
+      picture_->more_defines = look.picture;
+      picture_->module_defines = look.mutant;
       Chain chain(picture_);
-      chain.frame.lobes = shines;
-      if (!chain.Paths(first_)) return Check(false, "T-0: the new paths");
+      chain.frame.lobes = look.shines;
+      chain.frame.sky_first = look.drawn;  // the light of a ray that goes on behind the ground
+      if (!picture_->SetDrawnNormals({}) || !chain.Paths(first_)) return Check(false, "T-0: the new paths");
+      if (look.drawn) {  // the same camera's picture again, with its triangles
+        chain.Restart(1);
+        if (!picture_->SetDrawnNormals(DrawnPlanes(picture_->Positions(), first_.eye)) || !chain.Paths(first_)) return Check(false, "T-0: the new paths, drawn");
+      }
       const std::vector<Row4> positions = picture_->Positions();
       const std::vector<Stored> stored = picture_->Reservoirs(chain.Slot());
       size_t lit = 0;
@@ -592,7 +636,7 @@ class TemporalTest {
         if (positions[pixel][3] <= 0.f || !(stored[pixel].Weight() > 0.f) || stored[pixel].ReconnectionLength() != 2) continue;
         ++lit;
         light += stored[pixel].Luminance();
-        if (!OnItsFace(stored[pixel], positions[pixel])) continue;
+        if (!(look.drawn ? NotBeforeItsFace(stored[pixel], positions[pixel], first_.eye) : OnItsFace(stored[pixel], positions[pixel]))) continue;
         const size_t axis = PlaneOf(positions[pixel]);
         ++own;
         own_light += stored[pixel].Luminance();
@@ -602,15 +646,18 @@ class TemporalTest {
         }
         own_inside += inside ? 1 : 0;
       }
-      const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
-      if (shines) {
-        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 a shiny surface, which has the face rule: " + text);
-      } else if (flat) {
-        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 no face rule, the face's own normal: " + text);
+      const std::string text = std::format("T-0 {}: {} of {} paths joined at their first hit end on their own pixel's face{} ({:.3f} %, {:.3f} % of the light), {} of them inside it", look.name, own, lit, look.drawn ? " or behind it" : "", Share(own, lit), 100. * own_light / light, own_inside);
+      if (look.own) {
+        Check(own * 100 >= lit && lit >= 1000, text);
+      } else if (look.drawn) {
+        Check(own == 0 && lit >= 1000, text);
       } else {
-        Check(own * 100 >= lit, "T-0 as it is, no face rule there: " + text);
+        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, text);
       }
     }
+    picture_->more_defines.clear();
+    picture_->module_defines.clear();
+    if (!picture_->SetDrawnNormals({})) Check(false, "T-0: the picture without its triangles again");
   }
 
   // T-4: whichever pixel the motion names, so with its own history and with one from 60 pixels (metres) beside it, where another

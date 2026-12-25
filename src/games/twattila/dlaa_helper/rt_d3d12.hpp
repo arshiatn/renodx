@@ -559,6 +559,7 @@
 #include "rt_burn.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_compact_drop.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_drop.h"          // dxc -Fh (build.ps1, recorder builds)
+#include "rt_face_fill.h"     // dxc -Fh (build.ps1, recorder builds)
 #include "rt_material_draws_check.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
@@ -2532,6 +2533,8 @@ class RtScene12 {
       }
       if (!drop_.on) drop_.refused = "not a list of mask:<hex>, box:<6 numbers>, outside:<c>, far:<metres> joined by +, or no room for it";
     }
+    // A recording from before the draws gave their triangles' normals takes them from the scene (rt_face_fill.hlsl).
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_FACE_FROM_SCENE", nullptr, 0) != 0) MakePso(std::data(RT_FACE_FILL), std::size(RT_FACE_FILL), &face_fill_pipeline_);
     PlayStamp("pipelines");
 #endif
     std::string gpu_baker = "no micromaps";
@@ -2786,6 +2789,22 @@ class RtScene12 {
     if (version >= 43 && shared.rt_geo_normal != 0 && open(shared.rt_geo_normal, &geo_normals_)) {
       device_->CreateShaderResourceView(geo_normals_.Get(), &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
     }
+#if defined(RENODX_RECORDER)
+    faces_from_scene_ = false;
+    if (!geo_normals_ && positions_ && face_fill_pipeline_) {
+      D3D12_RESOURCE_DESC desc = positions_->GetDesc();
+      desc.MipLevels = 1;
+      desc.Format = DXGI_FORMAT_R32_UINT;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      faces_from_scene_ = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                                     IID_PPV_ARGS(geo_normals_.GetAddressOf())));
+      if (faces_from_scene_) {
+        device_->CreateShaderResourceView(geo_normals_.Get(), &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
+        Written(geo_normals_.Get(), DXGI_FORMAT_R32_UINT, UNUSED_U113);
+      }
+    }
+#endif
     // Late light's (v72): the surfaces in, the sun on them out; all four or none.
     if (version >= 72 && shared.rt_late_tint != 0) {
       if (open(shared.rt_late_depth, &late_depth_) && open(shared.rt_late_surface, &late_surface_) && open(shared.rt_late_visibility, &late_visibility_)
@@ -2981,6 +3000,9 @@ class RtScene12 {
     late_trace_ = {};
     ambient_history_ = {};
     ambient_positions_.Reset();
+    kept_geo_normals_.Reset();
+    geo_normals_held_ = 0;
+    geo_normals_refused_ = false;
     ao_half_textures_ = {};
     ao_half_frame_ = UINT32_MAX;
     ao_denoising_ = std::nullopt;
@@ -3414,6 +3436,7 @@ class RtScene12 {
         std::pair{"copied_slice", &RtScene12::copied_slice_},
         std::pair{"previous_positions_slice", &RtScene12::previous_positions_slice_},
         std::pair{"trace_positions_slice", &RtScene12::trace_positions_slice_},
+        std::pair{"geo_normals_held", &RtScene12::geo_normals_held_},
         std::pair{"water_frame", &RtScene12::water_frame_},
         std::pair{"path_ambient_frame", &RtScene12::path_ambient_frame_},
         std::pair{"path_kept_cube", &RtScene12::path_kept_cube_},
@@ -3502,6 +3525,9 @@ class RtScene12 {
         history("light_history_1", [](RtScene12* scene) { return std::addressof(scene->light_history_[1]); }, HISTORY_LIGHTS, BY_TRACE, {"lights_frame"}),
         history("kept_positions", [](RtScene12* scene) { return std::addressof(scene->kept_positions_); }, HISTORY_PATHS, BY_TRACE | BY_BOUNCE | BY_REFLECTIONS,
                 SLICES, COMMON),
+        ResourceRow{.name = "kept_geo_normals", .member = [](RtScene12* scene) { return std::addressof(scene->kept_geo_normals_); }, .state = COMMON,
+                    .made_by = MADE_BY_GEO_NORMALS, .written_by = BY_TRACE | BY_BOUNCE | BY_REFLECTIONS,
+                    .index = {"geo_normals_held", "previous_positions_slice", "trace_positions_slice"}},
         history("water_positions", [](RtScene12* scene) { return std::addressof(scene->water_positions_); }, HISTORY_WATER, BY_REFLECTIONS, {"water_frame"},
                 COMMON),
         history("specular_accumulated", [](RtScene12* scene) { return std::addressof(scene->specular_accumulated_); }, HISTORY_SPECULAR, BY_REFLECTIONS,
@@ -3582,6 +3608,7 @@ class RtScene12 {
         UseName{"bounce", BOUNCE, [](RtScene12* scene) { return std::addressof(scene->bounce_); }},
         UseName{"previous_color", PREVIOUS_COLOR, [](RtScene12* scene) { return std::addressof(scene->previous_color_); }},
         UseName{"kept_positions", PREVIOUS_POSITIONS, [](RtScene12* scene) { return std::addressof(scene->kept_positions_); }},
+        UseName{"kept_geo_normals", PREVIOUS_GEO_NORMALS, [](RtScene12* scene) { return std::addressof(scene->kept_geo_normals_); }},
         UseName{"guide_normals", GUIDE_NORMALS, [](RtScene12* scene) { return std::addressof(scene->guide_normals_); }},
         UseName{"guide_albedo", GUIDE_ALBEDO, [](RtScene12* scene) { return std::addressof(scene->guide_albedo_); }},
         UseName{"guide_roughness", GUIDE_ROUGHNESS, [](RtScene12* scene) { return std::addressof(scene->guide_roughness_); }},
@@ -4057,6 +4084,9 @@ class RtScene12 {
           break;
         case MADE_BY_SUN_RAYS:
           made = EnsureSunRays(header.frame);
+          break;
+        case MADE_BY_GEO_NORMALS:
+          made = EnsureKeptGeoNormals(header.frame);
           break;
         default:
           break;
@@ -7927,6 +7957,10 @@ class RtScene12 {
         // The history at the frame's first request: last frame's positions (copied then) kept, this frame's copied.
         const uint32_t width = std::max(shared.rt_width, 1u);
         const uint32_t height = std::max(shared.rt_height, 1u);
+        // Paths with reuse ask last frame's surfaces: their drawn triangles' normals too (t31).
+        if (path_traced && (pt_asked || (requested & dlaa_bridge::RT_PATH_REUSE) != 0)) {
+          EnsureKeptGeoNormals(frame);
+        }
         const bool first_paths_request = frame != paths_frame_;
         if (first_paths_request) {
           history_valid_ = paths_copied_frame_ != UINT32_MAX && paths_copied_frame_ + 1 == frame && previous_color_;
@@ -7949,6 +7983,7 @@ class RtScene12 {
             list->CopyTextureRegion(&to, 0, 0, 0, &from, &region);
             for (auto& barrier : to_trace) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_trace.size()), to_trace.data());
+            CopyGeoNormals(list, AMBIENT_NORMALS_SLICE, {width, height}, copied_slice_);
             trace_positions_slice_ = NO_SLICE;
             kept_eyes_.ambient = kept_eyes_.slices[copied_slice_];
 #if defined(RENODX_RTXDI_DI)
@@ -7977,6 +8012,7 @@ class RtScene12 {
             list->CopyTextureRegion(&to, 0, 0, 0, &from, &region);
             for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+            CopyGeoNormals(list, copied_slice_, {width, height});
             copied_frame_ = frame;
             kept_eyes_.slices[copied_slice_] = eye_;
           }
@@ -8019,6 +8055,8 @@ class RtScene12 {
             for (auto& barrier : to_previous_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_previous_copy.size()), to_previous_copy.data());
             kept_eyes_.slices[previous_positions_slice_] = kept_eyes_.water;
+            // The water's places now stand beside the ground's normals: no pass of a reflections request may read t31.
+            geo_normals_held_ &= ~(1u << previous_positions_slice_);
           }
           std::array<D3D12_RESOURCE_BARRIER, 2> to_water_copy = {
               Transition(water_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -8035,6 +8073,14 @@ class RtScene12 {
         auto to_previous = Transition(kept_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         to_previous.Transition.Subresource = previous_positions_slice_;
         list->ResourceBarrier(1, &to_previous);
+        const bool last_faces = kept_geo_normals_ && (geo_normals_held_ & (1u << previous_positions_slice_)) != 0;
+        // A slice without them: no history this frame, for last frame's starts would be of the other kind (requests in flight still read the view).
+        const bool last_faces_fit = !kept_geo_normals_ || last_faces;
+        auto to_previous_faces = Transition(kept_geo_normals_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        to_previous_faces.Transition.Subresource = previous_positions_slice_;
+        if (last_faces) {
+          list->ResourceBarrier(1, &to_previous_faces);
+        }
         if (!reflections) light_frame_ = frame;
         uint32_t flags = 0;
         if (path_traced) flags |= PATH_TRACING;
@@ -8321,7 +8367,7 @@ class RtScene12 {
           if ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) flags |= PATH_PERMUTE;
           // RENODX_TW_REUSE_NO_TEMPORAL (tests): no history merged.
           static const bool no_temporal = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NO_TEMPORAL", nullptr, 0) != 0;
-          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal) {
+          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal && last_faces_fit) {
             flags |= PATH_REUSE_HISTORY;
           }
         }
@@ -9001,7 +9047,7 @@ class RtScene12 {
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
           pt_frame.lobes = lobes_sent;
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
-          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_) && last_faces_fit
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
@@ -10231,6 +10277,10 @@ class RtScene12 {
         }
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
+        if (last_faces) {
+          std::swap(to_previous_faces.Transition.StateBefore, to_previous_faces.Transition.StateAfter);
+          list->ResourceBarrier(1, &to_previous_faces);
+        }
         rrg_first_range = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
       }
 #if defined(RENODX_RRG)
@@ -10600,6 +10650,7 @@ class RtScene12 {
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
       for (const auto& [resource, used] : decided.textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       if (decided.history) barriers.push_back(decided.history_read);
+      if (decided.normals) barriers.push_back(decided.normals_read);
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       if (passes) {
         DiPreamble(list, decided.di_pass);
@@ -10645,6 +10696,11 @@ class RtScene12 {
         D3D12_RESOURCE_BARRIER history_done = decided.history_read;
         std::swap(history_done.Transition.StateBefore, history_done.Transition.StateAfter);
         list->ResourceBarrier(1, &history_done);
+      }
+      if (decided.normals) {
+        D3D12_RESOURCE_BARRIER normals_done = decided.normals_read;
+        std::swap(normals_done.Transition.StateBefore, normals_done.Transition.StateAfter);
+        list->ResourceBarrier(1, &normals_done);
       }
       if (decided.copy_positions) {
         CopyPositions(list, ambient_positions_.Get(), 0, decided.size);
@@ -14261,7 +14317,7 @@ class RtScene12 {
                                                                        .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_KEPT_GEO_NORMALS = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                                          .Texture2DArray = {.MipLevels = 1, .ArraySize = 2}};
+                                                                          .Texture2DArray = {.MipLevels = 1, .ArraySize = 3}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RECORDS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                    .Buffer = {.NumElements = RECORD_COUNT}};
@@ -15086,12 +15142,15 @@ class RtScene12 {
       constexpr auto WRITTEN = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
       const D3D12_RESOURCE_STATES guide_state = call.guides ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON;
       add({.name = "positions", .source = positions_.Get(), .state = SHADER_READ, .descriptor = POSITIONS, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
-      add({.name = "geo_normal", .source = geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
+      add({.name = "geo_normal", .source = geo_normals_refused_ ? nullptr : geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
       add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR, .format = DXGI_FORMAT_R16G16B16A16_FLOAT});
       add({.name = "previous_positions", .source = kept_positions_.Get(), .state = SHADER_READ, .subresource = previous_positions_slice_,
            .descriptor = PREVIOUS_POSITIONS, .view = ReferenceView::ARRAY, .format = DXGI_FORMAT_R32G32B32A32_FLOAT});
+      add({.name = "previous_geo_normals", .source = ((geo_normals_held_ & (1u << previous_positions_slice_)) != 0) ? kept_geo_normals_.Get() : nullptr,
+           .state = SHADER_READ, .subresource = previous_positions_slice_, .descriptor = PREVIOUS_GEO_NORMALS, .view = ReferenceView::ARRAY,
+           .format = DXGI_FORMAT_R32_UINT});
       add({.name = "guide_normals", .source = guide_normals_.Get(), .state = guide_state, .descriptor = GUIDE_NORMALS, .format = DXGI_FORMAT_R16G16B16A16_FLOAT,
            .written = true});
       add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO, .format = DXGI_FORMAT_R8G8B8A8_UNORM, .written = true});
@@ -16270,6 +16329,33 @@ class RtScene12 {
     return true;
   }
 
+  // Last frame's drawn triangles' normals (t31), for the passes that ask last frame's surfaces: a slice beside each of the kept places'
+  // (CopyGeoNormals), made by the first request that reads them. False: no room for them, and then this set has none of this frame's
+  // either (t30's view null): a start of one kind is never held against last frame's of the other.
+  bool EnsureKeptGeoNormals(uint32_t frame) {
+    kept_geo_normals_used_ = frame;
+    if (kept_geo_normals_) return true;
+    if (!geo_normals_ || geo_normals_refused_) return false;
+    D3D12_RESOURCE_DESC desc = geo_normals_->GetDesc();
+    desc.DepthOrArraySize = 3;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R32_UINT;
+    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    geo_normals_held_ = 0;
+    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                IID_PPV_ARGS(kept_geo_normals_.GetAddressOf())))) {
+      geo_normals_refused_ = true;
+      // The requests before this one may still read it.
+      if (WaitFor(own_value_)) device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
+      slow_report_ += std::format("{}[TW ray tracing] No memory for the last frame's drawn triangles' normals: this set's rays start without them.",
+                                  slow_report_.empty() ? "" : "\n");
+      return false;
+    }
+    device_->CreateShaderResourceView(kept_geo_normals_.Get(), &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
+    return true;
+  }
+
   // The history an effect left unused for HISTORY_FRAMES given back once the GPU is past this request (its views null:
   // nothing reads them while unused), logged.
   void ExpireHistory(uint32_t frame) {
@@ -16310,6 +16396,11 @@ class RtScene12 {
       device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
       release("paths' positions", {std::addressof(kept_positions_)}, {});
       trace_positions_slice_ = NO_SLICE;
+    }
+    if (kept_geo_normals_ && kept_geo_normals_used_ + HISTORY_FRAMES < frame) {
+      device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
+      release("drawn triangles' normals", {std::addressof(kept_geo_normals_)}, {});
+      geo_normals_held_ = 0;
     }
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});
     // The soft shadows' rays by their last filtered trace (no history kind: history_used_ is recorded; the resident's reset
@@ -20375,6 +20466,7 @@ class RtScene12 {
       Written(light_surface_previous_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, LIGHT_SURFACE_PREVIOUS);
       Written(di_origin_[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN);
       Written(di_origin_[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_ORIGIN + 1);
+      EnsureKeptGeoNormals(frame);  // NEE-AT asks no surface of last frame's
     }
     if (di) {
       Written(di_members_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, DI_MEMBERS);
@@ -20401,6 +20493,8 @@ class RtScene12 {
     const bool lights_dark = lights_in_bounce && !light_ratio && !di;
     const uint32_t traced_mode = (lights_dark ? 1u : (light_ratio ? 3u : 0u)) | (di ? 4u : 0u);
     [[maybe_unused]] bool di_history = false;
+    // Where the last trace's normals are, beside its places (rt_camera.hlsli LastTraceFace).
+    [[maybe_unused]] const uint32_t last_normals_slice = history_kept ? trace_positions_slice_ : AMBIENT_NORMALS_SLICE;
     [[maybe_unused]] std::array<float, 3> di_last_eye = {};
     {
       // RENODX_TW_NO_TRACE_HISTORY=1 (the quality scorer's raw AO and torches with every other history kept: frame numbers
@@ -20453,7 +20547,7 @@ class RtScene12 {
 #endif
       di_history = di && (constants.flags & PATH_LIGHT_HISTORY) != 0 && di_frame_ != UINT32_MAX && di_frame_ + 1 == frame
                    && di_trace_size_ == std::array{shared.rt_width, shared.rt_height} && (unified_events_ & UNIFIED_EVENT_CUT) == 0
-                   && !unified_reset;
+                   && !unified_reset && (!kept_geo_normals_ || (geo_normals_held_ & (1u << last_normals_slice)) != 0);
       // The last trace's camera, from this trace's eye (EyeStep) or in the world.
       if (di_history) {
         if (constants.trace_step[3] != 0.f) {
@@ -20562,6 +20656,11 @@ class RtScene12 {
                    .history = ambient_kept,
                    .copy_positions = positions_to_di,
                    .sun = di_sun};
+      if (di_history && kept_geo_normals_) {
+        di_trace_.normals = true;
+        di_trace_.normals_read = Transition(kept_geo_normals_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        di_trace_.normals_read.Transition.Subresource = last_normals_slice;
+      }
       if (di_sun) {
         di_trace_.textures.emplace_back(sun_share_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         if (sun_share_tint_) di_trace_.textures.emplace_back(sun_share_tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -20594,6 +20693,17 @@ class RtScene12 {
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
+#if defined(RENODX_RECORDER)
+    if (faces_from_scene_) {  // before the first pass that reads them
+      Mark(list, L"test: the drawn triangles' normals");
+      const D3D12_RESOURCE_BARRIER to_written = Transition(geo_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      const D3D12_RESOURCE_BARRIER to_read = Transition(geo_normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &to_written);
+      list->SetPipelineState(face_fill_pipeline_.Get());
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      list->ResourceBarrier(1, &to_read);
+    }
+#endif
     if (unified_primary) {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
@@ -21303,9 +21413,31 @@ class RtScene12 {
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(di_pass.size()), di_pass.data(), 0);
   }
 #endif
-  // The trace's positions (NON_PIXEL_SHADER_RESOURCE in its list) into `kept`'s subresource (COMMON) for the next trace's
-  // history: the trace's swap, or the DI request's under H2.
-  void CopyPositions(ID3D12GraphicsCommandList4* list, ID3D12Resource* kept, UINT kept_subresource, const std::array<uint32_t, 2>& size) const {
+  // The drawn triangles' normals beside the places a request keeps: this frame's (NON_PIXEL_SHADER_RESOURCE in its list), or those of
+  // slice `from`, into slice `to` of kept_geo_normals_ (COMMON), while a request reads last frame's.
+  void CopyGeoNormals(ID3D12GraphicsCommandList4* list, uint32_t to, const std::array<uint32_t, 2>& size, uint32_t from = NO_SLICE) {
+    if (!kept_geo_normals_) return;
+    const bool kept = from != NO_SLICE;
+    ID3D12Resource* const source = kept ? kept_geo_normals_.Get() : geo_normals_.Get();
+    std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
+        Transition(kept_geo_normals_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+        Transition(source, kept ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+    };
+    to_copy[0].Transition.Subresource = to;
+    if (kept) to_copy[1].Transition.Subresource = from;
+    list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+    const D3D12_TEXTURE_COPY_LOCATION target = {.pResource = kept_geo_normals_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = to};
+    const D3D12_TEXTURE_COPY_LOCATION origin = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = kept ? from : 0u};
+    const D3D12_BOX region = {.left = 0, .top = 0, .front = 0, .right = std::max(size[0], 1u), .bottom = std::max(size[1], 1u), .back = 1};
+    list->CopyTextureRegion(&target, 0, 0, 0, &origin, &region);
+    for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+    const uint32_t held = kept ? ((geo_normals_held_ >> from) & 1u) : 1u;
+    geo_normals_held_ = (geo_normals_held_ & ~(1u << to)) | (held << to);
+  }
+  // The trace's positions (NON_PIXEL_SHADER_RESOURCE in its list) and the drawn triangles' normals beside them into `kept`'s subresource
+  // (COMMON) for the next trace's history: the trace's swap, or the DI request's under H2.
+  void CopyPositions(ID3D12GraphicsCommandList4* list, ID3D12Resource* kept, UINT kept_subresource, const std::array<uint32_t, 2>& size) {
     std::array<D3D12_RESOURCE_BARRIER, 2> to_copy = {
         Transition(kept, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
         Transition(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
@@ -21318,6 +21450,7 @@ class RtScene12 {
     list->CopyTextureRegion(&to, 0, 0, 0, &from, &region);
     for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
     list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+    CopyGeoNormals(list, (kept == kept_positions_.Get()) ? kept_subresource : AMBIENT_NORMALS_SLICE, size);
   }
   void ReadTimes(size_t slot_index) {
     if (!slots_[slot_index].stamped) return;
@@ -22690,7 +22823,7 @@ class RtScene12 {
   // A recorded GPU resource: its name in the files, its member, its resting state, its recorded part (a buffer's: 0 bytes
   // all of it), how a player's scene makes it when it has none yet, the requests that write it (bits 1 << request: a
   // shared output each of their recorded requests writes into its output file, a history only at the last recorded frame).
-  enum MadeBy : uint32_t { MADE_ALREADY, MADE_BY_HISTORY, MADE_BY_CACHE, MADE_BY_GROW, MADE_BY_SUN_RAYS };
+  enum MadeBy : uint32_t { MADE_ALREADY, MADE_BY_HISTORY, MADE_BY_CACHE, MADE_BY_GROW, MADE_BY_SUN_RAYS, MADE_BY_GEO_NORMALS };
   struct RecordedResource {
     const char* name = "";
     ComPtr<ID3D12Resource>* member = nullptr;
@@ -25190,6 +25323,10 @@ class RtScene12 {
   std::atomic<uint64_t> programs_ = 0;  // ProgramsReady: asked << 32 | finished
   std::atomic<bool> device_ready_ = false;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
+#if defined(RENODX_RECORDER)
+  ComPtr<ID3D12PipelineState> face_fill_pipeline_;  // RENODX_TW_TEST_FACE_FROM_SCENE's (rt_face_fill.hlsl)
+  bool faces_from_scene_ = false;                   // geo_normals_ is the helper's own, filled by it
+#endif
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
 #if defined(RENODX_RRG)
   // AMD FSR Ray Regeneration (R-2413; null: a card without it). A place's context and the camera of its last request.
@@ -25278,6 +25415,14 @@ class RtScene12 {
   // The ambient visibility kept over frames (v11): its two sets, the last trace's positions, camera, frame and set.
   std::array<ComPtr<ID3D12Resource>, 2> ambient_history_;
   ComPtr<ID3D12Resource> ambient_positions_;
+  // The drawn triangles' normals of the kept places: slices 0 and 1 beside kept_positions_', the third beside ambient_positions_
+  // (rt_scene.hlsli previous_geo_normals). Which of them hold their places' (a bit each); the last request that read one; no memory for them
+  // in this set (tried again at the next).
+  static constexpr uint32_t AMBIENT_NORMALS_SLICE = 2;
+  ComPtr<ID3D12Resource> kept_geo_normals_;
+  uint32_t geo_normals_held_ = 0;
+  uint32_t kept_geo_normals_used_ = 0;
+  bool geo_normals_refused_ = false;
   // The places a request reads are `place - eye_` (TakeEye; bridge v43's rt_eye: xyz, w 1; 0: from the map's origin). Cameras are
   // kept as sent and moved at their use (EyeRows), kept places hold the eye they were written from.
   std::array<float, 4> eye_ = {};
@@ -25813,6 +25958,8 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;  // the shared textures' states in its passes
     D3D12_RESOURCE_BARRIER history_read = {};  // the last positions' (COMMON -> read), when `history`
     bool history = false;
+    D3D12_RESOURCE_BARRIER normals_read = {};  // the normals beside them (COMMON -> read), when `normals`
+    bool normals = false;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes

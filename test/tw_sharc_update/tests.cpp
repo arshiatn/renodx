@@ -1132,7 +1132,7 @@ int main(int argc, char** argv) {
     const std::string cache_call = "CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there)";
     const std::string lookup = "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);\n";
     const std::string take = "    if (known) radiance += throughput * light_there;\n";
-    const std::string sky_call = "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;";
+    const std::string sky_call = "if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;";
     const std::string whole = "    if (known && (sharc_flags & SHARC_WHOLE_LIGHT) != 0u) break;\n";
     const std::string later_rays = "ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;";
     const Changes coin = {{own_call, "1.f"}, {cache_call, std::format("(light_there = 1.f, Random(uint4(seed, frame, 4050u + vertex)) < {}f)", G)}};

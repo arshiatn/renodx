@@ -66,6 +66,7 @@ struct RAB_Surface {
   float roughness;
   float3 albedo;  // diffuse
   float specular;  // the specular albedo's luminance
+  DrawnFace face;  // its drawn triangle; with one `position` is its place (rt_scene.hlsli RayStart)
 #if defined(GI_BIAS_RAYTRACED)
   bool moved;  // SurfaceMoved; this frame's surface alone
   float4 place;  // where last frame showed it (its distance in w); last frame's surface alone
@@ -101,7 +102,7 @@ uint2 PackGiSurface(float3 normal, float3 albedo, float roughness, float specula
 }
 
 // `start`: surface_origins' (w 0: the sky).
-RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
+RAB_Surface GiSurface(float4 start, uint2 packed, DrawnFace face, bool previous) {
   RAB_Surface surface = RAB_EmptySurface();
   if (start.w <= 0.f) return surface;
   surface.position = start.xyz;
@@ -110,6 +111,7 @@ RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
   surface.albedo = max(float3(packed.y & 127u, (packed.y >> 7) & 127u, (packed.y >> 14) & 63u) / float3(127.f, 127.f, 63.f), GI_ALBEDO_MIN);
   surface.roughness = float((packed.y >> 20) & 63u) / 63.f;
   surface.specular = float(packed.y >> 26) / 63.f;
+  surface.face = face;
   return surface;
 }
 
@@ -117,9 +119,18 @@ RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
   const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
   const float4 start = surface_origins[set][texel];
-  RAB_Surface surface = GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
+  const int2 pixel = int2(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u));
+  // Last frame's in Basic too: its target there is asked in every mode [NV: RTXDI-Library GI\TemporalResampling.hlsli:183-208; RTXDI FullSample
+  // RAB_Surface.hlsli:128].
+  DrawnFace face;
+  if (previous) {
+    face = FaceBefore(pixel);
+  } else {
+    face = DrawnFaceAt(pixel, start);
+  }
+  RAB_Surface surface = GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], face, previous);
 #if defined(GI_BIAS_RAYTRACED)
-  if (previous) surface.place = KeptPosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u));
+  if (previous) surface.place = KeptPosition(pixel);
 #endif
   return surface;
 }
@@ -138,6 +149,7 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
 // The light a surface's lobes send on from `direction`, its cosine in it: the diffuse one, Lambert's albedo / pi.
 // [OURS: ATN Q1: the game applies the Light Bounce as diffuse light; the reflections trace the specular lobe.]
 float3 GiLobe(RAB_Surface surface, float3 direction) {
+  if (UnderFace(surface.face, direction)) return 0.f;
   return surface.albedo * (saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
@@ -163,22 +175,28 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 // (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
 static const float GI_VISIBILITY_END = 0.02f;
 
-// Whether the light of a sample `sample_distance` away reaches a surface: as the paths that found it, no surface before it, for the
-// sky no surface within reach and no grass beside the start.
-bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distance) {
-  if (GiSampleIsSky(sample_distance)) {
-    return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
-  }
-  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
-}
-bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
+// Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within reach
+// and no grass beside the start. `offset`: where its ray begins at a drawn place (REUSE_RAY_OFFSET, SHADE_RAY_OFFSET).
+bool GiSampleVisible(RAB_Surface surface, float3 sample_position, float offset) {
   const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
-  return GiSampleVisible(surface, to_sample / sample_distance, sample_distance);
+  float3 direction = to_sample / sample_distance;
+  const float3 start = RayStart(surface.position, surface.face, direction);
+  const float begin = RayBegin(surface.face, offset);
+  if (GiSampleIsSky(sample_distance)) {  // a direction, not a point: as it was drawn
+    return !SURFACE_OCCLUDED_FROM(start, direction, begin, FirstRange()) && FirstSkyOpen(start, direction, FirstRange(), begin);
+  }
+  float reach = sample_distance;
+  if (any(surface.face.normal != 0.f)) {  // aimed again from where the ray leaves
+    direction = EyePlace(sample_position) - start;
+    reach = length(direction);
+    direction /= max(reach, 1e-6f);
+  }
+  return !SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, reach - GI_VISIBILITY_END));
 }
 #if defined(GI_BIAS_RAYTRACED)
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
-  return GiSampleVisible(surface, sample_position);
+  return GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET);
 }
 // The rule of RTX Remix's direct light without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/
 // RtxdiApplicationBridge.slangh:1026-1049 RAB_GetSurfaceForTemporalBiasCorrection; pass/rtxdi/rtxdi_temporal_reuse.comp.slang:93 alone
@@ -192,8 +210,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 static RAB_Surface gi_today;       // the pass's own texel's, set by its main
 static bool gi_history_moved;  // the history whose target was asked for last
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
-  if (gi_history_moved) return GiSampleVisible(surface, sample_position);
-  return GiSampleVisible(previous_surface, sample_position);
+  if (gi_history_moved) return GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET);
+  return GiSampleVisible(previous_surface, sample_position, REUSE_RAY_OFFSET);
 }
 #endif
 
@@ -201,9 +219,10 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
 #if defined(GI_BIAS_RAYTRACED)
   if (surface.place.w > 0.f) {  // last frame's surface
-    gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position);
-    if (gi_history_moved) {  // this frame's place and material, last frame's normal: RTX Remix's
+    gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position, surface.face);
+    if (gi_history_moved) {  // this frame's place, triangle and material, last frame's normal: RTX Remix's
       surface.position = gi_today.position;
+      surface.face = gi_today.face;
       surface.albedo = gi_today.albedo;
     }
   }

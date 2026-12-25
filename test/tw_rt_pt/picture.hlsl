@@ -52,6 +52,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
                                             + 0.2f * bumps), 0.f);
 #endif
+#if defined(PICTURE_ONE_NORMAL)
+  picture_normals[pixel] = float4(normalize(PICTURE_ONE_NORMAL), 0.f);  // every surface's, whatever its triangle's
+#endif
   // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
   const uint3 tile = uint3(int3(floor(place * 0.5f + 0.01f)) + 1024);
 #if !defined(PICTURE_ONE_MATERIAL)

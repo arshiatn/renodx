@@ -27,13 +27,13 @@ bool CacheRead(float3 position, float3 normal, float ray_length, PathCone cone, 
   return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);
 }
 
-// The light arriving along a ray (its first surface's distance, 1e30: none, and normal; `sky_calibration`: SkyCalibration's,
+// The light arriving along a ray (its first surface's distance, 1e30: none, and normal; `first_t_min`: where it begins (RayBegin); `sky_calibration`: SkyCalibration's,
 // for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `bounce`: the Light Bounce's, not a reflection). At a hit the
 // cache is asked first [NV: RXi:449-457]; it knows the light that came by later bounces, so the hit's own (the sun's and the
 // torches') is made fresh beside it, and the path ends [NV: RXi:938-951]. No voxel answers: the hit's own light, and on. After the
 // last lit hit one more ray, whose hit counts where a voxel answers [NV: RTXPT PathTracerHandleHit.hlsli:361-376, :396-414].
 // Rays after the first end nowhere, whatever the player's Light Bounce range [NV: RTXPT kMaxRayTravel; Remix's tMax].
-float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool bounce,
+float3 PathRadiance(float3 origin, float3 direction, float range, float first_t_min, float3 sky_calibration, uint2 seed, uint path, bool bounce,
                     SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
@@ -55,7 +55,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
-    ray.TMin = 0.f;
+    ray.TMin = (vertex == 0u) ? first_t_min : 0.f;
 #if defined(NRD_HIT_CLAMP)
     ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
@@ -69,7 +69,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     if (!hit) {
       float3 sky;
-      if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
+      if (EscapedSky(throughput, vertex, origin, direction, range, first_t_min, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
       break;
     }
     const float ray_length = query.CommittedRayT();

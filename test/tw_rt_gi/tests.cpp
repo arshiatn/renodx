@@ -96,6 +96,7 @@
 #define CONTROL_GI_FRESH  // the tests' arm's bit
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../tw_device.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 
@@ -672,6 +673,9 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> nrd_hit_distance = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
   const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> previous_positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  // The drawn triangles' normals, this frame's and, beside previous_positions, last frame's: none (0) but where a part gives them.
+  const ComPtr<ID3D12Resource> geo_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT);
+  const ComPtr<ID3D12Resource> previous_geo_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT);
   const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> guide_albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> guide_roughness = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
@@ -699,6 +703,9 @@ int main(int argc, char** argv) {
     fill(sun.Get(), sun_texels.data(), sizeof(Float4));
     const std::vector<Float4> up(size_t{WIDTH} * HEIGHT, {0.f, 1.f, 0.f, 0.f});
     fill(guide_normals.Get(), up.data(), sizeof(Float4));
+    const std::vector<uint32_t> none(size_t{WIDTH} * HEIGHT);
+    fill(geo_normals.Get(), none.data(), sizeof(none[0]));
+    fill(previous_geo_normals.Get(), none.data(), sizeof(none[0]));
   }
   bound = {{"reuse_samples", {samples[0].Get(), samples[1].Get()}},
            {"reuse_data", {data[0].Get(), data[1].Get()}},
@@ -711,6 +718,8 @@ int main(int argc, char** argv) {
            {"positions", {positions.Get()}},
            {"made_positions", {positions.Get()}},
            {"previous_positions", {previous_positions.Get()}},
+           {"geo_normals", {geo_normals.Get()}},
+           {"previous_geo_normals", {previous_geo_normals.Get()}},
            {"guide_normals", {guide_normals.Get()}},
            {"guide_albedo", {guide_albedo.Get()}},
            {"guide_roughness", {guide_roughness.Get()}},
@@ -796,7 +805,7 @@ int main(int argc, char** argv) {
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
-    if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
+    if (changed == "rt_path.hlsli" || changed == "rt_scene.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     if (changed == "rt_bounce.cs_6_5.hlsl") return source.file.ends_with(changed);
     return is_pass && source.file.ends_with(changed);
   };
@@ -841,11 +850,16 @@ int main(int argc, char** argv) {
     float ceiling = 2.f;                    // metres over the ground (Sample::Ceiling)
     uint32_t spatial_samples = UINT32_MAX;  // the host's
     float boil = -1.f;                      // the host's
+    uint32_t face = 0;                      // every pixel's drawn normal, both frames' (tw_drawn_normal.hpp)
+    bool paths = false;                     // the samples are the paths' own (rt_path), not samples.cs_6_5.hlsl's
+    bool even_sky = false;                  // the ambient cube the same from every side
   };
   uint32_t frame = 0;
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
   bool places_from_eye = false;
+  bool sky_even = false;
+  uint32_t drawn_face = 0;
   std::optional<std::array<float, 2>> even_motion;  // what render_motion holds everywhere
   const Scene* bound_scene = nullptr;
   const auto run_frame = [&](const Scene& scene, const Step& step) {
@@ -853,10 +867,19 @@ int main(int argc, char** argv) {
       for (Pass* pass : passes) bind_pass(pass, scene.tlas.Get());
       bound_scene = &scene;
     }
-    if (step.from_eye != places_from_eye) {
+    if (step.paths) bind_pass(&paths, scene.tlas.Get());
+    if (step.face != drawn_face) {
+      drawn_face = step.face;
+      const std::vector<uint32_t> faces(size_t{WIDTH} * HEIGHT, drawn_face);
+      fill(geo_normals.Get(), faces.data(), sizeof(faces[0]));
+      fill(previous_geo_normals.Get(), faces.data(), sizeof(faces[0]));
+    }
+    if (step.from_eye != places_from_eye || step.even_sky != sky_even) {
       places_from_eye = step.from_eye;
+      sky_even = step.even_sky;
       std::array<Float4, 16> texels = sun_texels;
       if (places_from_eye) texels[1] = {0.f, 0.f, 0.f, 1.f};
+      if (sky_even) texels[5] = texels[6] = texels[7];
       fill(sun.Get(), texels.data(), sizeof(Float4));
       positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
     }
@@ -916,7 +939,7 @@ int main(int argc, char** argv) {
       if (step.ray_traced) filled.temporal.biasCorrectionMode = filled.spatial.biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Raytraced;
       return filled;
     }();
-    const std::array<Pass*, 4> run = {&made, step.ray_traced ? &temporal_raytraced : &temporal_pass, step.ray_traced ? &spatial_raytraced : &spatial_pass, &final_pass};
+    const std::array<Pass*, 4> run = {step.paths ? &paths : &made, step.ray_traced ? &temporal_raytraced : &temporal_pass, step.ray_traced ? &spatial_raytraced : &spatial_pass, &final_pass};
     for (Pass* pass : run) {
       set(pass, "Settings", "frame", frame);
       set(pass, "Settings", "width", WIDTH);
@@ -929,7 +952,11 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u));
       set(pass, "Paths", "bounce_range", step.range);
       set(pass, "Paths", "sky_range", step.range);
-      if (pass != &made) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
+      if (pass != &made && pass != &paths) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
+    }
+    if (step.paths) {
+      set(&paths, "Paths", "path_samples", 1u);
+      set(&paths, "Paths", "path_bounces", 1u);
     }
     set(&made, "Samples", "sample_kind", step.sample);
     set(&made, "Samples", "ceiling_height", step.ceiling);
@@ -1905,7 +1932,118 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 23> parts = {{{"0 the host's settings", part_settings},
+  // The drawn triangle's rules (R-2725 N2b), the scene turned so that the triangle lies level, its drawn normal up, and the pixel's normal leans as it leans from the
+  // triangle's: the level plane at the pixels' places, an even sky on both sides of it, places from the eye.
+  const Scene wall_60 = level_plane(0.f, -60.f, 0.f, 3000.f);
+  const Scene wall_6000 = level_plane(0.f, -6000.f, 0.f, 3.e5f);
+  const uint32_t level_face = tw_test::DrawnNormal({0.0, 1.0, 0.0}, false);
+  const uint32_t level_plant = tw_test::DrawnNormal({0.0, 1.0, 0.0}, true);
+  const auto show_normal = [&](const std::array<double, 3>& normal) {
+    const double length = std::hypot(normal[0], normal[1], normal[2]);
+    const std::vector<Float4> shown(size_t{WIDTH} * HEIGHT, {static_cast<float>(normal[0] / length), static_cast<float>(normal[1] / length), static_cast<float>(normal[2] / length), 0.f});
+    fill(guide_normals.Get(), shown.data(), sizeof(Float4));
+  };
+  // The bounce's mean at `distance` from the eye: `reused` over the last 8 of 16 frames with every reuse, else over 8 frames without any.
+  const auto drawn_light = [&](const Scene& scene, float distance, uint32_t face, bool reused) {
+    double sum = 0.0;
+    for (int index = 0; index < (reused ? 16 : 8); ++index) {
+      run_frame(scene, {.body = CAMERA_HEIGHT - distance, .from_eye = true, .history = reused && index > 0, .spatial_samples = reused ? UINT32_MAX : 0u, .face = face, .paths = true, .even_sky = true});
+      if (!reused || index >= 8) sum += mean_bounce();
+    }
+    return sum / 8.0;
+  };
+  // P7: an overhanging wall, f = (0, -.43, .90) under a pixel normal straight up: of that normal's light (1 + n.f) / 2 comes from before the triangle. P12: what a ray
+  // under the triangle leaves behind it.
+  const auto part_overhang = [&]() {
+    constexpr double COSINE = -0.43;
+    const double sine = std::sqrt(1.0 - (COSINE * COSINE));
+    constexpr double SEEN = 0.5 * (1.0 + COSINE);
+    bool holds = true;
+    for (const auto& [scene, distance] : {std::pair{&wall_60, 60.f}, std::pair{&wall_6000, 6000.f}}) {
+      show_normal({0.0, 1.0, 0.0});
+      const double whole = drawn_light(*scene, distance, level_face, false);
+      show_normal({0.0, COSINE, sine});
+      const double alone = drawn_light(*scene, distance, level_face, false) / whole;
+      const double reused = drawn_light(*scene, distance, level_face, true) / whole;
+      const double no_face = drawn_light(*scene, distance, 0u, false) / whole;
+      const double plant = drawn_light(*scene, distance, level_plant, false) / whole;
+      const bool right = whole > 0.0 && std::abs((alone / SEEN) - 1.0) <= 0.02 && std::abs((reused / SEEN) - 1.0) <= 0.02;
+      const bool caught = std::abs((no_face / SEEN) - 1.0) > 0.1 && plant > 1.1 * SEEN;
+      std::printf("   %.0f m: %.4f of the open light alone, %.4f after 16 frames of reuse (%.4f +- 2 %%); planted: no drawn normal %.4f, the plant's bit %.4f%s\n", distance, alone, reused, SEEN, no_face, plant,
+                  (right && caught) ? "" : "  OFF");
+      holds = holds && right && caught;
+
+      const uint32_t set_now = run_frame(*scene, {.body = CAMERA_HEIGHT - distance, .from_eye = true, .history = false, .spatial_samples = 0, .face = level_face, .paths = true, .even_sky = true});
+      std::vector<Float4> hits;
+      std::vector<Float4> starts;
+      std::vector<std::array<uint32_t, 4>> lights;
+      read(samples[1u - set_now].Get(), &hits);
+      read(origins[set_now].Get(), &starts);
+      read(data[1u - set_now].Get(), &lights);
+      size_t under = 0;
+      size_t wrong = 0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const std::array<double, 3> way = {double{hits[index].x} - starts[index].x, double{hits[index].y} - starts[index].y, double{hits[index].z} - starts[index].z};
+        const double length = std::hypot(way[0], way[1], way[2]);
+        const bool dark = (lights[index][0] & 0xFFFFu) == 0u;
+        if (way[1] > 0.0) {
+          wrong += (dark || std::abs((length / 50000.0) - 1.0) > 1e-3) ? 1 : 0;
+        } else {
+          ++under;
+          wrong += (dark && std::isfinite(hits[index].w) && std::abs(length - 1.0) <= 2e-3) ? 0 : 1;  // NaN fails
+        }
+      }
+      ++frame;
+      bind_pass(&paths_nrd, scene->tlas.Get());
+      set(&paths_nrd, "Settings", "frame", frame);
+      set(&paths_nrd, "Settings", "width", WIDTH);
+      set(&paths_nrd, "Settings", "height", HEIGHT);
+      set(&paths_nrd, "Settings", "grass_shadow_range", 3.f);
+      set(&paths_nrd, "Paths", "view_projection", std::array<Float4, 4>{{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, -1.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, -1.f, 0.f, 0.f}}});
+      set(&paths_nrd, "Paths", "bounce_width", BOUNCE_WIDTH);
+      set(&paths_nrd, "Paths", "bounce_height", BOUNCE_HEIGHT);
+      set(&paths_nrd, "Paths", "bounce_scale", SCALE);
+      set(&paths_nrd, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE | PATH_NRD);
+      set(&paths_nrd, "Paths", "path_samples", 1u);
+      set(&paths_nrd, "Paths", "path_bounces", 1u);
+      set(&paths_nrd, "Paths", "bounce_range", 2000.f);
+      set(&paths_nrd, "Paths", "sky_range", 2000.f);
+      dispatch(&paths_nrd);
+      std::vector<Float4> directions;
+      std::vector<float> distances;
+      std::vector<Float4> light;
+      read(nrd_direction.Get(), &directions);
+      read(nrd_hit_distance.Get(), &distances);
+      read(bounce.Get(), &light);
+      size_t under_nrd = 0;
+      size_t wrong_nrd = 0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const bool below = directions[index].y <= 0.f;
+        under_nrd += below ? 1 : 0;
+        wrong_nrd += (below ? (distances[index] == 0.f && light[index].x == 0.f && light[index].y == 0.f && light[index].z == 0.f) : (distances[index] > 0.f && light[index].y > 0.f)) ? 0 : 1;
+      }
+      const double share = static_cast<double>(under) / TEXELS;
+      const double share_nrd = static_cast<double>(under_nrd) / TEXELS;
+      const bool kept = wrong == 0 && wrong_nrd == 0 && std::abs(share - (1.0 - SEEN)) < 0.01 && std::abs(share_nrd - (1.0 - SEEN)) < 0.01;
+      std::printf("   %.0f m: %.4f of the rays under the triangle (%.4f), %zu samples not as they should be (dark, 1 m off); NRD's %.4f, %zu not (dark, distance 0)%s\n", distance, share, 1.0 - SEEN, wrong,
+                  share_nrd, wrong_nrd, kept ? "" : "  OFF");
+      holds = holds && kept;
+    }
+    show_normal({0.0, 1.0, 0.0});
+    return holds;
+  };
+  // P7b: one sheet seen from behind holds its front's normal.
+  const auto part_sheet = [&]() {
+    const double whole = drawn_light(wall_60, 60.f, level_face, false);
+    show_normal({0.0, -1.0, 0.0});
+    const double alone = drawn_light(wall_60, 60.f, level_face, false) / whole;
+    const double reused = drawn_light(wall_60, 60.f, level_face, true) / whole;
+    show_normal({0.0, 1.0, 0.0});
+    std::printf("   %.4f of the open light alone, %.4f after 16 frames of reuse (1 +- 2 %%)\n", alone, reused);
+    return whole > 0.0 && std::abs(alone - 1.0) <= 0.02 && std::abs(reused - 1.0) <= 0.02;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 25> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1927,13 +2065,15 @@ int main(int argc, char** argv) {
                                                                                {"19 the tests' arm", part_fresh},
                                                                                {"20 NRD's hit distances", part_nrd_distances},
                                                                                {"21 beside a plate, places from the eye", part_plate_eye},
-                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye}}};
+                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye},
+                                                                               {"23 the drawn triangle of an overhang", part_overhang},
+                                                                               {"24 a sheet seen from behind", part_sheet}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
       {"2a the sky at 500 m", "rt_path.hlsli", "GI_SKY_DISTANCE = 50000.f;", "GI_SKY_DISTANCE = 500.f;", 1},
-      {"2a the sky stored by its texel's calibration", "rt_path.hlsli", "PathRadiance(origin, direction, first_range, 1.f, id, path, true,",
-       "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
+      {"2a the sky stored by its texel's calibration", "rt_path.hlsli", "PathRadiance(start, direction, first_range, begin, 1.f, id, path, true,",
+       "PathRadiance(start, direction, first_range, begin, sky_calibration, id, path, true,", 1},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
       {"NRD: the Rays step's ended at it", "rt_bounce.cs_6_5.hlsl", "? NRD_RAY_REACH : ambient_range;", "? ambient_range : ambient_range;", 20},
@@ -1960,13 +2100,13 @@ int main(int argc, char** argv) {
       {"2b specular albedo not compared", "rt_gi_bridge.hlsli", "&& abs(a.specular - b.specular) <= 0.25f", "", 12},
       {"2b no bias correction (1 / M)", "rt_gi_bridge.hlsli", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_OFF", 10},
       {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
-      {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
-       "GiSampleVisible(surface, sample_position)", 14},
-      {"2b the history's visibility asked from this frame's surface, places from the eye", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
-       "GiSampleVisible(surface, sample_position)", 21},
+      {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position, REUSE_RAY_OFFSET)",
+       "GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET)", 14},
+      {"2b the history's visibility asked from this frame's surface, places from the eye", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position, REUSE_RAY_OFFSET)",
+       "GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET)", 21},
       {"2b a moving body's history asked from its last place", "rt_gi_bridge.hlsli",
-       "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 15},
-      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 15},
+       "if (gi_history_moved) return GiSampleVisible(surface, sample_position, REUSE_RAY_OFFSET);", "", 15},
+      {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position, surface.face)", "gi_today.moved", 15},
       {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 22},
       {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
@@ -1983,8 +2123,8 @@ int main(int argc, char** argv) {
       {"2e the sky without the receiver's calibration", "rt_gi_bridge.hlsli", "return light * SkyCalibration(surface.normal);", "return light;", 10},
       {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},
       {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 10},
-      {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && ", "", 7},
-      {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(surface.position, direction, FirstRange())", "", 7},
+      {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED_FROM(start, direction, begin, FirstRange()) && ", "", 7},
+      {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(start, direction, FirstRange(), begin)", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
@@ -2008,6 +2148,12 @@ int main(int argc, char** argv) {
        "const float shown = RTXDI_IsValidGIReservoir(reservoir) ? Luminance(GiArriving(surface, reservoir, direction, sample_distance) * surface.albedo) : 0.f;", 18},
       {"the groups over the lower edge filtered", "rt_gi_final.hlsl", "all(GiPixel(id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "(id.x | 7u) < bounce_width && ", 18},
       {"the groups over the edge filtered", "rt_gi_final.hlsl", "all(GiPixel(id.xy | 7u) < uint2(bounce_width, bounce_height)) && ", "", 18},
+      {"N2b the first ray started along the pixel's normal", "rt_path.hlsli", "const float3 start = RayStart(origin, face, direction);", "const float3 start = origin + normal * 0.01f;", 23},
+      {"N2b no face rule in the paths", "rt_scene.hlsli", "bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTriangle(face, direction); }",
+       "bool UnderFace(DrawnFace face, float3 direction) { return false; }", 23},
+      {"N2b NRD's distance of a ray under the triangle left alone", "rt_path.hlsli", "nrd_first_hit = 0.f;", "", 23},
+      {"N2b the kept point of a ray under the triangle left alone", "rt_path.hlsli", "first_position = origin + direction;", "", 23},
+      {"N2b a sheet seen from behind not turned", "rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", "", 24},
       {"SH: the texel's own first ray beside the chosen sample's light", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = initial_direction;", 17},
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",

@@ -23,7 +23,7 @@ void main(uint2 id : SV_DispatchThreadID) {
 #endif
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  guide_normals_written[id] = float4(LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f,
+  guide_normals_written[id] = float4(LobeNormal(normalize(guide.xyz), PlaneKnown(int2(id), position, surface_normal, neighbours, true) ? surface_normal : 0.f,
                                                 normalize(Camera() - position.xyz)),
                                      guide.a);
 }

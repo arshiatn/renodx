@@ -27,6 +27,10 @@ $mutants = @(
   @('half/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', 'if (false) start = position.xyz'),  # every ray from the near side
   @('half/sail_from_behind', 'rt_ao_half.hlsl', 'NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal)'),  # not turned: its front's
   @('half_no_grass/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', "if (!card) continue;`n      start = position.xyz"),  # blocked without a ray
+  @('half_drawn/solid_at_45', 'rt_ao_half.hlsl', 'if (UnderFace(face, direction)) continue;', ''),  # a solid's ray under its triangle from the other side: 1
+  @('half_drawn/blade_up_normal', 'rt_scene.hlsli', 'return !face.plant && UnderTriangle(face, direction);', 'return UnderTriangle(face, direction);'),  # the plant's bit not asked
+  @('drawn/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'blade = face.plant;', 'blade = false;'),
+  @('drawn/solid_before_grass', 'rt_camera.hlsli', 'face = DrawnFaceOf(geo_normals[pixel]);', 'face = DrawnFaceOf(0u);'),  # the drawn normals not read: 0.45 m off
   @('nvidia/hit_at_100_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # B left out
   @('reach_row/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # one distance on every surface
   @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'const float ray_range = ambient_range', 'const float ray_range = REBLUR_HIT_DISTANCE_PARAMETERS.x'),  # 3 world units

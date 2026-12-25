@@ -109,8 +109,8 @@
 #if defined(NRD_AO_HIT_DISTANCE)
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
-  // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
+  // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass trace too (Attila's
+  // standard light gives them none from behind, its skin light does). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
   // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the skin whose light, by the game's own
   // formula, is not 0. [OURS OP-277:
@@ -228,10 +228,11 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+      float start_t_min = 0.f;  // where along it the ray begins (PixelSunStart)
 #if defined(LATE_SURFACE)
       const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
 #else
-      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn), DrawnFaceAt(int2(id.xy), start_place)) : 0.f;
 #endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
@@ -250,18 +251,18 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-#if defined(TEST_SUN_START_TRACED)
-      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
+#if defined(LATE_SURFACE)
+      const float3 start = PixelSunStart(start_place, depth_normal, toward) + spot;  // geo_normals holds what lies under this surface
 #else
+      float3 start = PixelSunStart(int2(id.xy), start_place, depth_normal, toward, start_t_min) + spot;
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
-      const float3 start = (rays > 1u && OnTracedGround(start_place)) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
-                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
+      if (rays > 1u && OnTracedGround(start_place)) start = PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward);
 #endif
-      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);
       if (unselfed && !sheets && sun_sheet_near) {
         if (!sheet_asked) sheet = ShownSheet(position);
         sheet_asked = true;
-        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet, start_t_min);
       }
 #endif
       if (asks && near_grass && result.x > 0.f) {
