@@ -662,12 +662,17 @@ double GroundMean(const std::vector<double>& values, const std::vector<double>& 
 
 bool NearerThanToday(double open, double today, double exact) { return std::abs(open - exact) <= std::abs(today - exact) - OPEN_BAR; }
 
-// The one march's texels: the bounce of light 1 (alpha: the distance, below 0 a kept texel's) and the open share, both in halves.
+// The one march's texels: the bounce of light 1 (alpha: the distance, below 0 a kept texel's) in halves, and the open share (as
+// light_bounce.hpp keeps them: the trace's and the history's 16-bit UNORM, the denoiser's a half).
 struct Marched {
   std::vector<std::array<uint16_t, 4>> bounce;
-  std::vector<uint16_t> open;
+  std::vector<double> open;
 
-  Marched(const Texture& from, const Texture& share) : bounce(ReadBack<std::array<uint16_t, 4>>(from)), open(ReadBack<uint16_t>(share)) {}
+  Marched(const Texture& from, const Texture& share) : bounce(ReadBack<std::array<uint16_t, 4>>(from)) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    share.texture->GetDesc(&desc);
+    for (const uint16_t texel : ReadBack<uint16_t>(share)) open.push_back((desc.Format == DXGI_FORMAT_R16_UNORM) ? (texel / 65535.0) : Value(texel));
+  }
 
   static double Value(uint16_t half) { return DirectX::PackedVector::XMConvertHalfToFloat(half); }
   bool Surface(size_t texel) const { return Value(bounce[texel][3]) != 0; }
@@ -682,7 +687,7 @@ bool MarchedSum(const std::string& row, const Marched& found, bool mean_alone) {
   bool finite = true;
   for (size_t i = 0; i < found.open.size(); ++i) {
     if (!found.Surface(i)) continue;
-    const double sum = Marched::Value(found.open[i]) + Marched::Value(found.bounce[i][1]);
+    const double sum = found.open[i] + Marched::Value(found.bounce[i][1]);
     finite = finite && std::isfinite(sum);
     total += sum;
     worst = std::max(worst, std::abs(sum - 1));
@@ -715,17 +720,17 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
     const UINT height = HEIGHT / scale;
     const std::string where = frame.name + ((scale == 1) ? ", Full" : ", Half");
     const auto halves = [&] { return Make(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT); };
-    const auto share = [&] { return Make(width, height, DXGI_FORMAT_R16_FLOAT); };
+    const auto share = [&](DXGI_FORMAT format) { return Make(width, height, format); };
     const Texture prepared_light = Make(width, height, DXGI_FORMAT_R11G11B10_FLOAT, BOUNCE_LEVELS);
     const Texture geometry = Make(width, height, DXGI_FORMAT_R32G32_UINT);
     const Texture planes = Make(width, height, DXGI_FORMAT_R32G32_UINT, BOUNCE_LEVELS);
     const Texture traced = halves();
-    const Texture traced_open = share();
+    const Texture traced_open = share(DXGI_FORMAT_R16_UNORM);
     const Texture denoised = halves();
-    const Texture denoised_open = share();
+    const Texture denoised_open = share(DXGI_FORMAT_R16_FLOAT);
     const std::array<Texture, 2> history = {halves(), halves()};
-    const std::array<Texture, 2> history_open = {share(), share()};
-    const std::array<Texture, 2> frames = {share(), share()};
+    const std::array<Texture, 2> history_open = {share(DXGI_FORMAT_R16_UNORM), share(DXGI_FORMAT_R16_UNORM)};
+    const std::array<Texture, 2> frames = {share(DXGI_FORMAT_R16_FLOAT), share(DXGI_FORMAT_R16_FLOAT)};
     const std::array<Texture, 2> surfaces = {Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM), Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM)};
     LightBounceConstants settings = {.strength = 1.f,
                                      .radius = BOUNCE_RADIUS,
@@ -779,7 +784,7 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
           if (!(down > 0)) continue;
           const double away = EYE_HEIGHT / down * ((up * std::sin(frame.pitch)) + std::cos(frame.pitch));
           if (std::abs(away - frame.told_place) > 0.25 || std::abs(EYE_HEIGHT / down * right) > 1) continue;
-          sum += Marched::Value(one.open[i]);
+          sum += one.open[i];
           ++texels;
         }
       }
@@ -805,7 +810,7 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
     size_t count = 0;
     for (size_t i = 0; i < off.open.size(); ++i) {
       if (!off.Surface(i)) continue;
-      const double open = Marched::Value(off.open[i]);
+      const double open = off.open[i];
       refused += Marched::Value(off.bounce[i][1]) - Marched::Value(on.bounce[i][1]);
       open_total += open;
       open_least = std::min(open_least, open);
@@ -840,7 +845,7 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
           all = MarchedSum(how + ", the trace of frame " + std::to_string(index), raw, false) && all;
           if (scale == 2 && !frame.exact_open.empty()) {
             std::vector<double> open(frame.exact_open.size());
-            for (size_t i = 0; i < open.size(); ++i) open[i] = Marched::Value(raw.open[((i / TRACE_WIDTH) * 2 * width) + ((i % TRACE_WIDTH) * 2)]);
+            for (size_t i = 0; i < open.size(); ++i) open[i] = raw.open[((i / TRACE_WIDTH) * 2 * width) + ((i % TRACE_WIDTH) * 2)];
             ground += GroundMean(open, frame.exact_open) / FRAMES;
           }
         }

@@ -1969,7 +1969,7 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t index = 0; index < told.size(); ++index) {
       if (told[index][0] == 0.f) continue;
       const size_t thing = (told[index][0] == 5.f ? 0 : 1);
-      const double sum = double{Un(traced[index][1])} + double{Un(share[index])};
+      const double sum = double{Un(traced[index][1])} + (share[index] / 65535.);
       ++judged[thing];
       off[thing] += std::abs(sum - 1.) <= 1. / 32. ? 0 : 1;
       least = std::min(least, sum);
@@ -2023,7 +2023,10 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t frame = 0; frame < 2; ++frame) Show(Before(frame));
     bridge.reconstructing = false;
     const auto full = Read<uint16_t>(march.open.texture.Get());
-    const size_t apart = steps_off(full, Read<uint16_t>(runtime.objects.traced_open.texture.Get()));
+    // The trace's share is a 16-bit UNORM, V a half.
+    auto traced_share = Read<uint16_t>(runtime.objects.traced_open.texture.Get());
+    for (uint16_t& value : traced_share) value = packed::XMConvertFloatToHalf(static_cast<float>(value) / 65535.f);
+    const size_t apart = steps_off(full, traced_share);
     // A power of 0 is 1 everywhere, as the trace of an open field: the wall behind him has to be seen in it.
     const auto covered = std::ranges::count_if(full, [](uint16_t value) { return Un(value) < 0.9f; });
     const auto told = Told();

@@ -504,6 +504,8 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> open_share;
   ComPtr<ID3D11PixelShader> open_share_direct;
   frame_history::Target kept_light;  // R16G16B16A16_FLOAT: kept and moved in R11G11B10_FLOAT the light is cut twice, 2 % of its blue
+  // 16-bit UNORM as NVIDIA keeps an ambient occlusion history (NRD 4.18.0 Reblur.cpp:36): it rounds to nearest, a half may be cut, and an
+  // average over frames then sinks.
   frame_history::Target traced_open;
   std::array<frame_history::Target, 2> history_open;
   frame_history::Target denoised_open;
@@ -948,9 +950,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
 #if defined(RENODX_TW_TRACED_GI_FORM)
       || (form != Form::BOUNCE
           && !((mask || frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.kept_light))
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.traced_open)
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_open[0])
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_open[1])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_UNORM, &objects.traced_open)
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_UNORM, &objects.history_open[0])
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_UNORM, &objects.history_open[1])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.denoised_open)))
 #endif
   ) {
