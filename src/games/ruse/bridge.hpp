@@ -273,17 +273,25 @@ inline void WaitProxy(ID3D11Device* proxy, ID3D11DeviceContext* context) {
   }
 }
 
-// GPU Sync off for the rest of the start: gpu_fence refused its use (it throws), and no caller of a hand-over catches.
-inline void StopGpuSync(IDirect3DDevice9* host, ID3D11DeviceContext* context, const std::exception& error) {
-  reshade::log::message(reshade::log::level::warning,
-                        (std::string("[R.U.S.E.] Anti-aliasing: GPU sync stopped (") + error.what() + "): the CPU waits").c_str());
-  // gpu_fence's rule: no fence goes while a queue may still use it.
-  ComPtr<ID3D11Device> proxy;
-  context->GetDevice(proxy.GetAddressOf());
-  WaitProxy(proxy.Get(), context);
+// Both fences gone, their queues empty first: gpu_fence's rule, no fence goes while a queue may still use it. `context`: null once the
+// proxy's device has gone.
+inline void ReleaseFences(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
+  if (context != nullptr) {
+    ComPtr<ID3D11Device> proxy;
+    context->GetDevice(proxy.GetAddressOf());
+    WaitProxy(proxy.Get(), context);
+  }
   WaitHost(host);
   state.host_fence.reset();
   state.proxy_fence.reset();
+}
+
+// GPU Sync off until the bridge is made again (Ready: after a Reset or another render size): gpu_fence threw, which no caller of a
+// hand-over catches, or refused a signal or a wait, which it would log again at every hand-over.
+inline void StopGpuSync(IDirect3DDevice9* host, ID3D11DeviceContext* context, const std::string& reason) {
+  reshade::log::message(reshade::log::level::warning,
+                        ("[R.U.S.E.] Anti-aliasing: GPU sync stopped (" + reason + "): the CPU waits").c_str());
+  ReleaseFences(host, context);
 }
 
 // W3 with the GPU Sync row: the destination's GPU waits for the source's writes (a KMT fence each way) [NV: KickstartRT
@@ -297,12 +305,14 @@ inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
   if (state.host_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))
       && SUCCEEDED(host->CreateQuery(D3DQUERYTYPE_EVENT, query.GetAddressOf())) && SUCCEEDED(query->Issue(D3DISSUE_END))
       && SUCCEEDED(query->GetData(nullptr, 0, D3DGETDATA_FLUSH))) {
+    std::string refused = "a signal or a wait refused";
     try {
       const uint64_t value = renodx::utils::gpu_fence::QueueSignal(host_ex.Get(), state.host_fence.get());
       if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(context, state.host_fence.get(), value)) return;
     } catch (const std::exception& error) {
-      StopGpuSync(host, context, error);
+      refused = error.what();
     }
+    StopGpuSync(host, context, refused);
   }
   WaitHost(host);
 }
@@ -310,6 +320,7 @@ inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
 inline void HandToHost(ID3D11Device* proxy, ID3D11DeviceContext* context, IDirect3DDevice9* host) {
   ComPtr<IDirect3DDevice9Ex> host_ex;
   if (state.proxy_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
+    std::string refused = "a signal or a wait refused";
     try {
       const uint64_t value = renodx::utils::gpu_fence::QueueSignal(context, state.proxy_fence.get());
       // As the helper's requests (dlaa_bridge.hpp): the D3D9 queue waits for this signal, and the present waits for that queue on
@@ -317,8 +328,9 @@ inline void HandToHost(ID3D11Device* proxy, ID3D11DeviceContext* context, IDirec
       context->Flush();
       if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(host_ex.Get(), state.proxy_fence.get(), value)) return;
     } catch (const std::exception& error) {
-      StopGpuSync(host, context, error);
+      refused = error.what();
     }
+    StopGpuSync(host, context, refused);
   }
   WaitProxy(proxy, context);
 }
@@ -1007,8 +1019,13 @@ inline void OnPushConstants(uint32_t layout_param, uint32_t first, uint32_t coun
 // The bridge's objects on both devices (its passes, the shared textures at its size, the fences) with either device, and
 // at the game's swap chain's end (a D3D9 Reset ends it, not the device: the size may change); Ready makes them again.
 inline void Release() {
-  state.host_fence.reset();
-  state.proxy_fence.reset();
+  if (state.host_fence != nullptr) {
+    ComPtr<ID3D11DeviceContext> context;
+    if (auto* proxy = renodx::utils::device_proxy::proxy_device_reshade; proxy != nullptr) {
+      reinterpret_cast<ID3D11Device*>(proxy->get_native())->GetImmediateContext(context.GetAddressOf());
+    }
+    ReleaseFences(reinterpret_cast<IDirect3DDevice9*>(state.host_device->get_native()), context.Get());
+  }
   state.color = {};
   state.depth = {};
   state.motion = {};

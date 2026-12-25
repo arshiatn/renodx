@@ -6,6 +6,9 @@
 // 16c. 300 frames without a CPU wait between them: D3D9 writes the frame's number behind 1,000 fills, D3D11 reads it after
 //    HandToProxy and writes it back behind 100 clears, D3D9 reads it after HandToHost: always this frame's, both ways.
 // 16d. A fence that isn't the device's (gpu_fence throws): no exception leaves, GPU Sync is off with one line, the CPU waits.
+// 16e. A signal that is refused, not thrown (the device's binding gone: gpu_fence logs it and gives no value): GPU Sync is off with one
+//    line at the first hand-over, and the next ones log nothing more.
+// Fault (run.ps1 -Fences -Fault): refused (HandToProxy goes on asking: 16e red).
 // The forms without the flush are not run (a queue that waits for a signal nobody sends hangs the card): 16a's judge gets their
 // order as text. A run that hangs all the same ends itself after two minutes.
 #include "test/tw_ruse_bridge/scene.hpp"
@@ -22,19 +25,22 @@ namespace {
 
 // What HandToProxy did, in order: s a query's flush, w a look at a query without one or after the first, k the signal.
 std::string events;
+const DWORD own_thread = GetCurrentThreadId();  // the driver may signal from a thread of its own
 D3DKMT_HANDLE host_context = 0;
 
 using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DQuery9*, void*, DWORD, DWORD);
 GetDataFn original_get_data = nullptr;
 HRESULT STDMETHODCALLTYPE GetData(IDirect3DQuery9* query, void* data, DWORD size, DWORD flags) {
-  events += (flags & D3DGETDATA_FLUSH) != 0 && events.empty() ? 's' : 'w';
+  if (GetCurrentThreadId() == own_thread) {
+    events += ((flags & D3DGETDATA_FLUSH) != 0 && events.empty() ? 's' : 'w');
+  }
   return original_get_data(query, data, size, flags);
 }
 
 decltype(&D3DKMTSignalSynchronizationObjectFromGpu2) original_signal = nullptr;
 NTSTATUS APIENTRY Signal(const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2* arguments) {
   // The D3D11 runtime may come through here too, for its own context.
-  if (arguments->BroadcastContextCount == 1 && arguments->BroadcastContextArray[0] == host_context) {
+  if (GetCurrentThreadId() == own_thread && arguments->BroadcastContextCount == 1 && arguments->BroadcastContextArray[0] == host_context) {
     events += 'k';
   }
   return original_signal(arguments);
@@ -176,9 +182,26 @@ int main() {
     left = true;
     std::printf("  thrown: %s\n", error.what());
   }
-  const auto stopped = std::ranges::count_if(logged, [](const std::string& line) { return line.find("GPU sync stopped") != std::string::npos; });
+  const auto stop_lines = [] {
+    return std::ranges::count_if(logged, [](const std::string& line) { return line.find("GPU sync stopped") != std::string::npos; });
+  };
+  const auto stopped = stop_lines();
   std::printf("16d: with the other's fence: %s, %td lines say GPU sync stopped\n", (left ? "an exception leaves" : "no exception leaves"), stopped);
   CHECK(!left && stopped == 1 && state.host_fence == nullptr && state.proxy_fence == nullptr);
+
+  // 16e. The fences made again, as Ready does after a Reset; then their device's binding goes: no work of theirs reaches the card.
+  state.host_fence = std::make_unique<fence::Fence>(host);
+  state.proxy_fence = std::make_unique<fence::Fence>(devices.proxy.Get());
+  REQUIRE(fence::internal::UntrackDevice(host));
+  logged.clear();
+  std::array<size_t, 3> lines = {};
+  for (size_t& count : lines) {
+    bridge::HandToProxy(host, context);
+    count = logged.size();
+  }
+  std::printf("16e: a refused signal at three hand-overs: %td lines say GPU sync stopped; %zu, %zu, %zu log lines after each\n", stop_lines(), lines[0],
+              lines[1], lines[2]);
+  CHECK(stop_lines() == 1 && lines[2] == lines[0] && state.host_fence == nullptr && state.proxy_fence == nullptr);
 
   std::printf("%s\n", failures == 0 ? "PASS" : (std::to_string(failures) + " FAILURES").c_str());
   // No teardown of the devices under the hooks.

@@ -16,7 +16,7 @@
 # -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera, starts, flag: likewise, 12, 5, 12 and 12; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; held: likewise, after the reset;
-# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d; refused: with -Fences, 16e). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -37,7 +37,7 @@ param(
   [switch]$Motion,
   [switch]$Fences,
   [switch]$Camera,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag', 'refused')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -122,6 +122,7 @@ if ($Fault) {
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
         { $_ -in 'rounded', 'hoard', 'half' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
+        'refused' { @('fences.cpp', 'ruse_fences_refused.exe') }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -154,6 +155,7 @@ if ($Fault -and -not $RunOnly) {
     'half' { ' - (shift[0] * values[0]) - (shift[1] * values[1])', '' }
     'starts' { 'camera.pixel_offsets = bridge::PixelOffsets(inverse, eye, shift);', '' }
     'flag' { '? POSITIONS_FROM_EYE :', '? 0u :' }
+    'refused' { "    StopGpuSync(host, context, refused);`n  }`n  WaitHost(host);", "  }`n  WaitHost(host);" }
     'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
     'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
     'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
@@ -218,7 +220,7 @@ if ($Camera) {
 
 if ($Fences) {
   Invoke-GpuJob 'tw_ruse_bridge GPU Sync hand-overs (seconds)' shared {
-    & (Join-Path $testBuild 'ruse_fences.exe')
+    & (Join-Path $testBuild "ruse_fences$suffix.exe")
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. GPU Sync test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   } -NeedVramGb 1.5 -NeedRamGb 1
   return
