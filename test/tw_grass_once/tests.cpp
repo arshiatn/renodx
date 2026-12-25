@@ -17,8 +17,9 @@
 //   G3  every mesh has a list, of exactly half its indices.
 //   G4  everything bound for the draw and its arguments are the game's again after it; nothing changes where a mesh has no list or was written into, in another
 //       pixel shader's draw, or with the row off; and a mesh first drawn without its list stays so until the present.
-//   Planted, each must change a hundred texels or more: back faces culled in both passes, in the colour pass alone, one blade missing, the
-//   game's first index kept (the wiring).
+//   Planted, each must change a hundred texels or more AND fail G1's own bar: back faces culled in both passes, in the colour pass alone, one
+//   blade missing, the game's first index kept and the game's stencil of the back faces kept (the wiring). Judged where grass covers 100,000
+//   texels or more; a frame without a texel of it fails.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header
 
 #include <windows.h>
@@ -65,7 +66,8 @@ using Arguments = renodx::utils::command_action::DrawIndexedArguments;
 using Command = renodx::utils::command_action::CommandContext<Arguments>;
 using Indices = std::vector<uint32_t>;
 
-constexpr size_t LEAST_TEXELS = 100;  // a planted fault's
+constexpr size_t LEAST_TEXELS = 100;       // a planted fault's
+constexpr size_t FULL_PICTURE = 100'000;   // the texels of grass from which a frame judges the planted faults
 constexpr std::array<uint32_t, 2> VERTEX_SHADERS = {0xF3741248, 0x01FA9CDE};
 
 static float row_on = 1.f;
@@ -117,6 +119,16 @@ static int Lists() {
   others[7].offset = 0;
   others[8].base_vertex = -9;
   Check(std::ranges::none_of(others, [&](const Mesh& other) { return other.Key() == mesh.Key(); }), "a mesh with any word another has another name");
+  // The log says it once when no list comes: at the 600th picture with grass, those without grass not counted.
+  const auto& said = once::internal::state.said[static_cast<size_t>(once::internal::Refusal::LIST)];
+  bool early = false;
+  for (uint32_t picture = 1; picture <= once::internal::PICTURES_WITHOUT_LIST; ++picture) {
+    early = early || said;
+    once::OnPresent();
+    once::internal::state.picture[mesh.Key()] = {};
+    once::OnPresent();
+  }
+  Check(!early && said, "the log: no list in 600 pictures with grass");
   return failures;
 }
 
@@ -147,14 +159,16 @@ static HookDraw DrawHooked(draw_arms::GameList* list, uint32_t pixel_shader, con
   return drawn;
 }
 
-// The grass draw bound now over another index list or with another rasterizer state (null: as bound), put back after.
-static void DrawOther(ID3D11Buffer* indices, ID3D11RasterizerState* rasterizer, const Arguments& arguments) {
+// The grass draw bound now over another index list or with another rasterizer or depth-stencil state (null: as bound), put back after.
+static void DrawOther(ID3D11Buffer* indices, ID3D11RasterizerState* rasterizer, ID3D11DepthStencilState* depth_state, const Arguments& arguments) {
   const Bound before = Now();
   if (indices != nullptr) context->IASetIndexBuffer(indices, DXGI_FORMAT_R32_UINT, 0);
   if (rasterizer != nullptr) context->RSSetState(rasterizer);
+  if (depth_state != nullptr) context->OMSetDepthStencilState(depth_state, before.stencil_reference);
   DrawNow(arguments);
   context->IASetIndexBuffer(before.indices.Get(), before.index_format, before.index_offset);
   context->RSSetState(before.rasterizer.Get());
+  context->OMSetDepthStencilState(before.depth_state.Get(), before.stencil_reference);
 }
 
 // A mesh's other lists, beside the one in the rays' runtime.
@@ -165,7 +179,7 @@ struct OtherLists {
   ComPtr<ID3D11Buffer> turned;  // the game's, each triangle begun at its next corner
 };
 
-enum Arm : size_t { OURS, TURNED, OVER_OURS, CULLED, COLOUR_CULLED, BLADE_MISSING, FIRST_KEPT, ARMS };
+enum Arm : size_t { OURS, TURNED, OVER_OURS, CULLED, COLOUR_CULLED, BLADE_MISSING, FIRST_KEPT, STENCIL_KEPT, ARMS };
 
 // An arm's own depth and targets, the game's as they were before the first grass draw.
 struct Pictures {
@@ -185,9 +199,11 @@ static int JudgeFrame(const fs::path& folder) {
   std::array<Pictures, ARMS> arms;
   std::vector<ComPtr<ID3D11Texture2D>> live_targets;
   ComPtr<ID3D11Texture2D> live_depth;
+  ComPtr<ID3D11Texture2D> without_grass;  // the depth before the first grass draw
   std::map<uint64_t, OtherLists> lists;
   std::map<ID3D11Buffer*, std::vector<uint8_t>> buffers;
   std::map<ID3D11RasterizerState*, ComPtr<ID3D11RasterizerState>> both_faces;
+  std::map<ID3D11DepthStencilState*, ComPtr<ID3D11DepthStencilState>> one_stencil;  // the back faces' test the front faces'
   size_t depth_draws = 0;
   size_t colour_draws = 0;
   size_t halved = 0;
@@ -261,6 +277,7 @@ static int JudgeFrame(const fs::path& folder) {
              if (!live_depth) {
                live_depth = draw_arms::TextureOf(Now().depth.Get());
                if (!live_depth) throw std::runtime_error("a grass draw without a depth");
+               without_grass = draw_arms::Kept(live_depth.Get());
                for (auto& arm : arms) arm.depth = draw_arms::Kept(live_depth.Get());
              }
              if (live_targets.empty()) {
@@ -326,6 +343,13 @@ static int JudgeFrame(const fs::path& folder) {
                desc.CullMode = D3D11_CULL_NONE;
                device->CreateRasterizerState(&desc, culls_none.GetAddressOf());
              }
+             auto& both_tested = one_stencil[bound.depth_state.Get()];
+             if (!both_tested && bound.depth_state) {
+               D3D11_DEPTH_STENCIL_DESC desc = {};
+               bound.depth_state->GetDesc(&desc);
+               desc.BackFace = desc.FrontFace;
+               device->CreateDepthStencilState(&desc, both_tested.GetAddressOf());
+             }
              (colour ? colour_draws : depth_draws) += 1;
              game_indices += uint64_t{game.index_count} * game.instance_count;
              Arguments listed = game;
@@ -349,13 +373,13 @@ static int JudgeFrame(const fs::path& folder) {
                } else if (arm == TURNED) {
                  Arguments from_first = game;
                  from_first.first_index = 0;
-                 DrawOther(other.turned.Get(), nullptr, from_first);
+                 DrawOther(other.turned.Get(), nullptr, nullptr, from_first);
                } else if (arm == CULLED || (arm == COLOUR_CULLED && colour)) {
-                 DrawOther(other.once.Get(), nullptr, listed);
+                 DrawOther(other.once.Get(), nullptr, nullptr, listed);
                } else if (arm == BLADE_MISSING) {
-                 DrawOther(other.without_one.Get(), culls_none.Get(), shorter);
+                 DrawOther(other.without_one.Get(), culls_none.Get(), both_tested.Get(), shorter);
                } else {
-                 DrawOther(other.once.Get(), culls_none.Get(), (arm == FIRST_KEPT ? kept_first : listed));
+                 DrawOther(other.once.Get(), culls_none.Get(), (arm == STENCIL_KEPT ? nullptr : both_tested.Get()), (arm == FIRST_KEPT ? kept_first : listed));
                }
                context->CopyResource(arms[arm].depth.Get(), live_depth.Get());
                for (size_t index = 0; index < targets.size(); ++index) context->CopyResource(arms[arm].targets[index].Get(), targets[index].Get());
@@ -390,26 +414,35 @@ static int JudgeFrame(const fs::path& folder) {
   const auto ours = pictures_of(arms[OURS].depth.Get(), arms[OURS].targets);
   const auto turned = apart_of(theirs, pictures_of(arms[TURNED].depth.Get(), arms[TURNED].targets));
   std::printf("  the game's own draws with their triangles begun elsewhere: %s\n", said(turned).c_str());
-  const auto judge = [&](const std::string& what, const std::vector<Apart>& apart) {
-    bool exact = true;
-    bool held = true;
+  const auto held = [&](const std::vector<Apart>& apart) {
+    bool each = true;
     for (size_t index = 0; index < apart.size(); ++index) {
-      exact = exact && apart[index].texels == 0;
-      held = held && apart[index].texels * 4 <= turned[index].texels * 5 && apart[index].steps <= turned[index].steps;
+      each = each && apart[index].texels * 4 <= turned[index].texels * 5 && apart[index].steps <= turned[index].steps;
     }
-    Check(held, what + (exact ? ", bit for bit" : ", no further off than the game's draws with their triangles begun elsewhere"), said(apart));
+    return each;
+  };
+  const auto judge = [&](const std::string& what, const std::vector<Apart>& apart) {
+    const bool exact = std::ranges::all_of(apart, [](const Apart& each) { return each.texels == 0; });
+    Check(held(apart), what + (exact ? ", bit for bit" : ", no further off than the game's draws with their triangles begun elsewhere"), said(apart));
   };
   judge("G1 our depth and colour are the game's", apart_of(theirs, ours));
   judge("G2 the game's colour draws over our depth are ours", apart_of(ours, pictures_of(arms[OVER_OURS].depth.Get(), arms[OVER_OURS].targets)));
-  constexpr std::array<std::pair<Arm, const char*>, 4> PLANTED = {{{CULLED, "back faces culled in both passes"},
+  const size_t covered = draw_arms::Compare(theirs[0], draw_arms::ReadPicture(without_grass.Get())).texels;
+  Check(covered != 0, "grass stands in this picture", std::format("{} texels", covered));
+  if (covered < FULL_PICTURE) {
+    std::printf("NOT JUDGED the planted faults: too little grass here\n");
+    return failures;
+  }
+  constexpr std::array<std::pair<Arm, const char*>, 5> PLANTED = {{{CULLED, "back faces culled in both passes"},
                                                                    {COLOUR_CULLED, "back faces culled in the colour pass alone"},
                                                                    {BLADE_MISSING, "one blade missing"},
-                                                                   {FIRST_KEPT, "the game's first index kept"}}};
+                                                                   {FIRST_KEPT, "the game's first index kept"},
+                                                                   {STENCIL_KEPT, "the game's stencil of the back faces kept"}}};
   for (const auto& [arm, name] : PLANTED) {
     const auto apart = apart_of(theirs, pictures_of(arms[arm].depth.Get(), arms[arm].targets));
     size_t texels = 0;
     for (const auto& each : apart) texels += each.texels;
-    Check(texels >= LEAST_TEXELS, std::string("PLANTED ") + name + " must be found", said(apart));
+    Check(texels >= LEAST_TEXELS && !held(apart), std::string("PLANTED ") + name + " must be found", said(apart));
   }
   return failures;
 }

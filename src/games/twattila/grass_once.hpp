@@ -9,11 +9,14 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -36,13 +39,23 @@
 // [NV: Donut e50042f4 src/render/DrawStrategy.cpp:115: a double-sided material's draws have RasterCullMode::None, in the depth pass
 //  as in the G-buffer's. Falcor 2 897e64223 importer_types.cpp:992-1022, 1057-1154: the doubled triangles out. GPU Gems, chapter 7,
 //  "Rendering Countless Blades of Waving Grass", 7.3.2: grass drawn with culling off.]
-// The draw stays command_action's: its index list, rasterizer state and arguments change for the draw alone; what comes after it (the
-// rays' capture, the motion's redraw) finds the game's own again.
+// The game's depth pass writes the stencil by face and lets no back face through (BackFace.StencilFunc NEVER: it culls them anyway): here
+// both faces take the front face's test, or every blade seen from its other side is lost.
+// The draw stays command_action's: its index list, rasterizer and stencil state and arguments change for the draw alone; what comes
+// after it (the rays' capture, the motion's redraw) finds the game's own again.
 namespace twattila::grass_once {
 
 using Microsoft::WRL::ComPtr;
 
 namespace internal {
+
+// Why a grass draw stays the game's (NONE: it is ours).
+enum class Refusal : uint8_t { NONE, LIST, STATE, OBJECTS, COUNT };
+constexpr std::array<std::string_view, static_cast<size_t>(Refusal::COUNT)> REFUSALS = {
+    "none", "no mesh has a list with each blade once yet (they come with ray tracing on)", "its buffers or its rasterizer state are others",
+    "its objects could not be made"};
+// The pictures with grass and without one list after which the log says so: a list comes 3 to 8 pictures after its mesh.
+constexpr uint32_t PICTURES_WITHOUT_LIST = 600;
 
 // What the draw had bound, until it is drawn.
 struct GameDraw {
@@ -50,6 +63,8 @@ struct GameDraw {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   UINT offset = 0;
   ComPtr<ID3D11RasterizerState> rasterizer;
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  UINT stencil_reference = 0;
   renodx::utils::command_action::DrawIndexedArguments arguments;
 };
 
@@ -58,27 +73,30 @@ struct State {
   ComPtr<ID3D11Device> device;
   // The game's rasterizer state and ours made from it, no face culled (null: not one that culls back faces).
   std::vector<std::pair<ComPtr<ID3D11RasterizerState>, ComPtr<ID3D11RasterizerState>>> rasterizers;
+  // The game's depth-stencil state and the one drawn with: its front face's stencil for both faces (the game's own where they are one).
+  std::vector<std::pair<ComPtr<ID3D11DepthStencilState>, ComPtr<ID3D11DepthStencilState>>> depth_states;
   // This picture's meshes by Mesh::Key, as their first draw found them (none: the game's own list). Both passes of a picture draw the
   // same triangles: the colour pass tests EQUAL against the depth pass, and a list can come from the rays' worker between the two.
   std::unordered_map<uint64_t, rt_scene::GrassPicture> picture;
   std::optional<GameDraw> game;
-  bool said = false;
+  uint32_t pictures_without_list = 0;
+  std::array<bool, static_cast<size_t>(Refusal::COUNT)> said = {};
 };
 static State state;
 static const float* row = nullptr;  // Install's
 
-// The mesh's own list bound with no face culled, `arguments` made its. False: nothing changed. state.mutex held.
-[[nodiscard]] inline bool Bind(ID3D11DeviceContext* native, renodx::utils::command_action::DrawIndexedArguments* arguments) {
+// The mesh's own list bound with no face culled, `arguments` made its. Anything but NONE: nothing changed. state.mutex held.
+[[nodiscard]] inline Refusal Bind(ID3D11DeviceContext* native, renodx::utils::command_action::DrawIndexedArguments* arguments) {
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
   native->IAGetPrimitiveTopology(&topology);
-  if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return false;
+  if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return Refusal::STATE;
   GameDraw game = {.arguments = *arguments};
   native->IAGetIndexBuffer(game.indices.GetAddressOf(), &game.format, &game.offset);
   ComPtr<ID3D11Buffer> vertices;
   UINT stride = 0;
   UINT offset = 0;
   native->IAGetVertexBuffers(0, 1, vertices.GetAddressOf(), &stride, &offset);
-  if (!game.indices || !vertices) return false;
+  if (!game.indices || !vertices) return Refusal::STATE;
 
   const grass_picture::Mesh mesh = {.index_buffer = game.indices.Get(), .format = game.format, .index_offset = game.offset, .first_index = arguments->first_index,
                                     .index_count = arguments->index_count, .vertices = vertices.Get(), .stride = stride, .offset = offset,
@@ -89,13 +107,14 @@ static const float* row = nullptr;  // Install's
     chosen = state.picture.emplace(key, rt_scene::FindGrassPicture(key)).first;
   }
   const auto& picture = chosen->second;
-  if (!picture.indices) return false;
+  if (!picture.indices) return Refusal::LIST;
 
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (state.device != device) {
     state.device = device;
     state.rasterizers.clear();
+    state.depth_states.clear();
   }
   native->RSGetState(game.rasterizer.GetAddressOf());
   auto known = std::ranges::find(state.rasterizers, game.rasterizer, &decltype(state.rasterizers)::value_type::first);
@@ -107,18 +126,34 @@ static const float* row = nullptr;  // Install's
     ComPtr<ID3D11RasterizerState> both_faces;
     if (desc.CullMode == D3D11_CULL_BACK) {
       desc.CullMode = D3D11_CULL_NONE;
-      if (FAILED(device->CreateRasterizerState(&desc, both_faces.GetAddressOf()))) return false;
+      if (FAILED(device->CreateRasterizerState(&desc, both_faces.GetAddressOf()))) return Refusal::OBJECTS;
     }
     known = state.rasterizers.insert(state.rasterizers.end(), {game.rasterizer, std::move(both_faces)});
   }
-  if (!known->second) return false;
+  if (!known->second) return Refusal::STATE;
+
+  native->OMGetDepthStencilState(game.depth_state.GetAddressOf(), &game.stencil_reference);
+  auto tested = std::ranges::find(state.depth_states, game.depth_state, &decltype(state.depth_states)::value_type::first);
+  if (tested == state.depth_states.end()) {
+    ComPtr<ID3D11DepthStencilState> one_stencil = game.depth_state;
+    D3D11_DEPTH_STENCIL_DESC desc = {};
+    if (game.depth_state) {
+      game.depth_state->GetDesc(&desc);
+    }
+    if (desc.StencilEnable != FALSE && std::memcmp(&desc.FrontFace, &desc.BackFace, sizeof(desc.FrontFace)) != 0) {
+      desc.BackFace = desc.FrontFace;
+      if (FAILED(device->CreateDepthStencilState(&desc, one_stencil.ReleaseAndGetAddressOf()))) return Refusal::OBJECTS;
+    }
+    tested = state.depth_states.insert(state.depth_states.end(), {game.depth_state, std::move(one_stencil)});
+  }
 
   native->IASetIndexBuffer(picture.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
   native->RSSetState(known->second.Get());
+  native->OMSetDepthStencilState(tested->second.Get(), game.stencil_reference);
   arguments->index_count = picture.count;
   arguments->first_index = 0;
   state.game = std::move(game);
-  return true;
+  return Refusal::NONE;
 }
 
 // What Bind changed, as the game had it, once. state.mutex held.
@@ -127,6 +162,7 @@ inline void PutBack(ID3D11DeviceContext* native, renodx::utils::command_action::
   if (!game.has_value()) return;
   native->IASetIndexBuffer(game->indices.Get(), game->format, game->offset);
   native->RSSetState(game->rasterizer.Get());
+  native->OMSetDepthStencilState(game->depth_state.Get(), game->stencil_reference);
   *arguments = game->arguments;
 }
 
@@ -147,10 +183,16 @@ constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::u
     if (native == nullptr) return {};
     const uint32_t game_indices = command.arguments.index_count;
     const std::unique_lock lock(internal::state.mutex);
-    if (!internal::Bind(native, &command.arguments)) return {};
-    if (!std::exchange(internal::state.said, true)) {
-      renodx::utils::log::i(std::format("[Total War] Faster Grass applied: a mesh of {} indices drawn with {}, both faces shown.", game_indices, command.arguments.index_count));
+    const internal::Refusal refusal = internal::Bind(native, &command.arguments);
+    if (refusal == internal::Refusal::LIST) return {};  // OnPresent's to say
+    if (!std::exchange(internal::state.said[static_cast<size_t>(refusal)], true)) {
+      if (refusal == internal::Refusal::NONE) {
+        renodx::utils::log::i(std::format("[Total War] Faster Grass applied: a mesh of {} indices drawn with {}, both faces shown.", game_indices, command.arguments.index_count));
+      } else {
+        renodx::utils::log::w(std::format("[Total War] Faster Grass: a grass draw stays the game's: {} (said once).", internal::REFUSALS[static_cast<size_t>(refusal)]));
+      }
     }
+    if (refusal != internal::Refusal::NONE) return {};
     constexpr auto PUT_BACK = [](Context& drawn, const void*) {
       if (auto* drawn_native = rt_scene::internal::NativeContext(drawn.cmd_list); drawn_native != nullptr) {
         const std::unique_lock put_back_lock(internal::state.mutex);
@@ -165,7 +207,16 @@ constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::u
 // The picture is over: the next one's first draws choose again.
 inline void OnPresent() {
   const std::unique_lock lock(internal::state.mutex);
-  internal::state.picture.clear();
+  auto& state = internal::state;
+  if (std::ranges::any_of(state.picture, [](const auto& mesh) { return mesh.second.indices != nullptr; })) {
+    state.pictures_without_list = 0;
+  } else if (!state.picture.empty() && ++state.pictures_without_list == internal::PICTURES_WITHOUT_LIST) {
+    constexpr auto LIST = static_cast<size_t>(internal::Refusal::LIST);
+    if (!std::exchange(state.said[LIST], true)) {
+      renodx::utils::log::w(std::format("[Total War] Faster Grass: the grass stays the game's: {} (said once).", internal::REFUSALS[LIST]));
+    }
+  }
+  state.picture.clear();
 }
 
 // The game's device is going away: the objects made on it go with it.
@@ -177,6 +228,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (internal::state.device.Get() == native) {
     internal::state.device.Reset();
     internal::state.rasterizers.clear();
+    internal::state.depth_states.clear();
     internal::state.picture.clear();
     internal::state.game.reset();
   }
@@ -199,6 +251,7 @@ inline void Uninstall() {
   const std::unique_lock lock(internal::state.mutex);
   internal::state.device.Reset();
   internal::state.rasterizers.clear();
+  internal::state.depth_states.clear();
   internal::state.picture.clear();
   internal::state.game.reset();
 }
