@@ -49,7 +49,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 
 #include "Rtxdi/Utils/Math.hlsli"
 
-// The path tracer's five values of the constants, each a macro so that the lab's kernels, which no pass of the module
+// The path tracer's values of the constants, each a macro so that the lab's kernels, which no pass of the module
 // feeds (rt_pt_bridge_lab.hlsl), give theirs.
 #if !defined(PT_REACH)
 #define PT_REACH g_Const.reach
@@ -57,6 +57,11 @@ RWByteAddressBuffer pt_selection : register(u112);
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
 #define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
+#if defined(MUTANT_SKY_UNREAD)
+#define PT_SKY_READ false  // tests only
+#else
+#define PT_SKY_READ ((g_Const.flags & PT_SKY_UNREAD) == 0u)
+#endif
 #if defined(PT_MATTE)
 // The kernels of the frames without PT_LOBES: none of the shine's code, whose room every pixel would pay for (5.6 ms at 4K).
 // src: spec:rtxpt@303b408:Rtxpt/AdvancedSample.cpp:54, Rtxpt/Materials/MaterialsBaker.cpp:1315 (a feature is a build of its own).
