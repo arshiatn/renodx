@@ -687,17 +687,17 @@ class Backend {
                           || mode_ != evaluation.mode || preset_ != evaluation.preset || create_flags_ != evaluation.create_flags;
     if (!create_feature && (width_ != evaluation.width || height_ != evaluation.height)) {
       // Another input size alone keeps the feature and its history: each evaluation hands its own size over as the render
-      // subrectangle [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:344-354 the drawn size is no reason to
-      // make it anew, :464-465 made at the mode's optimal size, :733-734 each frame's own size; DLSS Programming Guide
+      // subrectangle [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:346-356 the drawn size is no reason to
+      // make it anew, :465-466 made at the mode's optimal size, :733-734 each frame's own size; DLSS Programming Guide
       // 310.9.16 3.2.2, 3.2.2.1]. The mode is this file's choice by the size, so a size nearer to another mode's is a
       // change of mode, as Streamline's; outside the mode's range the evaluation would fail.
       const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes_, evaluation.width, evaluation.height, output_width, output_height);
       create_feature = !choice_.inside_range || choice.mode != choice_.mode
                        || CreatesAtActive(choice.inside_range, model, evaluation.width, evaluation.height, created_width_, created_height_)
                        // L / M cost what they were made for (3.2.2.1 (3)), and NVIDIA's callers make the feature anew when the player
-                       // picks another mode, whatever the size (dlssEntry.cpp:346; Unity's DLSSPass.cs: perfQuality).
-                       // [OURS OP-380: until the bridge tells the pick itself: it tells sizes alone, and no game here changes its own,
-                       // so made larger than this size asks for = another pick.] One pixel more is a late frame's.
+                       // picks another mode, whatever the size (dlssEntry.cpp:346; RTX Remix a437ee8 rtx_dlss.cpp:146-156).
+                       // [OURS OP-380: until the bridge tells the pick itself: it tells sizes alone, and no game here changes its own by
+                       // default, so made larger than this size asks for = another pick.] One pixel more is a late frame's.
                        || CreatesAtActive(true, model, created_width_, created_height_, std::max(evaluation.width, sizes_[choice.mode].width) + 1,
                                           std::max(evaluation.height, sizes_[choice.mode].height) + 1);
     }

@@ -21,7 +21,10 @@
 // Packing.hlsli:222-237, RTXDI PT/Reservoir.hlsli:273, NRD's stores. Here that cut is a dark bias. Measured on the 5090
 // (pdi5_'s f16store 11-26; tw_rt_open_sky part 5: 4096 of 4096 stores of k + 0.75 read back k): the cut. Calculated from
 // it: an average kept over frames stops 0.5 to 1 half step / blend share low, AO's 0.12 to 0.24 %, the torch ratio's 0.3
-// to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW. Her one
+// to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW. Her averages
+// of a share alone (ambient occlusion) do round, by their UNORM formats (D3D11.3 3.2.3.6): RTXPT AORenderer.cpp:198, NRD
+// Reblur.cpp:36; the add-on's hold the distance beside it, which no UNORM takes. Her light does not (Reblur.cpp:34,
+// REBLUR_TemporalAccumulation.cs.hlsl:982). Her one
 // cure of an average that a coarse format stops, RTXGI-DDGI ProbeBlendingCS.hlsl's least step of 1 / 1024 while it gets darker,
 // is for a probe that stays too bright: with this cut it settles lower still.]
 float4 NearestHalf(float4 value) {

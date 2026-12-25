@@ -269,6 +269,7 @@ int Resize() {
     expect(restarted > 1.5 * settled, std::format("{} control: a reset is seen: noise {:.4f} settled, {:.4f} after it", name, settled, restarted));
     expect(changed < (settled + restarted) / 2., std::format("{} the history stays at a new size: noise {:.4f}", name, changed));
     run(name + " larger", preset, {2688, 1512}, 3, grows ? 1 : 0);
+    // L: each of these counts as another pick until the bridge tells the pick itself (OP-380); then 0.
     for (const auto& size : std::array<std::array<uint32_t, 2>, 5>{{{2624, 1476}, {2560, 1440}, {2688, 1512}, {2432, 1368}, {2688, 1512}}}) {
       run(name + " dynamic resolution", preset, size, 3, grows ? 1 : 0);
     }

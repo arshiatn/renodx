@@ -32,7 +32,9 @@
 //           table): each finds a record of its own in each of the last 20 of 80 frames (motion_rigid.cs's flags alone; the
 //           draw knows no turn and takes either of the two). CONTROL: the key with the signs left in its top bits.
 //           One of a row 1 m apart starts at frame 40 with 0.1 m a frame: its own motion within 1e-2 px in each of the last 20
-//           of 120 frames, nothing else wrong. CONTROL: every record without a velocity taken for one whose object stands.
+//           of 120 frames, nothing else wrong but the first frame it is drawn again in: no table of last frame's yet, the camera's
+//           motion as in the frames before it (its own 0.1 m there are 0.27 px at most: 1920 x 1.3 x 0.1 / (30.4 x 30.3)).
+//           CONTROL: every record without a velocity taken for one whose object stands.
 //   T-SCALE a thing of 2 m a frame on the campaign maps (0.1 units a metre: Pharaoh, Troy; 0.04: Attila, Rome II, Thrones,
 //           Warhammer I + II), by place and through today's searches: its own motion within 1e-2 px in each of the last 20 of
 //           80 frames. CONTROLS at 0.1: a twentieth for every game (the search ends at 1.25 m), the scale sent as a yes.
@@ -1199,7 +1201,11 @@ static void TestStanding() {
   for (const auto& [host_asked, control] : std::to_array<std::pair<Host*, std::string>>({{&searches, ""}, {&standing, "every record without a velocity a standing one's"}})) {
     const Result result = Run(host_asked, RIGID_SM3, starter, 1e-2f, camera);
     const auto& words = result.words.at(30);
-    const bool good = result.wrong == 0 && result.unknown_value == 0 && std::ranges::all_of(words | std::views::drop(words.size() - 20), [](char word) { return word == 'K'; });
+    // The first frame it is drawn again in; a neighbour's record there would be 60 px off.
+    const auto first = std::ranges::find_if(words, [](char word) { return word != '-'; });
+    const size_t late = (first != words.end() && *first == 'X') ? 1 : 0;
+    const bool good = result.wrong == late && result.largest <= 0.28f && result.unknown_value == 0
+                      && std::ranges::all_of(words | std::views::drop(words.size() - 20), [](char word) { return word == 'K'; });
     Report(good == control.empty(), (control.empty() ? "T-RIG0 the two searches, one of a row starts to move" : "CONTROL T-RIG0 " + control + " must fail"), result);
     std::printf("     %s\n", std::string(words.begin(), words.end()).c_str());
   }

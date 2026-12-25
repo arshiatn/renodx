@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
   uint32_t light_packed = 0;  // part 8's
-  uint32_t lobe = 0;          // part 9's: the finish's, and the front's lights_in_bounce
+  uint32_t lobe = 0;          // part 10's: the finish's, and the front's lights_in_bounce
   uint32_t lights_in_bounce = 0;
   uint32_t trace_flags = 0;  // `flags`
   uint32_t late_layer = 0;   // part 9's
@@ -1437,7 +1437,7 @@ int main(int argc, char** argv) {
       });
     }
   }
-  // 9.
+  // 10.
   if (!pair_alone) {
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
     std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
