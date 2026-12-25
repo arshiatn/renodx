@@ -1384,14 +1384,17 @@ int main(int argc, char** argv) {
                        && sky_texels[8][3] == 0.f;
     const bool learning_same = learning_specular == plain_specular && learning_diffuse == plain_diffuse;
 
-    // b. The paths bring the sky: the black cube in the diffuse's place, the game's own back after the draw.
+    // b. The paths bring the sky: the black cube in the diffuse's place, the game's own back after the draw. The passes ask
+    //    paths_replace, which rt_core's Update sets at a present (the row, the paths learned, a bounce of theirs shown lately).
     runtime.path_ambient_on = true;
+    runtime.paths_replace = true;
     const auto [paths_specular, paths_diffuse] = draw_sky(axes, diffuse_cube.Get(), specular_cube.Get(), exposure.Get(), true);
     const bool cube_back = after_cube == diffuse_cube.Get();
     const bool diffuse_black = std::ranges::all_of(paths_diffuse, [](const Texel& texel) { return texel == Texel{}; });
     const bool specular_same = paths_specular == plain_specular;
     // CONTROL: Path-Traced Ambient off: the game's diffuse, the paths' sky zeros.
     ray_state.settings.path_ambient = false;
+    runtime.paths_replace = false;
     const auto [off_specular, off_diffuse] = draw_sky(axes, diffuse_cube.Get(), specular_cube.Get(), exposure.Get(), true);
     const auto off_texels = ReadBack<Texel>(sun.Get(), 16, 1);
     const bool off_game = off_diffuse == plain_diffuse && off_specular == plain_specular
@@ -1724,11 +1727,13 @@ int main(int argc, char** argv) {
       const auto aa = twattila::feature_settings::AaSettings(dlaa::sliders);
       const bool rays_before = std::exchange(dlaa::rays, true);
       const auto lut_before = ray_state.lut;
-      const std::array<UINT, 2> bridge_size = {bridge.width, bridge.height};
+      const std::array<UINT, 4> bridge_size = {bridge.width, bridge.height, bridge.input_width, bridge.input_height};
       REQUIRE(SUCCEEDED(device.As(&bridge.device)));
       bridge.started = true;
       bridge.width = WIDTH;
       bridge.height = HEIGHT;
+      bridge.input_width = WIDTH;
+      bridge.input_height = HEIGHT;
       bridge.ray_tracing = true;
       bridge.reflections = dlaa::reflections;
       bridge.fg_format = twattila::frame_generation::Format();
@@ -1737,7 +1742,7 @@ int main(int argc, char** argv) {
       bridge.hit_distance_fill = aa.ray_reconstruction && aa.reflection_distance_hint;
       const auto settings_before = std::exchange(runtime.settings, {});
       const auto guides_of = [&] {
-        return std::pair{ReadBack<std::array<uint16_t, 4>>(bridge.normals.texture.Get(), WIDTH, HEIGHT), ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)};
+        return std::pair{ReadBack<std::array<uint16_t, 4>>(bridge.normals.texture.Get(), WIDTH, HEIGHT), ReadBack<uint64_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)};
       };
       using Guides = decltype(guides_of());
       constexpr std::array<float, 4> MARKER = {9.f, 9.f, 9.f, 9.f};
@@ -1837,6 +1842,8 @@ int main(int argc, char** argv) {
       bridge.ray_tracing = false;
       bridge.width = bridge_size[0];
       bridge.height = bridge_size[1];
+      bridge.input_width = bridge_size[2];
+      bridge.input_height = bridge_size[3];
     }
     // What glows (R-3078; bars before their data): Ray Reconstruction's own diffuse guide is RTXPT's mix of the pixel's diffuse colour and
     // GBuffer0's light as the game adds it (x the exposure, here 2; with the flags' bit 0 x 1, or none with global_Data.y), within 2e-3;
@@ -2678,6 +2685,14 @@ int main(int argc, char** argv) {
       return made;
     };
 
+    // The set PrepareBridge finds: what one effect alone fills (PrepareOptions) belongs to it with ray tracing only.
+    const auto set_ray_tracing = [&](bool on) {
+      bridge.ray_tracing = on;
+      bridge.options.bounce = on;
+      bridge.options.light_mask = on;
+      bridge.options.tint = on;
+    };
+
     // a. The upscaler: its history starts again on the frame the camera jumped (Shared::reset), goes on after it.
     dlaa::sliders = {.method = 5.f};
     dlaa::rays = false;
@@ -2687,7 +2702,7 @@ int main(int argc, char** argv) {
     bridge.input_width = WIDTH;
     bridge.input_height = HEIGHT;
     bridge.guides = false;
-    bridge.ray_tracing = false;
+    set_ray_tracing(false);
     bridge.reflections = false;
     bridge.fg_format = twattila::frame_generation::Format();
     bridge.fg_backend = aa.frame_backend;
@@ -2779,7 +2794,7 @@ int main(int argc, char** argv) {
           dlaa::guides = feed.reconstruct;
           bridge.guides = feed.reconstruct;
           bridge.options.glow_guide = feed.reconstruct;  // PrepareBridge asks it with Ray Reconstruction
-          bridge.ray_tracing = feed.reconstruct;
+          set_ray_tracing(feed.reconstruct);
           bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
           next_frame();
           if (feed.reconstruct) dlaa::NoteGuides();
@@ -2810,7 +2825,7 @@ int main(int argc, char** argv) {
       dlaa::guides = false;
       bridge.guides = false;
       bridge.options.glow_guide = false;
-      bridge.ray_tracing = false;
+      set_ray_tracing(false);
       bridge.color_square_root = false;
       bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
     }
@@ -2818,7 +2833,7 @@ int main(int argc, char** argv) {
     // b. LightBounce at Full, a still camera, the light 1 and then 3: NRD's result as it is (one frame, the apply's own
     //    texel); CONTROL without NRD: the two frames' average, the apply's gather.
     dlaa::rays = true;
-    bridge.ray_tracing = true;
+    set_ray_tracing(true);
     bridge.rt_light.texture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE);
     bridge.rt_bounce = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
     twattila::rt_scene::internal::host.guides_written = [] { return false; };

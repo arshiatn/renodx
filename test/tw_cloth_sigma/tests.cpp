@@ -279,10 +279,11 @@ int main(int argc, char** argv) {
   };
   quad({-30.f, 30.f, -30.f, 30.f}, 0.f);
   quad(BOARD, BOARD_HEIGHT);
-  quad(CORNER_BOARD, BOARD_HEIGHT);
   if (skin_part) {
     quad(BODY, BODY_HEIGHT);
     quad(BODY_RIGHT, BODY_HEIGHT);
+  } else {
+    quad(CORNER_BOARD, BOARD_HEIGHT);  // its shadow would lie over a place of the skin part
   }
   const UINT solids = static_cast<UINT>(vertices.size());
   quad(FLAG, FLAG_HEIGHT);

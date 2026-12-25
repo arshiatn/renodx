@@ -1312,7 +1312,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 // starts or warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
 // warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
 // Prepare: 20 s, then off, on a cold driver). `another_follows` (Shared::set_exchange): the helper keeps all that does not
-// depend on the textures; where that other one never came, a second empty set tells it.
+// depend on the textures; where that other one never came, a second empty set tells it. An exchange's goes unanswered for a harness
+// too before the helper's first look (`ready` 0): it has opened nothing yet, the full set follows at once, and while a harness waited
+// here the helper would find the empty one and make nothing ahead.
 inline void PublishEmptySet(bool another_follows = false) {
   if (bridge.shared == nullptr || (bridge.shared->color == 0 && bridge.shared->set_exchange == 0) || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
@@ -1327,7 +1329,7 @@ inline void PublishEmptySet(bool another_follows = false) {
   bridge.value = 0;
   Publish({});
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire);
-      (ready == 0 || ready == READY_WARMING) && first_answer_ms == 0) {
+      (ready == 0 && another_follows) || ((ready == 0 || ready == READY_WARMING) && first_answer_ms == 0)) {
     return;
   }
   ResetEvent(bridge.done);

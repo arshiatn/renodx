@@ -2,8 +2,8 @@
 // graphics_page.hpp, rt_scene.hpp, ray_regeneration.hpp and dlaa_bridge.hpp, no helper, no graphics card, none of AMD's code.
 // Bars (12-25, before the first run):
 // G1 The page: the row of three only while the helper says that AMD's denoiser can run, else the old row of two; none of them
-//    under Ray Reconstruction. Grass Shadow Fix clickable at NRD and AMD's, Faster AO and the screen's own smoothing by the
-//    denoiser that runs.
+//    while Ray Reconstruction denoises (chosen alone hides nothing). Grass Shadow Fix clickable at NRD and AMD's, Faster AO and
+//    the screen's own smoothing by the denoiser that runs.
 // G2 Another card (NVIDIA's, Intel's, not read yet): the row never gets a key, ReShade.ini not one line, also when presets are saved.
 // G3 An AMD card: AMD's by default, a saved choice read back.
 // G4 SettingsOf over the vendor x the helper's answer x both rows: AMD's asked for on an AMD card at the third place whatever the
@@ -98,6 +98,7 @@ struct Game {
     bridge_api::gpu_vendor.store(vendor);
     bridge_api::bridge.shared = block.get();
     bridge_api::bridge.watchdog.failed.store(false);
+    bridge_api::bridge.reconstructing = false;
     feature::AppendSss(&settings, &shadows);
     feature::AppendAa(&settings, &aa, true, true);
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
@@ -143,7 +144,10 @@ static bool PageRows() {
   EXPECT(!every_card->is_visible() && amd->is_visible());
   game.aa.method = 5.f;
   game.aa.ray_reconstruction = 1.f;
+  EXPECT(!every_card->is_visible() && amd->is_visible());
+  bridge_api::bridge.reconstructing = true;
   EXPECT(!every_card->is_visible() && !amd->is_visible());
+  bridge_api::bridge.reconstructing = false;
   game.aa.method = 0.f;
   EXPECT(!every_card->is_visible() && !amd->is_visible());
   game.aa.method = 6.f;

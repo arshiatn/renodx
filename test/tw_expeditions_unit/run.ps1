@@ -38,7 +38,7 @@ foreach ($name in $names) {
   $exe = Join-Path $testBuild "$name.exe"
   if (-not $RunOnly) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /MTd /DWIN32=1 /D_WINDOWS /D_DEBUG /D_ITERATOR_DEBUG_LEVEL=0 `
-        /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
+        /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link /STACK:8388608 @libraries  # without optimisation dlaa_bridge.hpp's Start keeps a whole Shared (1.1 MB) on the stack
     if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
   }
   if ($CompileOnly) { "Compiled $name"; continue }

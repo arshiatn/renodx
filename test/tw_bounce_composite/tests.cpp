@@ -2835,8 +2835,9 @@ void Guides() {
   size_t raised = 0;
   size_t off = 0;
   for (size_t index = 0; index < diffuse.size(); ++index) {
-    const bool skin = (scene.stencil[index] & 3) == 3;
-    const bool water = !skin && ((bytes[index] >> 24) & 4u) != 0;
+    const uint32_t game_model = scene.stencil[index] & 15u;
+    const bool skin = game_model == 3;
+    const bool water = game_model <= 1 && ((bytes[index] >> 24) & 4u) != 0;
     const std::array<double, 3> got = {diffuse[index].x, diffuse[index].y, diffuse[index].z};
     const std::array<double, 3> beside = {specular[index].x, specular[index].y, specular[index].z};
     std::array<double, 3> own = {};

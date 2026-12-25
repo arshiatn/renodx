@@ -803,7 +803,7 @@ int main(int argc, char** argv) {
               .ran);
     CHECK(copy(filter_texture.Get(), filter.data(), 4, false) && copy(visibility_texture.Get(), visibility.data(), 1, false));
     expect("SUN_FINISH.light", [&](size_t index) {
-      if (positions[index][3] <= 0.f) return visibility[index] != 255;
+      if (depths[index] >= SKY_VIEW_Z) return visibility[index] != 255;  // the sky, and the tilted ground's places beyond SKY_VIEW_Z
       bool same = true;
       for (size_t channel = 0; channel < 3; ++channel) {
         const float shadow = static_cast<float>(denoised[index][channel + 1]) / 255.f;
@@ -812,7 +812,7 @@ int main(int argc, char** argv) {
       }
       return !same;
     });
-    expect("SUN_FINISH.alpha", [&](size_t index) { return (positions[index][3] > 0.f) ? filter[index][3] != 255 : filter[index] != BEFORE; });
+    expect("SUN_FINISH.alpha", [&](size_t index) { return (depths[index] < SKY_VIEW_Z) ? filter[index][3] != 255 : filter[index] != BEFORE; });
   }
   for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, PATH_GUIDES | PATH_AO_OPEN_SHARE, 0u}) {
     if (pair_alone) break;

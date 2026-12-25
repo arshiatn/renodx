@@ -201,6 +201,7 @@ static Frame Run(const Feed& feed, bool row, bool half) {
   bridge.upscaler = feed.dlss ? twattila::dlaa_bridge::UPSCALER_DLSS : twattila::dlaa_bridge::UPSCALER_FSR;
   bridge.guides = feed.reconstruct;
   bridge.ray_tracing = feed.reconstruct;
+  bridge.options.bounce = bridge.options.light_mask = bridge.options.tint = feed.reconstruct;
   rysesonofrome::upscaling::SetUse({.ray_tracing = feed.reconstruct, .guides = feed.reconstruct, .upscaler = bridge.upscaler + 1, .ray_reconstruction = (feed.reconstruct ? 1u : 0u)});
   rysesonofrome::ray_tracing::internal::state.guides_frame = rysesonofrome::ray_tracing::internal::state.frame - (feed.reconstruct ? 0 : 1);
   // The rays' copy of last frame's light (ray_tracing.hpp): it is linear.
@@ -466,6 +467,7 @@ int main() {
   bridge.input_width = WIDTH;
   bridge.input_height = HEIGHT;
   bridge.fg_format = twattila::frame_generation::Format();
+  bridge.options.bounce = bridge.options.light_mask = bridge.options.tint = false;  // the set of a frame without ray tracing (PrepareOptions)
   bridge.color = Bridged(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.depth = Bridged(DXGI_FORMAT_R32_FLOAT);
   bridge.motion = Bridged(DXGI_FORMAT_R16G16_FLOAT);

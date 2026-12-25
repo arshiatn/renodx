@@ -250,6 +250,7 @@ struct StandInHelper {
     bridge.input_width = WIDTH;
     bridge.input_height = HEIGHT;
     bridge.fg_format = twattila::frame_generation::Format();
+    bridge.options.bounce = bridge.options.light_mask = bridge.options.tint = false;  // the set of a frame without ray tracing (PrepareOptions)
     bridge.color = bridged(HALF_FORMAT, WIDTH, HEIGHT);
     bridge.depth = bridged(DXGI_FORMAT_R32_FLOAT, WIDTH, HEIGHT);
     bridge.motion = bridged(DXGI_FORMAT_R16G16_FLOAT, WIDTH, HEIGHT);

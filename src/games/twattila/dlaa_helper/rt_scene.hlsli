@@ -460,19 +460,21 @@ bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentri
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
-// A soldier's cut first (StandsAt).
+// A soldier's cut too: a solid part's by StandsAt, an alpha-tested one's by the UVs read here anyway (rt_scene_data.hlsli WriteTriangle:
+// uv_pool has the corners' fourth numbers), without a second read of the corners in every loop.
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
-  if (!StandsAt(record, record_index, primitive, barycentrics)) return false;
-  if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
+  if (((record.z >> 16) & RECORD_MASKED) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
+  const uint first = record.x + primitive * 3u;
+  const uint3 packed_uvs = uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
+  if (any(packed_uvs == RT_SEVERED_UV)) return false;  // [OURS OP-313 TEMP: the whole triangle]
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
   // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
   // intersector.slang:72].
   if (mask.mips == 0u) return true;
-  const uint first = record.x + primitive * 3u;
-  float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
-              + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
+  float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y)
+              + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
   const uint record_flags = record.z >> 16;
 #if defined(OPACITY_MICROMAPS)

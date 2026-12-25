@@ -579,6 +579,7 @@ int main(int argc, char** argv) {
 
   // 11.
   {
+    auto& state = rays::internal::state;
     const auto guide = [](DXGI_FORMAT format) {
       twattila::dlaa_bridge::Texture made;
       made.texture = Texture(format, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
