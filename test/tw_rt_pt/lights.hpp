@@ -7,9 +7,10 @@
 // kept, one shadow ray. On small pictures without a sky, so that all light is a picked one's.
 // P1a, the mean: the initial pass's light against the same tries with a ray for the sun and one for a torch (CONTROL_TWO_RAYS).
 //      Planted fault: the kept light weighed as if the other kind had not been asked.
-// P1c, the level: P1a's two builds share the tries, what they are divided by and the lights themselves. The pass by 2, 4 and 6 tries, all sizes
-//      0, against the same paths lit by every light of the list whole (CONTROL_EVERY_LIGHT: no pick), and against the initial pass of
-//      another tree where one is told. The sun and the lamps apart. Planted fault: the tries' sum in place of their mean.
+// P1c, the level: P1a's two builds share the tries, what they are divided by and the sun's own weight. The pass by 2, 4 and 6 tries, all sizes
+//      0, against the same paths lit by every light whole (CONTROL_EVERY_LIGHT: no pick), the sun and the lamps apart. Both ask the same
+//      functions for a light, its lobe and its ray: a fault in those is seen only against the initial pass of another tree, where one is
+//      told. Planted faults: the tries' sum in place of their mean; the sun weighed as one of two tries.
 // P2, a light's size: a wall in the shade sees a plate of 0.1 m whose middle lies in the hard shadow of a straight edge 5 m on, and
 //     nothing else that is lit. The sun of 5 degrees: its disk's radius at the edge is 0.4374 m, the edge stands 0.22 m past the plate's
 //     middle, so the plate sees (acos(d) - d sqrt(1 - d^2)) / pi = 0.194 of it, d = 0.22 / 0.4374. A torch of 1.5 m 10 m on: 0.7586 m at
@@ -196,10 +197,8 @@ class LightsTest {
       Picture* against;
       std::vector<std::string> known;
     };
-    std::vector<Row> rows = {{.name = "every light whole", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}}};
-    if (!lit.sun) {
-      rows.push_back({.name = "every light whole", .fault = "MUTANT_TRIES_DIVISOR", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}});
-    }
+    std::vector<Row> rows = {{.name = "every light whole", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}},
+                             {.name = "every light whole", .fault = lit.sun ? "MUTANT_SUN_WEIGHT" : "MUTANT_TRIES_DIVISOR", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}}};
     if (!other_tree.empty()) {
       rows.push_back({.name = "the other tree's pass", .against = &other});
     }

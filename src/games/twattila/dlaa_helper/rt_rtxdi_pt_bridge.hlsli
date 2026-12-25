@@ -915,7 +915,11 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
   const float2 sun_uv = RTXDI_RandomlySelectLocalLightUV(rng);
 #endif
   RTXDI_StreamSample(sun_pick, PT_SUN_LIGHT, sun_uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_SUN_LIGHT, surface, sun_uv), 1.f);
+#if defined(MUTANT_SUN_WEIGHT)
+  RTXDI_FinalizeResampling(sun_pick, 1.f, 2.f);  // tests only: the sun as one of two tries
+#else
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
+#endif
 #if defined(CONTROL_TWO_RAYS)
   // Tests only: both kinds' lights, a ray each. The same light in the mean.
 #if PT_BODY_POINTS == 3
@@ -927,13 +931,12 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 #endif
   PtSampleLight(ctx, surface, sun_pick, rng);
 #elif defined(CONTROL_EVERY_LIGHT)
-  // Tests only: no pick: every torch of the list and the sun, each whole and with a ray of its own.
-  PtSampleLight(ctx, surface, sun_pick, rng);
+  // Tests only: no pick: every torch of the list, then the sun, each whole and with a ray of its own; nothing of the tries above.
   [loop]
-  for (uint each = 0u; each < listed_lights; ++each) {
+  for (uint each = 0u; each <= listed_lights; ++each) {
     const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
     RTXDI_DIReservoir one = RTXDI_EmptyDIReservoir();
-    RTXDI_StreamSample(one, each, uv, RTXDI_GetNextRandom(rng), 1.f, 1.f);
+    RTXDI_StreamSample(one, (each == listed_lights) ? PT_SUN_LIGHT : each, uv, RTXDI_GetNextRandom(rng), 1.f, 1.f);
     RTXDI_FinalizeResampling(one, 1.f, 1.f);
     PtSampleLight(ctx, surface, one, rng);
   }
