@@ -310,15 +310,17 @@ float MotionTurnApart(float4 rows[3], float4 row0, float4 row1, float4 row2)
 // within 1 % are equal, and then clock, turn and the way from the place itself decide. One that came beside an equal one took that
 // one's place in its first frame; from then on both records are equally far by their predictions, and the rounding of the recorded
 // velocity's halves would decide [OURS OP-393: the 1 %. RTX Remix predicts nothing, it measures the way from the place itself alone:
-// rtx_draw_call_tracker.cpp:320].
+// rtx_draw_call_tracker.cpp:320]. Known limit: one that follows less than two frames' way behind an equal one keeps that one's place as
+// long as both fly steadily (the other's old place is the nearer one).
+#ifdef MOTION_OWN_TURN
 bool MotionNearer(float distance_squared, float nearest, float pose_apart, float nearest_pose)
 {
-#ifdef MOTION_OWN_TURN
   return distance_squared < nearest * 0.99f || (distance_squared <= nearest * 1.01f && pose_apart < nearest_pose);
-#else
-  return distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose);
-#endif
 }
+#else  // words in place of a function: fxc gives three of Warhammer II's shaders other bytes around a call
+#define MotionNearer(distance_squared, nearest, pose_apart, nearest_pose) \
+  ((distance_squared) < (nearest) || ((distance_squared) == (nearest) && (pose_apart) < (nearest_pose)))
+#endif
 
 // Last frame's placement of this draw's mesh nearest `rows`' by that prediction. `clock`: the instance's own now, last
 // frame's on return (none found: now's); of effects at one place (a spell's waves, one started after another) the one with
