@@ -29,7 +29,8 @@
 // W8 the next maker starts only once the FSR or XeSS chain before it has ended [Intel: xess_fg_developer_guide_english.md, Compatibility
 //    with Third-Party Frame Generation Software]: XeSS to FSR, FSR to XeSS and XeSS to DLSS, each end held 1.5 s
 //    (RENODX_TW_TEST_FG_END_MS); XeSS to FSR also while XeSS's chain is still being made. Must fail it:
-//    CONTROL_FG_SWITCH_WAITS_FOR_NONE, and CONTROL_FG_SWITCH_FORGETS_PARKED by the latter alone.
+//    CONTROL_FG_SWITCH_WAITS_FOR_NONE, and CONTROL_FG_SWITCH_FORGETS_PARKED by the latter alone;
+// 6. FSR off for long: its chain ends beside the requests (W9) and starts again; it goes on after its requests just stopped.
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
@@ -320,8 +321,8 @@ int Child(bool switch_part) {
       const std::vector<long> beside = Numbers(ReadLog(), BESIDE, " in ");
       const std::vector<long> starts = Numbers(ReadLog(), "Frame generation (XeSS) started", " in ");
       check(beside.size() == beside_before + 2,
-            std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} ms; XeSS's start took its request {} ms)", (beside.empty() ? -1 : beside.back()),
-                        (starts.empty() ? -1 : starts.back())));
+            std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} and {} ms; XeSS's start took its request {} ms)",
+                        (beside.size() < 2 ? -1 : beside[beside.size() - 2]), (beside.empty() ? -1 : beside.back()), (starts.empty() ? -1 : starts.back())));
       check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after XeSS");
       // Away from XeSS while its chain is still being made (parked): W8 reads this switch's order too.
       const auto xess_starts = [&] { return Numbers(ReadLog(), "Frame generation (XeSS) started", " in ").size(); };
@@ -330,6 +331,21 @@ int Child(bool switch_part) {
       for (const ULONGLONG switched = GetTickCount64(); xess_starts() == starts_before && GetTickCount64() - switched < 30000;) frame(true);
       std::printf("  XeSS left while it says: %s\n", bridge_api::FrameGenerationStatus().c_str());
       check(xess_starts() == starts_before + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after an XeSS chain still being made");
+      // W9 off for longer than the idle time: the chain ends beside the requests, and it starts again. Then its requests just stop
+      // (alt-tab), its set still open: it goes on with the next one.
+      const size_t beside_off = Numbers(ReadLog(), BESIDE, " in ").size();
+      off();
+      uint32_t missed = 0;
+      for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 5000;) missed += (frame(false) ? 0u : 1u);
+      check(Numbers(ReadLog(), BESIDE, " in ").size() == beside_off + 1, std::format("W9 FSR off: its chain let go beside the requests, {} frames missed", missed));
+      check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "W9 FSR on again");
+      const size_t released = Releases().size();
+      for (const ULONGLONG stopped = GetTickCount64(); Releases().size() == released && GetTickCount64() - stopped < 22000;) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        Sleep(FRAME_MS);
+      }
+      check(Releases().size() == released + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "W9 FSR goes on after its requests just stopped");
     }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
     const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();

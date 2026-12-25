@@ -2012,7 +2012,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           generation_resources = false;
         }
       } else {
-        logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", [&] { proxy_generation->FreeResources(); });
+        if (generation_open || proxy_generation->Failed() || proxy_generation->Lost()) {
+          // No request for 10 s with its set still open: none waits for this, and the next one finds the object open.
+          logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", [&] { proxy_generation->FreeResources(); });
+        } else {
+          // The game's requests go on without it: beside them, as at a switch (R-866). Its next set opens the new object.
+          LogWithTime("[TW DLAA helper] Frame generation off for 10 s: FSR's / XeSS's goes beside the requests.");
+          end_beside(std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
+        }
         generation_resources = false;
       }
     }
