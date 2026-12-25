@@ -131,12 +131,14 @@ try {
       if ($Cells.Count -ne 0 -and $Cells -notcontains $change[0]) { continue }
       $log = Join-Path $Out "mutant_$($change[0]).txt"
       & (Join-Path $Out "driver_$($change[0]).exe") $Out $change[1] 2>&1 | Out-File -FilePath $log -Encoding utf8
+      $code = $LASTEXITCODE
       $lines = @(Get-Content -LiteralPath $log | Where-Object { $_ -like 'FAIL *' })
-      if ($LASTEXITCODE -eq 0) {
+      # Caught: by a bar of its cell. A crash, a card that is not there or a log without a line is not.
+      if ($code -ne 1 -or $lines.Count -eq 0 -or $lines[0].StartsWith('FAIL the card, the mock or the passes')) {
         $failed = $true
-        "MUTANT NOT CAUGHT: $($change[0]) in $($change[1])"
+        "MUTANT NOT CAUGHT: $($change[0]) in $($change[1]) (exit $code): $(if ($lines.Count -ne 0) { $lines[0] } else { 'no line' })"
       } else {
-        "caught: $($change[0]) in $($change[1]) (exit $LASTEXITCODE): $(if ($lines.Count -ne 0) { $lines[0] } else { 'no line' })"
+        "caught: $($change[0]) in $($change[1]) (exit $code): $($lines[0])"
       }
     }
   }

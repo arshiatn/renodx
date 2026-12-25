@@ -3,7 +3,7 @@ AlphaPasses.
   python -I -B judge.py cut <truth> <whole.hits> <cut.hits> [solid]   the severed copy against the recording as it was (solid: a play that shoots
                                                                 alpha-tested parts as solid ones; a ray that meets one is not judged)
   python -I -B judge.py whole <truth> <whole.hits> <hits>       the severed copy, its draws without RT_SEVERED: nobody may be cut
-  python -I -B judge.py same <hits> <hits>                      two plays, bit for bit
+  python -I -B judge.py same <hits> <hits> [truth]              two plays, bit for bit (truth: two triangles of one soldier in one place are one hit)
   python -I -B judge.py bakes <notes> <whole|cut>               the micromaps asked and baked (the lab helper's notes)
   python -I -B judge.py arrays <notes> <notes>                  two plays' bakes: the same sets with the same arrays
   python -I -B judge.py outputs <run> <run>                     two plays' outputs (hashes), scene digests and clusters built from triangles
@@ -71,6 +71,15 @@ class Truth:
         return ~near.any(axis=1) | (near & right).any(axis=1)
 
 
+    def twins(self, distance, one, other):
+        """Both numbers are triangles at exactly one distance there."""
+        with numpy.errstate(invalid="ignore"):
+            near = self.there & (abs(self.distance - distance[:, None]) <= FAR)
+        of = [near & (self.triangle == number[:, None]) for number in (one, other)]
+        at = [numpy.where(found, self.distance, numpy.inf).min(axis=1) for found in of]
+        return of[0].any(axis=1) & of[1].any(axis=1) & (at[0] == at[1])
+
+
 def report(holds, name, text):
     print("PASS" if holds else "FAIL", f"{name}: {text}")
     return holds
@@ -109,12 +118,19 @@ def whole(truth, before, after):
     now, now_at, now_bits, now_triangle, *_ = hits(after)
     judged = ~(truth.there & ((truth.kind & 2) != 0)).any(axis=1)
     off = judged & ((was != now) | (was & ((was_bits != now_bits) | (was_triangle != now_triangle))))
-    return report(not off.any() and judged.sum() * 2 >= len(was), "whole", f"{len(was)} rays, {int(judged.sum())} judged, {int(off.sum())} not bit for bit as before (0)")
+    met = int((judged & was).sum())
+    return report(not off.any() and judged.sum() * 2 >= len(was) and met >= FEWEST_CUT, "whole",
+                  f"{len(was)} rays, {int(judged.sum())} judged, {met} of them hits (>= {FEWEST_CUT}), {int(off.sum())} not bit for bit as before (0)")
 
 
-def same(one, other):
+def same(one, other, truth=None):
     one, other = hits(one), hits(other)
-    off = (one[0] != other[0]) | (one[0] & ((one[2] != other[2]) | (one[3] != other[3]) | (one[4] != other[4])))
+    side = (one[3] != other[3]) | (one[4] != other[4])
+    if truth is not None:
+        truth = Truth(truth)
+        man = truth.soldier(one[5], one[6]) & truth.soldier(other[5], other[6]) & (one[5] == other[5]) & (one[6] == other[6])
+        side &= ~(man & truth.twins(one[1], one[3], other[3]))
+    off = (one[0] != other[0]) | (one[0] & ((one[2] != other[2]) | side))
     return report(not off.any() and one[0].sum() >= FEWEST_CUT, "same", f"{len(off)} rays, {int(one[0].sum())} hits, {int(off.sum())} not bit for bit (0)")
 
 
