@@ -985,7 +985,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         // come here with them, and no Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
         user_data.psr.roughness = 1.f;
         user_data.psr.specular_albedo = 0u;
+#if defined(MUTANT_PSR_OWN_COLOUR)
+        const uint3 colour = uint3(saturate(from.albedo) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // tests only: the mirror's own
+#else
         const uint3 colour = uint3(saturate(sharp_colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+#endif
         user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
         user_data.psr.recorded = true;
       }
@@ -1037,6 +1041,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     ctx.SetTraceResult(payload);
     if (!hit) {
+#if defined(MUTANT_PSR_SKY_RECORD)
+      user_data.psr.recorded = user_data.psr.enabled && user_data.psr.active;  // tests only
+#endif
       ctx.RecordPathRadianceMiss(random.initialRandomSamplerState);
 #if defined(PATH_PROBE)
       if (ProbeFurnace()) {

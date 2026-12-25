@@ -7,8 +7,9 @@
 // the paths and without NVIDIA: planes and guides with known texels in, the guides and the motion NVIDIA would read out, every byte
 // compared. Painted: this frame's stamp on a surface of the game's (mark 0 and above). Not painted, the same bytes as before: another
 // frame's stamp, water's (minus the stamp), what was drawn over the surface since (-2) or is water (-1), and all beyond the render rect.
-// The add-on's shared motion is never written. Then the planes' life: none in the first ten frames, another scene's, none again, handles
-// that do not open, 50 times off and on with the process' handles and the card's memory flat.
+// The add-on's shared motion is never written. The two colour guides in both their formats, R8G8B8A8_UNORM and R11G11B10_FLOAT. Then the
+// planes' life: none in the first ten frames, another scene's, none again, handles that do not open, 50 times off and on with the process'
+// handles and the card's memory flat.
 // Two programs more, each with a planted fault that the check it names must see: CONTROL_PSR_FRAME_BEFORE (the frame's number of one
 // frame earlier: nothing painted) and CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames).
 // usage: rr_psr.exe
@@ -20,6 +21,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -216,7 +218,10 @@ struct Planes {
 // Ray Reconstruction's side: its guides, and the motion's copy or the add-on's share alone.
 class Guides {
  public:
-  explicit Guides(Card* card, uint32_t seed) : card_(card) {
+  // `colours`: the format of the two albedo guides, R8G8B8A8_UNORM or R11G11B10_FLOAT.
+  Guides(Card* card, uint32_t seed, DXGI_FORMAT colours) : card_(card) {
+    guides_[DIFFUSE].format = colours;
+    guides_[SPECULAR].format = colours;
     for (Guide& guide : guides_) {
       guide.texture = card->Texture(guide.format, false);
       guide.before.resize(size_t{WIDTH} * HEIGHT * guide.texel);
@@ -272,6 +277,21 @@ class Guides {
         std::memcpy(&halves[3], &guides_[NORMALS].before[(pixel * 8) + 6], 2);  // the mark stays
         const auto colour = [&](Kind guide, uint32_t packed) {
           const std::array<double, 4> parts = {(packed & 2047u) / 2047., ((packed >> 11) & 2047u) / 2047., (packed >> 22) / 1023., 1.};
+          if (guides_[guide].format == DXGI_FORMAT_R11G11B10_FLOAT) {
+            // Within one step of the format: 6, 6 and 5 bits of mantissa.
+            uint32_t texel = 0;
+            std::memcpy(&texel, &after[guide][pixel * 4], 4);
+            constexpr std::array<uint32_t, 3> SHIFTS = {0, 11, 22};
+            constexpr std::array<int, 3> MANTISSAS = {6, 6, 5};
+            for (size_t part = 0; part < 3; ++part) {
+              const uint32_t bits = (texel >> SHIFTS[part]) & ((1u << (MANTISSAS[part] + 5)) - 1u);
+              const int exponent = static_cast<int>(bits >> MANTISSAS[part]);
+              const double mantissa = std::ldexp(static_cast<double>(bits & ((1u << MANTISSAS[part]) - 1u)), -MANTISSAS[part]);
+              const double value = (exponent == 0) ? std::ldexp(mantissa, -14) : std::ldexp(1. + mantissa, exponent - 15);
+              if (std::abs(value - parts[part]) > std::ldexp(std::max(parts[part], std::ldexp(1., -14)), -MANTISSAS[part])) return false;
+            }
+            return true;
+          }
           for (size_t part = 0; part < 4; ++part) {
             if (std::abs(after[guide][(pixel * 4) + part] - (parts[part] * 255.)) > 0.61) return false;
           }
@@ -313,7 +333,7 @@ class Guides {
 void Run(Card* card) {
   constexpr uint32_t FRAME = 500;
   constexpr uint32_t LATE = 8388608u + 41u;  // the stamp begins again
-  Guides guides(card, 7);
+  Guides guides(card, 7, DXGI_FORMAT_R8G8B8A8_UNORM);
   const Planes first(card, FRAME, 11);
   const Planes late(card, LATE, 13);
   auto share = std::make_unique<PsrShare>();
@@ -324,6 +344,9 @@ void Run(Card* card) {
   share->Set(first.Handles(card));
   wrong = guides.WrongAfter(&psr, share.get(), FRAME, &first, false);
   Check(wrong == 0 && guides.painted > 500, std::format("the planes after them: {} of {} texels wrong, {} with a record that must show", wrong, WIDTH * HEIGHT, guides.painted));
+  Guides floats(card, 7, DXGI_FORMAT_R11G11B10_FLOAT);
+  wrong = floats.WrongAfter(&psr, share.get(), FRAME, &first, false);
+  Check(wrong == 0 && floats.painted > 500, std::format("the colour guides in R11G11B10_FLOAT: {} of {} texels wrong", wrong, WIDTH * HEIGHT));
   wrong = guides.WrongAfter(&psr, share.get(), FRAME, &first, true);
   Check(wrong == 0, std::format("the add-on's share as NVIDIA's motion: {} texels wrong", wrong));
   wrong = guides.WrongAfter(&psr, share.get(), FRAME + 2, nullptr, false) + guides.WrongAfter(&psr, share.get(), RrPsr::NO_FRAME, nullptr, false);

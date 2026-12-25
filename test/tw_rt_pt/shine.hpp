@@ -10,8 +10,9 @@
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
-// the hit distance of a pixel's own draw told for the path it took, two of what the mirrors show (TellsWhatMirrorsShow). The kernels without the shine's code (PT_MATTE) give every bit of
-// the whole ones' in a frame without it; planted fault: a frame with it runs them.
+// the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
+// also with what the mirrors show recorded, with the preset's neighbours and with matched ones. The kernels without the shine's code
+// (PT_MATTE) give every bit of the whole ones' in a frame without it; planted fault: a frame with it runs them.
 //
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
 // reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
@@ -71,6 +72,10 @@ class ShineTest {
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
+    // The same light with what the mirrors show recorded: the reuse then looks where the mirrors' pictures were.
+    Judge({.name = "a closed room, the mirrors' records on", .room = true, .psr = true});
+    Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .psr = true, .matched = true});
+    Judge({.name = "a closed room, the mirrors' records on", .room = true, .mutant = "MUTANT_F0_NO_GAMMA", .psr = true});
     NothingMet();
     MatteTakesNoShine();
     KeepsItsHistory();
@@ -102,6 +107,8 @@ class ShineTest {
     bool room = false;
     bool whole = true;  // PT_SHINE_WHOLE
     std::string mutant;
+    bool psr = false;      // what the mirrors show recorded
+    bool matched = false;  // Matched ReSTIR Neighbours
   };
   // What a pixel sends of a light of 1 from everywhere above the ground.
   struct Sent {
@@ -216,12 +223,25 @@ class ShineTest {
     picture->added = {{"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
     return at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN);
   }
+  // The planes of what the mirrors show (rt_pt_psr.hlsli), new and bound: `picture` keeps no hold of them.
+  std::map<std::string, ComPtr<ID3D12Resource>> BindMirrorPlanes(Picture* picture) const {
+    std::map<std::string, ComPtr<ID3D12Resource>> planes;
+    for (const auto& [name, format] : {std::pair{"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT},
+                                       std::pair{"pt_psr_albedo", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_specular", DXGI_FORMAT_R32_UINT},
+                                       std::pair{"pt_psr_depth", DXGI_FORMAT_R32_FLOAT}}) {
+      planes[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
+      picture->added[name] = {.resource = planes[name].Get(), .format = format};
+    }
+    return planes;
+  }
   static void Set(const Case& at, Chain* chain) {
     chain->frame.lobes = true;
     chain->frame.shine_whole = at.whole;
     chain->frame.sky_first = !at.room;
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain->frame);
     chain->frame.arm = PtArm::UNBIASED;
+    chain->frame.psr = at.psr;
+    chain->frame.matched = at.matched;
   }
 
   static size_t RegionOf(const Row4& position) {
@@ -242,6 +262,10 @@ class ShineTest {
   void Judge(const Case& at) const {
     Picture picture(gpu_, repository_, include_);
     if (!Fill(&picture, at)) return Check(false, "Shine, " + at.name + ": the scene");
+    std::map<std::string, ComPtr<ID3D12Resource>> planes;
+    if (at.psr) {
+      planes = BindMirrorPlanes(&picture);
+    }
     struct Region {
       size_t pixels = 0;
       Sent expected;
@@ -534,37 +558,39 @@ class ShineTest {
   // What Ray Reconstruction is told behind a mirror (rt_pt_psr.hlsli), in the room, the eye moving by 0.1 m and 2 pixels a frame: the place
   // the mirror's picture seems to be at stands as far behind the ground as the eye's mirrored way is long, so its motion, depth and hit
   // distance, the wall's normal as the mirror shows it and its colours are known. The last frame with a neighbour, and with four of them and
-  // no history. Planted faults: the record not emptied before the next neighbour's walk (the formula); FullSample's zeros for the pixel's own
-  // place in the temporal pass, whose record then has a motion made of them (the wiring).
+  // no history. Under the open sky no mirror has a record, and Ray Reconstruction's distance is the one for nothing. Planted faults: the
+  // record not emptied before the next neighbour's walk (the formula); FullSample's zeros for the pixel's own place in the temporal pass,
+  // whose record then has a motion made of them, the mirror's own colour in place of the seen one, and a record of the sky (the wiring).
   void TellsWhatMirrorsShow() const {
     struct Frames {
       std::string name;
       bool spatial = true;  // or the temporal pass alone
       bool alone = false;   // the last frame without history, with four neighbours
+      bool open = false;    // under the open sky, not in the room
       std::vector<std::string> mutants;
+      size_t seen_in = 0;  // the planted fault's place in `off`
     };
     for (const Frames& at : {Frames{.name = "all passes"}, Frames{.name = "four neighbours", .alone = true}, Frames{.name = "the temporal pass", .spatial = false},
-                             Frames{.name = "four neighbours", .alone = true, .mutants = {"MUTANT_PSR_NOT_EMPTIED"}},
-                             Frames{.name = "the temporal pass", .spatial = false, .mutants = {"MUTANT_PSR_NO_PLACE", "MUTANT_PSR_STANDS_NEVER"}}}) {
+                             Frames{.name = "the open sky", .open = true},
+                             Frames{.name = "four neighbours", .alone = true, .mutants = {"MUTANT_PSR_NOT_EMPTIED"}, .seen_in = 2},
+                             Frames{.name = "the temporal pass", .spatial = false, .mutants = {"MUTANT_PSR_NO_PLACE", "MUTANT_PSR_STANDS_NEVER"}, .seen_in = 0},
+                             Frames{.name = "all passes", .mutants = {"MUTANT_PSR_OWN_COLOUR"}, .seen_in = 4},
+                             Frames{.name = "the open sky", .open = true, .mutants = {"MUTANT_PSR_SKY_RECORD"}}}) {
       const std::string title = std::format("Shine, what the mirrors show, {}: ", at.name);
       Picture picture(gpu_, repository_, include_);
-      const Case room = {.room = true};
-      if (!Fill(&picture, room)) return Check(false, title + "the scene");
+      picture.hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};  // the mean as the picture's edge holds it, in eight bits
+      const Case scene = {.room = !at.open};
+      if (!Fill(&picture, scene)) return Check(false, title + "the scene");
       picture.module_defines.insert(picture.module_defines.end(), at.mutants.begin(), at.mutants.end());
-      std::map<std::string, ComPtr<ID3D12Resource>> planes;
-      for (const auto& [name, format] : {std::pair{"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT},
-                                         std::pair{"pt_psr_albedo", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_specular", DXGI_FORMAT_R32_UINT},
-                                         std::pair{"pt_psr_depth", DXGI_FORMAT_R32_FLOAT}}) {
-        planes[name] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, format);
-        picture.added[name] = {.resource = planes[name].Get(), .format = format};
-      }
+      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
       Chain chain(&picture);  // the temporal pass alone: with the slots of a chain without the others, as in KeepsItsHistory
       if (at.spatial) {
-        Set(room, &chain);
+        Set(scene, &chain);
       }
       chain.frame.lobes = true;
       chain.frame.shine_whole = true;
       chain.frame.psr = true;
+      chain.even_hits = true;  // a hit off the picture has the mean's colour, one on it the walls' grey
       chain.Restart(500'000);
       for (uint32_t number = 0; number < FRAMES; ++number) {
         const double back = static_cast<double>(number) - (FRAMES - 1);
@@ -577,14 +603,28 @@ class ShineTest {
       }
       const std::vector<Row4> positions = picture.Positions();
       const std::vector<float> distances = picture.HitDistance();
-      const std::vector<Row4> motions = gpu_->ReadTexture<Row4>(planes["pt_psr_motion"].Get(), 16);
-      const std::vector<Row4> normals = gpu_->ReadTexture<Row4>(planes["pt_psr_normal"].Get(), 16);
-      const std::vector<uint32_t> albedos = gpu_->ReadTexture<uint32_t>(planes["pt_psr_albedo"].Get(), 4);
-      const std::vector<uint32_t> speculars = gpu_->ReadTexture<uint32_t>(planes["pt_psr_specular"].Get(), 4);
-      const std::vector<float> depths = gpu_->ReadTexture<float>(planes["pt_psr_depth"].Get(), 4);
+      const std::vector<Row4> motions = gpu_->ReadTexture<Row4>(planes.at("pt_psr_motion").Get(), 16);
+      const std::vector<Row4> normals = gpu_->ReadTexture<Row4>(planes.at("pt_psr_normal").Get(), 16);
+      const std::vector<uint32_t> albedos = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_albedo").Get(), 4);
+      const std::vector<uint32_t> speculars = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_specular").Get(), 4);
+      const std::vector<float> depths = gpu_->ReadTexture<float>(planes.at("pt_psr_depth").Get(), 4);
       const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
+      if (at.open) {
+        size_t mirrors = 0;
+        size_t wrong = 0;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (RegionOf(positions[pixel]) != MIRROR) continue;
+          ++mirrors;
+          wrong += (motions[pixel][3] != stamp && distances[pixel] == 65504.f) ? 0 : 1;
+        }
+        const std::string text = std::format("{}{} of {} mirror pixels with a record or without the distance 65504", title, wrong, mirrors);
+        Check(mirrors >= 200 && (at.mutants.empty() ? wrong * 1000 <= mirrors : wrong * 10 >= mirrors), at.mutants.empty() ? text : std::format("{} is seen: {}", at.mutants[0], text));
+        continue;
+      }
       size_t mirrors = 0;  // of the tile whose every draw is a mirror's
       size_t missed = 0;   // of them, without a record
+      size_t stones = 0;   // of the tile with F0 0.04 and roughness 0: some draws are a mirror's
+      size_t shown_by_stones = 0;
       size_t stray = 0;    // records of a surface that is no mirror
       size_t records = 0;
       std::array<size_t, 5> off = {};  // motion, depth, hit distance, normal and roughness, colours
@@ -594,6 +634,10 @@ class ShineTest {
         if (region == MIRROR) {
           ++mirrors;
           missed += recorded ? 0 : 1;
+        }
+        if (region == 0) {
+          ++stones;
+          shown_by_stones += recorded ? 1 : 0;
         }
         if (!recorded) continue;
         if (region != MIRROR && region != 0) {
@@ -621,9 +665,9 @@ class ShineTest {
         double turned = 0.;
         for (size_t part = 0; part < 4; ++part) turned = std::max(turned, std::abs(double{normals[pixel][part]} - facing[wall][part]));
         off[3] += (turned <= 1e-3 || sorted[1] < sorted[0] * 1.01) ? 0 : 1;  // within 1 % of an edge: either wall's
-        // A hit off the picture has the colour at the picture's edge or the kept mean's (rt_path.hlsli HitAlbedo).
+        // A hit off the picture has the colour at the picture's edge or the kept mean's (rt_path.hlsli HitAlbedo), here the same.
         const std::array<double, 3> colour = {(albedos[pixel] & 2047u) / 2047., ((albedos[pixel] >> 11) & 2047u) / 2047., (albedos[pixel] >> 22) / 1023.};
-        const bool known = std::ranges::any_of(std::array<Vector, 4>{{{0., 0., 0.}, {5. / 255., 5. / 255., 5. / 255.}, {128. / 255., 128. / 255., 128. / 255.}, {0.40, 0.36, 0.30}}}, [&](const Vector& one) {
+        const bool known = std::ranges::any_of(std::array<Vector, 2>{{{128. / 255., 128. / 255., 128. / 255.}, {102. / 255., 92. / 255., 77. / 255.}}}, [&](const Vector& one) {
           return std::abs(one[0] - colour[0]) <= 1e-3 && std::abs(one[1] - colour[1]) <= 1e-3 && std::abs(one[2] - colour[2]) <= 1e-3;
         });
         off[4] += (known && speculars[pixel] == 0u) ? 0 : 1;
@@ -631,9 +675,10 @@ class ShineTest {
       const std::string text = std::format("{}{} records, {} of {} mirror pixels without one, {} elsewhere; more than the limit off: motion {}, depth {}, hit distance {}, normal {}, colours {}", title, records, missed, mirrors, stray, off[0], off[1], off[2], off[3], off[4]);
       if (at.mutants.empty()) {
         Check(mirrors >= 200 && missed * 100 <= mirrors && stray == 0 && std::ranges::all_of(off, [&](size_t count) { return count * 1000 <= records; }), text);
+        std::printf("     %s%zu of %zu pixels of the stone mirror with a record\n", title.c_str(), shown_by_stones, stones);
       } else {
-        const bool length = at.mutants[0] == "MUTANT_PSR_NOT_EMPTIED";
-        Check(records >= 200 && off[length ? 2 : 0] * 10 >= records, std::format("{} is seen in the {}: {}", at.mutants[0], length ? "hit distance" : "motion", text));
+        constexpr std::array<const char*, 5> PLACES = {"motion", "depth", "hit distance", "normal", "colours"};
+        Check(records >= 200 && off[at.seen_in] * 10 >= records, std::format("{} is seen in the {}: {}", at.mutants[0], PLACES[at.seen_in], text));
       }
     }
   }

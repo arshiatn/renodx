@@ -16,8 +16,9 @@ Texture2D<uint> psr_specular : register(t3);
 RWTexture2D<float2> motion : register(u0);
 RWTexture2D<float4> normals : register(u1);
 RWTexture2D<unorm float> roughness : register(u2);
-RWTexture2D<unorm float4> diffuse_albedo : register(u3);
-RWTexture2D<unorm float4> specular_albedo : register(u4);
+// Without `unorm`: the two colour guides are R8G8B8A8_UNORM or R11G11B10_FLOAT.
+RWTexture2D<float4> diffuse_albedo : register(u3);
+RWTexture2D<float4> specular_albedo : register(u4);
 
 cbuffer Frame : register(b0) {
   float stamp;  // rt_pt_psr.hlsli PT_PSR_STAMP
