@@ -2022,9 +2022,9 @@ bool ThinHitLitThere(uint record_flags) {
 #endif
 }
 
-// The radiance cache's add: a path's first surface lit by its own lights (`unseen`: the screen never saw it, or ThinHitLitThere;
-// every hit is stored [NV: RTXPT 303b408 PathTracerSHaRC.hlsli:384], at `position` facing `normal`, met with
-// `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
+// The radiance cache's add: a path's first surface lit by its own lights (`unseen`: the screen never saw it, or ThinHitLitThere: a thin
+// one too [NV: RTXPT 303b408 PathTracerSHaRC.hlsli:384, every hit of a training path but the one it stops at, :187-189]; at `position`
+// facing `normal`, met with `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
 // known (`sun_known` > 0: the game's, or learned), not in the probe's frames. MUTANT_BRIDGE_PATHRADIANCE_CACHE_ADD: x 1.001.
 void AddUnseenLight(bool unseen, float sun_known, float3 position, float3 normal, float3 throughput, float3 radiance, float3 radiance_before) {
   if (PROBE_ADDS() && unseen && sun_known > 0.f && all(throughput > 1.0000807e-3f)) {
