@@ -23,6 +23,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 
+#include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_camera.hlsli"
@@ -4594,9 +4595,13 @@ void ReflectPixel(uint2 id) {
     if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, SKY_HIT_DISTANCE);
     return;
   }
-  // Whole, a pixel whose material does not shine (the add-on's mark, alpha 1; 0 from hosts without it, -1 on water) gets no ray:
+  // Whole, a pixel whose material does not shine (the add-on's NO_SHINE_MARK; below it NRD's ids, 0 from hosts without them, -1 on water) gets no ray:
   // its light is multiplied by 0. Share 1: neither the game's environment nor its blur shows; the denoisers leave it out.
-  if (whole && guide_normals[id].a >= 1.f) {
+#if defined(CONTROL_REFLECT_MARK_ONE)
+  if (whole && guide_normals[id].a >= 1.f) {  // tests: NRD's ids taken for the mark (grass, leaves, cloth, soldiers without a ray)
+#else
+  if (whole && guide_normals[id].a >= NO_SHINE_MARK) {
+#endif
     if (whole_outputs) {
       reflection[id] = float4(0.f, 0.f, 0.f, 1.f);
       StoreOpen(id, 1.f);
@@ -4605,7 +4610,11 @@ void ReflectPixel(uint2 id) {
       specular_meta[id] = float2(1.f, 0.f);
     }
     if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = 0.f;
+#if defined(CONTROL_REFLECT_MARK_IN_NRD)
+    if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = 0.f;  // tests: left in the denoiser's input, dark beside its neighbours
+#else
     if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, -1.f);
+#endif
     return;
   }
   const float3 view = normalize(Camera() - position.xyz);

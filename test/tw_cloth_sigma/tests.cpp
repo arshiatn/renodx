@@ -23,6 +23,7 @@
 // S1 skin on open ground: the ray's (1, 0) and the finished visibility 1 at every pixel; the guides without the skin bit
 //    (aa_rr_guides.cs before 12-24, a fault in the wiring) must fail it.
 // S2 the armour and the solid: no ray, (0, 0), and the finished visibility 0 at every pixel; the trace with 3 for GUIDE_SKIN must fail it.
+//    The solid's material does not shine (NO_SHINE_MARK); the trace that takes that mark for skin's must fail it.
 // S3 skin at the shadow's edge: the rays to the bit those of ground turned to the sun, blocked ones and free ones among them.
 // S4 SIGMA's normals and materials to the bit those without the skin bit; the front that leaves the bit in must fail it on plain skin.
 // S5 all other pixels: the rays to the bit as without the skin bit.
@@ -92,7 +93,8 @@ constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTA
 constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
 constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
 constexpr uint32_t PATH_GUIDES = 64u;
-constexpr float GUIDE_SKIN = 4.f;  // material_id.hlsli
+constexpr float GUIDE_SKIN = 4.f;     // material_id.hlsli
+constexpr float NO_SHINE_MARK = 8.f;  // its other mark
 constexpr uint32_t RECORD_THIN = 2u;
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
 constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
@@ -520,7 +522,7 @@ int main(int argc, char** argv) {
     constexpr std::array<Place, 9> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_SKIN + 3.f},
                                               {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_SKIN},
                                               {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, 3.f},
-                                              {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, 0.f},
+                                              {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, NO_SHINE_MARK},
                                               {"a soldier's skin at the shadow's edge", {-2.2f, 1.2f, 1.35f, 2.5f}, GUIDE_SKIN + 3.f},
                                               {"a soldier's skin that faces the sun", {-6.5f, -2.5f, -3.6f, -2.f}, GUIDE_SKIN + 3.f, true},
                                               {"a soldier's skin without light in it", IN_SHADOW, 3.f},
@@ -563,11 +565,12 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
     };
-    std::array<Arm, 6> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 7> arms = {{{"now", "trace", "front", true, true},
                                 {"no_bit", "trace", "front", true, false},
                                 {"to_the_sun", "trace", "front", false, true},
                                 {"trace_fault", "trace_skin_fault", "front", true, true},
                                 {"front_fault", "trace", "front_skin_fault", true, true},
+                                {"mark_fault", "trace_mark_fault", "front", true, true},
                                 {"all_skin", "trace", "front", true, true, true}}};
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin);
@@ -604,7 +607,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, _] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, mark_fault, _] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -620,6 +623,7 @@ int main(int argc, char** argv) {
     say(none(0, is_lit(no_bit)) && none(1, is_lit(no_bit)), "S1 PLANTED FAULT the guides without the skin bit: seen");
     say(all(2, is_dark(now)) && all(3, is_dark(now)), "S2 armour and a solid turned from the sun get none");
     say(none(2, is_dark(trace_fault)), "S2 PLANTED FAULT the trace takes a soldier's armour for skin: seen");
+    say(none(3, is_dark(mark_fault)), "S2 PLANTED FAULT the trace takes the mark of no shine for skin's: seen");
     const std::array<size_t, 2> edge_free = count(EDGE, [&](size_t texel) { return ray_of(arms[0], texel) == FREE; });
     std::printf("at the shadow's edge %zu of %zu rays free\n", edge_free[1], edge_free[0]);
     say(all(EDGE, same(now.rays, to_the_sun.rays)) && edge_free[1] > 10000 && edge_free[0] - edge_free[1] > 10000, "S3 skin at the shadow's edge has the rays of ground that faces the sun");

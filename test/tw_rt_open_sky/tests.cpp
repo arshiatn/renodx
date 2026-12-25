@@ -93,10 +93,12 @@
 //    from the eye or across the view, a cube of 1, Squared Lobe, every roughness): the light is the share of the lobe about the
 //    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
 //    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
-//    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up).
+//    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up), CONTROL_REFLECT_MARK_ONE (NRD's ids 2 and 3 taken for no shine).
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
 //    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
-//    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
+//    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out). A blade one pixel wide,
+//    both pixels beside it half as far again from the eye: no plane is known there, the normal is only pulled toward the eye from
+//    n.v 0.05 [NV: RTXPT ShadingData.hlsli:220-227]. CONTROL CONTROL_PLANE_ACROSS_GAPS (a plane built across the gap).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -1460,8 +1462,10 @@ int main(int argc, char** argv) {
       // 17: the lobe about a normal map's normal (R-2538): the ground's plane known, its normals tilted, a cube of 1.
       Pass reflect_limit;
       Pass reflect_fold;
+      Pass reflect_mark;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_LIMIT"}, &reflect_limit));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_MARK_ONE"}, &reflect_mark));
       const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
       const Vec3 up = {0.0, 1.0, 0.0};
       // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
@@ -1483,7 +1487,7 @@ int main(int argc, char** argv) {
       CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_pass));
       CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_NORMAL_SHINING"}, &normals_shining));
       for (const bool sideways : {false, true}) {
-        // Away from the eye, or across the view; every fourth tile's material does not shine (alpha 1).
+        // Away from the eye, or across the view; every fourth tile's material does not shine (NO_SHINE_MARK, 8); NRD's ids 0, 2, 3 in turn beneath, plain and + 4.
         std::vector<std::array<float, 4>> tilted(normals.size());
         std::array<std::array<double, 7>, 6> share = {};  // of the lobe, by G2 / G1, over the plane
         const auto dull = [](uint32_t x, uint32_t y) { return ((x / 32 + y / 32) % 4) == 0; };
@@ -1495,7 +1499,7 @@ int main(int argc, char** argv) {
             const Vec3 normal = mix(up, std::cos(PI / 6.0), across, std::sin(PI / 6.0));
             for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
               for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
-                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), dull(x, y) ? 1.f : 0.f};
+                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), std::array{0.f, 2.f, 3.f, 4.f, 6.f, 7.f}[(x / 32) % 6] + (dull(x, y) ? 8.f : 0.f)};
               }
             }
             const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
@@ -1516,7 +1520,8 @@ int main(int argc, char** argv) {
           Pass* pass;
           const char* control;  // nullptr: must hold; else must fail somewhere
         };
-        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"}}) {
+        for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
+                               Arm{&reflect_mark, "CONTROL_REFLECT_MARK_ONE"}}) {
           bind_pass(arm.pass, {{"scene", open_scene.tlas.Get()},
                                {"position_pool", open_scene.vertices.Get()},
                                {"positions", positions_texture.Get()},
@@ -1620,6 +1625,53 @@ int main(int argc, char** argv) {
           std::printf("%s 18 the denoiser's normals, %s%s: %zu / %zu pixels off (with / without shine; the bend moves %zu / %zu), worst %.6f / %.6f, %zu alphas changed\n", passed ? "PASS" : "FAIL",
                       sideways ? "across the view" : "away from the eye",
                       (pass == nullptr) ? ", CONTROL the pass left out" : ((pass == &normals_shining) ? ", CONTROL CONTROL_REFLECT_NORMAL_SHINING" : ""), off[0], off[1], turned[0], turned[1], worst[0], worst[1], alpha_wrong);
+          if (!passed) ++failures;
+        }
+        if (sideways) continue;
+        Pass normals_gaps;
+        CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_PLANE_ACROSS_GAPS"}, &normals_gaps));
+        std::vector<std::array<float, 4>> blades = positions;
+        for (size_t index = 0; index < blades.size(); ++index) {
+          if ((index % WIDTH) % 3 == 1) continue;
+          const std::array<float, 3> eye = {static_cast<float>(camera.x), static_cast<float>(camera.y), static_cast<float>(camera.z)};
+          for (size_t axis = 0; axis < 3; ++axis) blades[index][axis] = eye[axis] + ((blades[index][axis] - eye[axis]) * 1.5f);
+          blades[index][3] *= 1.5f;
+        }
+        ComPtr<ID3D12Resource> blades_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        fill(blades_texture.Get(), blades.data(), 16);
+        CHECK(execute());
+        for (Pass* const pass : {&normals_pass, &normals_gaps}) {
+          ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(written_texture.Get(), tilted.data(), 16);
+          CHECK(execute());
+          bind_pass(pass, {{"positions", blades_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          CHECK(dispatch(pass, WIDTH, HEIGHT));
+          const std::vector<uint8_t> written = read(written_texture.Get(), 16);
+          size_t blade_pixels = 0;
+          size_t pulled = 0;
+          size_t off = 0;
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 1; x < WIDTH; x += 3) {
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+              const size_t index = size_t{y} * WIDTH + x;
+              std::array<float, 4> got = {};
+              std::memcpy(got.data(), written.data() + (index * 16), 16);
+              const Vec3 normal = Normalize({tilted[index][0], tilted[index][1], tilted[index][2]});
+              const Vec3 view = Normalize({camera.x - blades[index][0], camera.y - blades[index][1], camera.z - blades[index][2]});
+              const double pull = std::max(0.0, 0.0501 - Dot(normal, view)) / 1.05;
+              const Vec3 expected = Normalize(mix(normal, 1.0, view, pull));
+              ++blade_pixels;
+              pulled += (pull > 0.0) ? 1 : 0;
+              off += (std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)}) <= 2.0 / 1024.0) ? 0 : 1;
+            }
+          }
+          const bool passed = (off == 0) == (pass == &normals_pass) && blade_pixels > 1000 && pulled > 1000 && pulled < blade_pixels;
+          std::printf("%s 18 a blade one pixel wide%s: %zu of %zu pixels off the pull alone (the pull moves %zu)\n", passed ? "PASS" : "FAIL",
+                      (pass == &normals_gaps) ? ", CONTROL CONTROL_PLANE_ACROSS_GAPS" : "", off, blade_pixels, pulled);
           if (!passed) ++failures;
         }
       }

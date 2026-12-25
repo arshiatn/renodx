@@ -18,18 +18,24 @@ if (-not $NoCompile) {
   # The two shaders with a fault each for the part skin: changed copies, their other files the helper's own.
   $planted = Join-Path $testBuild 'planted'
   New-Item -ItemType Directory -Force -Path $planted | Out-Null
-  foreach ($fault in @(@('rt_sun_pixel.hlsli', 'guide.a < GUIDE_SKIN', 'guide.a < 3.f'), @('rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'))) {
+  foreach ($fault in @(@('rt_sun_pixel.hlsli', 'fmod(guide.a, NO_SHINE_MARK) < GUIDE_SKIN', 'fmod(guide.a, NO_SHINE_MARK) < 3.f'), @('rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'))) {
     $text = [IO.File]::ReadAllText("$helper\$($fault[0])")
     if ($text.Split([string[]]@($fault[1]), [StringSplitOptions]::None).Count -ne 2) { throw "$($fault[0]) must say once: $($fault[1])" }
     [IO.File]::WriteAllText("$planted\$($fault[0])", $text.Replace($fault[1], $fault[2]))
   }
   Copy-Item -LiteralPath "$helper\rt_trace.cs_6_5.hlsl" -Destination $planted -Force
+  # The mark of no shine taken for skin, in a folder of its own (the same file's second fault).
+  $marked = Join-Path $testBuild 'planted_mark'
+  New-Item -ItemType Directory -Force -Path $marked | Out-Null
+  [IO.File]::WriteAllText("$marked\rt_sun_pixel.hlsli", [IO.File]::ReadAllText("$helper\rt_sun_pixel.hlsli").Replace('fmod(guide.a, NO_SHINE_MARK) < GUIDE_SKIN', 'guide.a < GUIDE_SKIN'))
+  Copy-Item -LiteralPath "$helper\rt_trace.cs_6_5.hlsl" -Destination $marked -Force
   $shaders = @(
     @('truth', "$PSScriptRoot\truth.hlsl", @()),
     @('trace', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE')),
     @('trace_lit', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_CLOTH_LIT')),
     @('trace_white', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_SIGMA_WHITE')),
     @('trace_skin_fault', "$planted\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_mark_fault', "$marked\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
     @('front_skin_fault', "$planted\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-I', $helper)),
     @('finish', "$helper\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z')))

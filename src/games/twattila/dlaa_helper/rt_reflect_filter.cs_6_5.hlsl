@@ -53,6 +53,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     float3 texel_normal = 0.f;
     if (texel_position.w > 0.f && (path_flags & PATH_GUIDES) != 0u) {
       texel_normal = PixelNormal(pixel, texel_position);
+#if defined(REFLECT_WHOLE_FORM)
+      // Whole, a pixel whose material does not shine holds no light and no share (ReflectPixel): it weighs nothing for its
+      // neighbours, or their share fell under 1 and the game's environment came in beside it.
+      if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && guide_normals[pixel].a >= NO_SHINE_MARK) texel_normal = 0.f;
+#endif
     }
     tile_normal[texel] = texel_normal;
     tile_accumulated[texel] = specular_accumulated[pixel];
@@ -74,6 +79,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     StoreOpen(id.xy, 1.f);
     return;
   }
+#if defined(REFLECT_WHOLE_FORM)
+  // Such a pixel's own values, as the denoisers leave them: no light, share 1.
+  if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && guide_normals[id.xy].a >= NO_SHINE_MARK) {
+    reflection[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
+    StoreOpen(id.xy, 1.f);
+    return;
+  }
+#endif
   const float3 normal = tile_normal[center_texel];
   const int radius = (int)round(saturate(sqrt(ReflectAlpha(GuideRoughness(guide_roughness[id.xy]))) * 3.f) * 2.f);
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;

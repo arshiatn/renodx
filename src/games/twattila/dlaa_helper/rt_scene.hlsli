@@ -1310,6 +1310,7 @@ bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours,
     }
   }
   trusted = trusted && all(beside);
+#if !defined(CONTROL_PLANE_ACROSS_GAPS)  // tests: a plane also across a gap in the depth
   if (near_sides) {
     // Of its own, not a term above: the split's builds keep their bytes.
     bool2 near = false;
@@ -1320,6 +1321,7 @@ bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours,
     }
     trusted = trusted && all(near);
   }
+#endif
   return trusted;
 }
 

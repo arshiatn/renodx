@@ -123,7 +123,7 @@
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float4 guide = guide_normals[id.xy];
     const float3 shading_normal = guide.xyz;
-    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && guide.a < GUIDE_SKIN
+    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && fmod(guide.a, NO_SHINE_MARK) < GUIDE_SKIN
         && !(near_grass && ShowsGrass(position))) {
       RayDesc own;
       own.Direction = normalize(position.xyz - sun[uint2(1, 0)].xyz);

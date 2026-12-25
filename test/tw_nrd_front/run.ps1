@@ -62,7 +62,7 @@ $mutants = @(
   @('open share SUN.normal', "#if defined(NRD_FRONT_SUN)`nbool GuidesHeld()", "#if 0`nbool GuidesHeld()"),  # the sun's hangs on the AO's route
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, 0.f)'),  # no pixel says what it is
-  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit left in
+  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit and the mark of no shine left in
   @('PAIR.both.normal_id', 'SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a))', 'SurfaceNormal(pixel, position), roughness, guide_texel.a)'),
   @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
   # The drawn triangle's own normal (rt_scene.hlsli FaceNormal): each fault in what the pass makes of it, planted in the pass itself.

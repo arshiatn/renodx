@@ -74,11 +74,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     specular_open[id.xy] = 1.f;
     return;
   }
-  const float share = reflection[id.xy].a;
-  const float3 light = Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb);
-  reflection[id.xy] = float4((share > 0.f) ? min(light / max(share, 1e-3f), RRG_FAR) : 0.f, share);
   const bool holds_light = (rrg.signals & RRG_SIGNAL_INDIRECT_SPECULAR) != 0u
                            && round(packed_normals[id.xy].a * 3.f) != float(RRG_MATERIAL_LIGHT_LEFT_OUT);
+  // A pixel left out keeps no light, share 1 or 0 (rt_path.hlsli ReflectPixel: a material that does not shine has 1): AMD's
+  // history or blur may still hold some there, as NRD's did (rt_nrd_finish.hlsl).
+  const float share = reflection[id.xy].a;
+  const float3 light = Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb);
+  reflection[id.xy] = float4((holds_light && share > 0.f) ? min(light / max(share, 1e-3f), RRG_FAR) : 0.f, share);
   specular_open[id.xy] = holds_light ? 1.f : saturate(Shown(denoised_occlusion[id.xy].xxx, packed_occlusion[id.xy].xxx).x);
 #else
   if (abs(packed_depth[id.xy]) >= RRG_FAR) return;

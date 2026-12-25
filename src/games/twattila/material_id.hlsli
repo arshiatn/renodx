@@ -20,9 +20,12 @@ float MaterialId(uint stencil) {
 // SunLightWeight above 0 [NV: TraceOpaque.cs.hlsl:491].
 static const float GUIDE_SKIN = 4.f;
 
-// NRD's id out of that channel.
+// And this where the material does not shine, whose reflections send no ray (dlaa_helper/rt_path.hlsli ReflectPixel).
+static const float NO_SHINE_MARK = 8.f;
+
+// NRD's id out of that channel (-1 on water stays). NRD keeps two bits of it: with a mark left on, such a pixel would read 3.
 float NrdMaterialId(float guide_material) {
-  return (guide_material >= GUIDE_SKIN) ? guide_material - GUIDE_SKIN : guide_material;
+  return fmod(guide_material, GUIDE_SKIN);
 }
 
 #endif  // SRC_GAMES_TWATTILA_MATERIAL_ID_HLSLI_

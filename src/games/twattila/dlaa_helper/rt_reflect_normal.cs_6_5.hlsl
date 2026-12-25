@@ -19,7 +19,7 @@ void main(uint2 id : SV_DispatchThreadID) {
   const float4 guide = guide_normals_written[id];
   if (position.w <= 0.f || dot(guide.xyz, guide.xyz) <= 0.5f) return;
 #if defined(CONTROL_REFLECT_NORMAL_SHINING)
-  if (guide.a >= 1.f) return;
+  if (guide.a >= NO_SHINE_MARK) return;
 #endif
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
