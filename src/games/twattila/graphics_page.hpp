@@ -265,10 +265,16 @@ struct Bindings {
 enum AoMethod : int { AO_GAME, AO_GTVBAO, AO_RAYS, AO_PATHS };
 enum ShadowMethod : int { SHADOW_GAME, SHADOW_SCREEN, SHADOW_RAYS };
 enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS, GI_UNIFIED };  // from GI_PATHS on: paths
+// The first of them the helper's paths trace (rt_scene.hpp PathsTraced).
+#if defined(RENODX_TW_TRACED_GI_FORM)
+constexpr int GI_FIRST_PATHS = GI_RAYS;
+#else
+constexpr int GI_FIRST_PATHS = GI_PATHS;
+#endif
 enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
-  if (b.has_path_ambient && b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f && *b.light_bounce_strength > 0.f) return AO_PATHS;
+  if (b.has_path_ambient && b.rt->path_ambient != 0.f && rt_scene::PathsTraced(*b.rt) && *b.light_bounce_strength > 0.f) return AO_PATHS;
   if (b.rt->ambient_occlusion != 0.f) return AO_RAYS;
   return (*b.ssao_mode >= 1.f) ? AO_GTVBAO : AO_GAME;
 }
@@ -299,7 +305,7 @@ inline void ChooseAo(const Bindings& b, int method) {
   values.emplace_back("RayTracedAmbientOcclusion", (method == AO_RAYS) ? 1.f : 0.f);
   if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
   if (method == AO_PATHS) {
-    values.emplace_back("RayTracedLightBounce", 2.f);
+    if (GiMethodOf(b) < GI_FIRST_PATHS) values.emplace_back("RayTracedLightBounce", 2.f);
     values.emplace_back("light_bounce_strength", std::max(*b.light_bounce_strength, 1.f));
   }
   renodx::utils::settings::UpdateSettings(values);
@@ -313,7 +319,7 @@ inline void ChooseShadows(int method) {
 }
 
 inline void ChooseGi(const Bindings& b, int method) {
-  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_PATHS;
+  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_FIRST_PATHS;
   Values values = {
       {"light_bounce_strength", (method == GI_OFF) ? 0.f : std::max(*b.light_bounce_strength, 1.f)},
       {"RayTracedLightBounce", (method >= GI_RAYS) ? static_cast<float>(std::min<int>(method, GI_PATHS) - GI_GTVBGI) : 0.f},
@@ -323,6 +329,15 @@ inline void ChooseGi(const Bindings& b, int method) {
     values.emplace_back("RayTracedPathAmbient", 1.f);
     values.emplace_back("RayTracedAmbientOcclusion", 0.f);
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // A ray that meets nothing brings the sky and the game's flat ambient is out [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157,
+  // DeferredLightingCombine.hlsl:48-50].
+  if (method == GI_RAYS) {
+    values.emplace_back("RayTracedPathAmbient", 1.f);
+    values.emplace_back("RayTracedPathKeptCube", 1.f);
+    values.emplace_back("RayTracedAmbientOcclusion", 0.f);
+  }
+#endif
   if (leaves_paths) {
     values.emplace_back("RayTracedPathAmbient", 0.f);
     values.emplace_back("RayTracedAmbientOcclusion", 1.f);
@@ -1565,8 +1580,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (const int method : gi_methods) gi_places.push_back(gi_labels[method]);
     page.Add(MethodSlider(section,
                           std::string(b.texts->gi_tooltip_start)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                              + (b.has_gtvbgi ? "GT-VBGI (visibility bitmask): from what is on screen. One Bounce: one ray a pixel, lit where it lands,\n"
+                                                "also off screen; the sky where it meets nothing. ReSTIR GI: path tracing, several bounces, also from off\n"
+#else
                               + (b.has_gtvbgi ? "GT-VBGI (visibility bitmask): from what is on screen. One Bounce: DXR rays through the scene,\n"
                                                 "nothing guessed behind what the camera sees. ReSTIR GI: path tracing, several bounces, also from off\n"
+#endif
                                                 "screen, its samples reused over frames and between neighbours. Heavy. The last two need an upscaler."
                                               : "One Bounce: DXR rays through the scene, nothing guessed behind what the camera sees.\n"
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
@@ -1672,17 +1692,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified(more_on)});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
-               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_PATHS && upscaling()); }});
+               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_FIRST_PATHS && upscaling()); }});
     page.Take({.match = "light_bounce_checkerboard", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directional", .section = section, .shown = more_search, .only_some_games = true});
     page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = more_on, .only_some_games = true});
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
-    const auto more_paths = more(&more_gi, path_gi);
+    const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
+    const auto more_paths = more(&more_gi, traced_by_paths);
     const auto more_reuse = more(&more_gi, unless_unified(path_gi));
     // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_reuse, .label = "Shader Execution Reordering", .dxr12 = true});
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more(&more_gi, unless_unified(traced_by_paths)), .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});

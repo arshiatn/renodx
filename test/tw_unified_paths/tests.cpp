@@ -598,7 +598,8 @@ static bool Slider(Scene* /*scene*/) {
         page::ChooseGi(b, to);
         EXPECT(page::GiMethodOf(b) == to);
         EXPECT((rows.rays.unified != 0.f) == (to == page::GI_UNIFIED));
-        EXPECT(to >= page::GI_PATHS || page::AoMethodOf(b) != page::AO_PATHS);
+        EXPECT(to >= page::GI_FIRST_PATHS || page::AoMethodOf(b) != page::AO_PATHS);
+        if (ATTILA64 && to == page::GI_RAYS) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.path_kept_cube == 1.f && rows.rays.light_bounce == 1.f);
         if (to == page::GI_UNIFIED) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.light_bounce == 2.f);
       }
     }

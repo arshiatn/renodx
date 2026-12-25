@@ -150,6 +150,8 @@ struct Settings {
   // lighting learned from the screen; the reflections' paths too.
   bool path_tracing = false;
   uint32_t path_bounces = 2;
+  // Attila 64's Rays step: one path a texel lit where it lands, nothing shared (rt_scene.hpp PathsTraced).
+  bool path_one_ray = false;
   // Path-Traced Ambient (with path_tracing): the paths bring the sky's light, the sun light draws lose the game's
   // ambient cube (rt_scene.hpp OnPathAmbientDraw), the ray-traced AO is off.
   bool path_ambient = false;
@@ -6144,8 +6146,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // RENODX_TW_RR_REUSE (tests): the samples shared under Ray Reconstruction too.
   static const bool always_shares = GetEnvironmentVariableA("RENODX_TW_RR_REUSE", nullptr, 0) != 0;
   // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
-  const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
-                      || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
+  const bool shares = !runtime.settings.path_one_ray
+                      && (always_shares || dlaa_bridge::bridge.nrd_ask_bounce
+                          || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame));
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // With nothing shared the paths keep their sky, as NVIDIA's [NV: RTXPT 1.9.0 PathTracer.hlsli:256-266].
   const bool own_sky_rays = runtime.settings.path_sky_apart && shares;

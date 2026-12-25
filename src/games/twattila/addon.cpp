@@ -3300,7 +3300,7 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return rt_sliders.light_bounce == 2.f && rt_sliders.path_ambient != 0.f && rt_sliders.specular_occlusion == 0.f
+        return twattila::rt_scene::PathsTraced(rt_sliders) && rt_sliders.path_ambient != 0.f && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });

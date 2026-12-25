@@ -8322,7 +8322,8 @@ class RtScene12 {
                            // ReSTIR PT's frames under Ray Reconstruction too, on purpose (rt_rtxdi_pt_bridge.hlsli: its target and its first
                            // bounce): RTXDI's Full Sample has no such factor. Its light gates (G-6, G-8) run again in this form before
                            // the mode is switched on; G-3 (a) and G-5 ran in it (RENODX_TW_REUSE_NO_CONTACT=1).
-                           | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
+                           // The Rays step's one ray under every denoiser: RTXPT's RTGI has no such factor.
+                           | ((path_traced && !reuse && ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0 || shared.rt_path_bounces == 0)) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),

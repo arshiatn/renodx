@@ -40,8 +40,8 @@ $mutants = @(
      Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
   @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !unified,'
      Edit = '!TorchDiOn(sliders, ray_reconstruction) && (!unified || tw_unified_mutant == 10),' },
-  @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = '.light_ratio = sliders.light_ratio != 0.f && !unified,'
-     Edit = '.light_ratio = sliders.light_ratio != 0.f && (!unified || tw_unified_mutant == 11),' },
+  @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = 'sliders.light_ratio != 0.f && !unified,'
+     Edit = 'sliders.light_ratio != 0.f && (!unified || tw_unified_mutant == 11),' },
   @{ N = 12; Gate = 1; File = 'rt_scene.hpp'; What = 'Short Ray Light Fix left as set'; Anchor = 'sliders.path_short_range != 0.f && !unified,'
      Edit = 'sliders.path_short_range != 0.f && (!unified || tw_unified_mutant == 12),' },
   @{ N = 13; Gate = 1; File = 'rt_scene.hpp'; What = 'the torches left as set'; Anchor = '.torch_di = sliders.torch_di != 0.f || unified,'
@@ -69,8 +69,8 @@ $mutants = @(
      Edit = 'if (runtime.unified_no_room && tw_unified_mutant != 55) return' },
   @{ N = 56; Gate = 5; File = 'rt_core.hpp'; What = 'the pause after a GPU reset not said'; Anchor = 'if (runtime.unified_paused) return'
      Edit = 'if (runtime.unified_paused && tw_unified_mutant != 56) return' },
-  @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_PATHS;'
-     Edit = '== AO_PATHS && (tw_unified_mutant == 22 ? method != GI_PATHS : method < GI_PATHS);' },
+  @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_FIRST_PATHS;'
+     Edit = '== AO_PATHS && (tw_unified_mutant == 22 ? method != GI_PATHS : method < GI_FIRST_PATHS);' },
   @{ N = 23; Gate = 6; File = 'graphics_page.hpp'; What = 'another ambient occlusion method keeps ReSTIR PT'; Anchor = 'if (b.unified && method != AO_PATHS)'
      Edit = 'if (b.unified && method != AO_PATHS && tw_unified_mutant != 23)' },
   @{ N = 24; Gate = 6; File = 'graphics_page.hpp'; What = 'a tracer value past the paths'; Anchor = 'std::min<int>(method, GI_PATHS) - GI_GTVBGI'
