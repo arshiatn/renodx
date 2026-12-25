@@ -55,6 +55,9 @@ inline std::string FilesBeside(HMODULE addon_module, const std::wstring& start) 
 // can show that, so ReShade's log names the files. For AddonInit, not DllMain (it reads the folder).
 [[nodiscard]] inline bool Register(HMODULE addon_module, std::wstring_view stem) {
   if (reshade::register_addon(addon_module)) return true;
+  // ReShade 6.6.0 to 6.6.2 lists the add-on first and then has no table for its ImGui version (reshade.hpp, register_addon): taken
+  // back here, or "RenoDX" stays in ReShade's list after the unload. Nothing happens where ReShade refused the add-on itself.
+  reshade::unregister_addon(addon_module);
   if (const std::string others = FilesBeside(addon_module, std::wstring(stem)); !others.empty()) {
     renodx::utils::log::w("[RenoDX] This add-on was not started: ReShade starts only one RenoDX add-on, and the game folder also holds ",
                           others, ". Delete the old file and restart the game.");

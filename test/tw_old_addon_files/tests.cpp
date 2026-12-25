@@ -2,8 +2,9 @@
 // or none beside a former DLSS add-on. This program lays the files out next to each other (itself under the new files' names) and
 // goes through the folder as ReShade does (addon_manager.cpp: the folder's order; one add-on for each exported NAME, a second file of
 // a NAME already taken is refused): an old file that is not refused always runs, a new one is started and says what it did: runs,
-// its page's one line, or the log's one line where it was refused.
-// `old_addon_files.exe` runs the table; a copy started with "addon" or "refused" is one add-on file. The exit code is the failures' count.
+// its page's one line, or the log's one line where it was refused. A ReShade without our ImGui version lists the file and then has no
+// table for it: the new file must take itself off that list again.
+// `old_addon_files.exe` runs the table; a copy started with "addon", "refused" or "old_reshade" is one add-on file. The exit code is the failures' count.
 #define ImTextureID ImU64
 
 #include <windows.h>
@@ -27,13 +28,15 @@
 static std::string logged;
 static int overlays = 0;
 static bool refused = false;
+static bool old_reshade = false;
+static bool listed = false;  // in ReShade's list of add-ons
 static const imgui_function_table NO_IMGUI = {};
 
 extern "C" {
 __declspec(dllexport) extern const char* const NAME = "Old add-on files test";
-__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return !refused; }
-__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) const void* ReShadeGetImGuiFunctionTable(uint32_t) { return &NO_IMGUI; }
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return listed = !refused; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) { listed = false; }
+__declspec(dllexport) const void* ReShadeGetImGuiFunctionTable(uint32_t) { return old_reshade ? nullptr : &NO_IMGUI; }
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { logged += message; }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
@@ -48,6 +51,7 @@ struct File {
   std::string exported_name;
   bool is_new = false;  // has Register and StandAside
   std::string wanted;   // "runs", "refused" (an old file), "ignored" (not an add-on file here), or what the player reads
+  bool old_reshade = false;  // ReShade has no table for this file's ImGui version
 };
 
 #if defined(_WIN64)
@@ -74,12 +78,14 @@ int wmain(int count, wchar_t** arguments) {
   own_path.resize(GetModuleFileNameW(nullptr, own_path.data(), MAX_PATH));
   if (count > 1) {
     refused = std::wstring(arguments[1]) == L"refused";
+    old_reshade = std::wstring(arguments[1]) == L"old_reshade";
     settings::Setting row = {.key = "a_row", .label = "A row"};
     settings::Settings page = {&row};
     std::string said = "runs";
     if (!twattila::old_addon_files::Register(GetModuleHandleW(nullptr), L"renodx-game")) {
       constexpr std::string_view TAG = "[RenoDX] ";
       said = (logged.starts_with(TAG) && overlays == 0 ? logged.substr(TAG.size()) : "refused without a line in the log");
+      if (listed) said = "refused, but still in ReShade's list";
     } else if (twattila::old_addon_files::StandAside(GetModuleHandleW(nullptr), L"renodx-game", &page)) {
       const bool one_page = page.size() == 1 && page[0]->is_visible() && overlays == 1 && logged.find(page[0]->label) != std::string::npos;
       said = (one_page ? page[0]->label : "no page or log line");
@@ -129,6 +135,8 @@ int wmain(int count, wchar_t** arguments) {
         {L"renodx-game" OWN, "RenoDX", true, Refused("renodx-game-v1.04" OWN_TEXT)}}},
       {"an old file in capitals with the extension of both",
        {{L"RENODX-GAME-V1.addon", "RenoDX", false, "runs"}, {L"renodx-game" OWN, "RenoDX", true, Refused("RENODX-GAME-V1.addon")}}},
+      {"a ReShade without our ImGui version",
+       {{L"renodx-game" OWN, "RenoDX", true, "refused without a line in the log", true}}},
       {"the DLSS add-on in capitals with the extension of both",
        {{L"RENODX-GAME_DLSS.addon", "RenoDX DLSS", false, "runs"}, {L"renodx-game" OWN, "RenoDX", true, Off("RENODX-GAME_DLSS.addon")}}},
   };
@@ -162,7 +170,7 @@ int wmain(int count, wchar_t** arguments) {
         }
         said = (name_taken ? "refused" : "runs");
         if (file.is_new) {
-          std::wstring command = L"\"" + path.wstring() + (name_taken ? L"\" refused" : L"\" addon");
+          std::wstring command = L"\"" + path.wstring() + (name_taken ? L"\" refused" : (file.old_reshade ? L"\" old_reshade" : L"\" addon"));
           STARTUPINFOW startup = {.cb = sizeof(startup)};
           PROCESS_INFORMATION process = {};
           if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != FALSE) {
@@ -180,7 +188,7 @@ int wmain(int count, wchar_t** arguments) {
       running += (said == "runs" && file.exported_name == "RenoDX" ? 1 : 0);
       dlss_running += (said == "runs" && file.exported_name == "RenoDX DLSS" ? 1 : 0);
     }
-    const bool one = running == 1 || (running == 0 && dlss_running == 1);
+    const bool one = running == 1 || (running == 0 && (dlss_running == 1 || std::ranges::any_of(files, &File::old_reshade)));
     std::printf("%s: %s: %d RenoDX file(s) and %d DLSS add-on(s) run\n", (one ? "PASS" : "FAIL"), what, running, dlss_running);
     failures += (one ? 0 : 1);
   }

@@ -1,7 +1,8 @@
 # Older files of an add-on next to the new one (tests.cpp: twattila/old_addon_files.hpp Register and StandAside), in a folder that is
-# gone through as ReShade does. Then three planted faults, which must fail in the cases named: StandAside for every older file (a new
+# gone through as ReShade does. Then four planted faults, which must fail in the cases named: StandAside for every older file (a new
 # file beside an old plain one switches off, and ReShade refuses the old one: nothing runs), files ReShade does not load counted
-# too, and another game's file named (Warhammer II's beside Warhammer I's). Last, every add-on that shares twattila's headers
+# too, another game's file named (Warhammer II's beside Warhammer I's), and
+# the entry left in the list of a ReShade without our ImGui version. Last, every add-on that shares twattila's headers
 # registers and asks with its own name before it attaches, exports the one NAME, and never answers FALSE in DllMain when it is
 # refused. CPU only: no game, no graphics card, no shaders. -OutDir: the build folder.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '')
@@ -15,7 +16,8 @@ $builds = @(
   @{ Name = 'product'; Cut = '' },
   @{ Name = 'fault_every_old_file'; Cut = ' + L"_dlss"'; Fails = @('a new file with its version in the name, an old plain one', 'a second download, an old plain one', 'two new files, the newer first by name') },
   @{ Name = 'fault_not_loaded'; Cut = '    if (_wcsicmp(extension.c_str(), L".addon") != 0 && _wcsicmp(extension.c_str(), OWN_EXTENSION) != 0) continue;'; Fails = @("files that are not this add-on's") },
-  @{ Name = 'fault_other_game'; Cut = ' || std::iswalnum(name[start.size()]) != 0'; Fails = @("refused, with files that are not this add-on's") })
+  @{ Name = 'fault_other_game'; Cut = ' || std::iswalnum(name[start.size()]) != 0'; Fails = @("refused, with files that are not this add-on's") },
+  @{ Name = 'fault_left_listed'; Cut = '  reshade::unregister_addon(addon_module);'; Fails = @('a ReShade without our ImGui version') })
 $triple = $(if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' })
 foreach ($build in $builds) {
   $folder = Join-Path $OutDir $build.Name
@@ -54,5 +56,5 @@ foreach ($addon in Get-ChildItem -Path (Join-Path $repairRoot 'src\games\*\addon
   ++$asked
 }
 if ($asked -lt 16) { throw "only $asked add-ons looked at" }
-"OLD ADD-ON FILES: PASS, all three faults caught, $asked add-ons ask"
+"OLD ADD-ON FILES: PASS, all four faults caught, $asked add-ons ask"
 exit 0  # not the last planted fault's code
