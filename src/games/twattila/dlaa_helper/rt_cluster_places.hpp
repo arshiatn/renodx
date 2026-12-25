@@ -206,7 +206,8 @@ struct ClusterMemory {
   uint64_t known = 0;
   uint64_t waiting = 0;         // for sets without sizes, at their most
   uint64_t needed = 0;          // of the known ones, what nothing stands in for
-  uint64_t needed_waiting = 0;  // and of the waiting ones
+  // And of the waiting ones [OURS OP-418: out of the rays for up to three requests, as the game gives no coarser level to show meanwhile].
+  uint64_t needed_waiting = 0;
 };
 inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const ClusterSum& placed, uint64_t built_clusters, uint64_t built_bytes,
                                          uint32_t limit, uint32_t plants_limit, uint32_t most_blocks) {

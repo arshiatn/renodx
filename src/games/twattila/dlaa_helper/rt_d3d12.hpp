@@ -1652,9 +1652,9 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // Every pool tile at the open: a recording's resources are written before its first request, and its dumps and
     // digests read the pools whole (the same bytes as committed pools). Mega Geometry's room is rebuilt each request
-    // (mapped for its room, UseClusterRoom). [OURS, R-1974 M2: the position pool and the clusters' records stay out and are
+    // (mapped for its room, UseClusterRoom). Ours (R-1974 M2): the position pool and the clusters' records stay out and are
     // mapped by use as in the player (the request's pools, the recording loader's fill), so a lab or recorder process holds
-    // what ships; neither is ever recorded, dumped or digested.]
+    // what ships; neither is ever recorded, dumped or digested.
     std::array<PoolWant, POOL_STATIC_POSITIONS> whole_pools = {};
     for (size_t region = 0; region < POOL_STATIC_POSITIONS; ++region) {
       whole_pools[region] = {.region = region, .end = pool_regions_[region].room};
@@ -2731,7 +2731,8 @@ class RtScene12 {
     opening_waits_ = true;
     clas_budget_.refused = false;
     // A room refused ahead of need is asked for again: the memory may be free by now, and one try of the worker tells.
-    if (cluster_ahead_limit_ < cluster_limit_) {
+    // The note goes with it, but one of a limit that stays (the placed instances', the soldiers') doesn't.
+    if (room_note_.ends_with(" ahead of need | ")) {
       room_note_.clear();
     }
     cluster_ahead_limit_ = cluster_limit_;
@@ -13996,7 +13997,7 @@ class RtScene12 {
     std::array<ComPtr<ID3D12Resource>, 4 + CLUSTER_BLASES> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
     PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
-    bool refused = false;     // fewer than asked: the worker's room is given back for its heaps alone
+    bool refused = false;     // no memory for all of it: the worker's room is given back for its size and its heaps alone
   };
   // The CPU writes the CLASes' arguments through a pointer at it.
   static_assert(CLUSTER_ARGS_OFFSET % alignof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == 0);
@@ -16827,15 +16828,16 @@ class RtScene12 {
     // the harness; in steps of CLUSTER_STEP; doubling the whole room made 524 K clusters for 166 K, 4.8 GB, ATN's
     // first profile; half again what it wanted grew it 12 times as the grass came into view, the second; twice the room
     // again 524 K for 186 K, the third), made on a worker and put in at the first request after (no memory for it: the
-    // worker asks for no more than the tier below, the room stays).
+    // worker asks for no more than the tier below what was refused, the room stays).
     const auto lower_clusters = [&](uint32_t* limit, uint32_t lowered) {
       *limit = std::max(cluster_room_, lowered);
       room_note_ = std::format("No memory: {} clusters at most{} | ", *limit, ((limit == std::addressof(cluster_ahead_limit_)) ? " ahead of need" : ""));
       slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
     };
-    const auto clusters_tier_below = [&](uint32_t* limit) {
+    // Below the refused room `asked` too: a tier over it asks for the same room again.
+    const auto clusters_tier_below = [&](uint32_t* limit, uint32_t asked) {
       if (RefusedByRemoval("Mega Geometry's room was being made")) return;
-      lower_clusters(limit, TierBelow(CLUSTER_TIERS, std::min(*limit, cluster_limit_)));
+      lower_clusters(limit, TierBelow(CLUSTER_TIERS, std::min({*limit, cluster_limit_, asked})));
     };
     if (Lockstep() && cluster_growing_.valid()) {
       cluster_growing_.wait();
@@ -16855,17 +16857,15 @@ class RtScene12 {
       const std::unique_ptr<ClusterRoom> made = cluster_growing_.get();
       // Its heaps first, whatever becomes of the room: the pools' next tiles come from them. A moved-out heap left in the
       // list would count as free tiles (cleared).
-      if (made) {
-        for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
-        made->new_heaps.heaps.clear();
-      }
+      for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
+      made->new_heaps.heaps.clear();
       // The room grew past it inside a request meanwhile (grow_now): not put in.
-      if (made && !made->refused && made->room <= cluster_room_) return;
-      if (made && !made->refused && UseClusterRoom(made.get())) {
+      if (!made->refused && made->room <= cluster_room_) return;
+      if (!made->refused && UseClusterRoom(made.get())) {
         say_room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1));
         return;
       }
-      clusters_tier_below(&cluster_ahead_limit_);
+      clusters_tier_below(&cluster_ahead_limit_, made->room);
     };
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       put_in_grown_room();
@@ -16899,7 +16899,7 @@ class RtScene12 {
         }
         uint32_t* const limit = ((question.least != 0) ? std::addressof(cluster_limit_) : std::addressof(cluster_ahead_limit_));
         const uint32_t limit_asked = *limit;
-        clusters_tier_below(limit);
+        clusters_tier_below(limit, question.asked);
         room_grows_now = ask_lower && *limit < limit_asked;
       };
       ClusterRoom made;
@@ -16938,11 +16938,11 @@ class RtScene12 {
             cluster_growing_heaps_ = made->heaps;
           }
           cluster_growing_ = std::async(std::launch::async, [this, made = std::move(made)]() mutable -> std::unique_ptr<ClusterRoom> {
-            if (!MakeClusterRoom(made.get()) && !made->refused) return nullptr;
+            made->refused = !MakeClusterRoom(made.get());
             return std::move(made);
           });
         } else {
-          clusters_tier_below(&cluster_ahead_limit_);
+          clusters_tier_below(&cluster_ahead_limit_, room);
         }
       }
     }
@@ -20117,6 +20117,7 @@ class RtScene12 {
         check(POOL_STATIC_POSITIONS, "positions");
         check(POOL_TEMPLATES, "templates");
         check(POOL_SETS, "sets");
+        check(POOL_RECORDS, "records");
         for (size_t region = POOL_ROOM; region < POOL_REGIONS; ++region) {
           check(region, std::format("cluster room {}", region - POOL_ROOM));
         }
@@ -25348,7 +25349,7 @@ class RtScene12 {
   uint64_t sun_cards_bytes_ = 0;
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
-  // The most asked for ahead of need, and for plants with a still copy: a growth of theirs that found no memory lowers this alone.
+  // The most asked for ahead of need, and for plants with a still copy [OURS OP-419: a refused growth ahead of need lowers this limit alone].
   uint32_t cluster_ahead_limit_ = MAX_CLUSTERS;
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
   bool clusters_crowded_ = false;          // the last request asked for more than 3/4 of it
