@@ -129,9 +129,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
                                     smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
     if (all(last > 0.f) && all(last < 1.f)) {
-      float kept_whole;
-      const float3 kept = SmokeLightOf(1u - set, last, cells.z, age, kept_whole).rgb;
-      age = min(age + 1.f, (float)SMOKE_HISTORY_FRAMES);
+      const float3 place = last * cells;
+      float3 kept = 0.f;
+      float kept_whole = 0.f;
+      // A camera that stands: the cell's own texel, so no read adds up a rounding. Within the smooth sampler's own step [Microsoft: d3d12.h
+      // D3D12_SUBTEXEL_FRACTIONAL_BIT_COUNT 8].
+      [branch]
+      if (all(abs(place - (float3(id) + 0.5f)) < exp2(-8.f))) {
+        kept = smoke_light_read[1u - set][id].rgb;
+        kept_whole = smoke_all_read[1u - set][id];
+      } else {
+        kept = SmokeKept(1u - set, place, cells, kept_whole);
+      }
+      age = min(SmokeAgeOf(1u - set, last, cells.z) + 1.f, (float)SMOKE_HISTORY_FRAMES);
       if (age > 1.f) {
         light = lerp(kept, light, 1.f / (age + SMOKE_HISTORY_OFFSET));
         whole = lerp(kept_whole, whole, 1.f / (age + SMOKE_HISTORY_OFFSET));

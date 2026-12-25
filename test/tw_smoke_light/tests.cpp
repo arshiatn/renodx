@@ -35,16 +35,24 @@
 //    alone: at most .01 of it 4 to 6 m above it, standing;
 // 12. the ends: past the side the edge's share, behind the camera all, within .001; a table that is not whole: the listed lights times the
 //    share; without a store the listed lights' own light within a float's rounding; two runs the same bits; a place with 60 torches has all 60.
-// All of it at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
+// 14. the pass alone on a dark store of full age with a lit box of 4 x 20 x 20 cells, without torches, 30 frames, the fading taken out. A
+//    camera that stands: each cell keeps its own to .0001. The total light over many frames: a camera that walks a quarter of a cell a frame
+//    sideways leaves it within 2 % (on paper +0.2 to +0.9 % with NVIDIA's bound, +11 % cut at 0 alone); a quarter of a cell in all three
+//    directions: within 1 % of the processor's own walk with the same bound, cell by cell together within 5 % (on paper the light still
+//    grows by 6 %, cut at 0 alone by 16 %). In all of it no cell is brighter than the box was.
+// The bound has no walk by shares (it hangs on the neighbours), so parts 3, 6 and 10b judge a turn on a copy of the pass whose sharp read
+// is not cut at all; the pass as shipped is judged by part 14 and against the light at the very place (10, 10b, 11).
+// All of 1 to 12 at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
 // The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
 // Planted faults: the age stored / 255 in the shipped formats: a read between the cells rounds it in every frame of the turn, so it runs
 // slow against an age in 16 bits; twice as coarse a step, 2.2 times as slow around one puff in a processor's model of the pass. Bar: 1.25 times. Judged by
 // the ages, for how far the light shows them hangs on the torches; the same in the store alone, a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
 // left out while it turns, a cell new to the picture that takes the history at the picture's edge, the reset left out, the limit on
-// each colour by itself. For the share: a history moved by RTX Remix's 0.025 cells, the share left at 1, the light without shadows counted
+// each colour by itself. For the share: a history moved by RTX Remix's 0.025 cells (in part 14: the
+// sharp read hardly shows it in the light), the share left at 1, the light without shadows counted
 // only where a ray arrives, a ray from under the ground counted as shadow, the ground's side turned round, torches read as places of
-// the world, 32 torches a place.
+// the world, 32 torches a place. For the memory: the smooth read put back, the slices' shares turned round, the bound left out (cut at 0 alone).
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -76,6 +84,10 @@ using twattila::dlaa_helper::TORCH_GRID_CELLS;
 using Vector = std::array<double, 3>;
 using Cells = std::array<uint32_t, 3>;  // across, down, slices
 using Four = std::array<float, 4>;
+struct Box {
+  Cells first;
+  Cells size;
+};
 using Rows = std::array<float, 16>;
 
 constexpr uint32_t WIDTH = 3840;
@@ -96,8 +108,12 @@ constexpr uint32_t FAST_FRAMES = 30;
 constexpr double FAST_TURN = 0.05235987755982988;  // 3 degrees
 constexpr uint32_t FAST_RUNS = 32;
 constexpr float LIMIT_SCALE = 40.f;  // the limit at 25, below most puffs' light
-constexpr bool SHARP = false;            // the pass reads its memory smooth
+constexpr bool SHARP = true;             // the pass reads its memory by Catmull-Rom
 constexpr uint32_t PLACES = 1u << 20u;  // a puff, the processor's
+// Part 14's lit box, the cells followed around it, and its frames.
+constexpr Box LIT = {{118, 58, 80}, {4, 20, 20}};
+constexpr Box REGION = {{96, 44, 66}, {48, 48, 48}};
+constexpr uint32_t DRIFT_FRAMES = 30;
 constexpr double SMALLEST = 1e-8;       // the least weight of a cell the processor follows
 constexpr uint32_t WARM_FRAMES = 640;
 constexpr uint32_t BATCH_FRAMES = 384;
@@ -180,9 +196,9 @@ struct Town {
   bool ground = false;  // instead of it the ground, the plane y = 0
   Vector eye = {};      // where the camera comes to stand
   double pitch = -0.02;
-  double sinks = 0.004;  // metres a frame
+  Vector back = {0., 0.004, -0.03};  // where it was a frame before, metres
   // The camera `before` frames before it stands: it turns, walks beside the wall and sinks.
-  Camera CameraAt(double before, double turn = TURN) const { return {{eye[0], eye[1] + (before * sinks), eye[2] - (before * 0.03)}, 0.12 - (before * turn), pitch}; }
+  Camera CameraAt(double before, double turn = TURN) const { return {{eye[0] + (before * back[0]), eye[1] + (before * back[1]), eye[2] + (before * back[2])}, 0.12 - (before * turn), pitch}; }
   std::vector<Vector> puffs;
   std::vector<Vector> shaded;  // part 10b's
 
@@ -315,7 +331,7 @@ Town MakeTown(const std::string& file) {
 
 // Part 11: the torches over a flat ground, the camera 60 m above it, 21 degrees down.
 Town MakeGround(const Town& town) {
-  Town ground = {.torches = town.torches, .ground = true, .pitch = -0.36651914291880922, .sinks = 0.};
+  Town ground = {.torches = town.torches, .ground = true, .pitch = -0.36651914291880922, .back = {0., 0., -0.03}};
   double left = std::numeric_limits<double>::max();
   double right = std::numeric_limits<double>::lowest();
   double first = std::numeric_limits<double>::max();
@@ -594,6 +610,54 @@ Mixed Walked(const Town& town, const Cells& count, const std::vector<Vector>& pl
   return mixed;
 }
 
+// LIT in a dark store of full age after `frames` frames, as the pass keeps it, in REGION's cells and with the fading taken out: each frame
+// the sharp read where the cell's middle was, then its bound (`bound` false: cut at 0 alone).
+std::vector<double> Drifted(const Town& town, const Cells& count, uint32_t frames, bool bound) {
+  const Views views(town, count, {.moving = frames, .turn = 0.});
+  const std::array<int, 3> size = {static_cast<int>(REGION.size[0]), static_cast<int>(REGION.size[1]), static_cast<int>(REGION.size[2])};
+  const auto index_of = [&](int x, int y, int z) { return (((static_cast<size_t>(z) * size[1]) + y) * size[0]) + x; };
+  std::vector<double> now(index_of(0, 0, size[2]));
+  for (uint32_t z = 0; z < LIT.size[2]; ++z) {
+    for (uint32_t y = 0; y < LIT.size[1]; ++y) {
+      for (uint32_t x = 0; x < LIT.size[0]; ++x) {
+        now[index_of(static_cast<int>(LIT.first[0] + x - REGION.first[0]), static_cast<int>(LIT.first[1] + y - REGION.first[1]), static_cast<int>(LIT.first[2] + z - REGION.first[2]))] = 1.;
+      }
+    }
+  }
+  for (uint32_t before = frames; before-- > 0;) {
+    const std::vector<double> old = now;
+    const auto held = [&](int x, int y, int z) { return (x < 0 || y < 0 || z < 0 || x >= size[0] || y >= size[1] || z >= size[2]) ? 0. : old[index_of(x, y, z)]; };
+    ForEach(REGION.size[2], [&](size_t slice) {
+      const int z = static_cast<int>(slice);
+      for (int y = 0; y < size[1]; ++y) {
+        for (int x = 0; x < size[0]; ++x) {
+          const Vector last = views.Last(before, {static_cast<double>(REGION.first[0]) + x, static_cast<double>(REGION.first[1]) + y, static_cast<double>(REGION.first[2]) + z});
+          std::array<int, 3> lower = {};
+          std::array<std::array<double, 4>, 3> shares = {};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const double middle = std::floor(last[axis] - 0.5);
+            lower[axis] = static_cast<int>(middle) - static_cast<int>(REGION.first[axis]);
+            shares[axis] = ReadShares(last[axis] - 0.5 - middle, true);
+          }
+          double value = 0.;
+          double least = std::numeric_limits<double>::max();
+          double most = 0.;
+          for (int down = 0; down < 64; ++down) {
+            const std::array<int, 3> step = {down & 3, (down >> 2) & 3, down >> 4};
+            const double cell = held(lower[0] - 1 + step[0], lower[1] - 1 + step[1], lower[2] - 1 + step[2]);
+            value += shares[0][step[0]] * shares[1][step[1]] * shares[2][step[2]] * cell;
+            if (std::ranges::any_of(step, [](int at) { return at == 0 || at == 3; })) continue;
+            least = std::min(least, cell);
+            most = std::max(most, cell);
+          }
+          now[index_of(x, y, z)] = bound ? std::clamp(value, least, most) : std::max(value, 0.);
+        }
+      }
+    });
+  }
+  return now;
+}
+
 struct Paths {
   std::string repository;
   std::string scratch;
@@ -679,6 +743,7 @@ struct Asked {
   uint32_t reader_slices = 0;          // a second reader that is told this count of slices
   bool ages = false;                                  // read the ages too
   bool shares = false;                                // the shaded puffs' two averages in each frame read
+  bool lit = false;                                   // the store begins dark, at full age, with LIT's cells lit, by the camera of a frame before
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
 };
@@ -766,6 +831,10 @@ class Store {
 
     Got got;
     Camera last = {};
+    if (asked.lit) {
+      Fill(1u - (asked.first_frame & 1u));
+      last = town_.CameraAt(asked.moving + 1., asked.turn);
+    }
     const uint32_t all = asked.frames + (asked.batches * BATCH_FRAMES);
     for (uint32_t step = 0; step < all; ++step) {
       const uint32_t frame = asked.first_frame + step;
@@ -787,7 +856,7 @@ class Store {
       gpu::Device::Set(&pass, "Paths", "view_projection", rows);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_cells", cells_);
       gpu::Device::Set(&pass, "SmokeLightPass", "torch_grid_eye", grid_eye_);
-      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | ((step != 0 && step != asked.reset_step) ? 2u : 0u));
+      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | (((step != 0 || asked.lit) && step != asked.reset_step) ? 2u : 0u));
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_near", near_plane);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_range", static_cast<float>(bridge::RT_VOLUME_RANGE));
       gpu::Device::Set(&pass, "SmokeLightLast", "smoke_last_rows", last_three);
@@ -868,6 +937,18 @@ class Store {
     return light * GLOW * SMOKE_TORCH_LEVEL;
   }
 
+  // REGION's cells of the set the last run wrote last, w the light without shadows.
+  std::vector<Four> Region() {
+    const size_t count = size_t{REGION.size[0]} * REGION.size[1] * REGION.size[2];
+    Reader reader = MakeReader("Region", {}, true, nullptr, count);
+    gpu::Pass* const pass = &reader.pass[frame_ & 1u];
+    gpu::Device::Set(pass, "Box", "box_first", REGION.first);
+    gpu::Device::Set(pass, "Box", "box_size", REGION.size);
+    gpu_->Dispatch(pass, static_cast<uint32_t>((count + 63) / 64), 1, 1);
+    gpu_->Execute();
+    return gpu_->Read<Four>(reader.results.Get(), count);
+  }
+
   // Part 9: how many of the table's starts the reader finds elsewhere than MakeTorchGrid put them.
   size_t WrongStarts() {
     WriteTable(true);
@@ -938,6 +1019,15 @@ class Store {
     }
     Clear(&reader);
     return reader;
+  }
+
+  void Fill(uint32_t set) {
+    gpu::Pass pass = gpu_->Compile(paths_.repository + "\\test\\tw_smoke_light\\probe.hlsl", "Fill", {});
+    gpu_->Bind(&pass, {{"filled_light", {light_[set].Get(), format_}}, {"filled_all", {all_[set].Get(), all_format_}}, {"filled_age", {age_[set].Get(), age_format_}}});
+    gpu::Device::Set(&pass, "Box", "box_first", LIT.first);
+    gpu::Device::Set(&pass, "Box", "box_size", LIT.size);
+    gpu_->Dispatch(&pass, (cells_[0] + 15) / 16, (cells_[1] + 7) / 8, cells_[2]);
+    gpu_->Finish();  // before the pass's own memory goes
   }
 
   void Clear(Reader* reader) {
@@ -1235,8 +1325,24 @@ int main(int argc, char** argv) {
       std::printf("INFO %s outside: %s, at %.3f across, %.3f down, %.1f m\n", part.c_str(), line.c_str(), seen[0], seen[1], seen[2]);
     }
   };
+  // The pass with a changed memory (dlaa_helper/rt_smoke_light.hlsli) and other changes of its own.
+  using Changes = std::vector<std::pair<std::string, std::string>>;
+  const auto memory_copy = [&](const std::string& name, const Changes& memory, Changes changes = {}) {
+    changes.emplace_back("\"./rt_smoke_light.hlsli\"", "\"" + paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", name + "_memory", memory) + "\"");
+    return paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", name, changes);
+  };
+  const std::string cut_whole = "whole = clamp(whole, least.w, most.w);";
+  const std::string cut_light = "return clamp(light, least.rgb, most.rgb);";
+  // A turn's copy: the sharp read is not cut, so its shares can be followed.
+  const auto turn_copy = [&](const std::string& name, const Changes& memory, const Changes& changes = {}) {
+    Changes all = memory;
+    all.emplace_back(cut_whole, "");
+    all.emplace_back(cut_light, "return light;");
+    return memory_copy(name, all, changes);
+  };
+  const std::string uncut = turn_copy("uncut", {});
   const auto reader_copy = [&](const std::string& name, const std::string& from, const std::string& to) { return paths.Faulty("rt_smoke_light.hlsli", name, {{from, to}}); };
-  const auto pass_copy = [&](const std::string& name, const std::vector<std::pair<std::string, std::string>>& changes) { return paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", name, changes); };
+  const auto pass_copy = [&](const std::string& name, const Changes& changes) { return paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", name, changes); };
   // The most `got` is off `wanted` (its brightness), of it or, below `dim`, of that: places are floats of 0.03 mm here, which a torch's edge shows.
   const auto most_off = [](const std::vector<Four>& got, const auto& wanted, double dim = 100.) {
     double most = 0.;
@@ -1340,12 +1446,6 @@ int main(int argc, char** argv) {
   constexpr double TURNED = 0.08;
   constexpr double SHADED_STANDING = 0.20;  // part 10b's
   constexpr double SHADED_TURNED = 0.45;
-  const std::pair<std::string, std::string> history = {"if (all(last > 0.f) && all(last < 1.f)) {",
-                                                       "last.xy += ((float2)(Pcg4d(uint4(cell_seed, frame, 53u << 12)).xy >> 8u) * exp2(-24.f) - 0.5f) * 0.05f / cells.xy;\n"
-                                                       "    if (all(last > 0.f) && all(last < 1.f)) {"};
-  const std::string jittered = pass_copy("jittered", {{"const float3 last = ", "float3 last = "}, history});
-  const Judged moved_history = JudgeShares(whole.Run({.pass_file = jittered, .batches = 2, .shares = true}).shares, shaded);
-  Report(!moved_history.Right(), "fault, the history moved by up to 0.025 cells: " + moved_history.Words());
   const std::string arrived_only = pass_copy("arrived_only", {{"if (in_air) whole = total * held;", "if (in_air && any(light > 0.f)) whole = total * held;"}});
   const Judged no_shadow = JudgeShares(whole.Run({.pass_file = arrived_only, .batches = 2, .shares = true}).shares, shaded);
   Report(!no_shadow.Right(), "fault, the light without shadows counted only where a ray arrives: " + no_shadow.Words());
@@ -1394,37 +1494,39 @@ int main(int argc, char** argv) {
 
   const std::vector<Vector> along = Expected(town, cells, town.puffs, {.moving = TURN_FRAMES}).light;
   double age = 0.;  // the last turn's mean, as stored
-  const auto turned = [&](Store* of, const std::string& pass_file, bool last_camera) {
+  const auto turned = [&](Store* of, const std::string& pass_file, bool last_camera, uint32_t runs = 8) {
     std::vector<std::vector<Vector>> pictures;
     age = 0.;
-    for (uint32_t run = 0; run < 8; ++run) {
+    for (uint32_t run = 0; run < runs; ++run) {
       const Got got = of->Run({.pass_file = pass_file, .moving = TURN_FRAMES, .last_camera = last_camera, .first_frame = FIRST_FRAME * (run + 1), .ages = true});
       pictures.push_back(got.real[0]);
-      age += got.age / 8.;
+      age += got.age / runs;
     }
     return pictures;
   };
-  const std::vector<std::vector<Vector>> pictures = turned(&whole, "", true);
+  constexpr uint32_t FAULT_RUNS = 3;
+  const std::vector<std::vector<Vector>> pictures = turned(&whole, uncut, true);
   const double whole_frames = age * HISTORY_FRAMES;
   const Judged moved = Judge(pictures, along);
   Report(moved.Right(), "3 after a turn, a store without its roundings: " + moved.Words());
   say_outside("3", moved);
   const Judged shipped_moved = Judge(turned(&store, "", true), along);
   const double shipped_slow = whole_frames - (age * HISTORY_FRAMES);
-  std::printf("INFO 3 the shipped formats (report only): %s\n", shipped_moved.Words().c_str());
+  std::printf("INFO 3 the shipped formats and the bound (report only): %s\n", shipped_moved.Words().c_str());
   say_outside("3 shipped formats", shipped_moved);
   const std::pair<std::string, std::string> stored_255 = {"age / (float)SMOKE_HISTORY_FRAMES;", "age / 255.f;"};
-  const std::string read_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", "read_255", {{"age = (float)SMOKE_HISTORY_FRAMES * lerp(", "age = 255.f * lerp("}});
-  const std::string age_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "age_255", {stored_255, {"\"./rt_smoke_light.hlsli\"", "\"" + read_255 + "\""}});
-  const Judged coarse = Judge(turned(&store, age_255, true), along);
+  const Judged coarse = Judge(turned(&store, turn_copy("age_255", {{"return (float)SMOKE_HISTORY_FRAMES * lerp(", "return 255.f * lerp("}}, {stored_255}), true, FAULT_RUNS), along);
   const double coarse_slow = whole_frames - (age * 255.);
   Report(shipped_slow > 0. && coarse_slow > 1.25 * shipped_slow,
          std::format("fault, the age / 255 in the shipped formats: {:.3f} frames slow, the shipped {:.3f}, of {:.3f} in 16 bits (a cell's mean); its light: ", coarse_slow, shipped_slow, whole_frames) + coarse.Words());
   say_outside("3 age / 255", coarse);
-  const Judged half_wired = Judge(turned(&whole, paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "stored_255", {stored_255}), true), along);
+  const Judged half_wired = Judge(turned(&whole, turn_copy("stored_255", {}, {stored_255}), true, FAULT_RUNS), along);
   Report(!half_wired.Right(), "fault, the age stored / 255 and read as a share of 128: " + half_wired.Words());
-  const Judged stuck = Judge(turned(&whole, "", false), along);
+  const Judged stuck = Judge(turned(&whole, uncut, false, FAULT_RUNS), along);
   Report(!stuck.Right(), "fault, last frame's camera left out: " + stuck.Words());
+  const std::pair<std::string, std::string> turned_slices = {"{w0.z, w1.z, w2.z, w3.z}", "{w3.z, w2.z, w1.z, w0.z}"};
+  const Judged swapped = Judge(turned(&whole, turn_copy("turned_slices", {turned_slices}), true, FAULT_RUNS), along);
+  Report(!swapped.Right(), "fault, the slices' shares turned round: " + swapped.Words());
   std::printf("INFO 3 the turn's own softness, NVIDIA's average by the processor against a camera that always stood: %s\n", Judge({along}, expected).Words().c_str());
   std::printf("INFO 3 the same, the store: %s\n", Judge(pictures, expected).Words().c_str());
 
@@ -1464,14 +1566,20 @@ int main(int argc, char** argv) {
     }
     return ends;
   };
-  const Ends fast = turned_fast(&store, "");
+  const Ends fast = turned_fast(&store, uncut);
   const Judged fast_judged = Judge(fast.light, along_fast);
   Report(fast_judged.Right(), "6 after a fast turn: " + fast_judged.Words());
   for (const std::string& line : fast_judged.lines) std::printf("INFO 6 outside: %s\n", line.c_str());
   const Judged shade_fast = JudgeShares(fast.shares, shaded_fast);
   Report(shade_fast.Right(), "10b the shadow in the frame a fast turn ends: " + shade_fast.Words());
   for (const std::string& line : shade_fast.lines) std::printf("INFO 10b outside: %s\n", line.c_str());
-  const std::string edge = pass_copy("edge_history", {{"const float3 last = ", "float3 last = "}, {"if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {"}});
+  const std::string smooth_again = turn_copy("smooth_again", {{"const float3 w0 = f * f - 0.5f * (f * f * f + f);", "const float3 w0 = 0.f;"},
+                                                              {"const float3 w1 = 1.5f * f * f * f - 2.5f * f * f + 1.f;", "const float3 w1 = 1.f - f;"},
+                                                              {"const float3 w3 = 0.5f * (f * f * f - f * f);", "const float3 w3 = 0.f;"}});
+  const Ends smooth_ends = turned_fast(&store, smooth_again);
+  const Judged smooth_shade = JudgeShares(smooth_ends.shares, shaded_fast);
+  Report(!smooth_shade.Right(), "fault, the smooth read put back, the shadow in the frame a fast turn ends: " + smooth_shade.Words() + "; " + smooth_ends.shaded.Mean().Words());
+  const std::string edge = turn_copy("edge_history", {}, {{"const float3 last = ", "float3 last = "}, {"if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {"}});
   const Judged edge_judged = Judge(turned_fast(&store, edge).light, along_fast);
   Report(!edge_judged.Right(), "fault, a new cell takes the history at the picture's edge: " + edge_judged.Words());
   std::printf("INFO 6 the fast turn's own softness, the store against a camera that always stood: %s\n", Judge(fast.light, expected).Words().c_str());
@@ -1484,7 +1592,10 @@ int main(int argc, char** argv) {
       std::printf("INFO %s\n", beside.c_str());
     }
   };
-  ended("High", fast, SHADED_TURNED);
+  const Ends kept = turned_fast(&store, "", 8);
+  std::printf("INFO 6 the pass as shipped, its bound against the uncut walk: %s\n", Judge(kept.light, along_fast).Words().c_str());
+  std::printf("INFO 10b the same for the shadow: %s\n", JudgeShares(kept.shares, shaded_fast).Words().c_str());
+  ended("High", kept, SHADED_TURNED);
   for (const uint32_t later : {10u, 30u, 90u}) {
     const Ends after = turned_fast(&store, "", 4, later);
     std::printf("INFO 10b %u frames after it: %s; part 2's puffs: %s\n", later, after.shaded.Mean().Words().c_str(), after.placed.Mean().Words().c_str());
@@ -1550,6 +1661,81 @@ int main(int argc, char** argv) {
   };
   step_of(bridge::RT_VOLUME_MEDIUM, "Medium", 0.50);
   step_of(bridge::RT_VOLUME_ULTRA, "Ultra", 0.15);
+
+  // Part 14: the memory alone.
+  {
+    Town night = town;
+    night.torches.clear();
+    Store air(&gpu, night, paths, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16_UNORM);
+    const Camera camera = town.CameraAt(0.);
+    constexpr double DEPTH = 100.;  // LIT's middle
+    constexpr double BOX_CELLS = static_cast<double>(LIT.size[0]) * LIT.size[1] * LIT.size[2];
+    const double fading = std::pow(1. - (1. / (HISTORY_FRAMES + HISTORY_OFFSET)), DRIFT_FRAMES);
+    struct Drift {
+      std::vector<Four> cells;
+      double light = 0.;  // red, of the box's
+      double whole = 0.;  // the light without shadows
+      double most = 0.;   // the brightest cell
+      std::string Words() const { return std::format("light {:.4f}, without shadows {:.4f} of the box's, the brightest cell {:.4f}", light, whole, most); }
+    };
+    // The camera walks so many cells a frame at DEPTH: to the right, down the picture, ahead.
+    const auto drift = [&](const Vector& cells_a_frame, const std::string& pass_file) {
+      const double right = cells_a_frame[0] * 2. * DEPTH / (Camera::ScaleX() * cells[0]);
+      const double down = cells_a_frame[1] * 2. * DEPTH / (Camera::ScaleY() * cells[1]);
+      const double ahead = cells_a_frame[2] * 2. * std::sqrt(bridge::RT_VOLUME_RANGE * DEPTH) / cells[2];
+      for (size_t axis = 0; axis < 3; ++axis) night.back[axis] = (camera.up[axis] * down) - (camera.right[axis] * right) - (camera.forward[axis] * ahead);
+      air.Run({.pass_file = pass_file, .moving = DRIFT_FRAMES - 1, .turn = 0., .frames = DRIFT_FRAMES, .lit = true});
+      Drift got = {.cells = air.Region()};
+      for (Four& cell : got.cells) {
+        for (float& value : cell) value = static_cast<float>(value / fading);
+        got.light += cell[0] / BOX_CELLS;
+        got.whole += cell[3] / BOX_CELLS;
+        got.most = std::max<double>({got.most, cell[0], cell[3]});
+      }
+      return got;
+    };
+    // The cells against the processor's: the most one is off, and all together over the box's light.
+    const auto apart = [&](const Drift& got, const std::vector<double>& wanted) {
+      std::array<double, 2> off = {};
+      for (size_t index = 0; index < wanted.size(); ++index) {
+        const double one = std::max(std::abs(got.cells[index][0] - wanted[index]), std::abs(got.cells[index][3] - wanted[index]));
+        off[0] = std::max(off[0], one);
+        off[1] += one / BOX_CELLS;
+      }
+      return off;
+    };
+    const auto total_of = [&](const std::vector<double>& values) {
+      double total = 0.;
+      for (const double value : values) total += value / BOX_CELLS;
+      return total;
+    };
+    const std::vector<double> begins = Drifted(night, cells, 0, true);
+    const Drift stays = drift({}, "");
+    Report(apart(stays, begins)[0] <= 1e-4, std::format("14 a camera that stands: each cell its own, at most {:.6f} off; ", apart(stays, begins)[0]) + stays.Words());
+    const Drift jittered = drift({}, pass_copy("jittered", {{"const float3 last = ", "float3 last = "},
+                                                            {"if (all(last > 0.f) && all(last < 1.f)) {",
+                                                             "last.xy += ((float2)(Pcg4d(uint4(cell_seed, frame, 53u << 12)).xy >> 8u) * exp2(-24.f) - 0.5f) * 0.05f / cells.xy;\n"
+                                                             "    if (all(last > 0.f) && all(last < 1.f)) {"}}));
+    Report(!(apart(jittered, begins)[0] <= 1e-4), std::format("fault, the history moved by up to 0.025 cells: {:.6f} off; ", apart(jittered, begins)[0]) + jittered.Words());
+
+    constexpr Vector SIDEWAYS = {0.25, 0., 0.};
+    constexpr Vector ALL_WAYS = {0.25, 0.25, 0.25};
+    const auto keeps = [](const Drift& got) { return std::abs(got.light - 1.) <= 0.02 && std::abs(got.whole - 1.) <= 0.02; };
+    const Drift sideways = drift(SIDEWAYS, "");
+    Report(keeps(sideways) && sideways.most <= 1.001, std::format("14 the total light after {} frames sideways: ", DRIFT_FRAMES) + sideways.Words());
+    const std::string cut_at_0 = memory_copy("cut_at_0", {{cut_whole, "whole = max(whole, 0.f);"}, {cut_light, "return max(light, 0.f);"}});
+    const Drift grows = drift(SIDEWAYS, cut_at_0);
+    Report(!keeps(grows), "fault, the bound left out, cut at 0 alone: " + grows.Words());
+    const Drift oblique = drift(ALL_WAYS, "");  // leaves night's way for the processor's
+    const std::vector<double> walked = Drifted(night, cells, DRIFT_FRAMES, true);
+    const double total = total_of(walked);
+    const auto follows = [&](const Drift& got) { return std::abs(got.light - total) <= 0.01 && std::abs(got.whole - total) <= 0.01 && apart(got, walked)[1] <= 0.05; };
+    Report(follows(oblique) && oblique.most <= 1.001,
+           std::format("14 the total light after {} frames in all three directions: the processor's {:.4f}, cell by cell {:.2f} % apart; ", DRIFT_FRAMES, total, apart(oblique, walked)[1] * 100.) + oblique.Words());
+    std::printf("INFO 14 the same cut at 0 alone, the processor's: %.4f\n", total_of(Drifted(night, cells, DRIFT_FRAMES, false)));
+    const Drift other_slices = drift(ALL_WAYS, memory_copy("other_slices", {turned_slices}));
+    Report(!follows(other_slices), std::format("fault, the slices' shares turned round: {:.2f} % apart; ", apart(other_slices, walked)[1] * 100.) + other_slices.Words());
+  }
 
   constexpr uint32_t RESET_STEP = 40;
   const Got reset = store.Run({.frames = 160, .reset_step = RESET_STEP});

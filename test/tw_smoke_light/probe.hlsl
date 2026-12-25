@@ -19,6 +19,13 @@ RWStructuredBuffer<float4> results : register(u0, space9);
 RWStructuredBuffer<uint> bytes : register(u1, space9);  // or SmokeEntryStart's answers
 RWStructuredBuffer<uint> ages : register(u2, space9);
 Texture2DArray<float> stored_ages : register(t1, space9);
+RWTexture2DArray<float4> filled_light : register(u3, space9);
+RWTexture2DArray<float> filled_all : register(u4, space9);
+RWTexture2DArray<unorm float> filled_age : register(u5, space9);
+cbuffer Box : register(b0, space9) {
+  uint3 box_first;
+  uint3 box_size;
+};
 
 static const uint SIDE = 16u;  // pixels a puff, each way
 
@@ -102,6 +109,26 @@ void Bytes(uint3 id : SV_DispatchThreadID) {
   InterlockedAdd(bytes[0], mixed.x, before);
   InterlockedAdd(bytes[1], mixed.y ^ mixed.z, before);
   InterlockedAdd(bytes[2], SmokeLightRandom(SmokeLightRandom(asuint(t_rt_volume_all.Load(uint4(id, 0u))).xxx) ^ SmokeLightRandom(id)).x, before);
+}
+
+// A dark store at full age with the box's cells lit.
+[numthreads(16, 8, 1)]
+void Fill(uint3 id : SV_DispatchThreadID) {
+  uint3 cells;
+  filled_light.GetDimensions(cells.x, cells.y, cells.z);
+  if (any(id >= cells)) return;
+  const float lit = (all(id >= box_first) && all(id < box_first + box_size)) ? 1.f : 0.f;
+  filled_light[id] = float4(lit, 0.5f * lit, 0.25f * lit, 1.f);
+  filled_all[id] = lit;
+  filled_age[id] = 1.f;
+}
+
+// The box's cells as stored, w the light without shadows.
+[numthreads(64, 1, 1)]
+void Region(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= box_size.x * box_size.y * box_size.z) return;
+  const uint4 cell = uint4(box_first + uint3(id.x % box_size.x, id.x / box_size.x % box_size.y, id.x / (box_size.x * box_size.y)), 0u);
+  results[id.x] = float4(t_rt_volume_light.Load(cell).rgb, t_rt_volume_all.Load(cell));
 }
 
 // Each slice's sum of the ages as stored, in 1 / 32640: whole numbers for 8 bits, and 480 x 270 cells stay below 2^32.
