@@ -166,6 +166,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float largest = max(units.x, max(units.y, units.z));
   const float3 clipped = (largest > 1.f) ? centre + offset / largest : history;
 
-  const float3 result = lerp(ToYCoCg(centred / centred_weight), clipped, weight);
-  t_rw_result[pixel] = float4(FromYCoCg(result), current.a);
+  // Nothing non-finite into the history (the HDR tone mapper makes NaN of an infinite scene pixel): NaN passes every clip, stays at
+  // any weight and spreads through the history's filter. This frame's pixel then, or black.
+  const float3 result = FromYCoCg(lerp(ToYCoCg(centred / centred_weight), clipped, weight));
+  const float3 own = all(isfinite(current.rgb)) ? current.rgb : 0.f;
+  t_rw_result[pixel] = float4(all(isfinite(result)) ? result : own, current.a);
 }
