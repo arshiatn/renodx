@@ -9,7 +9,7 @@
 # case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (what casts
 # near the sun's screen point: the far plane, NearLightShare) the same way, with its builds (near_cso, rebuilt planted faults
 # among them); -Rim (amd64): case 19 alone (pixels without a ray, the dispatch list's builds list1_ to list3_); -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
-# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipBefore4K (amd64): case 14 alone
+# -RenderedDepth (amd64): case 20 alone (the depth copy below 100%); -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipBefore4K (amd64): case 14 alone
 # at 4K against 50ba8be34's, the same way.
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
@@ -24,7 +24,7 @@
 # that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the arch build's embeds the test includes;
 # t2_includes.txt). -TrimRows (off by default; only with -BlockSkipGpu): the timed run takes only the rows
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight, [switch]$Rim,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight, [switch]$Rim, [switch]$RenderedDepth,
       [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipBefore4K, [switch]$OwnerGpu,
       [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
@@ -33,8 +33,8 @@ if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
 if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
-$gpuTests = $GpuCases -or $NearLight -or $Rim -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms -or $BlockSkipBefore4K
-if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -Rim, -WritesDiagnosis, -BlockSkip4K, -LightForms and -BlockSkipBefore4K read 4K maps: amd64' }
+$gpuTests = $GpuCases -or $NearLight -or $Rim -or $RenderedDepth -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms -or $BlockSkipBefore4K
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -Rim, -RenderedDepth, -WritesDiagnosis, -BlockSkip4K, -LightForms and -BlockSkipBefore4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
@@ -554,6 +554,7 @@ if ($BlockSkipGpu -and $arguments.Count -eq 1) { $arguments += '--block-skip-gpu
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
 if ($Rim) { $arguments += '--rim' }
+if ($RenderedDepth) { $arguments += '--rendered-depth' }
 if ($LightForms) { $arguments += '--light-forms-gpu' }
 if ($LightFormsTime) { $arguments += '--light-forms-time' }
 if ($Shares) { $arguments += '--shares' }
