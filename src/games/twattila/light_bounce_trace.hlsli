@@ -91,6 +91,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const bool directional = BOUNCE_DIRECTIONAL;
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
   BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
+  const float3 center_face = center.normal;  // the depth buffer's own surface
   center.normal = ReceiverNormal(int2(v0.xy));
 #else
   const BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
@@ -216,14 +217,21 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           const float2 sample_point = v0.xy + side * offset;
           if (any(sample_point < 0.f) || any(sample_point >= viewport)) continue;
           const int2 sample_texel = int2(min(uint2(sample_point) >> level, level_last));
-          const BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);
-          float sample_thickness = thickness;
+          BounceGeometry source = LoadGeometry(sample_texel, level, prepared_size);
+          float body = thickness;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Foliage is thin: as deep as the rest, a clump of blades reads as a solid block and blacks out what lies behind it, and the
+          // body of a leaf seen from behind lies toward the texel. 0.17 of a solid's: mgsv-phantom-fx' ssgi_gather.cs.hlsl:107-111, :177 (MIT).
+          const bool leaf = LB.backface > 0.f && source.lit_alike;
+          if (leaf) body *= 0.17f;
+#endif
+          float sample_thickness = body;
           BitmaskOccluder occluder = occluder_minus;
           if (side > 0) occluder = occluder_plus;
           [branch]
           if (LB.auto_thickness > 0.f) {
             sample_thickness =
-                BitmaskOccluderThickness(occluder, source.position, view_direction, thickness, occluder_scale);
+                BitmaskOccluderThickness(occluder, source.position, view_direction, body, occluder_scale);
             if (side > 0) {
               occluder_plus = occluder;
             } else {
@@ -242,6 +250,21 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;
 #endif
           const float3 front = delta / delta_length;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+          // Leaves and grass send the same light from both sides: the game draws their two sides with one normal and one light. They follow
+          // NVIDIA's forest sample: a leaf's normal turns to the ray that meets it and the ray takes its whole light
+          // (raytrace_forest_utils.h:498-503; which material: raytrace_beauty_gi.rgen.hlsl:512-524). Foliage alone: of a solid the camera
+          // sees one side only, and what the other sends is unknown.
+          [branch]
+          if (leaf) {
+            // NVIDIA's ray starts off its own leaf and can't meet it (safeOffsetRay, raytrace_beauty_gi.rgen.hlsl:1491). Here that leaf fills
+            // the pixels around the texel, and `normal` doesn't leave it out: grass has the ground's. Without this line 0.45 of the light on
+            // real grass came from the texel's own blade. 0.1: the bias of NVIDIA's ambient occlusion against a surface's own plane from
+            // depth (vk_animated_clusters hbao_calc.comp.glsl:66, hbao_pass.hpp:95) [OURS OP-316: as a yes or no, on both sides, in a bounce].
+            if (center.lit_alike && abs(dot(front, center_face)) < 0.1f) continue;
+            if (dot(front, source.normal) > 0.f) source.normal = -source.normal;
+          }
+#endif
           // The arc it covers, from its front to its back: its thickness along its own camera ray (auto thickness: its occluder's).
           float3 arc_front = front;
           float3 arc_back;
@@ -274,7 +297,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             if (LB.auto_thickness > 0.f) {
               end_back = BitmaskOccluderBack(occluder, to_end, center.position, view_direction, sample_thickness);
             } else {
-              end_back = normalize(to_end + normalize(place) * thickness);
+              end_back = normalize(to_end + normalize(place) * sample_thickness);
             }
             if (end == 0u || dot(end_front, view_direction) > dot(arc_front, view_direction)) arc_front = end_front;
             if (end == 0u || dot(end_back, view_direction) < dot(arc_back, view_direction)) arc_back = end_back;

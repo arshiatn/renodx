@@ -464,7 +464,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
              }),
       toggle("light_bounce_backface", &data->light_bounce_backface,
              (light_bounce::internal::PLANES_BUILT ? "Back-Face Rejection" : "Back-Face Rejection (Experimental)"), GI_SECTION,
-             (light_bounce::internal::PLANES_BUILT ? "Only the side of a surface that faces the pixel lights it.\nOff: brighter, often too bright."
+             (light_bounce::internal::PLANES_BUILT ? "Only the side of a surface that faces the pixel lights it; leaves and grass light\nfrom both sides. Off: brighter, often too bright."
                                                    : "Ignores light from surfaces seen from behind. Heavier; not always better."),
              search_enabled),
       toggle("light_bounce_auto_thickness", &data->light_bounce_auto_thickness, "Auto Thickness",

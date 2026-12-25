@@ -128,7 +128,10 @@ $mutantList = @(
   @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_SKIN : 0.f)'; New = '' },
   # All skin marked, that without light too; and the guides without the sun.
   @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
-  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' }
+  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
+  # A branch or a unit marked for Back-Face Rejection; a sail whose unit's row came first left without its cloth's mark.
+  @{ Name = 'M20'; File = 'material_id.hpp'; Kills = 'S3'; Old = '  if (wanted == MARKS_BACKFACE && mark != MARK_STRAND) return {};'; New = '' },
+  @{ Name = 'M21'; File = 'material_id.hpp'; Kills = 'S1 S3'; Old = '(reference & mark) == mark'; New = '(reference & mark) != 0' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

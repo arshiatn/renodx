@@ -27,9 +27,10 @@
 // passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare) [NV: RTXPT's 8-bit
 // shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per pixel, no copy]. Write: a copy of it, for the
 // Light Bounce's composite alone (light_bounce.hpp material_id_of).
-// Under NRD the add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id: the draw
-// knows its material, as NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own
-// draws is how Crysis 3 kept it for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel
+// The add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id and for the screen-space
+// Light Bounce, which asks whether a surface is lit alike from both sides (light_bounce_planes): the draw knows its material, as
+// NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own draws is how Crysis 3 kept it
+// for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel
 // (aa_rr_guides.cs MaterialId), where NRD's own guide holds it too [NV: NRD.hlsli NRD_FrontEnd_PackNormalAndRoughness], and beside it
 // the game's own skin bit (material_id.hlsli GUIDE_SKIN).
 namespace twattila::material_id {
@@ -39,6 +40,7 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> depth;  // the depth-stencil texture `stencil` and the plane below are of
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> stencil;
+  bool multisampled = false;  // that texture (the game's MSAA)
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
   bool written = false;  // this frame
@@ -51,35 +53,41 @@ static State state;
 // through that draw too), as reflections_blur_y_half does here. Its stencil tests read bits 0 and 1 alone, or ask the whole byte for
 // 129 (the ground and buildings, which take decals) or 0, and a marked draw writes neither (eight frames' draws: battles by day, by
 // night and at sea, a siege, the campaign).
-constexpr UINT MARK_STRAND = 0x10;  // grass, leaves, branches, far trees, cloth: NRD's strandMaterialID
-constexpr UINT MARK_UNIT = 0x20;    // soldiers and animals
+constexpr UINT MARK_STRAND = 0x10;            // grass, leaves, far trees: NRD's strandMaterialID, lit alike from both sides
+constexpr UINT MARK_UNIT = 0x20;              // soldiers and animals
+constexpr UINT MARK_STRAND_ONE_SIDED = 0x30;  // branches, cloth (also skinned as a unit): NRD's strandMaterialID, each side its own light
 constexpr UINT TAKES_DECALS = 0x80;
-// Who asks for the marks (SetMarks), a bit each: only NRD reads them, the helper's for the rays and the add-on's for the Light Bounce.
+// Who asks for the marks (SetMarks), a bit each. NRD reads every one, the helper's for the rays and the add-on's for the Light Bounce;
+// the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone.
 constexpr uint32_t MARKS_RAYS = 1;
 constexpr uint32_t MARKS_LIGHT_BOUNCE = 2;
+constexpr uint32_t MARKS_BACKFACE = 4;
 static std::atomic_uint32_t marks_wanted = 0;
 
 // A plant's, sheet's or soldier's draw writes its mark (MarkedShader) beside the game's reference, which is put back after it.
 constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (marks_wanted.load(std::memory_order_relaxed) == 0) return {};
+  const uint32_t wanted = marks_wanted.load(std::memory_order_relaxed);
+  if (wanted == 0) return {};
   static constexpr auto NATIVE = [](const Context& context) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(context.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     return native;
   };
   const UINT mark = command.template GetCallbackData<T>().mark;
+  if (wanted == MARKS_BACKFACE && mark != MARK_STRAND) return {};
   auto* native = NATIVE(command);
   Microsoft::WRL::ComPtr<ID3D11DepthStencilState> game_state;
   UINT reference = 0;
   native->OMGetDepthStencilState(game_state.GetAddressOf(), &reference);
-  if (!game_state || (reference & (mark | TAKES_DECALS)) != 0) return {};
+  // A skinned sail has a unit's mark too, before or after its cloth's, which holds it.
+  if (!game_state || (reference & mark) == mark || (reference & TAKES_DECALS) != 0) return {};
   D3D11_DEPTH_STENCIL_DESC desc = {};
   game_state->GetDesc(&desc);
   // Never where the game's own test asks the reference: it would be another test.
   const auto asks_nothing = [](D3D11_COMPARISON_FUNC function) {
     return function == D3D11_COMPARISON_ALWAYS || function == D3D11_COMPARISON_NEVER;
   };
-  if (desc.StencilEnable == FALSE || (desc.StencilWriteMask & mark) == 0
+  if (desc.StencilEnable == FALSE || (desc.StencilWriteMask & mark) != mark
       || !asks_nothing(desc.FrontFace.StencilFunc) || !asks_nothing(desc.BackFace.StencilFunc)) {
     return {};
   }
@@ -116,26 +124,29 @@ inline void SetMarks(uint32_t asker, bool wanted) {
   }
 }
 
-// The stencil of the depth-stencil texture behind `depth` (a sun draw's depth channel), its byte in g. Null: none to read (the
-// game's MSAA). D3D11 binds it only while that texture is no target, read-only in its depth alone (Attila's sun draws): OutputsOff.
-inline ID3D11ShaderResourceView* Stencil(ID3D11Device* device, ID3D11ShaderResourceView* depth) {
+// The stencil of the depth-stencil texture behind `depth` (a sun draw's depth channel), its byte in g. Null: none to read, or the
+// texture is not as asked (`multisampled`: the game's MSAA, whose reflections' own shader reads it the same way, 5724C43A t8). D3D11
+// binds it only while that texture is no target, read-only in its depth alone (Attila's sun draws): OutputsOff.
+inline ID3D11ShaderResourceView* Stencil(ID3D11Device* device, ID3D11ShaderResourceView* depth, bool multisampled = false) {
   if (depth == nullptr) return nullptr;
   Microsoft::WRL::ComPtr<ID3D11Resource> resource;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
   depth->GetResource(resource.GetAddressOf());
   if (FAILED(resource.As(&texture))) return nullptr;
-  if (state.device.Get() == device && state.depth == texture) return state.stencil.Get();
+  if (state.device.Get() == device && state.depth == texture) return (state.multisampled == multisampled) ? state.stencil.Get() : nullptr;
   state = {.device = device, .depth = texture};
   D3D11_TEXTURE2D_DESC desc = {};
   texture->GetDesc(&desc);
-  if (desc.Format != DXGI_FORMAT_R24G8_TYPELESS || desc.SampleDesc.Count != 1) return nullptr;
-  const D3D11_SHADER_RESOURCE_VIEW_DESC stencil = {
+  if (desc.Format != DXGI_FORMAT_R24G8_TYPELESS) return nullptr;
+  state.multisampled = desc.SampleDesc.Count > 1;
+  D3D11_SHADER_RESOURCE_VIEW_DESC stencil = {
       .Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT,
       .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
       .Texture2D = {.MipLevels = 1},
   };
+  if (state.multisampled) stencil.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
   if (FAILED(device->CreateShaderResourceView(texture.Get(), &stencil, state.stencil.GetAddressOf()))) return nullptr;
-  return state.stencil.Get();
+  return (state.multisampled == multisampled) ? state.stencil.Get() : nullptr;
 }
 
 // This frame's plane over the view's `size` pixels, once a frame: at the first main view's sun draw, where no guides pass

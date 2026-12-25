@@ -16,11 +16,20 @@ Texture2D<uint2> t_prepared_geometry : register(t47);  // depth buffer value, no
 struct BounceGeometry {
   float3 position;
   float3 normal;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  bool lit_alike;  // from both sides (light_bounce_planes: the depth value's sign)
+#endif
 };
 
 // At `level` of the prepared textures (`size`: the first level's).
 BounceGeometry LoadGeometry(int2 texel, uint level, uint2 size) {
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  uint2 packed = t_prepared_geometry.Load(int3(texel, level));
+  const bool lit_alike = (packed.x & 0x80000000u) != 0u;
+  packed.x &= 0x7FFFFFFFu;
+#else
   const uint2 packed = t_prepared_geometry.Load(int3(texel, level));
+#endif
   // The pixel the texel holds: each level took one of the 2 x 2 above it (light_bounce_levels, clamped at the edge), the
   // first level each texel's top-left pixel.
   uint2 pixel = uint2(texel);
@@ -33,6 +42,9 @@ BounceGeometry LoadGeometry(int2 texel, uint level, uint2 size) {
   BounceGeometry geometry;
   geometry.position = BounceViewPositionAt(int2(pixel * (uint)LB.scale), asfloat(packed.x));
   geometry.normal = normalize(normal);
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  geometry.lit_alike = lit_alike;
+#endif
   return geometry;
 }
 
