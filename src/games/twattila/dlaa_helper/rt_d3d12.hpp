@@ -7062,6 +7062,11 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} clusters with a garbage triangle left out: {} in a frame, {} can be repaired so far.",
                                     slow_report_.empty() ? "" : "\n", bad_clusters_out_, asked, repairs);
       }
+      if (asked != 0 && (cluster_refusals_said_ & 1024) == 0) {
+        cluster_refusals_said_ |= 1024;
+        slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} clusters with a garbage triangle in a frame, built again without it.",
+                                    slow_report_.empty() ? "" : "\n", std::min(asked, repairs));
+      }
     }
 #endif
 #if defined(RENODX_RECORDER)
@@ -13524,6 +13529,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
   // RENODX_TW_TEST_BAD_CORNER=<kind>:<draw>:<cluster>:<corner>[:<request>] (plays), each number also <first>-<last>: spoils these corners
   // of these clusters of the request's compact draws (a draw's clusters counted over all its instances), as if the game had sent them.
+  // <request>: counted from 1 among the requests with compact draws.
   struct BadCornerTest {
     std::wstring_view kind;
     uint32_t word = 0;  // the first of the corner's it writes
@@ -18036,8 +18042,9 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
       list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
 #if defined(RENODX_RECORDER)
-      if (const BadCornerTest& test = TestBadCorner();
-          test.words != 0 && compact_drawn != 0 && own_value_ + 1 >= test.ranges[3][0] && own_value_ + 1 <= test.ranges[3][1]) {
+      // Its requests are counted by themselves: a frame's other ones (bounce, reflections) and the loader's count in own_value_ too.
+      if (const BadCornerTest& test = TestBadCorner(); test.words != 0 && compact_drawn != 0 && ++test_bad_corner_requests_ >= test.ranges[3][0]
+                                                       && test_bad_corner_requests_ <= test.ranges[3][1]) {
         const ComPtr<ID3D12Resource> spoilt = Buffer(16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped = nullptr;
         if (spoilt && SUCCEEDED(spoilt->Map(0, nullptr, &mapped))) {
@@ -18064,7 +18071,7 @@ class RtScene12 {
           releases_.push_back({.value = own_value_ + 1, .resource = spoilt});
           if (!std::exchange(test_bad_corner_said_, true)) {
             slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_TEST_BAD_CORNER: {} corners spoilt at request {}; its draws (u unit, t templates, m micromaps):{}.",
-                                        (slow_report_.empty() ? "" : "\n"), corners, own_value_ + 1, draws);
+                                        (slow_report_.empty() ? "" : "\n"), corners, test_bad_corner_requests_, draws);
           }
         }
       }
@@ -25572,6 +25579,7 @@ class RtScene12 {
   bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (Trace): its Close refused
 #if defined(RENODX_RECORDER)
   bool test_bad_corner_said_ = false;
+  uint32_t test_bad_corner_requests_ = 0;  // the requests with compact draws so far
 #endif
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
@@ -25647,7 +25655,8 @@ class RtScene12 {
   // start, the GPU harness's check of that path).
   bool cluster_blases_apart_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_BLASES_APART", nullptr, 0) != 0;
   // Record's refused Mega Geometry calls already in the log: templates 1, CLAS instantiate 2, CLAS build 4, a BLAS 8, the repaired
-  // clusters' build 512; plants standing still for want of room 16, clusters with a garbage triangle past the repairs 256.
+  // clusters' build 512; plants standing still for want of room 16, clusters with a garbage triangle past the repairs 256. And the first
+  // repaired ones 1024.
   uint32_t cluster_refusals_said_ = 0;
   uint64_t clusters_wanted_ = 0;  // the clusters the last request asked for, both runs' (fitting or not: RequestCount)
   ClusterBudget clas_budget_;  // clas_'s bytes, at most what it has reserved
