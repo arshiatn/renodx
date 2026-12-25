@@ -4381,7 +4381,8 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // What a ray that meets nothing brings: the game's environment along it, read as its own pass reads it (ssr00_0x66006BEA /
 // ssr01_0x47D75349 t4: LOD 0, no scale, y at least 0) [NV: RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-101: a
 // miss brings the environment along the ray's own direction]. Kept as a function: it names the game's read, which a shipped
-// build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take.
+// build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take. [OURS OP-461: without the map's colour, which that pass blends in by -y, as NVIDIA's
+// Donut a ground colour (donut/shaders/sky.hlsli:35-37): at most 0.45 % of the rays and 0.19 % of the light in eight takes (CONTROL_REFLECT_HORIZON).]
 float3 EnvironmentLight(float3 direction) {
   return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
 }
