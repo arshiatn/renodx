@@ -7568,12 +7568,17 @@ class RtScene12 {
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const std::array<bool, 2> light_form = {environment, environment && material_sent};
+      // What a denoiser gets of a reflections request, never both: beside the light with the game's environment no pixel sends an
+      // occlusion ray (rt_path.hlsli `traced`), the occlusion is 1 everywhere. Without the environment no pixel is marked as left
+      // out, and the occlusion would be lost (rt_rrg_constants.h): its own history and filter alone.
+      [[maybe_unused]] const bool light_asked = reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
+      [[maybe_unused]] const bool occlusion_asked = environment && !light_asked && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0;
       if (whole_asked && environment_size_count[1] != 0) {
         NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
       }
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
-      // only with the G-buffer's normals and roughness), with the game's environment also on the specular occlusion. Both or
-      // neither: where one is refused the own history and filter clean both.
+      // only with the G-buffer's normals and roughness) or on its specular occlusion alone. Refused, the own history and filter
+      // clean it.
       bool nrd_light = false;
       bool nrd_light_ran = false;
       // AMD FSR Ray Regeneration (R-2413), as in Record: `rrg_runs`, it denoises this request's light, unseen beside NRD or
@@ -7589,10 +7594,7 @@ class RtScene12 {
         if (reflections) {
           rrg_squared_lobe_ = (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0;
         }
-        // The specular occlusion with the game's environment in the rays' light alone, as NRD's: without it no pixel is marked as
-        // left out, and the occlusion would be lost (rt_rrg_constants.h).
-        rrg_signals = (reflections ? (((requested & dlaa_bridge::RT_REFLECTIONS) != 0 ? RRG_SIGNAL_INDIRECT_SPECULAR : 0u)
-                                      | ((environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0) ? RRG_SIGNAL_SPECULAR_OCCLUSION : 0u))
+        rrg_signals = (reflections ? ((light_asked ? RRG_SIGNAL_INDIRECT_SPECULAR : 0u) | (occlusion_asked ? RRG_SIGNAL_SPECULAR_OCCLUSION : 0u))
                                    : RRG_SIGNAL_INDIRECT_DIFFUSE);
         // The unified mode's light is not its yet.
         const bool unified = (restir_flags & (dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID)) == dlaa_bridge::RT_RESTIR_UNIFIED;
@@ -7691,21 +7693,17 @@ class RtScene12 {
           }};
           const auto nrd_width = static_cast<uint32_t>(visibility_->GetDesc().Width);
           const uint32_t nrd_height = visibility_->GetDesc().Height;
-          const bool light_asked = (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
-          const bool occlusion_asked = environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0;
-          // Both or neither: once either asked is refused (until the set closes) neither is asked again, so the other, if
-          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (Record).
-          const bool pair_refused = (light_asked && nrd_reflections_.failed) || (occlusion_asked && nrd_specular_occlusion_.failed);
-          if (guide_normals_ && shared.rt_guides != 0 && (light_asked || occlusion_asked) && !pair_refused
-              && (!occlusion_asked
-                  || EnsureNrd(&nrd_specular_occlusion_, nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, "NRD REBLUR (specular occlusion)",
-                               {std::data(RT_NRD_FRONT_REFLECT_OCCLUSION), std::size(RT_NRD_FRONT_REFLECT_OCCLUSION)},
-                               {std::data(RT_NRD_FINISH_REFLECT_OCCLUSION), std::size(RT_NRD_FINISH_REFLECT_OCCLUSION)}, nrd_width, nrd_height, OCCLUSION_TEXTURES, frame))
-              && (!light_asked
-                  || EnsureNrd(&nrd_reflections_, nrd::Denoiser::REBLUR_SPECULAR, "NRD REBLUR (reflections)", {std::data(RT_NRD_FRONT_REFLECT), std::size(RT_NRD_FRONT_REFLECT)},
-                               {std::data(RT_NRD_FINISH_REFLECT), std::size(RT_NRD_FINISH_REFLECT)}, nrd_width, nrd_height, TEXTURES, frame))) {
-            nrd_signal = (light_asked ? &nrd_reflections_ : nullptr);
-            nrd_occlusion = (occlusion_asked ? &nrd_specular_occlusion_ : nullptr);
+          const bool guided = guide_normals_ && shared.rt_guides != 0;
+          if (guided && light_asked
+              && EnsureNrd(&nrd_reflections_, nrd::Denoiser::REBLUR_SPECULAR, "NRD REBLUR (reflections)", {std::data(RT_NRD_FRONT_REFLECT), std::size(RT_NRD_FRONT_REFLECT)},
+                           {std::data(RT_NRD_FINISH_REFLECT), std::size(RT_NRD_FINISH_REFLECT)}, nrd_width, nrd_height, TEXTURES, frame)) {
+            nrd_signal = &nrd_reflections_;
+          }
+          if (guided && occlusion_asked
+              && EnsureNrd(&nrd_specular_occlusion_, nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, "NRD REBLUR (specular occlusion)",
+                           {std::data(RT_NRD_FRONT_REFLECT_OCCLUSION), std::size(RT_NRD_FRONT_REFLECT_OCCLUSION)},
+                           {std::data(RT_NRD_FINISH_REFLECT_OCCLUSION), std::size(RT_NRD_FINISH_REFLECT_OCCLUSION)}, nrd_width, nrd_height, OCCLUSION_TEXTURES, frame)) {
+            nrd_occlusion = &nrd_specular_occlusion_;
           }
 #if defined(RENODX_RRG)
           if (rrg_reflect_light_ && nrd_reflections_.denoiser) {
