@@ -1,7 +1,7 @@
 #ifndef SRC_GAMES_TWPHARAOHDYNASTIES_SKY_DEBAND_HLSLI_
 #define SRC_GAMES_TWPHARAOHDYNASTIES_SKY_DEBAND_HLSLI_
 
-// Sky Debanding for the battle skydome materials (Pharaoh's 0x9CF980D0, Troy's 0x934FE258): their sky texture
+// Troy's Sky Debanding for its battle skydome material (0x934FE258; Pharaoh has twattila/sky_clean.hpp now): its sky texture
 // (t_diffuse, s_diffuse_s; declared by the includer, with SI) filtered and dithered per SI.sky_deband (0: stock).
 // Sample three rings at 16, 32, and 64 base-level texels.
 // Higher thresholds admit larger color differences when smoothing the source.

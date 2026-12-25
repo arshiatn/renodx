@@ -1,5 +1,18 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Sky Debanding made new (2026-12-25; built only, not run in game)
+
+- Changed: **Sky Debanding** cleans the battle sky's own picture once, in less than two seconds, and shows the clean one from then on. Blocks and
+  wide colored rings go, stars and most clouds stay, and the sky no longer costs extra time in every frame. Before, 24 samples
+  a pixel and a noise fixed to the screen did it. Low, Medium and High can be changed in the middle of a battle.
+- Changed: with it on, the game's vignette starts without its faint oval line.
+- Changed: it works with SDR output too. It is off in every preset; a level saved by an old version was cleared once.
+- It needs 45 MB of video memory for a 4096 x 1024 sky and 179 MB for an 8192 x 2048 one, twice that for a moment after a change of
+  level. Without that room the game's own sky stays, and ReShade.log says so once.
+
+By hand: a battle with the camera at the sky, Sky Debanding on Medium: within two seconds the rings are gone and ReShade.log has one
+line "Sky Debanding: a clean copy of the sky is ready" with its size. Off: the game's sky at once.
+
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes of ships, tents and

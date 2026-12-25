@@ -47,7 +47,7 @@ struct ShaderInjectData {
   float highlight_expansion;
   
   //Fix the shitty 7bit sun texture that gives me bending
-  float sky_deband;
+  float sky_deband;  // 0 off, 1-3 low / medium / high (twattila/sky_clean.hpp); a shader reads only whether it is on
 
   //Game specific:
   float someindicators;

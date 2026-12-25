@@ -45,7 +45,8 @@ void main(
   r0.x = 1 / r0.x;
   r0.xy = float2(1,0.996078432) + -r0.xx;
   r0.y = cmp(r0.y < 0);
-  if (r0.y != 0) discard;
+  // The game leaves out what it would darken by less than 1 / 255: a step along an oval line, seen on a clean sky.
+  if (r0.y != 0 && SI.sky_deband == 0.f) discard;
   r0.z = 0;
 
   // r0.x is now the darkening amount (stock writes black with this as alpha), so the

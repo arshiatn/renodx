@@ -50,6 +50,7 @@
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/screen_space_shadows.hpp"
+#include "../twattila/sky_clean.hpp"
 #include "../twattila/particle_layer.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/smoke_map.hpp"
@@ -1347,10 +1348,9 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra (Experimental)",
-        .tooltip = "Dithering to reduce banding in the battle sky (not the campaign map's).\n"
-                   "Higher levels destroy more sky details while fixing banding.",
+        .tooltip = "Removes blocks and color steps from the battle sky.\n"
+                   "Higher levels remove more, but soften faint clouds.",
         .labels = {"Off", "Low", "Medium", "High"},
-        .is_enabled = IsHDRMode,
     },
     new renodx::utils::settings::Setting{
         .key = "VfxHalfResolution",
@@ -1752,6 +1752,13 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
   twattila::anti_aliasing::RewriteSunGuides(native);
   return {};
 };
+
+// Sky Debanding: the battle sky's two materials (skydome, and skydome with a flow map at t1, which stays). The campaign's painted skies
+// (0EB1D26A, 71531108 and its haze) stay the game's: the filter would take the paint's roughness.
+constexpr std::array<twattila::sky_clean::SkyDraw, 2> SKY_DRAWS = {{
+    {.shader_hash = 0x9CF980D0, .view_slot = 0, .sampler_slot = 0},
+    {.shader_hash = 0x5AF21C6C, .view_slot = 0, .sampler_slot = 0},
+}};
 
 // The rays replace the per-frame shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Multiply row; sun_test V54
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
@@ -3172,7 +3179,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true}),
+                                               .cmaa2 = true, .detours = true, .sky_clean = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3550,6 +3557,8 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnSkyDomeGuides, {.shader_hash = sky_dome, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  twattila::sky_clean::Install({.draws = SKY_DRAWS, .level = &shader_injection.sky_deband, .rounds = 2,
+                                .sums_code = __sky_clean_sums, .filter_code = __sky_clean});
   // Last on the particle draws: the smoke's capture and the fires' lights see the game's targets and camera; the camera's
   // target size at c31 (as Troy's).
   twattila::particle_layer::Install(PARTICLE_LAYER_SHADERS, PARTICLE_LAYER_READERS,
@@ -3603,6 +3612,7 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   twattila::contact_shadows_off::Uninstall();
   twattila::sun_replace_maps::Uninstall();
+  twattila::sky_clean::Uninstall();
   twattila::light_bounce::Uninstall();
   twattila::ao_readers::Uninstall();
   twattila::rt_scene::Uninstall();
