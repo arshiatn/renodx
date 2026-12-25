@@ -36,6 +36,8 @@
 //    are asked for there and not before, from a depth that holds this frame's water (the river's mesh, the sea's plane, or what the game's depth
 //    has where the draw wrote it) and the scene elsewhere; the resolve gets the mask and the game's march is left out. With the row off the
 //    march stays and the resolve gets no mask.
+//    Ray Reconstruction's guides (TestDecalColour): what the lit decals wrote into the G-buffer's colour after the sun light draw stands in the
+//    diffuse albedo once the game copies its lit scene (0xA205FC84, whose draw has the callback), with Ray Reconstruction only.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -1163,6 +1165,29 @@ void TestWaterSurface() {
   }
 }
 
+void TestDecalColour() {
+  WaterFrame frame;
+  size_t hooked = 0;
+  action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(0xA205FC84u, [&](const auto& entry) { hooked = entry.second.size(); });
+  Check(hooked == 1, "decals: the game's copy of its lit scene has %zu callbacks", hooked);
+  for (const bool reconstructing : {true, false}) {
+    twshogun2::upscaling::SetUse({.ray_tracing = true, .upscaler = twattila::dlaa_bridge::UPSCALER_DLSS + 1, .ray_reconstruction = reconstructing ? 1u : 0u});
+    frame.Begin(false);
+    const auto before = Texel<std::array<uint8_t, 4>>(bridge.diffuse_albedo.texture.Get(), WaterFrame::WATER_X, 100);
+    WaterFrame::Fill(frame.colour.Get(), 1000, {0xE0, 0x10, 0x10, 0xFF});  // a decal's colour from column 1000 on
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = 4, .instance_count = 1}};
+    rays::internal::OnSceneCopy(command);
+    const auto decal = Texel<std::array<uint8_t, 4>>(bridge.diffuse_albedo.texture.Get(), WaterFrame::WATER_X, 100);
+    const auto ground = Texel<std::array<uint8_t, 4>>(bridge.diffuse_albedo.texture.Get(), WaterFrame::LAND_X, 100);
+    // The guide: colour x 0.96 (no metal), the ground's 0x80 -> 123, the decal's 0xE0 -> 215.
+    const int expected = reconstructing ? 215 : 123;
+    Check(std::abs(before[0] - 123) <= 1 && std::abs(ground[0] - 123) <= 1 && std::abs(decal[0] - expected) <= 1,
+          "decals: %s Ray Reconstruction: the guide's red %d before them, %d on one (%d), %d beside it (123)", reconstructing ? "with" : "without", before[0], decal[0],
+          expected, ground[0]);
+  }
+  twshogun2::upscaling::SetUse({.ray_tracing = true});
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1193,6 +1218,7 @@ int main(int argc, char** argv) {
   TestSunMask();
   TestMenuFigures();
   TestWaterSurface();
+  TestDecalColour();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

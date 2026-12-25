@@ -36,6 +36,7 @@ What a player notices:
   the darker of both: its ground is not in the rays yet.
 - **Ray-traced water reflections** work on the sea, rivers and lakes and on the campaign map's water: the rays leave from the waves (they
   left from the bottom under the water). Off: water keeps the game's own reflections beside the rays (it lost them).
+- **Ray Reconstruction** is told the colour of roads, tracks and blood (it was told the bare ground's under them).
 - With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
   map, also where it had none).
 - In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,

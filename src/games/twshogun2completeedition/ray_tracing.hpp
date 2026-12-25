@@ -198,6 +198,9 @@ constexpr std::array<twattila::rt_scene::SmokePixelShader, 1> SMOKE_PIXEL_SHADER
 constexpr std::array<uint32_t, 2> POINT_LIGHT_SHADERS = {0x5CBF4FB6, 0x57139F8D};
 // The battle fog's light (fog01, battlefog ps40_main_inscattering: the sun's part through rt_fog.hlsli's RtFogSun).
 constexpr uint32_t FOG_LIGHT_SHADER = 0x4355E897;
+// The game's copy of its lit scene for the waters (waterrefraction00): the first pass after the last lit decal, before the water (37 of 37
+// frame traces).
+constexpr uint32_t SCENE_COPY_SHADER = 0xA205FC84;
 // The battles' rivers and lakes (waterplane ps30_battle_high / medium / ultra_water_quality, ps30_battle_low_water_quality):
 // Ray-Traced Water Reflections, where their draws leave the game's depth as it was (OnWaterDraw).
 constexpr std::array<uint32_t, 2> WATER_PLANE_SHADERS = {0x9B9EC116, 0x892D56F9};
@@ -555,27 +558,28 @@ inline void WriteSun(ID3D11DeviceContext* native, const twattila::light_bounce::
   native->Dispatch(1, 1, 1);
 }
 
-// The G-buffer guides for the reflections and paths from a sun draw's G-buffer (its first three slots: normal, colour,
-// constants), `depth` and `camera` (camera_VS_PS), once a frame, in the addon's own context state.
-inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, ID3D11ShaderResourceView* depth, ID3D11Buffer* camera) {
+// The G-buffer guides from the sun light draw's G-buffer (State::gbuffer), in the addon's own context state: once at that draw; `after_decals`:
+// once more where the lit decals (roads, tracks, blood) have added their colour to it.
+inline void WriteGuides(ID3D11DeviceContext* native, bool after_decals) {
   auto& bridge = twattila::dlaa_bridge::bridge;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
-  for (UINT index = 0; index < gbuffer.size(); ++index) native->PSGetShaderResources(gbuffer_slot + index, 1, gbuffer[index].GetAddressOf());
   ComPtr<ID3D11DeviceContext1> native1;
-  if (!bridge.guides || !gbuffer[0] || !gbuffer[1] || !gbuffer[2] || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) {
-    return;
-  }
+  if (!bridge.guides || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  ComPtr<ID3D11Buffer> camera;
   {
     const std::unique_lock lock(state.mutex);
-    if (state.guides_frame == state.frame || !PrepareObjects(native)) return;
+    if (state.gbuffer_frame != state.frame || (state.guides_frame == state.frame) != after_decals) return;
+    gbuffer = state.gbuffer;
+    camera = state.gbuffer_camera;
+    if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2] || !PrepareObjects(native)) return;
     state.guides_frame = state.frame;
   }
   const talesofarise::dlss::ContextStateScope scope(native1.Get(), state.private_state.Get());
-  const std::array<ID3D11ShaderResourceView*, 4> views = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), depth};
+  const std::array<ID3D11ShaderResourceView*, 4> views = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
   ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
                                           bridge.roughness.uav.Get()};
   native->CSSetShader(state.guides.Get(), nullptr, 0);
-  native->CSSetConstantBuffers(0, 1, &camera);
+  native->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
   native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   native->CSSetUnorderedAccessViews(0, 4, written, nullptr);
   native->Dispatch((bridge.width + 7) / 8, (bridge.height + 7) / 8, 1);
@@ -770,7 +774,7 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
   WriteSun(native, draw);
   // Coloured Shadows: the helper colours the sun's filter by the albedo guide where the screen shows the cloth.
   if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()) {
-    WriteGuides(native, draw.gbuffer_slot, depth.Get(), camera_buffer.Get());
+    WriteGuides(native, false);
   }
   if (twattila::rt_scene::Camera camera; Camera(camera_buffer.Get(), &camera)) twattila::rt_scene::Trace(native, depth.Get(), camera);
   auto* const sun = twattila::rt_scene::Visibilities()[0];
@@ -844,6 +848,18 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native != nullptr) twattila::rt_scene::UnbindFogShadows(native);
   }};
+};
+
+// The game's copy of its lit scene (SCENE_COPY_SHADER): Ray Reconstruction's guides again, the lit decals' colour in them [NV: DLSS-RR
+// Integration Guide 310.9.16, 3.4.1: the diffuse albedo of the surface seen].
+constexpr auto OnSceneCopy = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!upscaling::Reconstructing()) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native != nullptr) {
+    WriteGuides(native, true);
+  }
+  return {};
 };
 
 }  // namespace internal
@@ -1309,6 +1325,8 @@ inline void Install(bool casters_out_of_view, bool smoke_shadows) {
   }
   renodx::utils::command_action::Register(
       internal::OnFogDraw, {.shader_hash = FOG_LIGHT_SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  renodx::utils::command_action::Register(
+      internal::OnSceneCopy, {.shader_hash = SCENE_COPY_SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   for (const uint32_t shader_hash : WATER_PLANE_SHADERS) {
     renodx::utils::command_action::Register(
         OnWaterDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -1329,6 +1347,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnSunDraw);
   renodx::utils::command_action::Unregister(internal::OnPointLightDraw);
   renodx::utils::command_action::Unregister(internal::OnFogDraw);
+  renodx::utils::command_action::Unregister(internal::OnSceneCopy);
   renodx::utils::command_action::Unregister(OnWaterDraw);
   if (std::exchange(smoke_shadows_installed, false)) {
     renodx::utils::command_action::Unregister(OnParticleDraw);
