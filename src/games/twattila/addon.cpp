@@ -2614,6 +2614,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Behind what says whether rays take either (rt_scene's), before the occlusion's own.
+  twattila::light_bounce::Share(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f && shader_injection.ssao_sky == 0.f,
+                                shader_injection.ssao_resolution, shader_injection.ssao_strength);
+#endif
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
@@ -5525,6 +5530,9 @@ bool AttachAddon() {
   host.ground_lifted = true;
   host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::ao_pass::InstallShared(AO_DRAWS);
+#endif
   twattila::ao_readers::Install(AO_READERS);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {

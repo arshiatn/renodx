@@ -989,7 +989,7 @@ struct SunDrawPasses {
     native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
     const std::array<ID3D11Buffer*, CONSTANTS_COUNT> constants = {lighting.Get(), objects.previous_camera.Get(), camera.Get(), objects.constants.Get()};
     native->PSSetConstantBuffers(CONSTANTS_SLOT, CONSTANTS_COUNT, constants.data());
-    native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them: read below
+    native->OMSetRenderTargets(0, nullptr, nullptr);  // so that its depth-stencil texture can be read below
     native->OMSetBlendState(objects.replace_blend.Get(), nullptr, 0xFFFFFFFF);
     native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
     native->RSSetState(objects.rasterizer.Get());
