@@ -1,4 +1,4 @@
-# twattila/reshade_addons.hpp against ReShade's own config code (tests.cpp; no device, no window), then four planted faults that
+# twattila/reshade_addons.hpp against ReShade's own config code (tests.cpp; no device, no window), then six planted faults that
 # must each fail. -OutDir: where the test is built and run (default: the maintainer's excluded test folder).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
@@ -19,10 +19,18 @@ $to = $source.IndexOf('#include "d3d9/d3d9_impl_device.hpp"')
 if ($from -lt 0 -or $to -lt $from) { throw "ReShade's addon.cpp has another form: read it again" }
 [IO.File]::WriteAllText("$testBuild\reshade_addon_config.h", $source.Substring($from, $to - $from))
 
+# tests.cpp spells ReShade's names and its key out: they have to be the ones ReShade's own loader compares.
+$manager = [IO.File]::ReadAllText("$external\reshade\source\addon_manager.cpp")
+foreach ($words in 'info.name = "Generic Depth";', 'info.name = "Effect Runtime Sync";', 'config.get("ADDON", "DisabledAddons", disabled_addons);') {
+  if (-not $manager.Contains($words)) { throw "ReShade's addon_manager.cpp lacks '$words': read it again" }
+}
+
 # The header, and one copy a fault.
 $header = [IO.File]::ReadAllText("$repairRoot\src\games\twattila\reshade_addons.hpp").Replace('"../../utils/', '"src/utils/')
 $faults = [ordered]@{
-  no_mark        = @('reshade::set_config_value(nullptr, section.c_str(), MARK, 1);', '')
+  no_mark        = @('reshade::set_config_value(nullptr, section.c_str(), mark(name).c_str(), 1);', '')
+  one_mark       = @('return "TurnedOffOnce " + std::string(name);', 'return std::string("TurnedOffOnce");')
+  one_entry      = @('added.append(name).push_back(''\0'');', 'added.append(name).push_back('','');')
   overwrites     = @('listed += added;', 'listed = added;')
   twice          = @('if (std::ranges::find(entries, name) != entries.end()) continue;', '')
   read_only_file = @('} else if (GetLastError() != ERROR_FILE_NOT_FOUND) {', '} else if (false) {')

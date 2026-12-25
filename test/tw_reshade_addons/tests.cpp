@@ -6,7 +6,10 @@
 // twattila/reshade_addons.hpp against ReShade's own config code (reshade_config.cpp): the file a player finds after a start,
 // and which add-ons ReShade loads at the next one. Each case has its own folder and ReShade.ini. No device, no window.
 
+#define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
+
 #include <windows.h>
+#include <deps/imgui/imgui.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -29,12 +32,15 @@ ini_file& global_config();
 
 extern std::vector<std::string> log_lines;
 
+extern "C" __declspec(dllexport) const char* const NAME = "ReShade add-ons test";
+
 namespace {
 
 using Names = std::vector<std::string>;
 
 const std::string DEPTH = "Generic Depth";
 const std::string SYNC = "Effect Runtime Sync";
+const std::string MARK = "TurnedOffOnce ";
 
 int failures = 0;
 
@@ -94,7 +100,8 @@ int main() {
   Case(L"no_key", "[GENERAL]\r\nPresetPath=.\\ReShadePreset.ini\r\n\r\n[renodx]\r\nfoo=2\r\n\r\n");
   Check(Start(Attach).empty(), "the first start itself is as before");
   Check(HasLine("DisabledAddons=Generic Depth,Effect Runtime Sync"), "both are listed, in the form ReShade writes");
-  Check(HasLine("PresetPath=.\\ReShadePreset.ini") && HasLine("foo=2") && HasLine("ReShadeAddonsTurnedOff=1"), "the rest of the file stands, the mark is set");
+  Check(HasLine("PresetPath=.\\ReShadePreset.ini") && HasLine("foo=2"), "the rest of the file stands");
+  Check(HasLine(MARK + DEPTH + "=1") && HasLine(MARK + SYNC + "=1"), "both marks are set");
   Check(log_lines.size() == 1, "one log line");
   const std::string after_first = ReadIni();
   Check(Start(Attach) == Names{DEPTH, SYNC}, "the next start loads neither");
@@ -122,7 +129,8 @@ int main() {
 
   Case(L"both_there", "[ADDON]\r\nDisabledAddons=Effect Runtime Sync,Generic Depth\r\n\r\n");
   Start(Attach);
-  Check(HasLine("DisabledAddons=Effect Runtime Sync,Generic Depth") && HasLine("ReShadeAddonsTurnedOff=1") && log_lines.empty(), "both there: only the mark is written");
+  Check(HasLine("DisabledAddons=Effect Runtime Sync,Generic Depth") && HasLine(MARK + DEPTH + "=1") && HasLine(MARK + SYNC + "=1") && log_lines.empty(),
+        "both there: only the marks are written");
 
   Case(L"turned_on_again", nullptr);
   Start(Attach);
@@ -141,7 +149,7 @@ int main() {
   const std::string before = ReadIni();
   SetFileAttributesW(read_only.c_str(), FILE_ATTRIBUTE_READONLY);
   bool pending = true;
-  Start(Attach, [&pending] { pending = reshade::global_config().has("ADDON", "DisabledAddons") || reshade::global_config().has("renodx", "ReShadeAddonsTurnedOff"); });
+  Start(Attach, [&pending] { pending = reshade::global_config().has("ADDON", "DisabledAddons") || reshade::global_config().has("renodx", MARK + DEPTH); });
   Check(!pending && ReadIni() == before, "a read-only file: nothing is left for ReShade to save");
   Check(log_lines.size() == 1, "a read-only file: one log line");
   SetFileAttributesW(read_only.c_str(), FILE_ATTRIBUTE_NORMAL);
@@ -151,6 +159,8 @@ int main() {
   Case(L"only_sync", nullptr);
   Start([] { twattila::reshade_addons::TurnOffOnce({twattila::reshade_addons::EFFECT_RUNTIME_SYNC}); });
   Check(HasLine("DisabledAddons=Effect Runtime Sync"), "R.U.S.E.: Generic Depth stays on");
+  Start(Attach);
+  Check(HasLine("DisabledAddons=Effect Runtime Sync,Generic Depth"), "R.U.S.E.'s ReShade.ini copied to another game: Generic Depth too");
 
   Case(L"\u5168\u9762\u6226\u4e89 \u00e4", "[GENERAL]\r\nPresetPath=x\r\n\r\n");
   SetFileAttributesW((g_reshade_base_path / L"ReShade.ini").c_str(), FILE_ATTRIBUTE_READONLY);

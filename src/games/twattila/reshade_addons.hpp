@@ -29,13 +29,21 @@ namespace twattila::reshade_addons {
 inline constexpr std::string_view GENERIC_DEPTH = "Generic Depth";
 inline constexpr std::string_view EFFECT_RUNTIME_SYNC = "Effect Runtime Sync";
 
-// Adds `names` to the disabled add-ons once per ReShade.ini, whatever the player has there. The mark in RenoDX's own section
-// keeps it at once: an add-on the player turns back on stays on. ReShade has read the list before it loads this add-on
-// (addon_manager.cpp, load_addons), so it works from the next start.
+// Adds `names` to the disabled add-ons, each once per ReShade.ini, whatever the player has there. A mark a name in RenoDX's own
+// section keeps it at once: an add-on the player turns back on stays on, and a ReShade.ini copied from a game that leaves a name
+// out still gets it. ReShade has read the list before it loads this add-on (addon_manager.cpp, load_addons), so it works from the
+// next start at the latest: a game that frees its first device has ReShade load the add-ons a second time.
 inline void TurnOffOnce(std::initializer_list<std::string_view> names = {GENERIC_DEPTH, EFFECT_RUNTIME_SYNC}) {
-  static constexpr const char* MARK = "ReShadeAddonsTurnedOff";
+  const auto mark = [](std::string_view name) { return "TurnedOffOnce " + std::string(name); };
   const std::string& section = renodx::utils::settings::global_name;
-  if (int done = 0; reshade::get_config_value(nullptr, section.c_str(), MARK, done) && done != 0) return;
+  std::vector<std::string_view> pending;
+  for (const std::string_view name : names) {
+    int done = 0;
+    if (!reshade::get_config_value(nullptr, section.c_str(), mark(name).c_str(), done) || done == 0) {
+      pending.push_back(name);
+    }
+  }
+  if (pending.empty()) return;
 
   // ReShade would try to save at the first frame, fail, and do so again at every start.
   const std::filesystem::path ini = renodx::utils::path::GetReShadeBasePath() / L"ReShade.ini";
@@ -63,7 +71,8 @@ inline void TurnOffOnce(std::initializer_list<std::string_view> names = {GENERIC
 
   std::string added;
   std::string added_names;
-  for (const std::string_view name : names) {
+  for (const std::string_view name : pending) {
+    reshade::set_config_value(nullptr, section.c_str(), mark(name).c_str(), 1);
     if (std::ranges::find(entries, name) != entries.end()) continue;
     added.append(name).push_back('\0');
     added_names.append(added_names.empty() ? "" : ", ").append(name);
@@ -74,7 +83,6 @@ inline void TurnOffOnce(std::initializer_list<std::string_view> names = {GENERIC
     renodx::utils::log::i("Turned off from the next game start, this once: ReShade's own ", added_names,
                           ". RenoDX does not use them; ReShade's Add-ons page turns them back on for good.");
   }
-  reshade::set_config_value(nullptr, section.c_str(), MARK, 1);
 }
 
 }  // namespace twattila::reshade_addons
