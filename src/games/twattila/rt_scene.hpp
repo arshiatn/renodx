@@ -3310,8 +3310,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Grass in Ray Tracing (Experimental)",
           .section = section,
-          .tooltip = "Grass blocks light in all ray tracing. Sun and Contact: only sunlight and close shade, faster.\n"
-                     "Every Ray needs Swaying Grass Shadows, for the whole view (Swaying Shadows Range 0 m).",
+          .tooltip = "Every Ray: grass also blocks torch and fire light and Ray-Traced Ambient Occlusion at any distance.\n"
+                     "Sun and Contact: only sunlight and close shade, faster. Bounced light and reflections still pass grass.\n"
+                     "Every Ray needs an NVIDIA RTX card and Swaying Grass Shadows for the whole view (Swaying Shadows Range 0 m).",
           .labels = {"Sun and Contact", "Every Ray"},
           .is_enabled = [sliders, dlaa_on] { return dlaa_on() && sliders->grass_sway != 0.f && sliders->sway_range <= 0.f; },
           .is_visible = grass_placed,

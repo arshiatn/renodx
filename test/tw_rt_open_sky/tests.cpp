@@ -3199,7 +3199,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
+    constexpr std::array<Pin, 24> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
@@ -3212,6 +3212,8 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
                                            {"dlaa_helper\\rt_d3d12.hpp", "offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));", 1},
+                                           // Grass in Ray Tracing's word in both fills of b0: the trace request's, the Light Bounce's and reflections'.
+                                           {"dlaa_helper\\rt_d3d12.hpp", "SettingsLast(shared),", 2},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},

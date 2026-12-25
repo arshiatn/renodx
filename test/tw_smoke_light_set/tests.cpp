@@ -26,7 +26,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch Light's Real
@@ -141,6 +143,12 @@ void Rules() {
   greyed("without an upscaler", other);
   scene::internal::torch_real_wanted.store(false);
   scene::internal::runtime.traced_size = {};
+  // A helper that takes compact draws (the swaying copies), then one that takes none: every blade stands still in its rays.
+  const auto answers = std::make_unique<bridge_api::Shared>();
+  uint8_t set_data = 0;
+  bridge_api::Shared* const shared_before = std::exchange(bridge_api::bridge.shared, answers.get());
+  uint8_t* const sets_before = std::exchange(bridge_api::bridge.cluster_data, &set_data);
+  answers->rt_compact_ok = 1;
   const auto grass = [](const char* what, const scene::Settings& settings, bool wanted) {
     scene::internal::runtime.settings = settings;
     Check(scene::internal::GrassMet() == wanted, std::format("1 grass, {}: {}", what, wanted ? "captured" : "left out"));
@@ -150,6 +158,10 @@ void Rules() {
   grass("Every Ray, no torch shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = false, .grass_every_ray = true}, false);
   grass("Every Ray without Swaying Grass Shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_sway = false, .grass_every_ray = true}, false);
   grass("Every Ray, Swaying Shadows Range 50 m", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true, .sway_range = 50.f}, false);
+  answers->rt_compact_ok = 0;
+  grass("Every Ray on a card without swaying copies", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true}, false);
+  bridge_api::bridge.shared = shared_before;
+  bridge_api::bridge.cluster_data = sets_before;
   scene::internal::runtime.settings = {};
   row("before the first trace", {}, NONE);
   scene::internal::runtime.traced_size = RENDER_SIZE;

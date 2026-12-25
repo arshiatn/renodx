@@ -5488,8 +5488,9 @@ bool AttachAddon() {
     if (twattila::dlaa_bridge::RecorderAsked()) {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }
-    // The game's blades shrink with the view depth, to nothing at 100 m x Grass Height Distance (grass00_0xF3741248.vs_5_0.hlsl): under
-    // 5 % of their height a traced copy, pressed down as a whole, lies under the ground.
+    // The game's blades shrink with their distance, to nothing at 100 m x Grass Height Distance (grass00_0xF3741248.vs_5_0.hlsl), and
+    // leave the rays there [NV: dx12_forest_ray_tracing scattered_objects_write_instances.comp.hlsl:870-875, shrunk toward its own end,
+    // then gone]. Under 5 % of their height a traced copy, pressed down as a whole, lies under the ground [OURS OP-455: that share].
     host.grass_end = [] { return 95.f * twattila::grass_fade::internal::height_distance.load(std::memory_order_relaxed); };
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;

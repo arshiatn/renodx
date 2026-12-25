@@ -80,6 +80,11 @@ $mutants = @(
   @('every_ray/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'if (AMBIENT_GRASS && !GrassInEveryRay()) {', 'if (AMBIENT_GRASS) {'),  # the short ray to the still copies beside it
   @('half_every_ray/blade_up_normal', 'rt_ao_half.hlsl', ' && !GrassInEveryRay()', ''),
   @('sun_every_ray/solid_with_grass_behind', 'rt_sun_pixel.hlsli', 'SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min)', 'SceneRays(), unselfed ? sheet : NO_SHEET, start_t_min)'),  # the sun's ray given the row
+  @('torch/list_deep', 'rt_scene.hlsli', '#define REACHING_CAP(instances, cap) ((((instances) & GRASS) != 0u) ? 0xFFFFFFFFu : (cap))', '#define REACHING_CAP(instances, cap) (cap)'),  # the lower step's cap left on the rays that meet grass
+  @('torch/fog_deep', 'rt_scene.hlsli', '#define REACHING_CAP(instances, cap) ((((instances) & GRASS) != 0u) ? 0xFFFFFFFFu : (cap))', '#define REACHING_CAP(instances, cap) (cap)'),
+  @('torch/ambient_distance_deep', 'rt_scene.hlsli', '#define REACHING_CAP(instances, cap) ((((instances) & GRASS) != 0u) ? 0xFFFFFFFFu : (cap))', '#define REACHING_CAP(instances, cap) (cap)'),
+  @('torch/ambient_share_deep', 'rt_scene.hlsli', '#define REACHING_CAP(instances, cap) ((((instances) & GRASS) != 0u) ? 0xFFFFFFFFu : (cap))', '#define REACHING_CAP(instances, cap) (cap)'),
+  @('sun_every_ray/solid_with_grass_behind', 'rt_scene.hlsli', '#define REACHING_CAP(instances, cap) ((((instances) & GRASS) != 0u) ? 0xFFFFFFFFu : (cap))', '#define REACHING_CAP(instances, cap) (GrassInEveryRay() ? 0xFFFFFFFFu : (cap))'),  # the cap by the row: the sun's rays lose it too
   @('blades/2 cm at 5 m', 'rt_scene.hlsli', '((dot(direction, face) >= 0.f) ? face : -face)', '((dot(direction, face) >= 0.f) ? -face : face)')  # from the wrong side of the drawn triangle
 )
 

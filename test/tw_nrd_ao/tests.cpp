@@ -30,7 +30,8 @@
 // (0x20) 20 cm behind it. Runs "every_ray", "every_ray_open_share", "drawn_every_ray", "half_every_ray": the blades met by the one ray over
 // its whole range and never the still copies; "sun_every_ray", with the blades once more 45 m toward the sun, past its grass ray's
 // 40 m: bit for bit the lower step's; "torch": a torch behind one card of each instance mask, by the light list's ray, RTXDI's (its quick
-// one and its last) and the fog's; "blades": rays that leave a blade 2, 5 and 30 cm wide at 5, 30 and 60 m, traced as it is
+// one and its last) and the fog's, and behind 4000 cards that let the ray through (NVIDIA's rays have no cap; the sun's keeps it in
+// "sun_every_ray"), there by the ambient's too; "blades": rays that leave a blade 2, 5 and 30 cm wide at 5, 30 and 60 m, traced as it is
 // drawn: at most 1 % meet that blade first; the traced one 1 cm off must show in every cell (5 %), a still copy 3 cm off in the
 // torches' at 5 and 30 m (4 %).
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
@@ -629,7 +630,7 @@ int main(int argc, char** argv) {
                            .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
@@ -952,6 +953,33 @@ int main(int argc, char** argv) {
     }
   }
 
+  // A square 2 m wide around the origin, facing z: the torch's cards and the blades, each an instance of it.
+  constexpr std::array<std::array<float, 3>, 6> CARD = {{{-1.f, -1.f, 0.f}, {1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, 1.f, 0.f}}};
+  kept.push_back(upload(CARD.data(), sizeof(CARD)));
+  const D3D12_RAYTRACING_GEOMETRY_DESC card_geometry = {
+      .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+      .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+      .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+  const ComPtr<ID3D12Resource> card_structure = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &card_geometry});
+  // Cards that let every ray through (their record says smoke, rt_scene.hlsli AlphaPasses) one behind the other toward the camera from
+  // `first` on, then one that stops it: more than a ray with a cap asks (64, 256; past them the last card is culled with the others).
+  constexpr uint32_t DEEP_CARDS = 4000;
+  constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{}, {0u, 0u, 4u << 16, 0u}}};
+  const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
+  const auto deep_cards = [&](const Vec3& first, double half, uint8_t card) {
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> cards;
+    for (uint32_t index = 0; index <= DEEP_CARDS; ++index) {
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = (index < DEEP_CARDS) ? 1u : 0u, .InstanceMask = card, .Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE, .AccelerationStructure = card_structure->GetGPUVirtualAddress()};
+      instance.Transform[0][0] = instance.Transform[1][1] = static_cast<float>(half);
+      instance.Transform[2][2] = 1.f;
+      instance.Transform[0][3] = static_cast<float>(first.x);
+      instance.Transform[1][3] = static_cast<float>(first.y);
+      instance.Transform[2][3] = static_cast<float>(first.z - (index * 0.00005));
+      cards.push_back(instance);
+    }
+    return cards;
+  };
+
   // The sun under SIGMA: this build's one grass ray against rt_trace's two (R-2378 E7), and the first blade's (Grass Shadow
   // Fix), which must differ from both or this scene could not tell them apart.
   if (argc <= 3 || std::string(argv[3]).starts_with("sun")) {
@@ -962,7 +990,7 @@ int main(int argc, char** argv) {
     Pass two_rays;
     CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &two_rays));
     const auto sun_texels = [&](Pass* pass, uint32_t flags, ID3D12Resource* scene, uint32_t settings_last) {
-      bind_pass(pass, {{"scene", scene}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}});
+      bind_pass(pass, {{"scene", scene}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}, {"records", records.Get()}});
       set_uint(pass, "Settings", "frame", FRAME);
       set_uint(pass, "Settings", "flags", SUN_SHADOWS | NRD_SUN | flags);
       set_float(pass, "Settings", "sun_cone", 0.005f);
@@ -1011,13 +1039,17 @@ int main(int argc, char** argv) {
                   static_cast<unsigned long long>(first_unlike), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
-    // Every Ray leaves the sun alone: its grass has a ray of its own, 40 m long, so blades 45 m on stop neither step's.
+    // Every Ray leaves the sun alone: its grass has a ray of its own, 40 m long, so blades 45 m on stop neither step's; and it keeps its
+    // cap, so the deep cards (leaves', over a sixteenth of one patch) let it through at both.
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> far_blades = instances;
     for (D3D12_RAYTRACING_INSTANCE_DESC instance : instances) {
       if (instance.InstanceMask != PLACED_GRASS) continue;
       instance.Transform[2][3] = -45.f;
       far_blades.push_back(instance);
     }
+    const auto open_patch = static_cast<size_t>(std::ranges::find(patches, "solid_with_grass_behind", &Patch::name) - patches.begin());
+    const std::vector<D3D12_RAYTRACING_INSTANCE_DESC> leaves = deep_cards(Add(Centre(open_patch), {0.0, 0.0, -2.0}), 0.05, LEAVES);
+    far_blades.insert(far_blades.end(), leaves.begin(), leaves.end());
     const ComPtr<ID3D12Resource> far_scene = top_level(far_blades);
     const std::array<std::vector<std::array<float, 2>>, 2> lower = {sun_texels(&trace, 0u, far_scene.Get(), 0u), sun_texels(&two_rays, 0u, far_scene.Get(), 0u)};
     const std::array<std::vector<std::array<float, 2>>, 2> every = {sun_texels(&trace, 0u, far_scene.Get(), EVERY_RAY), sun_texels(&two_rays, 0u, far_scene.Get(), EVERY_RAY)};
@@ -1033,7 +1065,7 @@ int main(int argc, char** argv) {
           ++count;
         }
       }
-      // This one is in the open: a scene all in shade could not show a ray that meets the far blades.
+      // This one is in the open: a scene all in shade could not show a ray that meets the far blades or the last deep card.
       const bool ok = unlike == 0 && (patches[index].name != "solid_with_grass_behind" || lit > 0.99 * static_cast<double>(count));
       std::printf("%s sun_every_ray/%s: %llu texels unlike the lower step's, lit %.4f\n", ok ? "ok  " : "FAIL", patches[index].name.c_str(),
                   static_cast<unsigned long long>(unlike), lit / static_cast<double>(count));
@@ -1041,14 +1073,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  // A square 2 m wide around the origin, facing z: the torch's cards and the blades, each an instance of it.
-  constexpr std::array<std::array<float, 3>, 6> CARD = {{{-1.f, -1.f, 0.f}, {1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, 1.f, 0.f}}};
-  kept.push_back(upload(CARD.data(), sizeof(CARD)));
-  const D3D12_RAYTRACING_GEOMETRY_DESC card_geometry = {
-      .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-      .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-      .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
-  const ComPtr<ID3D12Resource> card_structure = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &card_geometry});
   if (argc <= 3 || std::string(argv[3]) == "torch") {
     struct Kind {
       const char* name;
@@ -1062,6 +1086,22 @@ int main(int argc, char** argv) {
       if (kind.define == std::wstring(L"PROBE_DI")) defines.insert(defines.end(), {L"PATH_REGIR", L"PATH_DI"});
       if (kind.conservative != nullptr) defines.push_back(kind.conservative);
       CHECK(make_pass(L"test\\tw_nrd_ao\\grass_probe.hlsl", defines, &probe));
+      const auto ask = [&](ID3D12Resource* scene, uint32_t word) {
+        constexpr std::array<float, 4> TORCH = {0.f, 0.f, 10.f, 5.f};
+        constexpr std::array<float, 4> WHITE = {1.f, 1.f, 1.f, 0.f};
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", scene}, {"probe_answers", answers.Get()}};
+        if (kind.conservative == nullptr) bound["records"] = records.Get();
+        bind_pass(&probe, bound);
+        set_uint(&probe, "Settings", "settings_last", word);
+        set_uint(&probe, "Lights", "light_count", 1u);
+        set_constant(&probe, "Lights", "lights", TORCH.data(), sizeof(TORCH));
+        set_constant(&probe, "Lights", "light_colours", WHITE.data(), sizeof(WHITE));
+        std::array<std::array<float, 4>, 64> texels = {};  // not dispatched: no answer, which counts as wrong
+        if (!dispatch(&probe, 8, 8)) return texels;
+        const std::vector<uint8_t> bytes = read(answers.Get(), 16);
+        std::memcpy(texels.data(), bytes.data(), sizeof(texels));
+        return texels;
+      };
       uint32_t wrong = 0;
       uint32_t still_met = 0;
       // 0x02, the smoke's: among the rays' instances at neither step.
@@ -1071,17 +1111,7 @@ int main(int argc, char** argv) {
         instance.Transform[2][3] = 10.25f;  // halfway between the torch and the places
         const ComPtr<ID3D12Resource> scene = top_level({instance});
         for (const uint32_t word : {0u, EVERY_RAY, 0xFD000000u}) {
-          constexpr std::array<float, 4> TORCH = {0.f, 0.f, 10.f, 5.f};
-          constexpr std::array<float, 4> WHITE = {1.f, 1.f, 1.f, 0.f};
-          bind_pass(&probe, {{"scene", scene.Get()}, {"probe_answers", answers.Get()}});
-          set_uint(&probe, "Settings", "settings_last", word);
-          set_uint(&probe, "Lights", "light_count", 1u);
-          set_constant(&probe, "Lights", "lights", TORCH.data(), sizeof(TORCH));
-          set_constant(&probe, "Lights", "light_colours", WHITE.data(), sizeof(WHITE));
-          CHECK(dispatch(&probe, 8, 8));
-          const std::vector<uint8_t> bytes = read(answers.Get(), 16);
-          std::array<std::array<float, 4>, 64> texels = {};
-          std::memcpy(texels.data(), bytes.data(), sizeof(texels));
+          const std::array<std::array<float, 4>, 64> texels = ask(scene.Get(), word);
           const bool blocked = (((word == 0u) ? 0xC5u : (word >> 24)) & card) != 0u;
           const auto unlike = static_cast<uint32_t>(std::count_if(texels.begin(), texels.end(), [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != blocked; }));
           if (word == 0xFD000000u) {
@@ -1094,6 +1124,45 @@ int main(int argc, char** argv) {
       const bool ok = wrong == 0 && still_met == 1;
       std::printf("%s torch/%s: %u of 768 answers wrong; the still copy named by the byte 0xFD: %s\n", ok ? "ok  " : "FAIL", kind.name, wrong, (still_met == 1) ? "met" : "not met");
       failures += ok ? 0u : 1u;
+      if (kind.conservative != nullptr) continue;  // its ray culls every card with an alpha test
+      // The deep cards between the torch and the places: Every Ray asks them all, the lower step's cap lets the leaves' through.
+      uint32_t deep_wrong = 0;
+      for (const uint8_t card : {SWAYING_GRASS, LEAVES}) {
+        const ComPtr<ID3D12Resource> scene = top_level(deep_cards({0.0, 0.0, 10.4}, 1.0, card));
+        for (const uint32_t word : {0u, EVERY_RAY}) {
+          const std::array<std::array<float, 4>, 64> texels = ask(scene.Get(), word);
+          deep_wrong += static_cast<uint32_t>(std::ranges::count_if(texels, [&](const auto& texel) { return texel[3] != 1.f || (texel[0] == 0.f) != (word != 0u); }));
+        }
+      }
+      std::printf("%s torch/%s_deep: %u of 256 answers wrong behind %u cards that let the ray through and one that does not\n", (deep_wrong == 0) ? "ok  " : "FAIL", kind.name, deep_wrong, DEEP_CARDS);
+      failures += (deep_wrong == 0) ? 0u : 1u;
+    }
+    // The same for the ambient's rays, by hit distance and by the open share: 64 texels of the first patch, under cards 1 km wide.
+    const ComPtr<ID3D12Resource> scene = top_level(deep_cards(Add(Centre(0), {0.0, 0.0, -2.0}), 500.0, SWAYING_GRASS));
+    for (const bool share : {false, true}) {
+      uint32_t wrong = 0;
+      for (const uint32_t word : {0u, EVERY_RAY}) {
+        bind_pass(&trace, {{"scene", scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"ambient", ambient.Get()}, {"sun_blue_noise", mask.Get()}, {"records", records.Get()}});
+        set_uint(&trace, "Settings", "frame", FRAME);
+        set_uint(&trace, "Settings", "flags", AMBIENT_OCCLUSION | NRD_AMBIENT);
+        set_float(&trace, "Settings", "ambient_range", 1000.f);  // a hit 2 m away counts as next to nothing
+        set_uint(&trace, "Settings", "ambient_rays", RAYS);
+        set_uint(&trace, "Settings", "width", WIDTH);
+        set_uint(&trace, "Settings", "height", HEIGHT);
+        set_uint(&trace, "Settings", "settings_last", word);
+        set_constant(&trace, "Paths", "view_projection", VIEW_PROJECTION.data(), sizeof(VIEW_PROJECTION));
+        set_uint(&trace, "Paths", "path_flags", share ? PATH_AO_OPEN_SHARE : 0u);
+        CHECK(dispatch(&trace, 16, 16));
+        const std::vector<uint8_t> shown = read(ambient.Get(), 1);
+        for (uint32_t y = 2; y < 10; ++y) {
+          for (uint32_t x = 2; x < 10; ++x) {
+            const uint8_t value = shown[(size_t{y} * WIDTH) + x];
+            wrong += ((word == 0u) ? (value >= 250) : (value <= 25)) ? 0u : 1u;
+          }
+        }
+      }
+      std::printf("%s torch/ambient_%s_deep: %u of 128 texels wrong\n", (wrong == 0) ? "ok  " : "FAIL", share ? "share" : "distance", wrong);
+      failures += (wrong == 0) ? 0u : 1u;
     }
   }
 

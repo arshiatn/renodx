@@ -663,7 +663,8 @@ struct Host {
   // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome), or the others rigid too: the helper's RT_UNIT draws, which
   // Units Ray Tracing Range leaves out by distance. False: no such row (Rome Remastered marks every draw dynamic).
   bool characters_dynamic = false;
-  // With the row Grass in Ray Tracing: the view depth in metres past which the game draws its grass flat on the ground.
+  // With the row Grass in Ray Tracing: the distance from the camera, in the map's units, past which the game draws its grass flat on the
+  // ground. The helper leaves out by the view depth, which is never more: nothing that still stands goes.
   float (*grass_end)() = nullptr;
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
@@ -2231,9 +2232,9 @@ inline void NoteCutOutTexture(ID3D11Resource* texture) {
 
 // Whether the frame's rays without colour meet grass (bridge RT_SCENE_GRASS_EVERY_RAY). Only while every blade in view is traced as it
 // is drawn: a still copy stands 1 to 10 cm beside the waving blade, and a ray that starts on the drawn one would meet it (3 to 31 % of
-// the torches' rays, R-2509).
+// the torches' rays, R-2509). A helper that takes no compact draws (no RTX Mega Geometry on this card) has still copies alone.
 inline bool GrassInEveryRay(const Settings& settings) {
-  return settings.grass_every_ray && settings.grass_sway && settings.sway_range <= 0.f;
+  return settings.grass_every_ray && settings.grass_sway && settings.sway_range <= 0.f && dlaa_bridge::CompactState() != 0;
 }
 
 // Whether any ray this frame meets grass (the helper's GRASS and GRASS_STILL instance masks: the sun's rays, the AO's and Path-Traced
@@ -6528,9 +6529,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
                             static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
   }
-  float grass_range = runtime.settings.grass_range;
+  float grass_range = runtime.settings.grass_range * RangeScale();
   if (GrassInEveryRay(runtime.settings)) {
-    // What the game draws flat stays out of the rays that would meet it now.
+    // What the game draws flat stays out of the rays that would meet it now. The game counts the map's units, on the campaign map too.
     const float grass_end = host.grass_end();
     grass_range = ((grass_range > 0.f) ? std::min(grass_range, grass_end) : grass_end);
   }
@@ -6596,7 +6597,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .shadow_rays = runtime.settings.shadow_rays,
       .sway_range = runtime.settings.sway_range * RangeScale(),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
-      .grass_range = grass_range * RangeScale(),
+      .grass_range = grass_range,
       .units_range = runtime.settings.units_range * RangeScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS

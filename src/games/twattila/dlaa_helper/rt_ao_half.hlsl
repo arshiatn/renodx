@@ -8,9 +8,9 @@
 // [NV: :68-93, TMax the radius, accept-first] into ao_raw, that pixel's view z into ao_view_z (sky: 1 and 0 [NV: :55-60]).
 // AO_TRUTH (RENODX_TW_TEST_AO_FORM=truth, tests): every trace pixel its own texel (P the identity), the share into
 // `ambient` (section 9's truth TN). Ours where RTXPT's scene is not this one:
-//   [OURS-2] leaves alpha-tested; grass inside Grass Shadow Range: at Every Ray as everything else, else only within
-//            GRASS_AMBIENT_RANGE (rt_trace's rule);
-//   [OURS-3] smoke never occludes (SceneRays);
+//   leaves alpha-tested [NV: RTXPT PathTracerBridgeDonut.hlsli:127-129]; grass inside Grass Shadow Range: at Every Ray as everything else, else
+//            only within GRASS_AMBIENT_RANGE [OURS OP-267: rt_trace's rule];
+//   smoke never occludes (SceneRays) [OURS OP-077: the scene's smoke has a structure of its own];
 //   [OURS-4] the start: where the draw gave its triangle the drawn place, left by vk_lod_clusters' offsetRay (rt_scene.hlsli RayStart), a solid's ray
 //            under that triangle blocked and counted, as RTXPT's, which meets it (:80-93); elsewhere StartPast(RayOrigin(...))
 //            (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);

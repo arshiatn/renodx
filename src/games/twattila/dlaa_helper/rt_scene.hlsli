@@ -521,14 +521,15 @@ static const uint LEAVES = 0x04u;
 // Grass in Ray Tracing at Sun and Contact: met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact
 // shade needs no sway, and these blades' rays cost a quarter of the clusters', ATN's river: 4 ms of the paths); the other rays pass
 // it (most of a frame's rays crossed whole fields of it: ATN's 2026-10-29 profile, a 4K harness field of 3721 patches: reflections
-// 11 ms) [OURS OP-267, at that step alone]. At Every Ray: SceneRays, below.
+// 11 ms) [OURS OP-267: at that step, and the rays of PATH_RAYS_UNTIL_ROUND_2 at both]. At Every Ray: SceneRays, below.
 static const uint NO_GRASS = 0xC7u;
 static const uint GRASS = 0x18u;
 static const uint GRASS_STILL = 0x28u;
 // Everything but grass and smoke, by the reason a ray asks for it. SOLID_THINGS: it never means grass (what a surface stands on,
-// the lower step's rays). SUN_RAYS_GRASS_APART: the sun's, whose grass has a ray of its own (25 cm late, 2.5 m high, 40 m long: the
-// game's grass shadows). PATH_RAYS_UNTIL_ROUND_2: the paths', the Light Bounce's and the reflections' rays with colour, their checks
-// and their hits' sun and torch rays, which meet grass all together or not at all: else dark ground without the blades' own light.
+// the lower step's rays). SUN_RAYS_GRASS_APART: the sun's at both steps, whose grass has a ray of its own (25 cm late, 2.5 m high, 40 m
+// long: the game's grass shadows; own_parts.md OP-063). PATH_RAYS_UNTIL_ROUND_2: the paths', the Light Bounce's and the reflections' rays with colour, their checks
+// and their hits' sun and torch rays, which meet grass all together or not at all: else dark ground without the blades' own light
+// [OURS OP-267 until then; NV: every ray, dx12_forest_ray_tracing raytrace_cull_mask.h:73-74].
 static const uint SOLID_THINGS = 0xC5u;
 static const uint SUN_RAYS_GRASS_APART = SOLID_THINGS;
 static const uint PATH_RAYS_UNTIL_ROUND_2 = SOLID_THINGS;
