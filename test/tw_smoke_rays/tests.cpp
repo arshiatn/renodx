@@ -363,15 +363,15 @@ class Bench {
     gpu::Pass make = Compile("main", {"-D", "PROBE_MAKE"}, run.make);
     constexpr uint32_t WIDTH = 1024;
     const auto vertices = device_.Texture(WIDTH, ((room * 6) + WIDTH - 1) / WIDTH, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    const auto taken = device_.Buffer(4);
-    const uint32_t zero = 0;
-    device_.Write(taken.Get(), &zero, 4);
+    const auto taken = device_.Buffer(8);
+    const std::array<uint32_t, 2> none = {};
+    device_.Write(taken.Get(), none.data(), sizeof(none));
     device_.Finish();
     device_.Bind(&make, {{"particles", {stream_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, cards_shown_ * 3}},
                          {"cards", {cards_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, cards_shown_ * 3}},
                          {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                          {"vertices", {vertices.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
-                         {"quads_taken", {taken.Get(), DXGI_FORMAT_R32_UINT, 1}}});
+                         {"quads_taken", {taken.Get(), DXGI_FORMAT_R32_UINT, 2}}});
     // A constant buffer of one array is found by its own name.
     std::memcpy(make.constants.at("cb_vfx_emitter_constants_common").data(), behaviours_.data(), sizeof(behaviours_));
     std::memcpy(make.constants.at("cb_vfx_gs_translation").data(), translation_.data(), sizeof(translation_));
@@ -838,9 +838,9 @@ int main(int argc, char** argv) {
   Check(once("rt_core.hpp", "      if (runtime.settings.smoke_shadows) {\n        runtime.particles = 0;")
             && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, decided.settings,"),
         "wires: the map keeps its particles; the torches' request has the smoke at its address");
-  Check(once("rt_core.hpp", "const bool cards_for_torches = runtime.settings.smoke_cards && runtime.di_frame + 1 == runtime.frame;")
-            && once("rt_core.hpp", "(runtime.settings.smoke_shadows || (cards_for_torches && cards)) && smoke_quads != 0"),
-        "wires: beside the smoke's map no cards while no torch asks");
+  Check(once("rt_core.hpp", "const bool cards_for_rays = runtime.settings.smoke_cards && (runtime.di_frame + 1 == runtime.frame || SmokeInPaths(runtime.settings));")
+            && once("rt_core.hpp", "(runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0"),
+        "wires: beside the smoke's map no cards while neither torches nor paths ask");
   std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }

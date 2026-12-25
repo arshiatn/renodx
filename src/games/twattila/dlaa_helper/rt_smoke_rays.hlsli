@@ -41,7 +41,8 @@ float SmokeAhead(float along, float radius, float across) {
 #if defined(SMOKE_READ)
 void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2);  // rt_scene.hlsli, below
 
-// Quad `quad` of a smoke record, whichever words it has. Today's discs (RECORD_SMOKE_CARDS not set): two halves, 1 + opacity and radius.
+// Quad `quad` of a smoke record, whichever words it has. Today's discs (RECORD_SMOKE_CARDS not set): two halves, 1 + opacity and radius;
+// white, for the plays of old takes alone (RENODX_TW_TEST_SMOKE_BOXES).
 SmokeWords SmokeWordsOf(uint4 record, uint quad) {
   const uint first = record.x + quad * 6u;
   if (((record.z >> 16) & RECORD_SMOKE_CARDS) != 0u) return SmokeWordsAt(first);
@@ -50,6 +51,8 @@ SmokeWords SmokeWordsOf(uint4 record, uint quad) {
   smoke.opacity = scale.x - 1.f;
   smoke.radius = scale.y;
   smoke.pivot = 0.5f;
+  smoke.colour = 1.f;
+  smoke.sun = 0.0795774683f;
   return smoke;
 }
 

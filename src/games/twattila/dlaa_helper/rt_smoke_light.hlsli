@@ -17,6 +17,22 @@ Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
 Texture2DArray<float2> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows; the sun's samples
 SamplerState smoke_light_linear : register(s1);  // linear, clamp
 
+// The torches by the ground they reach (rt_light_list.hpp TorchGrid): cell n's are entries starts[n] to starts[n + 1] of the
+// other buffer, each a torch's number in the frame's list, in the list's order.
+Buffer<uint> torch_grid_starts : register(t4, space4);
+Buffer<uint> torch_grid_torches : register(t5, space4);
+
+static const uint TORCH_GRID_CELLS = 160u;  // rt_light_list.hpp
+static const float TORCH_GRID_CELL = 16.f;  // metres
+
+#if defined(PATH_REGIR)
+// The game's own light of `torch` at `distance` metres, without a surface's angle.
+float TorchFalloff(ListedLight torch, float light_distance) {
+  const float falloff = saturate(1.f - (light_distance / max(torch.place.w, 1e-3f)));
+  return ((torch.kind & LIGHT_LINEAR) != 0u) ? falloff : (falloff * falloff);
+}
+#endif
+
 static const uint SMOKE_HISTORY_FRAMES = 128u;  // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
 
 // The place of the store's camera at `uvz` (across the picture, down it, and the slice's share of all) for the camera at `camera`
@@ -42,6 +58,15 @@ float SmokeAgeOf(uint set, float3 uvz, float slices) {
   const float lower = floor(slice);
   return (float)SMOKE_HISTORY_FRAMES * lerp(smoke_age_read[set].SampleLevel(smoke_light_linear, float3(uvz.xy, lower), 0.f),
                                             smoke_age_read[set].SampleLevel(smoke_light_linear, float3(uvz.xy, min(lower + 1.f, slices - 1.f)), 0.f), slice - lower);
+}
+
+// Set `set`'s four averages and the two beside them at `uvz`, as SmokeAgeOf reads its age.
+float4 SmokeStoredAt(uint set, float3 uvz, float slices, out float2 samples) {
+  const float slice = clamp(uvz.z * slices - 0.5f, 0.f, slices - 1.f);
+  const float3 lower = float3(uvz.xy, floor(slice));
+  const float3 upper = float3(uvz.xy, min(lower.z + 1.f, slices - 1.f));
+  samples = lerp(smoke_all_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_all_read[set].SampleLevel(smoke_light_linear, upper, 0.f), slice - lower.z);
+  return lerp(smoke_light_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_light_read[set].SampleLevel(smoke_light_linear, upper, 0.f), slice - lower.z);
 }
 
 // Set `set`'s four averages and the two beside them (`samples`: smoke_all_read's) at `at` (cells; a cell's middle is .5), sharp in all three directions: a smooth read once a

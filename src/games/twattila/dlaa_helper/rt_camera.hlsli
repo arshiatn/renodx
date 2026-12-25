@@ -50,7 +50,7 @@ cbuffer Paths : register(b3) {
   // even ones of the number NRD gets), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].
   // A reflections request's: the field of the bounce's reservoirs it reuses (REFLECT_REUSE).
   uint bounce_field;
-  uint paths_free_63;
+  uint smoke_store;  // what the smoke on a path's or a reflection's first way finds (rt_smoke_lit.hlsli, rt_d3d12.hpp SmokeStoreWord); 0: no smoke
   // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
   // camera-relative scene, NRDSample.cpp:3925-3926].
   float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin
@@ -65,6 +65,8 @@ cbuffer Paths : register(b3) {
   uint late_layer;  // rt_late_surface.hlsli LATE_SOLID
 #endif
 };
+
+static const uint SMOKE_STORE_BOXES = 32u;  // smoke_store: this frame's smoke_scene holds the smoke's cards as boxes (rt_smoke_rays.hlsli)
 
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
 // heights [NV: NRD-Sample GetGlobalPos]; and one of those from this frame's eye.

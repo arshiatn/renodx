@@ -2982,6 +2982,9 @@ class RtScene12 {
     smoke_light_frame_ = 0;
     smoke_torches_frame_ = 0;
     smoke_sun_frame_ = 0;
+    smoke_rays_frame_ = UINT32_MAX;
+    smoke_there_frame_ = UINT32_MAX;
+    smoke_boxes_frame_ = UINT32_MAX;
     sun_rays_refused_ = false;
 #if defined(RENODX_NRD)
     for (NrdSignal* signal : EveryNrd()) {
@@ -3071,6 +3074,7 @@ class RtScene12 {
     listed_frame_ = UINT32_MAX;
     torch_grid_.Reset();
     torch_grid_made_.clear();
+    torch_grid_frame_ = UINT32_MAX;
 #if defined(RENODX_RTXDI_DI)
     light_surface_.Reset();
     light_surface_previous_.Reset();
@@ -7644,12 +7648,20 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      // Unused root descriptors still point at a buffer, the smoke's (the reference's paths name it, no request of these asks
-      // it) at the scene, as the trace's without smoke.
-      list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+      // Who meets the smoke on its first way: the paths of the Light Bounce but ReSTIR PT's own, and the reflections' rays. The next trace
+      // builds its boxes for them, so the first request after a switch has none.
+      const bool smoke_rays = (path_traced && !(pt_asked && !pt_hybrid)) || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
+      if (smoke_rays) {
+        smoke_rays_frame_ = frame;
+      }
+      const uint32_t smoke_store = (smoke_rays ? SmokeStoreWord(shared, version, frame, reflections) : 0u);
+      // Unused root descriptors still point at a buffer, the smoke's at the scene where this request meets none (the reference's paths
+      // name it, none of them asks it), as the trace's without smoke.
+      const D3D12_GPU_VIRTUAL_ADDRESS smoke_address = ((smoke_store != 0) ? smoke_tlas_.Get() : (ptlas_ != nullptr) ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress();
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      if (life_) life_->Ask((ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress(), 0);
+      if (life_) life_->Ask((ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress(), smoke_address);
 #endif
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
@@ -7907,6 +7919,11 @@ class RtScene12 {
           {sun_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
       };
       if (geo_normals_) textures.emplace_back(geo_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      // The smoke's light at its own place, out of the set this frame's trace wrote (rt_smoke_lit.hlsli SmokeShares).
+      if ((smoke_store & (SMOKE_STORE_SUN | SMOKE_STORE_TORCHES)) != 0) {
+        textures.emplace_back(smoke_light_[smoke_store & 1u].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (!smoke_sun_alone_) textures.emplace_back(smoke_all_[smoke_store & 1u].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
       if (light_) textures.emplace_back(light_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       if (!reflections) textures.emplace_back(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       // Paths: last frame's colour (still the DLAA input), the guides, the frame's sun visibility, the reflections'.
@@ -9043,6 +9060,7 @@ class RtScene12 {
           bounce_field = 0;
         }
         constants.bounce_field = ((reflections && gi_frame_ == frame) ? gi_field_ : bounce_field);
+        constants.smoke_store = smoke_store;
         light_field = bounce_field;
         const uint32_t paths_width = (bounce_field != 0) ? (shared.rt_bounce_width + 1) / 2 : shared.rt_bounce_width;
         if (gi_rtxdi) {
@@ -10369,7 +10387,7 @@ class RtScene12 {
         BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
         for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
           list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
@@ -11857,7 +11875,7 @@ class RtScene12 {
     uint32_t free_60 = 0;
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
     uint32_t bounce_field = 0;  // rt_camera.hlsli
-    uint32_t free_63 = 0;
+    uint32_t smoke_store = 0;   // rt_camera.hlsli (SmokeStoreWord)
     // SetEye's (rt_camera.hlsli eye).
     std::array<float, 4> eye = {};
     std::array<float, 4> history_step = {};
@@ -12613,6 +12631,43 @@ class RtScene12 {
     return *light_list_;
   }
 
+  // rt_camera.hlsli smoke_store, beside SMOKE_STORE_BOXES: bit 0 the set of the store this frame's trace wrote.
+  static constexpr uint32_t SMOKE_STORE_SUN = 2u;         // the sun's share is in it
+  static constexpr uint32_t SMOKE_STORE_TORCHES = 4u;     // the torches' share is in it
+  static constexpr uint32_t SMOKE_STORE_GRID = 8u;        // the torches' grid is this frame's
+  static constexpr uint32_t SMOKE_STORE_SUN_ALONE = 16u;  // its arrays hold the sun alone
+  static constexpr uint32_t SMOKE_STORE_BOXES = 32u;      // the smoke's cards are in smoke_tlas_
+  static constexpr uint32_t SMOKE_STORE_LEVEL_SHIFT = 16;  // the torches' level on smoke x Torch Glow, a half
+
+  // Whether this or the last frame's paths or reflections met the smoke: the trace makes its cards' boxes for them.
+  bool SmokeRaysAsked(uint32_t frame) const { return smoke_rays_frame_ != UINT32_MAX && smoke_rays_frame_ + 1 >= frame; }
+
+  // What the smoke on a path's first way finds in this frame: 0 without its cards' boxes. A share of light that no store holds this frame
+  // is 1, as on the smoke in view. Said once for each kind of request and each state.
+  uint32_t SmokeStoreWord(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, bool reflections) {
+    const bool there = smoke_boxes_frame_ == frame && smoke_tlas_;
+    uint32_t word = 0;
+    if (there) {
+      word = SMOKE_STORE_BOXES | ((frame != 0 && smoke_light_frame_ == frame) ? smoke_light_frame_ & 1u : 0u)
+             | ((frame != 0 && smoke_sun_frame_ == frame) ? SMOKE_STORE_SUN : 0u) | ((frame != 0 && smoke_torches_frame_ == frame) ? SMOKE_STORE_TORCHES : 0u)
+             | ((torch_grid_frame_ == frame) ? SMOKE_STORE_GRID : 0u) | (smoke_sun_alone_ ? SMOKE_STORE_SUN_ALONE : 0u);
+    } else if (smoke_there_frame_ != frame || smoke_cards_held_) {
+      return 0u;  // no smoke, or the first request: the next trace makes the boxes
+    }
+    const uint32_t state = 1u << (word >> 1u);  // the bits from SMOKE_STORE_SUN on
+    if ((smoke_store_said_[reflections ? 1 : 0] & state) == 0) {
+      smoke_store_said_[reflections ? 1 : 0] |= state;
+      slow_report_ += std::format("{}[TW ray tracing] Smoke in {}: ", (slow_report_.empty() ? "" : "\n"), (reflections ? "the reflections" : "the Light Bounce"));
+      slow_report_ += !there ? std::string("off, the add-on sent none of its pictures' words.")
+                             : std::format("on, the sun's share {}, the torches' {}, their places {}.", ((word & SMOKE_STORE_SUN) != 0) ? "from the store" : "whole",
+                                           ((word & SMOKE_STORE_TORCHES) != 0) ? "from the store" : "whole", ((word & SMOKE_STORE_GRID) != 0) ? "there" : "missing: no torch light on it");
+    }
+    if (!there) return 0u;
+    // An older add-on sends no level: the smoke in view has 1 / (4 pi) there.
+    return word | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf((version >= dlaa_bridge::RT_VOLUME_SUN_VERSION) ? std::bit_cast<float>(shared.rt_volume_fill) : 0.0795774683f)}
+                   << SMOKE_STORE_LEVEL_SHIFT);
+  }
+
   // The torches' list and their grid on the ground, once written: read by the kernels, then copied into the smoke's table without a
   // barrier between the two. In a later list they come from COMMON, where a buffer is promoted to the one and then to the other as well
   // [Microsoft: Using Resource Barriers to Synchronize Resource States in Direct3D 12, Common state promotion].
@@ -12626,7 +12681,10 @@ class RtScene12 {
       const std::span<const dlaa_bridge::RtLight> sent = whole ? SentLights(shared, version) : std::span<const dlaa_bridge::RtLight>{};
       const uint32_t drawn = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
       uint32_t count = sent.empty() ? drawn : static_cast<uint32_t>(sent.size());
-      const bool gridded = eye_[3] != 0.f && smoke_torches_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0;
+      // For the store, and for the smoke that the paths' and the reflections' rays meet, whose torches need no store.
+      const bool gridded = eye_[3] != 0.f
+                           && ((smoke_torches_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0)
+                               || (smoke_boxes_frame_ == frame && SmokeRaysAsked(frame)));
       torches_gridded_ = gridded;
       // While the picks take b4's 128, the smoke's store still takes every torch the add-on sent: in this half past the 128's places
       // (fixed, so that the grid holds while their count changes), in no map and not among listed_lights_.
@@ -18465,14 +18523,15 @@ class RtScene12 {
       if ((smoke_flags & dlaa_bridge::RT_SMOKE_NOT_SUN) == 0 && boxes_test != 2u) {
         smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
       }
-      // The same cards as boxes for the torches' final rays, which meet each turned to its torch [NV: RTX Remix a437ee8
-      // rtx_accel_manager.cpp:1845-1925, a box a sprite].
+      // The same cards as boxes for the torches' final rays, which meet each turned to its torch, and for the first rays of the paths and
+      // the reflections [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:1845-1925, a box a sprite].
       D3D12_RAYTRACING_GEOMETRY_DESC smoke_boxes_geometry = {
           .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS,
           .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
       };
-      if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0
-          && smoke_count != 0 && ((smoke_flags & dlaa_bridge::RT_SMOKE_CARDS) != 0 || boxes_test != 0u)) {
+      smoke_cards_held_ = smoke_count != 0 && ((smoke_flags & dlaa_bridge::RT_SMOKE_CARDS) != 0 || boxes_test != 0u);
+      if (((version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0) || SmokeRaysAsked(frame))
+          && smoke_cards_held_) {
         const uint32_t quads = unit_sources[unit_sources.size() - smoke_count].triangles / 2;
         const uint64_t box_bytes = uint64_t{quads} * sizeof(D3D12_RAYTRACING_AABB);
         if (!smoke_boxes_ || smoke_boxes_->GetDesc().Width < box_bytes) {
@@ -19144,6 +19203,8 @@ class RtScene12 {
     const bool smoke_there = smoke_built || smoke_clustered;
     const bool smoke_scene = (smoke_there || sun_cards_built || smoke_boxes_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 3;
     const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u) + (smoke_boxes_built ? 1u : 0u);
+    smoke_there_frame_ = (smoke_there || smoke_boxes_built) ? frame : UINT32_MAX;
+    smoke_boxes_frame_ = (smoke_scene && smoke_boxes_built) ? frame : UINT32_MAX;
     if (smoke_scene) {
       UINT smoke_desc = MAX_INSTANCES - smoke_instances;
       // First: the other two keep their places.
@@ -19742,6 +19803,7 @@ class RtScene12 {
       textures.emplace_back(smoke_light_[1u - smoke_light_set].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       textures.emplace_back(smoke_age_[1u - smoke_light_set].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
+    const bool smoke_torches = smoke_light && !smoke_sun_alone_ && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0;
     if (smoke_light && !smoke_sun_alone_) {
       textures.emplace_back(smoke_all_[smoke_light_set].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       textures.emplace_back(smoke_all_[1u - smoke_light_set].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -20951,8 +21013,9 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
     // Without a torch too: the light the store holds fades [NV: RTX Remix's volume pass always runs, and an empty pick adds none, dxvk-remix a437ee8
     // rtx_global_volumetrics.cpp:869-871; volume_integrator.slangh:142, :262]. And for the sun without a list of torches.
-    if (smoke_light && (torches_gridded_ || smoke_sun)) {
-      if (!smoke_light_pipeline_ && !smoke_light_failed_) {
+    // The torches' grid also where only the paths' and the reflections' smoke reads it.
+    if ((smoke_light && smoke_sun) || torches_gridded_) {
+      if (smoke_light && !smoke_light_pipeline_ && !smoke_light_failed_) {
         smoke_light_failed_ = !(dxr12_ ? MakePso(RT_SMOKE_LIGHT_OMM, sizeof(RT_SMOKE_LIGHT_OMM), &smoke_light_pipeline_)
                                        : MakePso(RT_SMOKE_LIGHT, sizeof(RT_SMOKE_LIGHT), &smoke_light_pipeline_));
       }
@@ -20962,7 +21025,8 @@ class RtScene12 {
       constexpr uint32_t ENTRIES = (dlaa_bridge::RT_SMOKE_TORCH_ROW - dlaa_bridge::RT_SMOKE_START_ROW) * dlaa_bridge::RT_SMOKE_ROW_WORDS;
       static_assert(STARTS <= ENTRIES);
       // The torches where they were: last frame's grid still holds.
-      bool grid = torches_gridded_ && goes_on && torch_grid_ && grid_torches_ == torch_grid_made_;
+      const bool grid_goes_on = goes_on || (torch_grid_frame_ != UINT32_MAX && torch_grid_frame_ + 1 == frame);
+      bool grid = torches_gridded_ && grid_goes_on && torch_grid_ && grid_torches_ == torch_grid_made_;
       if (torches_gridded_ && !grid) {
         std::vector<uint32_t> starts;
         std::vector<uint32_t> entries;
@@ -21000,7 +21064,7 @@ class RtScene12 {
           list->ResourceBarrier(1, &read);
           torch_grid_made_ = grid_torches_;
           torch_grid_entries_ = static_cast<uint32_t>(entries.size());
-          if (!goes_on || new_grid) {
+          if (smoke_torches && (!goes_on || new_grid)) {
             uint32_t most = 0;
             for (size_t cell = 1; cell < starts.size(); ++cell) most = std::max(most, starts[cell] - starts[cell - 1]);
             const std::array<D3D12_RESOURCE_DESC, 9> made = {smoke_light_[0]->GetDesc(), smoke_light_[1]->GetDesc(), smoke_age_[0]->GetDesc(),
@@ -21020,6 +21084,10 @@ class RtScene12 {
                                       (slow_report_.empty() ? "" : "\n"), entries.size());
         }
       }
+      if (grid) {
+        torch_grid_frame_ = frame;
+      }
+      grid = grid && smoke_torches;  // from here on the store's
       if (grid && !slot->torch_header) {
         slot->torch_header = Buffer(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         if (!slot->torch_header || FAILED(slot->torch_header->Map(0, nullptr, reinterpret_cast<void**>(&slot->torch_header_data)))) {
@@ -21030,7 +21098,7 @@ class RtScene12 {
           }
         }
       }
-      if ((grid || smoke_sun) && smoke_light_pipeline_) {
+      if ((grid || (smoke_light && smoke_sun)) && smoke_light_pipeline_) {
         const float near_plane = dlaa_bridge::VolumeNear(shared.rt_view_projection);
         const std::array<uint32_t, 8> pass = {
             smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2],
@@ -25323,6 +25391,13 @@ class RtScene12 {
   ComPtr<ID3D12Resource> smoke_boxes_;  // the smoke's cards as boxes (rt_smoke_boxes.cs_6_5.hlsl), and their BLAS
   ComPtr<ID3D12Resource> smoke_boxes_blas_;
   uint64_t smoke_boxes_bytes_ = 0;
+  // The last request whose rays met the smoke; the frame whose trace had smoke, and boxes of it, in smoke_tlas_ (UINT32_MAX: none);
+  // whether its capture had what the boxes need; what the log has of SmokeStoreWord (the Light Bounce's, the reflections').
+  uint32_t smoke_rays_frame_ = UINT32_MAX;
+  uint32_t smoke_there_frame_ = UINT32_MAX;
+  uint32_t smoke_boxes_frame_ = UINT32_MAX;
+  bool smoke_cards_held_ = false;
+  std::array<uint32_t, 2> smoke_store_said_ = {};
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
@@ -25974,6 +26049,7 @@ class RtScene12 {
   std::vector<GridTorch> torch_grid_made_;
   ComPtr<ID3D12Resource> torch_grid_;
   uint32_t torch_grid_entries_ = 0;   // its entries
+  uint32_t torch_grid_frame_ = UINT32_MAX;  // the last trace that had it
   bool torch_grid_refused_ = false;   // said once
   bool torch_table_refused_ = false;  // said once
   MaterialTables material_tables_;  // UseMaterials

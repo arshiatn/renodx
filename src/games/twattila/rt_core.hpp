@@ -149,6 +149,7 @@ struct Settings {
   // Smoke Light: the step of the store of torch light in space the smoke reads (dlaa_bridge.h RT_VOLUME_LOW to _ULTRA, Auto's already
   // the helper's answer); 0: none, the brightest torches of the frame (rt_smoke_light.hlsli).
   uint32_t smoke_light = 0;
+  bool strong_smoke_torches = false;  // Stronger Torch Light on Smoke (addon.cpp), for the smoke that reflections and the paths meet
   // The Light Bounce's light found with rays (light_bounce.hpp's trace replaced; it needs the Light Bounce on).
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
@@ -1051,6 +1052,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> smoke_quads;
   ComPtr<ID3D11UnorderedAccessView> smoke_quads_uav;
   ComPtr<ID3D11Buffer> smoke_quads_read;  // that count read back
+  bool other_smoke_said = false;          // the log has the particles of the game's other light rule
   bool smoke_read_waiting = false;
   uint32_t smoke_cards_said = 0;  // a bit a state of Settings::smoke_cards that the log has
   float smoke_least = SMOKE_LEAST;  // raised while more want a quad than there is room for
@@ -1933,6 +1935,9 @@ inline bool TorchReal() {
   return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
 }
 
+// Whether the rays of the Light Bounce or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong).
+inline bool SmokeInPaths(const Settings& settings) { return (settings.light_bounce && settings.path_tracing) || settings.reflections; }
+
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
 // the brightest torches [OURS OP-349: that a store without a reader takes no memory is RTX Remix's RtxPass, rtx_resources.cpp:1810-1830].
@@ -2407,10 +2412,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader, std::string_view name) {
     return created(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()), name);
   };
-  const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
-  const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
   D3D11_UNORDERED_ACCESS_VIEW_DESC quads_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
-  quads_view.Buffer.NumElements = 1;
+  quads_view.Buffer.NumElements = 2;
   const D3D11_BUFFER_DESC captured_desc = {.ByteWidth = MAX_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT,
                                            .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
   D3D11_SHADER_RESOURCE_VIEW_DESC captured_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
@@ -6197,15 +6202,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     const UINT smoke_particles = (runtime.particles_frame + 1 >= runtime.frame ? runtime.particles : 0);
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
     // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays,
-    // or with the smoke's map in their place (RT_SMOKE_NOT_SUN) the torches' alone.
+    // or with the smoke's map in their place (RT_SMOKE_NOT_SUN) the torches', the paths' and the reflections' alone.
     // With the game's own picture of each particle, which the helper holds as it holds the masks (0 until it does: discs).
     const bool cards = objects.smoke_cards_shader && runtime.particle_stream.cards.ready;
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
     const UINT smoke_quads = std::min(runtime.particles, smoke_room);
     // For the torches alone only while they shade by rays: the last trace asked it (Ray Reconstruction on, a torch in the view).
-    const bool cards_for_torches = runtime.settings.smoke_cards && runtime.di_frame + 1 == runtime.frame;
+    const bool cards_for_rays = runtime.settings.smoke_cards && (runtime.di_frame + 1 == runtime.frame || SmokeInPaths(runtime.settings));
     uint32_t picture = HIT_TEXTURE_NONE;
-    if ((runtime.settings.smoke_shadows || (cards_for_torches && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
+    if ((runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
       if (cards) {
         picture = hit_textures::pages.Use(runtime.particle_stream.cards.pictures.Get(), hit_textures::DEFINE_KEEP_TOP);
@@ -6225,7 +6230,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // 2026-11-03: 70-84 K wanted a quad under volleys, burning houses' shadows pulsed).
       D3D11_MAPPED_SUBRESOURCE quads_read = {};
       if (objects.smoke_read_waiting && SUCCEEDED(native->Map(objects.smoke_quads_read.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &quads_read))) {
-        const uint32_t wanted = *static_cast<const uint32_t*>(quads_read.pData);
+        const uint32_t wanted = static_cast<const uint32_t*>(quads_read.pData)[0];
+        // The game's other rule for a lit particle's light: the rays light those by the first (dlaa_helper/rt_smoke_lit.hlsli).
+        if (const uint32_t others = static_cast<const uint32_t*>(quads_read.pData)[1]; others != 0 && !std::exchange(objects.other_smoke_said, true)) {
+          renodx::utils::log::i(std::format("[Total War] Smoke: {} of {} particles are lit by the game's older rule, in the paths and reflections by its usual one.", others, wanted));
+        }
         native->Unmap(objects.smoke_quads_read.Get(), 0);
         objects.smoke_read_waiting = false;
         runtime.costs.most_smoke_quads = std::max(runtime.costs.most_smoke_quads, wanted);
@@ -6264,12 +6273,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         runtime.particles = 0;
       }
     }
-    if (cards_for_torches && smoke_quads != 0) {
+    if (cards_for_rays && smoke_quads != 0) {
       const uint32_t state = (!cards ? 0u : (picture == HIT_TEXTURE_NONE ? 1u : 2u));
       if ((objects.smoke_cards_said & (1u << state)) == 0u) {
         objects.smoke_cards_said |= 1u << state;
         constexpr std::array<std::string_view, 3> STATES = {"no cards from this stream", "on, no picture yet: round puffs", "on"};
-        renodx::utils::log::i(std::format("[Total War] Smoke on torch light: {}.", STATES[state]));
+        renodx::utils::log::i(std::format("[Total War] Smoke on torch light and in the paths and reflections: {}.", STATES[state]));
       }
     }
     if (host.object_engine != nullptr) {
@@ -6643,6 +6652,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .lights_for_smoke = !runtime.settings.all_lights,
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
       .volume_quality = runtime.settings.smoke_light,
+      // rt_smoke_light.hlsli SMOKE_TORCH_LEVEL, or 1 / (4 pi), as the lit particles' own shaders pick it.
+      .smoke_torch_light = (runtime.settings.strong_smoke_torches ? 0.886226925f : 0.0795774683f) * runtime.settings.light_glow,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
 #endif

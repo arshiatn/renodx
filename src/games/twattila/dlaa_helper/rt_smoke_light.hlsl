@@ -36,13 +36,6 @@ cbuffer SmokeLightLast : register(b2) {
 RWTexture2DArray<float4> smoke_light[2] : register(u0, space4);
 RWTexture2DArray<unorm float> smoke_age[2] : register(u2, space4);
 RWTexture2DArray<float2> smoke_all[2] : register(u4, space4);
-// The torches by the ground they reach (rt_light_list.hpp TorchGrid): cell n's are entries starts[n] to starts[n + 1] of the
-// other buffer, each a torch's number in the frame's list, in the list's order.
-Buffer<uint> torch_grid_starts : register(t4, space4);
-Buffer<uint> torch_grid_torches : register(t5, space4);
-
-static const uint TORCH_GRID_CELLS = 160u;    // rt_light_list.hpp
-static const float TORCH_GRID_CELL = 16.f;    // metres
 
 static const float SMOKE_HISTORY_OFFSET = 5.f;     // [NV: its volume_integrator historyAgeOffset]
 static const float SMOKE_BRIGHTEST = 1000.f;       // [NV: rtx_global_volumetrics.h froxelFireflyFilteringLuminanceThreshold]
@@ -54,12 +47,6 @@ static const uint SMOKE_PASS_SUN_ALONE = 16u;  // the arrays hold it alone: x th
 
 static const uint DIM_SMOKE_LIGHT_POINT = 51u << 12;
 static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
-
-// The game's own light of `torch` at `distance` metres, without a surface's angle.
-float TorchFalloff(ListedLight torch, float light_distance) {
-  const float falloff = saturate(1.f - (light_distance / max(torch.place.w, 1e-3f)));
-  return ((torch.kind & LIGHT_LINEAR) != 0u) ? falloff : (falloff * falloff);
-}
 
 // Under the ground is no place for smoke: no sample, neither lit nor dark [NV: dx12_forest_ray_tracing 86e32b7 fog_common.h:98-100, :322-323, the
 // terrain alone]. The way out meets the ground's FRONT: the game winds it front down (8,068 of 8,068 places in five recorded frames); its houses

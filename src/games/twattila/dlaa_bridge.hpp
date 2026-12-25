@@ -126,6 +126,7 @@ struct TraceRequest {
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
   MaterialRequest materials;            // v77
 };
 
@@ -2140,6 +2141,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
+    shared->rt_volume_fill = std::bit_cast<uint32_t>(request.smoke_torch_light);
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_capture_count = static_cast<uint32_t>(std::min<size_t>(request.captures.size(), RT_CAPTURES));

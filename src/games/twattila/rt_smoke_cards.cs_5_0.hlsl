@@ -53,6 +53,7 @@ void main(uint3 id : SV_DispatchThreadID)
   if (!(card.weight >= rt_smoke_least)) return;
   uint quad = 0u;
   InterlockedAdd(quads_taken[0], 1u, quad);
+  if (card.other_rule) InterlockedAdd(quads_taken[1], 1u);
   if (quad >= rt_smoke.w) return;
   SmokeWords smoke = (SmokeWords)0;
   smoke.cell = card.cell;

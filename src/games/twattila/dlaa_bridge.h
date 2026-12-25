@@ -1255,7 +1255,7 @@ struct Shared {
   // with the torches in it (0: none).
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
-  uint32_t rt_volume_fill = 0;
+  uint32_t rt_volume_fill = 0;  // from v80 the addon's: a float's bits, the level of the torches' light on smoke x Torch Glow
   // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
   // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
   uint64_t specular_f0 = 0;
