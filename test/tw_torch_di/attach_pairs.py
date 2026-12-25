@@ -4,6 +4,8 @@
 # registrations in data shared by every RenoDX module, so a handler left there would point into an unloaded one).
 # And every handler addon.cpp registers itself, and every one rt_terrain_bake.hpp's Install does, is taken back: there, or, of
 # addon.cpp's, in rt_scene.hpp's Uninstall, which DetachAddon calls.
+# And addon.cpp names material_id.hpp and torch_di_host.hpp, which only the 64-bit build includes, only behind that build's switch: the
+# 32-bit add-on did not compile twice (no build of every day makes it).
 # Usage: python -I attach_pairs.py <src\games\twattila folder with the host half wired>.
 # The controls: each of those lines taken out, or Install before the hooks, must fail. Exits 0 only when the files pass and every
 # control fails.
@@ -61,6 +63,21 @@ def in_port_branch(addon, line):
             and len(defined) == 1 and addon.rfind('#endif', 0, defined[0]) < addon.rfind('#if defined(_WIN64)\n', 0, defined[0]))
 
 
+def named_on_every_port(addon):
+    """addon.cpp's lines that name what only the 64-bit build includes, outside every `#if defined(RENODX_TW_TRACED_GI_FORM)`."""
+    switches, found = [], []
+    for line in addon.splitlines():
+        if line.startswith('#if'):
+            switches.append(line == PORT_ONLY.strip())
+        elif line.startswith(('#else', '#elif')):
+            switches[-1] = False
+        elif line.startswith('#endif'):
+            switches.pop()
+        elif re.search(r'\btwattila::(material_id|torch_di_host)::', line.split('//')[0]) and not any(switches):
+            found.append(line.strip())
+    return found
+
+
 def problems(addon, host):
     found = []
     for line in HOOKS + (INSTALL, UNINSTALL, ASK):
@@ -88,7 +105,7 @@ def read(name):
 
 addon, host, terrain, scene = read('addon.cpp'), read('torch_di_host.hpp'), read('rt_terrain_bake.hpp'), read('rt_scene.hpp')
 in_scene = scene_takes_back(addon, scene)
-left = problems(addon, host) + left_in('addon.cpp', addon, in_scene) + left_in('rt_terrain_bake.hpp', terrain)
+left = problems(addon, host) + ['on every port: ' + line for line in named_on_every_port(addon)] + left_in('addon.cpp', addon, in_scene) + left_in('rt_terrain_bake.hpp', terrain)
 ok = not left
 print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Install after the hooks, Uninstall, both handlers taken back; every other one too (%d in addon.cpp, %d in rt_terrain_bake.hpp)'
                                  % (len(every_handler(addon, REGISTER)), len(every_handler(terrain, REGISTER)))))
@@ -105,6 +122,10 @@ for what, edited_addon, edited_host in controls:
     caught = (edited_addon, edited_host) != (addon, host) and bool(problems(edited_addon, edited_host))
     print('CONTROL %s %s' % ('FAILS as it must' if caught else 'PASSED (wrong)', what))
     ok = ok and caught
+opened = [addon[:match.start()] + '#if defined(_WIN32)\n' + addon[match.end():] for match in re.finditer(re.escape(PORT_ONLY), addon)]
+caught = sum(bool(named_on_every_port(edited)) for edited in opened)
+print('CONTROL %s: %d of %d switches opened to every port hold such a line, each is found (want 7 or more)' % ('FAILS as it must' if caught >= 7 else 'PASSED (wrong)', caught, len(opened)))
+ok = ok and caught >= 7
 TORCH = 'renodx::utils::command_action::Unregister(OnTorchAmbientDraw);'
 for what, edited_addon, edited_scene in (('rt_scene.hpp without ' + TORCH, addon, scene.replace(TORCH, '')),
                                          ('DetachAddon without rt_scene::Uninstall', addon.replace('twattila::rt_scene::Uninstall();', ''), scene)):
