@@ -48,7 +48,7 @@ $options = @("--target=$triple", '/nologo', '/EHsc', '/O2', '/MT', '/DNOMINMAX',
 if ($LASTEXITCODE -ne 0) { throw "ReShade's config code does not compile" }
 foreach ($name in $headers.Keys) {
   [IO.File]::WriteAllText("$testBuild\$name.hpp", $headers[$name])
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @options /std:c++20 "/DTW_RESHADE_ADDONS_HEADER=<$name.hpp>" "$testRoot\tests.cpp" reshade_config.obj ini_file.obj "/Fo$name.obj" "/Fe:$name.exe" /link /OPT:REF /OPT:ICF user32.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @options /std:c++20 "/DTW_RESHADE_ADDONS_HEADER=<$name.hpp>" "$testRoot\tests.cpp" reshade_config.obj ini_file.obj "/Fe:$name.exe" /link /OPT:REF /OPT:ICF user32.lib
   if ($LASTEXITCODE -ne 0) { throw "The test does not compile ($name)" }
   $said = & "$testBuild\$name.exe"
   $code = $LASTEXITCODE
