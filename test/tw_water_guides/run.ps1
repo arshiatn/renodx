@@ -5,9 +5,9 @@
 # Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
 # (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
 # shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides\<worktree>). 3840 x 2160; on the
-# card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it.
+# card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it. -BuildOnly, then -NoBuild: apart.
 # -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild)
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -39,7 +39,10 @@ if (-not $NoBuild) {
   $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
   if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B12, B14, B15 can not run' }
   Build-Test $repairRoot $newExe @('/DTW_WATER_GUIDES_HELD=1')
-  Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1')
+  # The base's rt_core names a shader this tree no longer embeds; "off" makes no ray shader, so the name alone is enough.
+  $gone = Join-Path $OutDir 'base_embeds.hpp'
+  Set-Content -LiteralPath $gone -Encoding ascii -Value @('#pragma once', '#include <cstdint>', '#include <span>', 'inline constexpr std::span<const std::uint8_t> __rt_atlas = {};')
+  Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1', "/FI$gone")
   foreach ($shader in 'ssr00_0x66006BEA', 'ssr01_0x47D75349') {
     $cso = Join-Path $OutDir "base_cso\$($shader.Substring(6)).cso"
     & 'D:\Dev\renodx\bin\fxc.exe' (Join-Path $Base "src\games\twattila\shaders\$shader.ps_5_0.hlsl") /nologo /T ps_5_0 /E main /O3 /Gec /Qstrip_reflect `
@@ -47,6 +50,7 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "$shader (the base's) did not compile" }
   }
 }
+if ($BuildOnly) { exit 0 }
 
 $record = $null
 $failed = @()
