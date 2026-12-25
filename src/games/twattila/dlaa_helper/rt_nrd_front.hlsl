@@ -131,6 +131,8 @@ Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float> view_z : register(u48);
 RWTexture2D<unorm float4> normal_roughness : register(u49);
 RWTexture2D<float4> signal : register(u50);  // in: light x the share that met, metres (-1: left out); out: packed
+#include "./rt_lobe_material.hlsli"
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
 Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float4> reflection : register(u20);
@@ -313,6 +315,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // mirror's [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5, hands the material's roughness, no delta of its own].
   const float roughness = sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))));
 #if defined(NRD_FRONT_REFLECT)
+  // Light with NVIDIA's material in it (PATH_REFLECT_MATERIAL) goes in without it; rt_nrd_finish.hlsl puts it back.
+  const float4 f0_texel = specular_f0_guide[pixel];
+  if ((path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f) {
+    traced.rgb /= NrdReflectionFactor(guide_texel.xyz, sun[uint2(1, 0)].xyz - position.xyz, LobeF0(f0_texel.rgb), roughness * roughness);
+  }
   const float reflect_hit = REBLUR_FrontEnd_CompressHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true);
 #else

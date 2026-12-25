@@ -16,13 +16,14 @@
 //   pixels to where the pixel was last frame, no jitter);
 //   t45 / t46: TRACE sun_rays (lit share, blocker's distance) / the ambient; BOUNCE light (rgb) / its hit distance;
 //   REFLECT light x the share that met (a: its hit distance, -1 left out) / the specular occlusion; TORCHES diffuse / specular;
+//   t47: REFLECT with RRG_REFLECT_MATERIAL the G-buffer's F0 (dlaa_bridge.h Shared::specular_f0; its alpha 1: water, no material);
 //   u0 depth R32F, u1 motion RGBA16F, u2 normals, u3 specular albedo, u4 diffuse albedo (R10G10B10A2), u5 the first signal, u6
 //   the second.
-// Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t46
-//   the packed normals (the material type); u0 / u1 what the game reads of the first / second signal.
+// Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t45 the
+//   packed specular albedo, t46 the packed normals (the material type); u0 / u1 what the game reads of the first / second signal.
 //   REFLECT's two signals together only with the game's environment in the rays' light: else no pixel is marked -1 and the
 //   occlusion would be lost, so the light alone (as rt_d3d12.hpp asks NRD for it).
-// Check: finish's t40-t44 and t46; u0 the RrgTile buffer (structured).
+// Check: finish's t40-t46; u0 the RrgTile buffer (structured).
 // The first signal: the sun, a diffuse light or a reflections' light; the second: the ambient, the specular occlusion or the
 // torches' specular light. A place without one of them leaves its two registers null and its bit in `signals` clear.
 // The host dispatches pack and finish in groups of 8 x 8 pixels over `size`, the check as RRG_TILES_X x RRG_TILES_Y groups, a tile
@@ -59,6 +60,8 @@ RT_RRG_UINT RRG_CHECK_FIRST = 32u;  // the check's sums start here (else they go
 RT_RRG_UINT RRG_VIEW_DOWN_Z = 64u;  // AMD's view looks along -z: the packed depth and its change have the other sign
 RT_RRG_UINT RRG_CHECKERBOARD = 128u;  // TRACE: the ambient is AMD's checkerboard, packed into the left half (denoising.md 2.5.1)
 RT_RRG_UINT RRG_CHECKERBOARD_ODD = 256u;  // its checkerboardOrigin is 1: the pixels with an odd x ^ y were traced
+
+RT_RRG_UINT RRG_REFLECT_MATERIAL = 512u;  // REFLECT: the light holds its material (rt_camera.hlsli PATH_REFLECT_MATERIAL)
 
 // RrgConstants::signals: AMD's own bits (ffx_denoiser.h FfxApiDenoiserSignalFlags; rrg_d3d12.hpp asserts them).
 RT_RRG_UINT RRG_SIGNAL_AMBIENT_OCCLUSION = 1u;

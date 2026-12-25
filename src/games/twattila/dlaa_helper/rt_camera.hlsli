@@ -228,6 +228,10 @@ static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = rough
 // LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion. The
 // Light Bounce's PATH_PERMUTE: another request's word.
 static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
+// A reflections request's, with PATH_REFLECT_ENVIRONMENT: the light comes with NVIDIA's material in it (dlaa_bridge.h
+// RT_REFLECTION_MATERIAL; the G-buffer's F0 is at t35, not on water: its alpha 1). The Light Bounce's PATH_SKY_APART: another
+// request's word, which nothing in a reflections request reads.
+static const uint PATH_REFLECT_MATERIAL = 134217728u;
 
 // A reflection's lobe by the G-buffer's roughness, and MIRROR_ROUGHNESS: rr_specular.hlsli, the formula the
 // add-ons' Ray Reconstruction roughness guide takes too.

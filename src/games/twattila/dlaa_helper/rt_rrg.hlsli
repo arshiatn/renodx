@@ -13,4 +13,10 @@
 // denoiser's history).
 float3 HeldLight(float3 light) { return all(isfinite(light)) ? clamp(light, 0.f, RRG_FAR) : 0.f; }
 
+// What a light with its material is divided by before AMD's denoiser and multiplied by after it: the specular albedo AMD gets beside
+// it, whose square root (`root`) is packed: "without the first surface's specular albedo" [AMD: FidelityFX SDK 2.4.0
+// docs/techniques/denoising.md 5.1.1]; the floor on both sides [NV: RTXDI FullSample ShadingHelpers.hlsli:119-122,
+// CompositingPass.hlsl:98-102].
+float3 RrgMaterial(float3 root) { return max(root * root, 0.01f); }
+
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RRG_HLSLI_

@@ -140,6 +140,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
       filtered.rgb = clamp(filtered.rgb, low - margin, high + margin);
     }
   }
+#if defined(REFLECT_WHOLE_FORM)
+  // The material ReflectPixel divided out, by the same normal, roughness and view; the centre's own mark, never a mean of marks.
+  const float4 f0_texel = specular_f0_guide[id.xy];
+  if ((path_flags & (PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL)) == (PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL) && f0_texel.a < 0.5f) {
+    filtered.rgb *= FilterFactor(LobeF0(f0_texel.rgb), ReflectAlpha(GuideRoughness(saturate(guide_roughness[id.xy]))), normal, normalize(Camera() - position.xyz));
+    if (filtered.a > 0.f) filtered.a = 2.f;
+  }
+#endif
   reflection[id.xy] = filtered;
   StoreOpen(id.xy, (weights > 0.f) ? open / weights : center_meta.x);
 }

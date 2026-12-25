@@ -25,4 +25,17 @@ float3 NrdNormal(float3 guide, float3 depth_normal, float3 to_camera) {
   return (dot(normal, depth_normal) < GUIDE_BEHIND && dot(normal, to_camera) < 0.f) ? -normal : normal;
 }
 
+#if defined(NRD_INCLUDED)
+// What NRD's front divides a reflection with its material by and its finish multiplies it with again: NVIDIA's own factor [NV: NRD.hlsli
+// NRD_MaterialFactors, never 0; NRD-Sample Composition.cs.hlsl:177-188]. One function, so both ends agree. `guide`: the lobe's normal
+// (rt_reflect_normal.cs), 0: none, the lobe looks at the camera; `alpha`: the traced lobe's.
+float3 NrdReflectionFactor(float3 guide, float3 to_camera, float3 f0, float alpha) {
+  const float3 view = normalize(to_camera);
+  float3 matte_factor;
+  float3 shine_factor;
+  NRD_MaterialFactors((dot(guide, guide) > 0.5f) ? normalize(guide) : view, view, 0.f, f0, sqrt(alpha), matte_factor, shine_factor);
+  return shine_factor;
+}
+#endif
+
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_NORMAL_HLSLI_

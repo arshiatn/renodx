@@ -26,6 +26,7 @@
 #include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
 #include "./rt_lobe_normal.hlsli"
+#include "./rt_lobe_material.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
@@ -4640,6 +4641,17 @@ void ReflectPixel(uint2 id) {
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
+  // NVIDIA's material on the light: each ray's Fresnel at its half vector, the lobe's own loss kept, then her many bounces [NV: RTXPT
+  // Rtxpt\Shaders\IntroSample\RTReflections.hlsl:67, :101-109; DeferredLightingCombine.hlsl:93-104]. Without it the light is over
+  // the lobe's mean weight and the game's blur multiplies the game's strength on.
+#if defined(REFLECT_WHOLE_FORM)
+  const float4 f0_texel = specular_f0_guide[id];
+  const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
+  const float3 f0 = LobeF0(f0_texel.rgb);
+#else
+  const bool material = false;
+  const float3 f0 = 0.f;
+#endif
   // Whole, a ray at every roughness [NV: RTXPT RTReflections.hlsl:27-78]. CONTROL_REFLECT_LIMIT (tests): the split's limit left in.
 #if defined(CONTROL_REFLECT_LIMIT)
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
@@ -4736,9 +4748,10 @@ void ReflectPixel(uint2 id) {
                             mirror ? 0.f : sqrt(alpha));
 #endif
 #if defined(PATH_NEEAT)
-    // The material's own share of the reflection (its Fresnel colour) is the composite's: this request does not know it.
+    // The path's whole throughput, the Fresnel in it where this request knows the material [NV: RTXPT PathTracerNEE.hlsli:263
+    // preScatterPath.GetThp(); PathTracer.hlsli:125, :304]; without F0 the material's share is the composite's.
     path_place.pixel = id;
-    path_place.colour = weight;
+    path_place.colour = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
 #endif
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
@@ -4753,6 +4766,7 @@ void ReflectPixel(uint2 id) {
       float first_distance;
       float3 first_normal;
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
+      const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
       if (first_distance < 1e29f) {
         // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
         // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
@@ -4776,7 +4790,7 @@ void ReflectPixel(uint2 id) {
           }
         }
 #if !defined(CONTROL_REFLECT_HORIZON)
-        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
+        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (material_weight * own_share);
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
@@ -4790,7 +4804,7 @@ void ReflectPixel(uint2 id) {
 #elif defined(MUTANT_REFLECT_MIRROR_ENVIRONMENT)
         gathered += weight * EnvironmentLight(reflect(-view, normal));
 #else
-        gathered += weight * EnvironmentLight(direction);
+        gathered += material_weight * EnvironmentLight(direction);
 #endif
       }
     } else if (nrd_occlusion) {
@@ -4813,12 +4827,13 @@ void ReflectPixel(uint2 id) {
   // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
   // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
   // and showed the game's environment undimmed: 1.5 to 6.2 % of the pixels, a bias toward it (R-2322 Y12, d7hb M1). A
-  // mirror's and NRD's occlusion: the plain mean. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
+  // mirror's and NRD's occlusion: the plain mean; NVIDIA's material: the plain mean too, x her many bounces, whose table is the same
+  // mean weight. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
   if (bounded) {
 #if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
     lobe = draws;
 #else
-    lobe = draws * ((mirror || nrd_occlusion) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
+    lobe = draws * ((mirror || nrd_occlusion || material) ? 1.f : LobeMeanWeight(n_dot_v, alpha));
 #endif
   }
   // Ray Reconstruction's specular hit distance: from this surface to the nearest one its own rays met (the sky's where none
@@ -5034,6 +5049,7 @@ void ReflectPixel(uint2 id) {
                           (lobe > 0.f) ? (bounded ? (met_weights / lobe) : min(met_weights / lobe, 1.f)) : 0.f);
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
+    if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));
   }
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
@@ -5067,10 +5083,13 @@ void ReflectPixel(uint2 id) {
     // sample meets its 65504 limit (its reader multiplies back).
     current.rgb /= 256.f;
 #endif
-    reflection[id] = StoredHalf(current);
+    // Alpha 2: this light holds its material, nothing is multiplied on (the add-on's blur: RT_BLUR_MATERIAL).
+    reflection[id] = StoredHalf(float4(current.rgb, (material && current.a > 0.f) ? 2.f : current.a));
     StoreOpen(id, current_open);
     return;
   }
+  // The built-in filter's history holds the light without its material: rt_reflect_filter multiplies it in again (alpha 2 there).
+  if (material) current.rgb /= FilterFactor(f0, alpha, pixel_normal, view);
   // Mirrors keep no history; rougher lobes up to MAX_SPECULAR_FRAMES (last frame's where it saw this surface).
   float4 previous = 0.f;
   float2 previous_meta = float2(1.f, 0.f);

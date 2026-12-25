@@ -1716,6 +1716,8 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = LATE_VISIBILITY},
         // The guides' normals as written (u174).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
+        // Ray Reconstruction's specular albedo guide as written (u180).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
 #if defined(RENODX_PT_REUSE_TESTS)
         // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
@@ -2846,6 +2848,8 @@ class RtScene12 {
       } else {
         specular_f0_.Reset();
       }
+      specular_albedo_writable_ = specular_f0_ && guide_specular_albedo_ && (guide_specular_albedo_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+      Written((specular_albedo_writable_ ? guide_specular_albedo_.Get() : nullptr), DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
         // R16_FLOAT from a host with the environment: one frame's weighted share can read above 1.
@@ -7494,7 +7498,10 @@ class RtScene12 {
         ((planted_environment_ != 0)
              ? ((frame >= planted_off_[0] && frame < planted_off_[1]) ? std::array{0u, 0u} : std::array{planted_environment_, 1u})
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
-    const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
+    // NVIDIA's material on the light (RT_REFLECTION_MATERIAL) needs the surfaces' F0: without it the whole form is refused, not shown
+    // over the game's strength twice or not at all.
+    const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
+    const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0 && (!material_sent || specular_f0_);
     // (Not in a scene built from another eye: this frame's trace was refused.)
     const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
     // The paths' own textures; none for want of memory (said once): this effect is not drawn, each request tries again.
@@ -7550,6 +7557,7 @@ class RtScene12 {
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+      const std::array<bool, 2> light_form = {environment, environment && material_sent};
       if (whole_asked && environment_size_count[1] != 0) {
         NoteNrd(dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE, environment);
       }
@@ -7582,7 +7590,7 @@ class RtScene12 {
             place, shared, version,
             {.asked = (requested & dlaa_bridge::RT_PATH_NRD) != 0 && rrg_signals != 0 && !raw && !unified && (path_traced || reflections || bounce_far_pipeline_),
              .on_nrd = !guide_normals_ || !guide_specular_albedo_ || version < 8 || shared.rt_guides == 0,
-             .cut = reflections && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment,  // the light's form (below)
+             .cut = reflections && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != light_form,  // the light's form (below)
              .size = (reflections ? std::array{shared.rt_width, shared.rt_height} : std::array{shared.rt_bounce_width, shared.rt_bounce_height}),
              .signals = rrg_signals});
         rrg_runs = decision.dispatch;
@@ -8027,6 +8035,7 @@ class RtScene12 {
         if (raw) flags |= PATH_RAW;
         if (whole_outputs) flags |= PATH_REFLECT_WHOLE;
         if (environment) flags |= PATH_REFLECT_ENVIRONMENT;
+        if (light_form[1]) flags |= PATH_REFLECT_MATERIAL;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) flags |= PATH_SQUARED_LOBE;
         if (reflections && (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) flags |= PATH_REFLECT_FOG;
         if (reflections && !whole_outputs && (requested & dlaa_bridge::RT_REFLECTIONS_STEADY) != 0) flags |= PATH_REFLECT_STEADY;
@@ -10204,12 +10213,15 @@ class RtScene12 {
 #endif
         // The lobes' own normals for the one that denoises them: after every ray that reads the G-buffer's.
         if (environment && guides && guide_normals_writable_ && (raw || denoised_light)) {
-          const auto to_write = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-          list->ResourceBarrier(1, &to_write);
+          std::vector<D3D12_RESOURCE_BARRIER> written = {Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+          if (specular_albedo_writable_) {
+            written.push_back(Transition(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+          }
+          list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
           list->SetPipelineState(reflect_normal_pipeline_.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-          const auto to_read = Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-          list->ResourceBarrier(1, &to_read);
+          for (auto& barrier : written) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+          list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
         }
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
@@ -10226,6 +10238,10 @@ class RtScene12 {
           if (rrg_light != nullptr) {
             request.inputs[5] = {.resource = rrg_light, .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
             request.written[0] = {.resource = reflection_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+            if (light_form[1]) {
+              request.flags |= RRG_REFLECT_MATERIAL;
+              request.inputs[7] = {.resource = specular_f0_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guide_state};
+            }
           }
           if ((rrg_signals & RRG_SIGNAL_SPECULAR_OCCLUSION) != 0) {
             request.inputs[6] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
@@ -10271,16 +10287,17 @@ class RtScene12 {
       const uint32_t nrd_width = reflections ? std::max(shared.rt_width, 1u) : shared.rt_bounce_width;
       const uint32_t nrd_height = reflections ? std::max(shared.rt_height, 1u) : shared.rt_bounce_height;
       // REBLUR's reflections history restarts, the occlusion's with it, when their signal changes form (the split's met
-      // light x share <-> the whole light: the cube on or off, Own ReSTIR toggled): blended, the environment's part came in
+      // light x share <-> the whole light: the cube on or off, Own ReSTIR toggled; or its unit: the game's light over the lobe's mean
+      // weight <-> NVIDIA's over her material factor): blended, the environment's part came in
       // from dark over the history's frames, or went out too bright. Not at a play's first request (none known, as
       // ao_denoising_). CONTROL_REFLECT_FORM_NO_RESET (tests): no restart (R-2322 Y3's row must tell it apart).
 #if defined(CONTROL_REFLECT_FORM_NO_RESET)
       const bool form_reset = false;
 #else
-      const bool form_reset = reflections && (nrd_light || rrg_shows) && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != environment;
+      const bool form_reset = reflections && (nrd_light || rrg_shows) && nrd_reflections_whole_.has_value() && *nrd_reflections_whole_ != light_form;
 #endif
       if (reflections && (nrd_light || rrg_shows)) {
-        nrd_reflections_whole_ = environment;
+        nrd_reflections_whole_ = light_form;
       }
       if (nrd_light) {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
@@ -10363,10 +10380,14 @@ class RtScene12 {
           nrd_signal->denoiser->FinishSh(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), bounce_.Get(), shared.rt_width, shared.rt_height,
                                          std::max(shared.rt_bounce_scale, 1u));
         } else if (nrd_light_ran) {
-          ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
-          // The reflections' takes the front's view depth, which leaves out the pixels without a ray too (rt_nrd_finish.hlsl).
-          nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST,
-                                       (reflections ? nullptr : positions_.Get()), POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, (light_field != 0) ? 1u : 0u);
+          if (reflections) {
+            nrd_signal->denoiser->FinishReflection(list, positions_.Get(), POSITIONS_VIEW, guide_normals_.Get(), guide_roughness_.Get(), specular_f0_.Get(), reflection_.Get(),
+                                                   (((reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0) ? 1u : 0u)
+                                                       | (((requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) ? 2u : 0u));
+          } else {
+            nrd_signal->denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(), POSITIONS_VIEW, bounce_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                         nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, (light_field != 0) ? 1u : 0u);
+          }
         } else if (light_field != 0) {
           // Refused: the half wide light goes out over the whole picture, noisy, as a frame at every pixel would.
           nrd_signal->denoiser->FinishRefused(list, static_cast<UINT>(slot_index), positions_.Get(), POSITIONS_VIEW, bounce_.Get(), nrd_width, nrd_height);
@@ -11545,6 +11566,8 @@ class RtScene12 {
     BODY_TABLE_WRITTEN = LATE_END,
     // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
     GUIDE_NORMALS_WRITTEN,
+    // u180: the specular albedo guide as that pass writes it (null without the guide, the F0 or its right to be written).
+    SPECULAR_ALBEDO_WRITTEN,
 #if defined(RENODX_PT_REUSE_TESTS)
     // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
     PT_PAIR_SLOTS,
@@ -11593,9 +11616,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 33;
+  static constexpr size_t TABLE_RANGES = 34;
 #else
-  static constexpr size_t TABLE_RANGES = 31;
+  static constexpr size_t TABLE_RANGES = 32;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -11641,6 +11664,7 @@ class RtScene12 {
   static constexpr uint32_t PATH_REFLECT_PARITY = 33554432;
   static constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
   static constexpr uint32_t PATH_SKY_APART = 134217728;
+  static constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728;  // rt_camera.hlsli, a reflections request's (PATH_SKY_APART: another request's word)
   static constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
   static constexpr uint32_t PATH_AMBIENT_HISTORY = 16384;  // rt_camera.hlsli
   static constexpr uint32_t PATH_AMBIENT_PARITY = 32768;
@@ -14253,6 +14277,7 @@ class RtScene12 {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
+    Written(nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -25073,9 +25098,9 @@ class RtScene12 {
   // keeps the recorded history as before.
   std::optional<AoDenoising> ao_denoising_;
   uint32_t denoisers_reset_frame_ = UINT32_MAX;
-  // The form (whole: true) of the last reflections request REBLUR denoised: a change restarts both reflections' histories
-  // (Paths). Not recorded, as ao_denoising_.
-  std::optional<bool> nrd_reflections_whole_;
+  // The form of the last reflections request REBLUR denoised (whole; with NVIDIA's material): a change restarts both reflections'
+  // histories (Paths). Not recorded, as ao_denoising_.
+  std::optional<std::array<bool, 2>> nrd_reflections_whole_;
   std::optional<bool> nrd_bounce_resampled_;  // the Light Bounce REBLUR's last run took ReSTIR PT's light
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
@@ -25110,6 +25135,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, RG32F or RGBA32F's xy; render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   bool guide_normals_writable_ = false;  // shared for writing too (rt_reflect_normal.cs_6_5.hlsl)
+  bool specular_albedo_writable_ = false;  // so is Ray Reconstruction's specular albedo, and its F0 is there
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
   ComPtr<ID3D12Resource> specular_f0_;  // the G-buffer's specular F0 (v76)

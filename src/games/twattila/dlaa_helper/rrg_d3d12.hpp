@@ -840,10 +840,10 @@ struct RrgRequest {
   std::array<float, 3> toward_sun = {};  // unit length
   std::array<float, 3> sun_light = {1.f, 1.f, 1.f};
   float sun_cone = 0.f;            // the tangent of the sun's angular radius, the rays' own
-  uint32_t flags = 0;              // RRG_GAME_MOTION, _GUIDES, _LOBE_GUIDE, _SQUARED_LOBE
+  uint32_t flags = 0;              // RRG_GAME_MOTION, _GUIDES, _LOBE_GUIDE, _SQUARED_LOBE, _REFLECT_MATERIAL
   RrgView positions;               // t1
   RrgView sun;                     // t2
-  std::array<RrgView, 7> inputs;   // the pack's t40-t46
+  std::array<RrgView, 8> inputs;   // the pack's t40-t47
   std::array<RrgView, 2> written;  // the finish's u0 / u1
 };
 
@@ -1262,6 +1262,7 @@ class RrgContext {
         show_read(packed_signals_[part].resource.Get(), packed_signals_[part].format, t40 + 2 + part);
       }
       show_read(set_->textures[RrgSet::DEPTH].resource.Get(), RrgSet::FORMATS[RrgSet::DEPTH], t40 + 4);
+      show_read(set_->textures[RrgSet::SPECULAR_ALBEDO].resource.Get(), RrgSet::FORMATS[RrgSet::SPECULAR_ALBEDO], t40 + 5);
       show_read(set_->textures[RrgSet::NORMALS].resource.Get(), RrgSet::FORMATS[RrgSet::NORMALS], t40 + 6);
     };
     if (decision_.check) {
