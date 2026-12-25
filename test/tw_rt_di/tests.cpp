@@ -4206,16 +4206,18 @@ int main(int argc, char** argv) {
 
       // P14: the wall seen from its other side holds its front's normal, away from the eye. The torches take it turned, the game's own sun light does not: the sun shines
       // from that normal's side.
-      const auto show_level = [&](uint32_t height_byte) {
+      const auto show_level = [&](bool away) {
         std::vector<std::array<uint32_t, 4>> shown_surface = surface;
-        for (auto& texel : shown_surface) texel[0] = 128u | (height_byte << 8) | (128u << 16) | (128u << 24);
+        // The opposite normal is each byte's 255 - byte, as the helper turns it (TurnToFace): 128 on both sides would lean the two 0.45 degrees apart along x and
+        // along z, 4 % of the light of a lamp 11 degrees over the wall.
+        for (auto& texel : shown_surface) texel[0] = (128u | (255u << 8) | (128u << 16) | (128u << 24)) ^ (away ? 0xFFFFFFu : 0u);
         fill(surface_texture.Get(), shown_surface.data(), 16);
         fill(previous_surface_texture.Get(), shown_surface.data(), 16);
         return execute();
       };
       Shown front, sheet, sheet_behind, sheet_sun, not_turned, sun_turned;
-      CHECK(show_level(255u) && look(shipped_steps, before, &front));
-      CHECK(show_level(0u) && look(shipped_steps, before, &sheet) && look(shipped_steps, behind, &sheet_behind) && look(shipped_steps, sun_behind, &sheet_sun));
+      CHECK(show_level(false) && look(shipped_steps, before, &front));
+      CHECK(show_level(true) && look(shipped_steps, before, &sheet) && look(shipped_steps, behind, &sheet_behind) && look(shipped_steps, sun_behind, &sheet_sun));
       {
         Steps steps;
         CHECK(planted({0, 1, 2, 3, 4}, BRIDGE, "if (surface.face.plant || all(surface.face.normal == 0.f)) return;", "return;", {}, &steps) && look(steps, before, &not_turned));

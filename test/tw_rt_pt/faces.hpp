@@ -5,7 +5,7 @@
 
 // The drawn triangle's rules (R-2725 N2b) where sky.hpp and temporal.hpp do not ask them: in the hybrid's own passes (rt_path.cs_6_5.hlsl) and in the exact picture
 // (rt_reference.cs_6_5.hlsl) on this program's pictures, and for a shining plant in the module. The scenes are turned so that the triangle lies level and the pixel's
-// normal leans as it leans from the triangle.
+// normal leans as it leans from the triangle; its ground has triangles as small as the game's (picture.hpp SkyScene FIELD).
 //   P7b  one sheet seen from behind, its pixel holding its front's normal, in the exact picture: the whole sky (1 +- 2 %), by its own start and by the helper's;
 //        with the sun on its front the game's sun light by that front's normal (+- 2 %), none with the sun on the side the camera sees.
 //   P7c  a standing card, the pixel's normal straight up, F0 0.04, roughness 0.5, sky above and below, seen from 20 degrees over the ground: the shine's light the
@@ -95,7 +95,7 @@ class FaceTest {
     const Fault helper_start = {"rt_path.hlsli", "if (!face.plant) normal = NrdNormal(normal, face.normal, Camera() - position.xyz);", ""};
     const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
     Picture picture = Level("float3(0.f,-1.f,0.f)");
-    if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, a sheet in the exact picture: the scene");
+    if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, a sheet in the exact picture: the scene");
     picture.shared_defines = {"PATH_REGIR"};
     const ComPtr<ID3D12Resource> state = gpu_->Writable(uint64_t{REF_STATE_WORDS} * 4);
     picture.added["ref_state"] = {.resource = state.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = REF_STATE_WORDS};
@@ -145,7 +145,7 @@ class FaceTest {
       picture.sun_up = true;
       picture.game_sun_given = true;
       picture.toward_sun = {0.36f, look.height, 0.48f};
-      if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, the sun on a sheet: the scene");
+      if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, the sun on a sheet: the scene");
       picture.shared_defines = {"PATH_REGIR"};
       const ComPtr<ID3D12Resource> state = gpu_->Writable(uint64_t{REF_STATE_WORDS} * 4);
       picture.added["ref_state"] = {.resource = state.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = REF_STATE_WORDS};
@@ -260,7 +260,7 @@ class FaceTest {
     Picture picture = Card();
     picture.shared_defines = {"PATH_REGIR"};
     picture.path_samples = 16;
-    if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the hybrid: the scene");
+    if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the hybrid: the scene");
     const std::vector<size_t> pixels = CardPixels(picture.Positions(), camera.eye);
     if (pixels.size() < 1000) return Check(false, std::format("P7c, the hybrid: {} pixels", pixels.size()));
     const auto light = [&](bool shine, bool plant, const std::optional<Fault>& fault) {
@@ -290,7 +290,7 @@ class FaceTest {
     const Fault shine_from_under = {"rt_rtxdi_pt_bridge.hlsli", "(clear && !lobes.mirror && !UnderTriangle(surface.face, direction))", "(clear && !lobes.mirror)"};
     const PictureCamera camera = CardCamera();
     Picture picture = Card();
-    if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the module: the scene");
+    if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "P7c, the module: the scene");
     const std::vector<Row4> positions = picture.Positions();
     const std::vector<size_t> pixels = CardPixels(positions, camera.eye);
     if (pixels.size() < 1000) return Check(false, std::format("P7c, the module: {} pixels", pixels.size()));

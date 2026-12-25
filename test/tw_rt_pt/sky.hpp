@@ -40,10 +40,49 @@ class SkyTest {
     BesideAWall();
     House();
     Ridge();
-    UnderItsTriangle();
     WithTheSun();
     OntoItself();
     LostTargets();
+  }
+
+  // R-2725 N2b on open ground under an even sky, the draw's triangle level. P7: a pixel normal 115 degrees from the triangle's, as an overhang's straight up one:
+  // (1 + n.f) / 2 of its light comes from before the triangle. P7b: one sheet seen from behind, whose pixel holds its front's normal: the whole sky.
+  void UnderItsTriangle() {
+    const std::vector<uint32_t> solid(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false));
+    const std::vector<uint32_t> plant(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, true));
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+    struct Lean {
+      const char* name;
+      std::string normal;
+      double expected;
+    };
+    const double length = std::hypot(0.43, 0.9);
+    for (const Lean& lean : {Lean{"Sky, an overhang's normal over its triangle", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)", 0.5 * (1. - (0.43 / length))}, Lean{"Sky, a sheet seen from behind", "PICTURE_ONE_NORMAL=float3(0.f,-1.f,0.f)", 1.}}) {
+      const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, [&](const Row4&) { return lean.expected; }}};
+      std::vector<Shown> shown;
+      {
+        Picture wide = Scene(EVEN);
+        wide.more_defines.push_back(lean.normal);
+        if (!wide.CreateUnderSky(SkyScene::OPEN) || !wide.SetDrawnNormals(solid) || !Light(&wide, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": triangles of 6 km");
+        std::printf("     told: %s, on triangles of 6 km: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, lean.expected);
+      }
+      Picture picture = Scene(EVEN);
+      picture.more_defines.push_back(lean.normal);
+      if (!picture.CreateUnderSky(SkyScene::FIELD) || !picture.SetDrawnNormals(solid)) return Check(false, std::string(lean.name) + ": the scene");
+      Judge(lean.name, &picture, camera, regions, 0.02, 8);
+      if (lean.expected == 1.) {
+        Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_SHEET_TURN");
+        continue;
+      }
+      Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_FIRST_FACE_RULE");
+      if (!picture.SetDrawnNormals(plant) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": the passes");
+      const double marked = MeanOf(shown[0].light).value;
+      Check(marked > 1.1 * lean.expected, std::format("control: {}, the plant's bit: {:.5f} for {:.5f}", lean.name, marked, lean.expected));
+      // Told, no control: such a pixel lies on no plane of its own normal, so its start goes toward the camera (rt_rtxdi_pt_bridge.hlsli `planar`) and level ground
+      // itself stops the rays under it.
+      if (!picture.SetDrawnNormals({}) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": without the drawn normals");
+      std::printf("     told: %s, no drawn normal: %.5f for %.5f\n", lean.name, MeanOf(shown[0].light).value, lean.expected);
+    }
   }
 
  private:
@@ -249,39 +288,6 @@ class SkyTest {
     const PictureCamera camera = PictureCameraAt({0., 3., -6.}, 0., -0.5);
     Judge("Sky, a ridge of 45 degrees", &picture, camera, regions, 0.01, 12);
     Judge("Sky, a ridge of 45 degrees", &picture, camera, regions, 0.01, 8, "MUTANT_SENDERS_SKY");
-  }
-
-  // R-2725 N2b on open ground under an even sky, the draw's triangle level. P7: a pixel normal 115 degrees from the triangle's, as an overhang's straight up one:
-  // (1 + n.f) / 2 of its light comes from before the triangle. P7b: one sheet seen from behind, whose pixel holds its front's normal: the whole sky.
-  void UnderItsTriangle() {
-    const std::vector<uint32_t> solid(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false));
-    const std::vector<uint32_t> plant(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, true));
-    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
-    struct Lean {
-      const char* name;
-      std::string normal;
-      double expected;
-    };
-    const double length = std::hypot(0.43, 0.9);
-    for (const Lean& lean : {Lean{"Sky, an overhang's normal over its triangle", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)", 0.5 * (1. - (0.43 / length))}, Lean{"Sky, a sheet seen from behind", "PICTURE_ONE_NORMAL=float3(0.f,-1.f,0.f)", 1.}}) {
-      Picture picture = Scene(EVEN);
-      picture.more_defines.push_back(lean.normal);
-      if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.SetDrawnNormals(solid)) return Check(false, std::string(lean.name) + ": the scene");
-      const std::vector<Region> regions = {{"all", [](const Row4&, size_t) { return true; }, [&](const Row4&) { return lean.expected; }}};
-      Judge(lean.name, &picture, camera, regions, 0.02, 8);
-      if (lean.expected == 1.) {
-        Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_SHEET_TURN");
-        continue;
-      }
-      Judge(lean.name, &picture, camera, regions, 0.02, 4, "MUTANT_NO_FIRST_FACE_RULE");
-      for (const bool marked : {false, true}) {
-        std::vector<Shown> shown;
-        if (!picture.SetDrawnNormals(marked ? plant : std::vector<uint32_t>{}) || !Light(&picture, camera, regions, 4, &shown)) return Check(false, std::string(lean.name) + ": the passes");
-        const double light = MeanOf(shown[0].light).value;
-        Check(marked ? light > 1.1 * lean.expected : std::abs((light / lean.expected) - 1.) > 0.1,
-              std::format("control: {}, {}: {:.5f} for {:.5f}", lean.name, marked ? "the plant's bit" : "no drawn normal", light, lean.expected));
-      }
-    }
   }
 
   // What the sun adds is the same with the first surface's sky in the samples and without it: only the sky is worked out anew.

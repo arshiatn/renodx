@@ -104,7 +104,11 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
 
 // CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
 // x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+// OPEN's ground is two triangles of 6 km. The card finds a hit's distance from a triangle's corners, so its error there is that of kilometres,
+// larger than the step a ray takes off its drawn triangle (rt_scene.hlsli OffsetRay: the place's distance / 65536). FIELD: the same ground, its
+// triangles 4 m long up to 60 m around, for rays that leave from a drawn triangle.
 enum class SkyScene : uint8_t { OPEN,
+                                FIELD,
                                 WALL,
                                 HOUSE,
                                 RIDGE };
@@ -298,6 +302,16 @@ class Picture {
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
       for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
+      return Fill();
+    }
+    if (scene == SkyScene::FIELD) {
+      constexpr float AROUND = 60.f;
+      constexpr float SIDE = 4.f;
+      for (float z = -AROUND; z < AROUND; z += SIDE) {
+        for (float x = -AROUND; x < AROUND; x += SIDE) Quad({x, 0.f, z}, {0.f, 0.f, SIDE}, {SIDE, 0.f, 0.f});
+      }
+      for (const float z : {-FAR_AWAY, AROUND}) Quad({-FAR_AWAY, 0.f, z}, {0.f, 0.f, FAR_AWAY - AROUND}, {2.f * FAR_AWAY, 0.f, 0.f});
+      for (const float x : {-FAR_AWAY, AROUND}) Quad({x, 0.f, -AROUND}, {0.f, 0.f, 2.f * AROUND}, {FAR_AWAY - AROUND, 0.f, 0.f});
       return Fill();
     }
     Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
