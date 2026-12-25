@@ -328,7 +328,9 @@ class Helper {
         hold_->Signal(value_);  // no list follows: the last trace may run
         continue;
       }
-      if (woken == WAIT_OBJECT_0) RunWaiting();
+      // An exchange's empty set (dlaa_bridge.h set_exchange): the real helper is done with the last trace before it answers. Here that trace stays
+      // waiting for the new set's first request, as at a set without an empty one (a dead fence, another device).
+      if (woken == WAIT_OBJECT_0 && (shared_->color != 0 || test_->making_set == 0)) RunWaiting();
       if (woken != WAIT_OBJECT_0) {
         // The game is gone. The lists still held end before anything they read is let go of; one waits for a value of the
         // game's that may never come any more.
