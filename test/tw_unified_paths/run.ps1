@@ -3,7 +3,8 @@
 # The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
 # it ships unless tw_unified_mutant names that mutant, so one program holds them all.
 # Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM and RT_LIGHT_LIST; in
-# the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp).
+# the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp),
+# and its lines of the traced light's strength (attila64_strength.hpp).
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
 param([string]$Include = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
@@ -191,7 +192,18 @@ $mutants = @(
      Edit = 'if (brings_sky && (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 87) && (!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)) return AO_PATHS;' },
   # 88's edit is mutant 87's line.
   @{ N = 88; Gate = 20; File = 'graphics_page.hpp'; What = 'the slider greyed where the game''s ambient stays'; Anchor = '(!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)'
-     Edit = '(!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)' }
+     Edit = '(!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)' },
+  @{ N = 89; Gate = 20; File = 'addon.cpp strength'; What = 'a saved Strength on the traced light'; Anchor = 'bounce_sliders.strength = 1.f;'
+     Edit = 'bounce_sliders.strength = (tw_unified_mutant == 89 ? bounce_sliders.strength : 1.f);' },
+  # Gate 22: 91 to 94 say something in Attila 64's program alone (AttilaOnly).
+  @{ N = 91; Gate = 22; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'the one ray''s samples shared for NRD'; Anchor = 'const bool shares = !runtime.settings.path_one_ray'
+     Edit = 'const bool shares = (!runtime.settings.path_one_ray || tw_unified_mutant == 91)' },
+  @{ N = 92; Gate = 22; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'a saved ReSTIR PT starts under Rays'; Anchor = 'const bool unified = sliders.light_bounce == 2.f &&'
+     Edit = 'const bool unified = (sliders.light_bounce == 2.f || tw_unified_mutant == 92) &&' },
+  @{ N = 93; Gate = 22; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'Path Tracing''s Bounces sent for the one ray'; Anchor = '(one_ray ? 0u : '
+     Edit = '((one_ray && tw_unified_mutant != 93) ? 0u : ' },
+  @{ N = 94; Gate = 22; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'no lamp at the one ray''s hit'; Anchor = '.path_torch_light = sliders.path_torch_light != 0.f || one_ray,'
+     Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 94),' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
@@ -219,7 +231,12 @@ if ($first -lt 0 -or $last -le $first) { throw 'addon.cpp: the chain of Attila64
 $chain = $addon.Substring($first, $last - $first)
 $numbers = [regex]::Matches($chain, 'ClearSavedRows\((\d+), \{[^}]*\}, "Attila64SettingsRevision"|"Attila64SettingsRevision", (\d+)\);') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value }
 [IO.File]::WriteAllText((Join-Path $testBuild 'attila64_revisions.hpp'), (Edit-Lines $chain 'addon.cpp'), $utf8)
-$list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
+# The lines that give the traced light its strength, and the one that hands it on.
+$first = $addon.IndexOf('  if (bounce_sliders.strength > 0.f && ', [StringComparison]::Ordinal)
+$last = if ($first -lt 0) { -1 } else { $addon.IndexOf("`n  }`n", $first, [StringComparison]::Ordinal) }
+if ($last -lt 0 -or -not $addon.Substring($last).StartsWith("`n  }`n#endif`n  twattila::light_bounce::Update(swapchain, bounce_sliders);", [StringComparison]::Ordinal)) { throw 'addon.cpp: the strength of the traced light not found' }
+[IO.File]::WriteAllText((Join-Path $testBuild 'attila64_strength.hpp'), (Edit-Lines $addon.Substring($first, $last - $first + 5) 'addon.cpp strength'), $utf8)
+$list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`", $(([bool]$_.AttilaOnly).ToString().ToLower()))" }) -join ' '
 [IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
