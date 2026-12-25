@@ -146,7 +146,7 @@ $mutantList = @(
   # What glows: Ray Reconstruction's own guide not bound; bound for G-1's scratch textures too.
   @{ Name = 'M26'; File = 'anti_aliasing.hpp'; Kills = 'E1'; Old = '    guides[6] = bridge.rr_diffuse_albedo.uav.Get();'; New = '' },
   @{ Name = 'M27'; File = 'anti_aliasing.hpp'; Kills = 'E1'
-     Old = "  } else if (drawn_depth == nullptr) {`n    guides[6] ="; New = "  }`n  if (drawn_depth == nullptr) {`n    guides[6] =" }
+     Old = "  } else if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n"; New = "  }`n  if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n" }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

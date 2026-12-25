@@ -2009,7 +2009,7 @@ int main(int argc, char** argv) {
       const std::array<MaterialArm, 13> material_arms = {{
           {nullptr, false, false},
           {nullptr, true, false},
-          {"over the mean weight too", false, false, {L"rt_path.hlsli", "(mirror || nrd_occlusion || material) ? 1.f", "(mirror || nrd_occlusion) ? 1.f"}},
+          {"over the mean weight too", false, false, {L"rt_path.hlsli", "round_normal || waves || material) ? 1.f", "round_normal || waves) ? 1.f"}},
           {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= ManyBounces", "if (false) current.rgb *= ManyBounces"}},
           {"a far end of 1 at every F0", false, false, {L"material_shine.hlsli", "return f0 + (saturate(50.f * f0.g) - f0) * pow(", "return f0 + (1.f - f0) * pow("}},
           {"the half vector from the view turned round", false, false,
@@ -2360,7 +2360,7 @@ int main(int argc, char** argv) {
              {{STRETCH, "const float2 stretched = ROOT_2 * float2(spread.x * view.z + spread.y * view.x, spread.z * view.x);"}}},
             {"P11 the least weight left out", {{"static const float LEAST_SEEN = 0.001f;", "static const float LEAST_SEEN = 1e-12f;"}}},
             {"P12 the tangent without its sign", {{"const float tan_theta = across / seen_mean;", "const float tan_theta = across / max(seen_mean, 1e-6f);"}}},
-            {"P15 GGX's mean weight left on", {{"(mirror || nrd_occlusion || round_normal || waves) ? 1.f", "(mirror || nrd_occlusion || round_normal) ? 1.f"}}},
+            {"P15 GGX's mean weight left on", {{"round_normal || waves || material) ? 1.f", "round_normal || material) ? 1.f"}}},
             {"P15 GGX's weight left on", {{"(mirror || off_facet) ? 1.f", "mirror ? 1.f"}}},
             {"P16 the mean's size alone",
              {{"seen_mean = (seen_mean < 0.f) ? min(seen_mean, -1e-6f) : max(seen_mean, 1e-6f);", "seen_mean = max(abs(seen_mean), 1e-6f);"}}},
@@ -4227,7 +4227,7 @@ int main(int argc, char** argv) {
     const std::string corners = "SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());";
     const auto bound = [&](const std::string& text) {
       size_t lists = 0;
-      for (const char* scene : {"(ROOT_SCENE, scene_address);", "(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());",
+      for (const char* scene : {"(ROOT_SCENE, scene_address);", "(ROOT_SCENE, SceneTop()->GetGPUVirtualAddress());",
                                 "(ROOT_SCENE, scene);"}) {
         size_t at = text.find(scene);
         bool everywhere = at != std::string::npos;
