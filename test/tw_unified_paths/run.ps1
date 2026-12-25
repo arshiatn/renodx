@@ -188,7 +188,9 @@ $mutants = @(
   @{ N = 79; Gate = 17; File = 'rt_scene.hpp'; What = 'the first sun draw of a missed trace without a sky'; Anchor = 'camera.Get()) && runtime.bounce_summed) {'
      Edit = 'camera.Get()) && runtime.bounce_summed && tw_unified_mutant != 79) {' },
   @{ N = 80; Gate = 17; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) return'
-     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 80) return' }
+     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 80) return' },
+  @{ N = 81; Gate = 17; File = 'rt_core.hpp'; What = 'the frame after a missed trace has the sky twice'; Anchor = 'if (!torches_once) {'
+     Edit = 'if (!torches_once && tw_unified_mutant != 81) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

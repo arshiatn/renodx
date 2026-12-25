@@ -914,7 +914,7 @@ int main() {
   commands.native = context;
   // The stub: on rays calls `traced` filled with the call's number at STUB_DISTANCE; held at calls 13, 16, 20 and 22.
   bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target,
-                               bool traced_kept, bool* held) {
+                               bool traced_kept, bool* held, const twattila::torch_pair::SunDraw&) {
     kept_args.push_back(traced_kept);
     held_inputs.push_back(*held);
     const size_t call = kept_args.size();
@@ -1128,7 +1128,8 @@ int main() {
   // Only a bounce of the rays that NRD cleans goes without our smoothing; the screen-space trace in their place keeps it.
   static bool part5_rays = false;
   static bool part5_held = false;
-  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held) {
+  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held,
+                               const twattila::torch_pair::SunDraw&) {
     *held = part5_rays && part5_held;
     ComPtr<ID3D11Device> stub_device;
     ComPtr<ID3D11RenderTargetView> view;

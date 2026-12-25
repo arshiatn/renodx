@@ -6909,6 +6909,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     if (!torches_once && replacing) {
       KeepGameAmbient();
     }
+    if (!torches_once) {
+      // The caller's stand-in takes nothing of that bounce, so its history holds no sky: the next frame, whose first sun draws have the game's
+      // ambient light in again (RaysBounceLately), shows it once more and the paths' sky comes a present later (`hold`).
+      runtime.plain_resolves = UINT64_MAX;
+    }
     if (!traced_kept || (!replacing && !torches_dark) || !torches_once || runtime.bounce_size != std::array{width, height}
         || runtime.bounce_scale != scale) {
       return false;

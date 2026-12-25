@@ -1160,11 +1160,12 @@ static bool NrdTorches(Scene* scene) {
     EXPECT(runtime.applied_bounce_frame != runtime.frame);
   }
   EXPECT(!paths_sky());  // no paths' sky in this frame: the game's ambient light stays
-  // The same, asked at the first sun draw: that draw takes the game's ambient light out itself, before its Light Bounce is traced.
-  EXPECT(passes(FIRST));
-  EXPECT(passes({.name = "K1 after M3", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE}));
+  // The frame after it: its first sun draw has the game's ambient light in, so the stand-in is shown once more and the paths' sky waits.
+  EXPECT(passes({.name = "K2 after M3", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(!paths_sky());
   EXPECT(passes(NORMAL));
   EXPECT(paths_sky());
+  // The same, asked at the first sun draw: that draw takes the game's ambient light out itself, before its Light Bounce is traced.
   Present(scene);
   EXPECT(paths_sky());
   refused_kind.store(1);
@@ -1172,6 +1173,12 @@ static bool NrdTorches(Scene* scene) {
   TraceAt(scene, Place::SUN);
   refused_kind.store(0);
   EXPECT(!paths_sky());
+  // Its Light Bounce, asked at that draw: the ambient light is the game's already, the hold must come all the same.
+  bool stands = true;
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &stands);
+  EXPECT(passes({.name = "K2 after a sun draw's M3", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(!paths_sky());
+  EXPECT(passes(NORMAL));
   // The mode's first frame after the hybrid's bounces (as many as its history needs to hold no sky): the last is held, no torches in it (K2).
   scene->settings.unified = false;
   scene->settings.path_ambient = false;
@@ -1195,6 +1202,11 @@ static bool NrdTorches(Scene* scene) {
   EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
   Present(scene);
   EXPECT(core::UnifiedStateNow() == core::UnifiedState::FALLS_BACK);  // the page's line, though nothing asks for the mode any more
+  bridge.shared->rt_nrd_off = 0;  // a new battle: the helper takes its refusal back
+  Present(scene);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  const auto again = Asked(1);
+  EXPECT(again.has_value() && (again->di & TRACE) == TRACE);
   return true;
 }
 

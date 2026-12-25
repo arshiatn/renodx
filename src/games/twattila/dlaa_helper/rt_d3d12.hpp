@@ -6900,6 +6900,13 @@ class RtScene12 {
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
+#if defined(RENODX_NRD_PAIR)
+      if (std::exchange(pair_.no_room, false)) {
+        // So is the pair's: the add-on asks for it again once its bit is gone from rt_nrd_off.
+        nrd_pair_.failed = false;
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, true);
+      }
+#endif
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -15840,7 +15847,7 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
     // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt).
     if (!nrd_pair_.denoiser && !nrd_pair_.failed && VideoRoom() < (shown.Width * shown.Height * PIXEL_BYTES) + VIDEO_KEPT_FREE) {
-      nrd_pair_.failed = true;
+      nrd_pair_.failed = pair_.no_room = true;
       slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory.", slow_report_.empty() ? "" : "\n");
     }
     const bool made = di_shade_pair_pipeline_
@@ -25695,6 +25702,7 @@ class RtScene12 {
     bool torches = false;
     bool paths = false;
     bool resampled = false;  // the paths were ReSTIR PT's
+    bool no_room = false;    // refused for the card's free memory (EnsurePair): tried again in a new scene
   };
   PairState pair_;
   std::string pair_said_;  // the log's last word on it

@@ -1687,6 +1687,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
       }
+      // The screen-space trace in place of rays that missed, right behind a bounce of theirs that NRD finished: the history is that bounce whole,
+      // with the paths' sky and the torches in it, and the game lights both itself in this frame (rt_core TraceLightBounce): nothing of it, as
+      // after a camera cut. Update sets them again at the present.
+      if (last_rays && !rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
+        runtime.settings.history = 0.f;
+        runtime.settings.checkerboard = 0.f;
+      }
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
       // the planes' in the geometry's place, drawn first (its samples' patches lie on them, light_bounce_trace.hlsli).

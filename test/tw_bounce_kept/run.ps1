@@ -49,7 +49,7 @@ function Test-StaticBars([string]$Root) {
     $lines = & $code (Join-Path $games $file)
     $field = & $count $lines 'bool traced_rays = false;'
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
-    $argument = & $count $lines 'objects\.traced_rays, &held\);'
+    $argument = & $count $lines 'objects\.traced_rays, &held(\);|,)'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
     # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's.
     $known = $(if ($file -like 'twattila*') { 8 } else { 4 })
