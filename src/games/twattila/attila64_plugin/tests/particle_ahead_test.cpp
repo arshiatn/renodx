@@ -414,9 +414,9 @@ void TestCheckMode() {
   ResetRow(true);
   Frame([&] { ParticleSumEntry(node); });
   Frame([&] {
-    WaitForJob(particle_ahead::DONE);
+    Expect(WaitForJob(particle_ahead::DONE), "check mode: the job is done");
     Expect(ParticleSumEntry(node) == game_sum(node) && particle_sum.mismatches == 0 && particle_sum.hits == 1
-               && particle_ahead::state.answered == 1 && particle_sum.saved_qpc > 0,
+               && particle_ahead::state.answered == 1,
            "check mode: the number counted ahead is compared with the game's");
   });
   Frame([&] {
@@ -443,6 +443,10 @@ void TestCheckMode() {
   }
   Expect(LineWith("hits 253, misses 2, mismatches 1, nodes 1, saved ") && LineWith(" ms/f, ahead 253, late 0, cancelled 0, fence waits 0 (longest 0 us)"),
          "check mode: the line has the thread's counters");
+  // The line is written at its frame's start, that frame's own hit comes behind it. One sum of the game's can end within
+  // one tick of the clock (100 ns), 254 can not.
+  Expect(particle_sum.hits == 254, "check mode: the last frame's hit is counted behind the line");
+  Expect(particle_sum.saved_qpc > 0, "check mode: the game's sums behind a hit are timed");
   if (failures != 0) {
     for (const std::string& line : log_lines) std::printf("  log: %s\n", line.c_str());
   }

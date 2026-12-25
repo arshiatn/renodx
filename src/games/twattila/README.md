@@ -131,6 +131,38 @@
   shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
 - Test: `test/tw_water_light`.
 
+## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
+  just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
+  what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
+  soldiers, the distance shrinks by itself, and it doesn't grow while grass, trees and walls fill the scene; those in the
+  picture always come first. Needs the 64-bit plug-in.
+  Their dust, splashes, blood and torches run out there too.
+- With the game's **Proximity Fading** on, soldiers behind the camera count as well; those in the picture fade as the game does it.
+- While it reaches out, the game's Fast Soldier Culling is off; its value comes back without it. A choice made in that test row
+  wins. Soldiers drawn as flat pictures (far away, or on low unit settings) then cast their shadows from every side, at any
+  distance.
+- ReShade.ini, for tests: [Attila64Plugin] SoldiersOutOfView=0 takes the plug-in's part out (after a restart).
+
+## Dev, steady shadows (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
+  battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
+  from 130 to 195 m; they are softer and start up to twice as far from their objects from 50 to 95 m, up to 2.7 times from
+  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m at
+  Shadows Max (820 m before), 330 m at High, 240 m at Medium.
+- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
+  saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
+- Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
+  of 16, 8192: 256 MB instead of 64). The game makes the smoke's map at half the size: a quarter of that on top.
+- Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
+  another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
+- Fixed: the sun shadows of far trees no longer change shape while the camera turns. Always on, also with Steady Shadow Maps
+  Off: those shadows then differ from the game's by the few degrees that the trees' flat pictures are turned.
+- ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends;
+  [Attila64Plugin] SteadyShadows=0 takes this whole part out, the fix for deep buildings too (after a restart).
+
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
 - Fixed: in large battles, swaying trees and grass that found no room in the ray tracing's memory cast no shadow at all.
@@ -253,6 +285,9 @@
   to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
 - New: **Soldier Pack on Several Cores**, on: soldier animations are prepared on several cores, same picture. The main
   thread has less to do in big battles. Needs a restart.
+- New, on, same picture: **Pack Only Drawn Soldiers** (the game no longer prepares soldiers for views it does not draw)
+  and **Skip Mouse Picking Lists** (a second list of all soldiers that nothing uses is not filled). Less for the main
+  thread to do in big battles, not measured in the game yet. Each needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
   game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
 - New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
@@ -2905,8 +2940,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 
 
-- ATN: Animated Soldier Limit above 1x made soldiers invisible (taller animation pages; most likely the 32-bit game's
-  address space: dynamic textures are mapped into it). Removed; the page height is the game's again.
+- ATN: Animated Soldier Limit above 1x made soldiers invisible. Removed; the pages are the game's again. (12-24: 0x2a0 =
+  672, the value it raised, is the page texture's flags, not its height: the pages never got taller.)
 - Big Battle Shadow Fix (default on) instead: the bone packing (PackAnimations +0x1893cc0) is hooked. The main pass
   packs, draws and packs again until all soldiers are drawn (+0x17fbb80); the shadow pass packs once per frame
   (+0x186be70) and the soldiers that do not fit keep an older frame's offset: their shadows are drawn with other
@@ -2924,7 +2959,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 - Shadows jumping / huge stretched shadows in big zoomed fights (ATN debug1 flickering_shadow (1) / (2): giant soldier
   shapes in the far field, gone the next frame): the soldiers' bone matrices go to animation textures (t_animation_map,
-  pages of 512 x 672 texels, 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
+  pages of 768 x 512 texels, 16 bytes each (6.0 MiB; 672 = 0x2a0 is their flags, 12-24), 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
   via its vtable +0x68). Soldiers that do not fit keep an old frame's offset and are drawn with other soldiers' bones.
   New Graphics slider Animated Soldier Limit 1x-8x: the page creation's push 0x2a0 (pattern ANIMATION_PAGE_SIZE)
   written x it (max 16384), from the next battle (pages made again). Presets: 4x / 8x unit sizes 8x, vanilla 4x.
