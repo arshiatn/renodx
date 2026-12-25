@@ -9,12 +9,16 @@
  *   Bars: within 0.05 pixels of the truth on the leaf; the same bits as without our picture everywhere else, and where the game has a velocity;
  *   nothing while the world stands still, without history, in the first frame, with a hull shader, too few targets or another depth; every
  *   binding back; a new size works; SpeedTree's leaves only once their buffer holds the frame before's rows.
- *  With the games' own shaders (arguments: their folder, then the lists moving_base, velocity and pairs, text files of hashes):
- *   every listed moving base pass shader is found and patched, the card makes it; every velocity shader patched the same way gives its own two
- *   places to 1e-4 (TEXCOORD6 and 7: Epic's numbers for a thing that stands still while the camera and the time go on), but, each kind as many
- *   as the game has: particles (cards, beams, trails), which take this frame's translation for both places and which the add-on never redraws, and
- *   tessellated ones, whose places come out of a later stage;
- *   a base pass shader's second draw at the depth of the game's own pre-pass shader stamps at least 99.9 % of the pixels.
+ *  With the games' own shaders (arguments: their folder, then the lists moving_base, velocity, pairs and mixed, text files of hashes):
+ *   every listed moving base pass shader is found and patched, the card makes it.
+ *   Every velocity shader patched the same way gives, to 1e-4, the place that the game's own shader gives on this frame's View and the one it gives on
+ *   last frame's (its TEXCOORD6: what the game drew then, for a thing that stands still while the camera and the time go on). Not tessellated ones,
+ *   whose places come out of a later stage: as many as the game has.
+ *   Epic's own last place (TEXCOORD7) is the same one, so the table of the View's rows is Epic's; but for `mixed`, shaders whose material reads this
+ *   frame's View once for both places, and for the particles (cards, beams, trails: as many as the game has), which take this frame's translation for
+ *   both: each of those has to come out apart, or the truth could not tell the two frames from each other.
+ *   A base pass shader's second draw at the depth of the game's own pre-pass shader stamps at least 99.9 % of the pixels. (Cards are never redrawn; a
+ *   solid beam or trail is, as a thing that stands.)
  */
 
 #pragma once
@@ -24,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -102,13 +107,15 @@ class Random {
 
 struct Camera {
   std::array<float, 3> place = {};
-  float yaw = 0.f;
+  float yaw = 0.f;  // it looks up by half of it, so that each of the matrix's first three rows moves
   // World minus place to clip, without jitter: reversed depth, no far plane, 90 degrees across.
   [[nodiscard]] std::array<Row, 4> Rows() const {
     const float across = std::cos(yaw);
     const float along = std::sin(yaw);
+    const float level = std::cos(yaw / 2.f);
+    const float rise = std::sin(yaw / 2.f);
     const float up = static_cast<float>(SCREEN[0]) / static_cast<float>(SCREEN[1]);
-    return {{{across, 0.f, 0.f, along}, {0.f, up, 0.f, 0.f}, {-along, 0.f, 0.f, across}, {0.f, 0.f, NEAR_PLANE, 0.f}}};
+    return {{{across, -along * rise * up, 0.f, along * level}, {0.f, level * up, 0.f, rise}, {-along, -across * rise * up, 0.f, across * level}, {0.f, 0.f, NEAR_PLANE, 0.f}}};
   }
 };
 
@@ -124,6 +131,7 @@ inline void SetView(const Game& game, const Moment& now, const Moment& last, std
   const auto& rows = game.host->view_rows;
   constexpr size_t PRE_VIEW_TRANSLATION = 4;
   constexpr size_t TIME = 5;
+  constexpr size_t CAMERA_PLACE = 6;
   const auto set = [&](const Moment& moment, auto place) {
     const auto picture = moment.camera.Rows();
     for (size_t row = 0; row < picture.size(); ++row) {
@@ -132,6 +140,7 @@ inline void SetView(const Game& game, const Moment& now, const Moment& last, std
     const auto& at = moment.camera.place;
     (*view)[rows[PRE_VIEW_TRANSLATION].*place] = {-at[0], -at[1], -at[2], 0.f};
     (*view)[rows[TIME].*place] = {0.f, 0.f, moment.time, moment.time + 100.f};
+    (*view)[rows[CAMERA_PLACE].*place] = {at[0], at[1], at[2], 1.f};
   };
   set(now, &dxbc::LastPlace::Row::now);
   set(last, &dxbc::LastPlace::Row::last);
@@ -626,9 +635,10 @@ inline void OwnLeaf(const Game& game, Stage* stage) {
   const auto jitter = [](float x, float y) { return std::array{x * 2.f / static_cast<float>(SCREEN[0]), y * -2.f / static_cast<float>(SCREEN[1])}; };
   constexpr float STEP = 0.0167f;
   Stage::Scene scene;
-  // Which moment a frame shows: the camera walks and turns, the time goes on.
+  // Which moment a frame shows: the camera walks and turns, ten steps there and ten back, so that the leaf stays in the picture; the time goes on.
   const auto at = [&](int step) {
-    Moment moment = {.camera = {.place = {5.f * static_cast<float>(step), 2.f * static_cast<float>(step), -3.f * static_cast<float>(step)}, .yaw = 0.01f * static_cast<float>(step)},
+    const auto walked = static_cast<float>(10 - std::abs((step % 20) - 10));
+    Moment moment = {.camera = {.place = {5.f * walked, 2.f * walked, -3.f * walked}, .yaw = 0.01f * walked},
                      .jitter = (step % 2 == 0 ? jitter(0.375f, -0.25f) : jitter(-0.4375f, 0.3125f)),
                      .time = 3.f + (STEP * static_cast<float>(step))};
     Random random(static_cast<uint32_t>(step) + 77u);
@@ -786,10 +796,11 @@ class Shipped {
       return values;
     };
     rows_ = fill(4096, 0.1f, 1.f);
-    rows_[0] = {1.f, 0.f, 0.f, 0.f};
-    rows_[1] = {0.f, 1.f, 0.f, 0.f};
+    // An object turned and moved: with one that is not, every order of rounding gives the same place, and the depth rows could not differ.
+    rows_[0] = {0.8f, 0.6f, 0.f, 0.f};
+    rows_[1] = {-0.6f, 0.8f, 0.f, 0.f};
     rows_[2] = {0.f, 0.f, 1.f, 0.f};
-    rows_[3] = {0.f, 0.f, 0.f, 1.f};
+    rows_[3] = {7.f, -3.f, 11.f, 1.f};
     // Expeditions keeps the object's last rows behind this frame's.
     std::copy_n(rows_.begin(), 4, rows_.begin() + 10);
     // b0 where it is not the View: a mesh's own numbers. Foliage: its scale 1, no fade between its levels, its first instance and vertex 0; cloth:
@@ -804,10 +815,11 @@ class Shipped {
     first_rows_[12] = first_rows_[13] = {0.f, 0.f, 1.f, 1.f};
     first_rows_[14] = {0.f, 0.01f, 1.f, 1.f};
     first_rows_[16] = {0.f, 1.f, 1.f, 0.f};
-    // b2 where the View is b0: an instanced mesh's flag that its last places are in the instances' buffer; a geometry cache's last places: no way.
+    // Where the View is b0: an instanced mesh's flag that its last places are in the instances' buffer; a geometry cache's last places: no way.
     own_rows_ = rows_;
     own_rows_[1][2] = 1.f;
     own_rows_[2] = {};
+    own_rows_[3] = {0.f, 0.f, 0.f, 1.f};
     view_ = fill(VIEW_ROWS, 0.1f, 1.f);
     for (size_t row = dxbc::WIND_LAST_ROWS; row < 2 * size_t{dxbc::WIND_LAST_ROWS}; ++row) {
       wind_.push_back(rows_[row - dxbc::WIND_LAST_ROWS]);
@@ -873,6 +885,11 @@ class Shipped {
     ComPtr<ID3D11Texture2D> texture;
     warp::Check(stage_.Native()->CreateTexture2D(&picture, &texels, texture.GetAddressOf()));
     warp::Check(stage_.Native()->CreateShaderResourceView(texture.Get(), nullptr, texture_.GetAddressOf()));
+    // Without one Direct3D clamps, and a wind texture read at the time times its speed would be one edge texel for ever.
+    const D3D11_SAMPLER_DESC wraps = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                      .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+    warp::Check(stage_.Native()->CreateSamplerState(&wraps, sampler_.GetAddressOf()));
+    material_rows_ = fill(4096, 0.1f, 1.f);
   }
 
   // Every shipped vertex shader through the add-on's own choice.
@@ -919,8 +936,8 @@ class Shipped {
     failed_ = failed_ || !passed;
   }
 
-  // Epic's own velocity shaders against the patch of the same shaders: every one but the particles and the tessellated ones.
-  void Velocity(const std::vector<std::string>& listed) {
+  // Epic's own velocity shaders against the patch of the same shaders. `mixed`: those whose own last place mixes both frames' rows.
+  void Velocity(const std::vector<std::string>& listed, const std::vector<std::string>& mixed) {
     // Whether the program adds the View's `row` somewhere.
     const auto adds_row = [](const Code& code, uint32_t view_slot, uint32_t row) {
       const dxbc::Program program = dxbc::Read(code);
@@ -941,10 +958,12 @@ class Shipped {
       }
       return false;
     };
+    constexpr float LIMIT = 1e-4f;
     size_t particles = 0;
     size_t tessellated = 0;
     size_t same = 0;
     size_t still = 0;
+    size_t mixes = 0;
     float worst = 0.f;
     std::map<std::string, std::vector<std::string>> others;
     for (const std::string& name : listed) {
@@ -954,44 +973,56 @@ class Shipped {
         others["no View"].push_back(name);
         continue;
       }
-      // Unreal's particles (cards, beams, trails) add this frame's PreViewTranslation for their last place too; the add-on redraws none of them.
-      if (!adds_row(code, layout.view_slot, game_.host->view_rows[4].last)) {
-        others["a particle, this frame's translation in both places"].push_back(name);
-        ++particles;
-        continue;
-      }
       const auto patched = dxbc::AddLastPlace(code, Place(layout.view_slot, layout.wind_slot == twattila::unreal_meshes::NO_SLOT ? std::nullopt : std::optional<uint32_t>(layout.wind_slot)));
       if (patched.empty()) {
         others["refused"].push_back(name);
         continue;
       }
-      // An object that stands has the same rows twice; where a shader keeps the last ones, and which flag says that it has them, its own answer
-      // tells: with last frame's View the same as this frame's, its two places are one.
       const Streamed epics = MakeStreamed(code, "TEXCOORD", {6, 7});
       if (!epics.output) {
         others["tessellated, no TEXCOORD6 and 7"].push_back(name);
         ++tessellated;
         continue;
       }
+      // Unreal's particles (cards, beams, trails) add this frame's PreViewTranslation for their last place too.
+      const bool particle = !adds_row(code, layout.view_slot, game_.host->view_rows[4].last);
+      particles += (particle ? 1 : 0);
+      // An object that stands has the same rows twice; where a shader keeps the last ones, and which flag says that it has them, its own answer
+      // tells: with last frame's View the same as this frame's, its two places are one.
       std::string answer = "its two places differ on a still picture";
       for (uint32_t variant = 0; variant < VARIANTS && answer.starts_with("its two"); ++variant) {
-        const auto epic = Stream(epics, code, layout, true, variant);
+        const auto standing = Stream(epics, code, layout, Frames::STILL, variant);
         size_t finite = 0;
-        if (Apart(epic, epic, true, &finite) > 1e-4f) continue;
+        if (Apart(standing, standing, true, &finite) > LIMIT) continue;
         if (finite < POINTS / 2) {
           answer = "no finite places";
           break;
         }
-        const auto moved = Stream(epics, code, layout, false, variant);
-        const auto ours = Stream(MakeStreamed(patched, "MOTION", {0, 1}), code, layout, false, variant);
-        const float off = Apart(moved, ours, false, &finite);
-        const float way = Apart(moved, moved, true, &finite);
-        if (off > 1e-4f) {
-          answer = "another place than Epic's";
+        const auto moved = Stream(epics, code, layout, Frames::MOVED, variant);
+        const auto before = Stream(epics, code, layout, Frames::BEFORE, variant);
+        std::vector<Places> truth(POINTS);
+        for (size_t point = 0; point < POINTS; ++point) {
+          truth[point] = {moved[point][0], before[point][0]};
+        }
+        still += (Apart(truth, truth, true, &finite) < 1e-3f ? 1 : 0);
+        const float off = Apart(truth, Stream(MakeStreamed(patched, "MOTION", {0, 1}), code, layout, Frames::MOVED, variant), false, &finite);
+        if (off > LIMIT || finite < POINTS / 2) {
+          answer = "another place than the game's own shader on last frame's View";
           break;
         }
         worst = std::max(worst, off);
-        still += (way < 1e-3f ? 1 : 0);
+        const bool epics_apart = Apart(truth, moved, false, &finite) > LIMIT;
+        if (particle && !epics_apart) {
+          answer = "a particle whose own last place is the truth";
+          break;
+        }
+        if (!particle && epics_apart) {
+          if (std::ranges::find(mixed, name) == mixed.end()) {
+            answer = "Epic's own last place is another, and it is not in the list of mixed ones";
+            break;
+          }
+          ++mixes;
+        }
         ++same;
         answer.clear();
       }
@@ -1004,11 +1035,11 @@ class Shipped {
       }
       std::cout << '\n';
     }
-    const size_t asked = listed.size() - particles - tessellated;
+    const size_t asked = listed.size() - tessellated;
     const bool passed = same == asked && still == 0 && particles == game_.particles && tessellated == game_.tessellated;
     std::cout << (passed ? "PASS: " : "FAIL: ") << game_.name << ", Epic's velocity shaders: " << same << " of " << asked << " give the patch's two places, the worst " << worst << " apart; "
-              << still << " without any way between the two; of all " << listed.size() << ", " << particles << " are particles (" << game_.particles << " counted), " << tessellated
-              << " tessellated (" << game_.tessellated << ")\n";
+              << still << " without any way between the two; Epic's own last place is another in " << mixes << " of the " << mixed.size() << " mixed ones; of all " << listed.size() << ", " << particles
+              << " are particles (" << game_.particles << " counted), " << tessellated << " tessellated (" << game_.tessellated << ")\n";
     failed_ = failed_ || !passed;
   }
 
@@ -1078,6 +1109,8 @@ class Shipped {
     std::array<std::array<uint32_t, 4>, ATTRIBUTES> integers;
   };
   using Places = std::array<Row, 2>;
+  // The View's two frames: this one and last one, or one of them in both places.
+  enum class Frames : uint8_t { STILL, MOVED, BEFORE };
   // A vertex shader whose two places are streamed out.
   struct Streamed {
     ComPtr<ID3D11VertexShader> vertex_shader;
@@ -1127,12 +1160,26 @@ class Shipped {
     const auto rows = stage_.Buffer(rows_, D3D11_BIND_CONSTANT_BUFFER);
     const auto first_rows = stage_.Buffer(first, D3D11_BIND_CONSTANT_BUFFER);
     const auto own_rows = stage_.Buffer(own_rows_, D3D11_BIND_CONSTANT_BUFFER);
+    const auto material_rows = stage_.Buffer(material_rows_, D3D11_BIND_CONSTANT_BUFFER);
     const auto input_layout = Layout(code);
     context->IASetInputLayout(input_layout.Get());
     constexpr UINT STRIDE = sizeof(Vertex);
     constexpr UINT OFFSET = 0;
     context->IASetVertexBuffers(0, 1, vertex_buffer_.GetAddressOf(), &STRIDE, &OFFSET);
     context->IASetIndexBuffer(index_buffer_.Get(), DXGI_FORMAT_R32_UINT, 0);
+    const std::vector<ID3D11SamplerState*> samplers(D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, sampler_.Get());
+    context->VSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    const dxbc::Program program = dxbc::Read(code);
+    const auto& tokens = program.tokens;
+    // Which buffer is which, by its length: the material's own comes last, a parameter collection's has three rows here, the instances' flag stands
+    // in one of two rows (b1 or b2), a geometry cache's in one of four.
+    std::array<uint32_t, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> declared = {};
+    uint32_t last_slot = 0;
+    for (size_t at = 2; at < tokens.size(); at += dxbc::Length(tokens, at)) {
+      if ((tokens[at] & 0x7FF) != dxbc::OP_DCL_CONSTANT_BUFFER) continue;
+      declared[tokens[at + 2]] = tokens[at + 3];
+      last_slot = std::max(last_slot, tokens[at + 2]);
+    }
     for (UINT slot = 0; slot < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; ++slot) {
       ID3D11Buffer* buffer = rows.Get();
       if (slot == layout.view_slot) {
@@ -1141,13 +1188,13 @@ class Shipped {
         buffer = wind_buffer_.Get();
       } else if (slot == 0) {
         buffer = first_rows.Get();
-      } else if (slot == 2 && layout.view_slot == 0) {
+      } else if ((slot == last_slot && declared[slot] > 3) || declared[slot] == 3) {
+        buffer = material_rows.Get();  // no zeros: materials divide by them
+      } else if (layout.view_slot == 0 && (declared[slot] == 2 || (slot == 2 && declared[slot] == 4))) {
         buffer = own_rows.Get();
       }
       context->VSSetConstantBuffers(slot, 1, &buffer);
     }
-    const dxbc::Program program = dxbc::Read(code);
-    const auto& tokens = program.tokens;
     for (size_t at = 2; at < tokens.size(); at += dxbc::Length(tokens, at)) {
       const uint32_t opcode = tokens[at] & 0x7FF;
       ID3D11ShaderResourceView* resource = nullptr;
@@ -1189,17 +1236,19 @@ class Shipped {
 
   // The two places a shader gives the first points. `game`: the game's shader it was made from. `variant`: Tales' velocity shaders have the object's
   // last rows in b0 from row 3 (0) or 4 (1), before the mesh's own; the others not (2).
-  std::vector<Places> Stream(const Streamed& shader, const Code& game, const twattila::unreal_meshes::Layout& layout, bool same_view, uint32_t variant) const {
+  std::vector<Places> Stream(const Streamed& shader, const Code& game, const twattila::unreal_meshes::Layout& layout, Frames frames, uint32_t variant) const {
     std::vector<Row> view = view_;
-    Moment now = {.camera = {.place = {5.f, 2.f, -603.f}, .yaw = 0.02f}, .time = 3.7f};
-    Moment last = {.camera = {.place = {1.f, 0.f, -600.f}, .yaw = 0.01f}, .time = 3.5f};
-    SetView(game_, now, (same_view ? now : last), &view);
-    for (const auto& row : game_.host->view_rows.subspan(6)) {
-      // The camera's place, its view's row.
-      view[row.last] = view[row.now];
-      if (!same_view) {
-        view[row.last][0] += 4.f;
-        view[row.last][2] -= 3.f;
+    const Moment now = {.camera = {.place = {5.f, 2.f, -603.f}, .yaw = 0.02f}, .time = 3.7f};
+    const Moment last = {.camera = {.place = {1.f, 0.f, -600.f}, .yaw = 0.01f}, .time = 3.5f};
+    SetView(game_, (frames == Frames::BEFORE ? last : now), (frames == Frames::STILL ? now : last), &view);
+    for (const auto& row : game_.host->view_rows.subspan(7)) {
+      // The rows behind the camera's place that a game maps too.
+      Row before = view[row.now];
+      before[0] += 4.f;
+      before[2] -= 3.f;
+      view[row.last] = (frames == Frames::STILL ? view[row.now] : before);
+      if (frames == Frames::BEFORE) {
+        view[row.now] = before;
       }
     }
     std::vector<Row> first_rows = first_rows_;
@@ -1350,7 +1399,8 @@ Texture2D<float> depth : register(t0); Texture2D<uint2> stamps : register(t1); R
   bool failed_ = false;
   std::vector<Row> rows_;
   std::vector<Row> first_rows_;  // b0
-  std::vector<Row> own_rows_;    // b2 where the View is b0
+  std::vector<Row> own_rows_;    // a mesh's own where the View is b0
+  std::vector<Row> material_rows_;
   std::vector<Row> view_;
   std::vector<Row> wind_;
   std::vector<Vertex> vertices_;
@@ -1361,6 +1411,7 @@ Texture2D<float> depth : register(t0); Texture2D<uint2> stamps : register(t1); R
   std::vector<ComPtr<ID3D11ShaderResourceView>> buffers_;  // floats, unsigned, signed
   ComPtr<ID3D11ShaderResourceView> structured_;
   ComPtr<ID3D11ShaderResourceView> texture_;
+  ComPtr<ID3D11SamplerState> sampler_;
   mutable Picture depth_, stamps_;
   mutable ComPtr<ID3D11DepthStencilState> laid_, equal_;
   mutable ComPtr<ID3D11RasterizerState> rasterizer_;
@@ -1369,7 +1420,7 @@ Texture2D<float> depth : register(t0); Texture2D<uint2> stamps : register(t1); R
   mutable ComPtr<ID3D11UnorderedAccessView> counts_view_;
 };
 
-// `arguments`: the add-on's source folder; then, for the games' own shaders, their folder and the three lists.
+// `arguments`: the add-on's source folder; then, for the games' own shaders, their folder and the four lists.
 inline int Run(const Game& game, std::span<wchar_t* const> arguments) {
   try {
     std::cout << std::unitbuf;
@@ -1385,12 +1436,12 @@ inline int Run(const Game& game, std::span<wchar_t* const> arguments) {
       told("our own leaf");
       motion::Release(stage.Native());
       Expect(motion::internal::state.device == nullptr, game.name + ": the device is let go");
-      if (arguments.size() >= 6) {
+      if (arguments.size() >= 7) {
         Shipped shipped(game, &stage, arguments[2]);
         const auto moving = Words(arguments[3]);
         shipped.MovingBase(moving);
         told("the moving shaders");
-        shipped.Velocity(Words(arguments[4]));
+        shipped.Velocity(Words(arguments[4]), Words(arguments[6]));
         told("the velocity shaders");
         shipped.Depth(Words(arguments[5]), moving);
         told("the depth");
