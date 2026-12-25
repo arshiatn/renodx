@@ -500,6 +500,7 @@ inline Cells GetCells(const Draw& draw) {
 }
 
 // A cut-out that goes solid into the rays, counted and said once a pair of shaders and reason.
+// [OURS OP-120: Remix reads every fixed-function draw; a shader whose alpha nobody follows has no NVIDIA form, so it stays as it was.]
 inline void NoteSolid(const Draw& draw, std::string_view why, uint32_t* count) {
   ++*count;
   if (!state.solid_logged.insert(((uint64_t{draw.shader->hash} << 32) | draw.pixel_shader) ^ std::hash<std::string_view>{}(why)).second) return;
