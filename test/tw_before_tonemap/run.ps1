@@ -273,6 +273,9 @@ $mutantList = @(
   @{ Name = 'M74'; Kills = 'B26'; Old = 'if (objects.again.Waits(runtime.frame)) return false;'; New = ';' },
   @{ Name = 'M75'; Kills = 'B26'; Old = '  if (scaled) internal::RestoreGameViewportsAndScissors(native);'; New = '  ;' },
   @{ Name = 'M76'; Kills = 'B27'; Old = '    if (own == nullptr) {'; New = '    if (false) {' },
+  # A call on the context under view_share's lock again: at a draw, at a present.
+  @{ Name = 'M90'; Kills = 'B29'; File = 'view_share.hpp'; Old = '    native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);'; New = '    const std::unique_lock held(runtime.mutex); native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);' },
+  @{ Name = 'M91'; Kills = 'B29'; File = 'view_share.hpp'; Old = '  lock.unlock();  // as in Bind'; New = '  ;' },
   # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
   # other targets, or into a part of the view; every preset; after the tone mapper; after a late draw; Ray Reconstruction refused.

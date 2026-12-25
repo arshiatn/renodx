@@ -169,6 +169,8 @@
 // B26 storage that cannot be made: asked for again after a wait (ask_again.hpp) at one size and method, at once at another; the frame's viewport is the game's.
 // B27 the game's device goes before anti-aliasing made anything (Off, the camera watched): nothing of it held; the shared set stays, and
 //     what belongs to another device.
+// B29 Direct3D destroys a shader the game let go of inside one of view_share.hpp's calls on the context, on the same thread: its destroy
+//     event gets view_share's lock there, at a draw (Bind) and at a present that ends the render scale (Update).
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -4182,6 +4184,53 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     interface_draw();
     CHECK("B28", Covers(BoundViewport(), W, H) && !aa::internal::scaling.load());
     cold();
+  }
+
+  // B29. The lock is only tried: with a fault the row fails, it does not stand for ever.
+  {
+    namespace share = twattila::view_share;
+    struct Gone {
+      bool in_call = false;
+      bool told_in_call = false;
+      bool lock_free = false;
+    };
+    constexpr std::string_view TEXT = "float4 main() : SV_Target { return 1.f; }";
+    ComPtr<ID3DBlob> code;
+    D3DCompile(TEXT.data(), TEXT.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, code.GetAddressOf(), nullptr);
+    ComPtr<ID3D11Multithread> threads;
+    context.As(&threads);
+    static Gone gone;  // outlives every shader here
+    const auto destroyed_in = [&](const auto& call) {
+      gone = {};
+      ComPtr<ID3D11PixelShader> shader;
+      device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf());
+      ComPtr<ID3DDestructionNotifier> notifier;
+      shader.As(&notifier);
+      UINT id = 0;
+      notifier->RegisterDestructionCallback([](void*) {
+        gone.told_in_call = gone.in_call;
+        gone.lock_free = share::internal::runtime.mutex.try_lock();
+        if (gone.lock_free) share::internal::runtime.mutex.unlock();
+      }, nullptr, &id);
+      notifier.Reset();
+      // Bound once: its last release puts it off to a later call on the context, the next one after SetMultithreadProtected (ReShade: twice a present).
+      context->PSSetShader(shader.Get(), nullptr, 0);
+      context->PSSetShader(nullptr, nullptr, 0);
+      shader.Reset();
+      threads->SetMultithreadProtected(threads->SetMultithreadProtected(TRUE));
+      gone.in_call = true;
+      call();
+      gone.in_call = false;
+      context->Flush();
+      return gone;
+    };
+    share::internal::Bind(context.Get(), {1.f, 1.f, 1.f, 1.f}, reshade::api::pipeline_stage::pixel_shader);
+    const Gone at_draw = destroyed_in([&] { share::internal::Bind(context.Get(), {0.25f, 0.5f, 0.75f, 1.f}, reshade::api::pipeline_stage::pixel_shader); });
+    const Gone at_present = destroyed_in([&] { share::Update(context.Get(), false, {W, H}, {W, H}); });
+    for (const Gone& seen : {at_draw, at_present}) {
+      CHECK("B29", seen.told_in_call);  // else nothing was asked here: Direct3D destroyed it at another call
+      CHECK("B29", seen.lock_free);
+    }
   }
 
   // B24, B25 and B26: DLSS after the tone mapper, whose output is `lit`.
