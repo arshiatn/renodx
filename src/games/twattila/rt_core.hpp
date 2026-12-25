@@ -1655,6 +1655,9 @@ struct Runtime {
   };
   std::vector<SentStills> sent_stills;
   bool waiting_logged = false;
+  uint32_t room_refused_frame = 0;  // the trace of the newest entry
+  uint64_t room_drawn_before = 0;   // what was last drawn before this frame goes with the next trace (0: nothing)
+  uint32_t room_cut_frame = 0;      // the last trace that let something go for room
   // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
@@ -2199,6 +2202,9 @@ inline void ForgetWaiting() {
   runtime.granted.clear();
   runtime.sent_stills.clear();
   runtime.waiting_logged = false;
+  runtime.room_refused_frame = 0;
+  runtime.room_drawn_before = 0;
+  runtime.room_cut_frame = 0;
 }
 
 // A still mesh that would be captured now: does it wait? As long as one waits for room in the helper, each new one takes its place in the
@@ -6786,6 +6792,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
+    runtime.room_drawn_before = 0;
     Runtime::SentStills stills = {.frame = request.frame};
     for (size_t index = 0; index < runtime.captures.size(); ++index) {
       const auto& capture = runtime.captures[index];
@@ -7962,6 +7969,15 @@ inline void Update(const Settings& settings) {
   }
   // What the helper had no room for waits and is captured again as soon as there is, the longest waiting first; nothing waits for an answer
   // [NV: RTXMG streaming.cpp:20-37]. Until then a rewritten mesh stands in its old shape, every other one is missing.
+  const auto placed_meshes = [&] {
+    std::vector<kept_casters::Mesh> meshes;
+    for (const auto& [key, seen] : runtime.known) {
+      if (!seen.placed_mesh) continue;
+      meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners,
+                        .grass = runtime.keep_seen && seen.grass});
+    }
+    return meshes;
+  };
   if (dlaa_bridge::RoomAnswer room; dlaa_bridge::ReadRoom(&room)) {
     size_t refused = 0;
     for (const dlaa_bridge::RtRefused& entry : room.refused) {
@@ -7969,6 +7985,7 @@ inline void Update(const Settings& settings) {
       // Another scene's, or captured again since: that capture's answer counts [NV: vk_lod_clusters scene_streaming.cpp:540-547].
       if (known == runtime.known.end() || known->second.captured_frame != entry.frame) continue;
       ++refused;
+      runtime.room_refused_frame = entry.frame;
       internal::Runtime::Known& seen = known->second;
       // Its buffers went since: another mesh comes under this key.
       if (!seen.gone || seen.reshaped) {
@@ -8015,9 +8032,34 @@ inline void Update(const Settings& settings) {
         const auto& [key, mesh] = place;
         return std::tuple{mesh.last_frame + 1 < runtime.frame, mesh.first_frame, mesh.triangles, key};
       });
+      // What goes for them: what is missing is added up, what is on its way back taken off, the least recently drawn go until it is covered
+      // [NV: rtx_opacity_micromap_manager.cpp:2054, :2571-2610]. Not before the last cut is in the numbers [NV: vk_lod_clusters
+      // scene_streaming.cpp:535-550], and only where the host keeps what is out of view.
+      const bool may_cut = keep_placed && runtime.room_drawn_before == 0 && answered(runtime.room_cut_frame);
+      kept_casters::Missing missing = {.meshes = places.size()};
+      for (const auto& mesh : std::views::values(places)) {
+        missing.triangles += mesh.triangles;
+        missing.corners += mesh.corners;
+      }
+      const auto less = [&](const std::array<uint64_t, 3>& there) {
+        missing.meshes -= std::min(missing.meshes, there[0]);
+        missing.triangles -= std::min(missing.triangles, there[1]);
+        missing.corners -= std::min(missing.corners, there[2]);
+      };
+      const std::array<uint64_t, 3> coming = {room.coming[0], room.coming[1], room.coming[2]};
+      const auto cut = [&] {
+        auto meshes = placed_meshes();
+        runtime.room_drawn_before = kept_casters::DrawnBeforeForRoom(&meshes, missing, runtime.frame);
+      };
       if (room.no_structures) {
-        // No number tells this room: one try at a time, the next behind its answer [REF: RFC 9293 3.8.6.1, probing a window of zero].
-        if (places.size() == runtime.waiting.size()) {
+        // No number tells this room: one try at a time, the next behind its answer [REF: RFC 9293 3.8.6.1, probing a window of zero], and a
+        // cut behind each refused try. What the last cut let go comes back later than its places (rt_room_back).
+        const bool cut_back = static_cast<int32_t>(room.back - runtime.room_cut_frame) >= 0;
+        if (may_cut && cut_back && static_cast<int32_t>(runtime.room_refused_frame - runtime.room_cut_frame) > 0) {
+          less(coming);
+          cut();
+        }
+        if (cut_back && runtime.room_drawn_before == 0 && places.size() == runtime.waiting.size()) {
           runtime.granted.insert(places.front().first);
         }
       } else {
@@ -8027,12 +8069,26 @@ inline void Update(const Settings& settings) {
           for (size_t kind = 0; kind < left.size(); ++kind) left[kind] -= std::min(left[kind], taken[kind]);
         };
         for (const auto& sent : runtime.sent_stills) take({sent.meshes, sent.triangles, sent.corners});
+        const std::array<uint64_t, 3> free = left;
+        const internal::Runtime::Waiting* passed_over = nullptr;  // the first
         for (const auto& [key, mesh] : places) {
           // What does not fit is passed over, the next one is tried [NV: RTXMG streaming.cpp:1305-1323; vk_lod_clusters
           // scene_streaming.cpp:1013-1040; dxvk-remix rtx_opacity_micromap_manager.cpp:2357-2360].
-          if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) continue;
+          if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) {
+            passed_over = (passed_over != nullptr ? passed_over : &mesh);
+            continue;
+          }
           runtime.granted.insert(key);
           take({1, mesh.triangles, mesh.corners});
+        }
+        if (may_cut && passed_over != nullptr) {
+          less(free);
+          less(coming);
+          // All of it is free, but in pieces.
+          if (missing.meshes == 0 && missing.triangles == 0 && missing.corners == 0 && coming == std::array<uint64_t, 3>{}) {
+            missing = {.meshes = 1, .triangles = passed_over->triangles, .corners = passed_over->corners};
+          }
+          cut();
         }
       }
     }
@@ -8621,14 +8677,11 @@ inline void Update(const Settings& settings) {
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.
   if (keep_placed) {
     if (!loading_screen && !kept_forgotten && (runtime.kept_frames == 0 || (runtime.frame % 64) == 0)) {
-      std::vector<kept_casters::Mesh> meshes;
-      for (const auto& [key, seen] : runtime.known) {
-        if (!seen.placed_mesh) continue;
-        meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners,
-                          .grass = runtime.keep_seen && seen.grass});
+      std::vector<kept_casters::Mesh> meshes = placed_meshes();
+      for (const auto& seen : std::views::values(runtime.known)) {
         // Its cluster set stays with it: made anew, the set's order asks for the mesh's corners once more, and the capture gives
         // the mesh another place in the helper, away from its unseen instances.
-        if (!runtime.keep_seen || seen.set_key == 0) continue;
+        if (!seen.placed_mesh || !runtime.keep_seen || seen.set_key == 0) continue;
         if (const auto set = runtime.cluster_meshes.find(seen.set_key); set != runtime.cluster_meshes.end()) {
           set->second.used_frame = runtime.frame;
         }
@@ -8642,6 +8695,15 @@ inline void Update(const Settings& settings) {
       }
     }
     runtime.kept_frames = (runtime.keep_seen ? runtime.scene_return.Frames(runtime.kept.frames, runtime.frame) : runtime.kept.frames);
+    // What goes for the meshes that wait for room: for one trace, no limit stays lower.
+    if (runtime.room_drawn_before != 0) {
+      runtime.room_cut_frame = static_cast<uint32_t>(runtime.frame);
+      runtime.kept_frames = std::min(runtime.kept_frames, static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before));
+      // As behind Fit (OP-342): each thing of the list counts as drawn, else nothing of theirs could go.
+      if (runtime.kept_frames <= kept_casters::UNSEEN_FRAMES) {
+        runtime.things.ForgetUndrawn(runtime.frame - 1);
+      }
+    }
   } else {
     runtime.kept_frames = 0;
     runtime.kept = {};
