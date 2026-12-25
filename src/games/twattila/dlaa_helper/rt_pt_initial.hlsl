@@ -13,7 +13,7 @@
 // PT_NRD (build.ps1): its twin for NRD, which also leaves the distance the light came from (nrd_hit_distance; rt_nrd_front.hlsl reads
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
 // (PSRUtils.hlsli:296, UserInterface.cpp:464), while the game's ambient brings the sky (her split, :359-360); the farthest where the
-// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses.
+// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
 #include "./rt_rtxdi_pt_bridge.hlsli"

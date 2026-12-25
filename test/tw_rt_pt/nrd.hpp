@@ -7,6 +7,8 @@
 // path whose first ray met something; where none did 65504 with the first ray's sky, else 0. In the corner of two walls on the ground, open to the sky on the other
 // side (picture.hpp HOUSE). Expected: the first rays by the library's own random numbers (picture.hlsl PICTURE_FIRST_RAYS), each cut
 // here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
+// N-3, `grass`: with a level plate of grass 20 cm over the ground, which a path's own rays pass. A first ray that meets nothing else but the
+// plate within half a metre brings no sky and tells the plate's distance; one that meets the plate and then a wall tells the wall's.
 
 #pragma once
 
@@ -31,7 +33,7 @@
 
 namespace tw_rt_pt {
 
-inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std::string& include) {
+inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std::string& include, bool grass) {
   using twattila::dlaa_helper::MakePtConstants;
   using twattila::dlaa_helper::PtConstants;
   using twattila::dlaa_helper::PtFrame;
@@ -65,6 +67,23 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     if (!std::isfinite(nearest)) return MET_NOTHING;
     return std::hypot(place[0] - surface[0], place[1] - surface[1], place[2] - surface[2]);
   };
+  // The same for a ray that met nothing there: the grass plate within its reach (rt_scene.hlsli GRASS_AMBIENT_RANGE), along the ray.
+  const auto grass_of = [](const Row4& from, const Row4& direction, bool* near_edge) {
+    constexpr double REACH = 0.5;
+    if (direction[1] <= 0.f) return MET_NOTHING;
+    const double along = (double{GRASS_CORNER[1]} - from[1]) / direction[1];
+    if (along <= 0.) return MET_NOTHING;
+    bool inside = along <= REACH;
+    bool edge = std::abs(along - REACH) < 1e-3;
+    for (const size_t axis : {size_t{0}, size_t{2}}) {
+      const double past = from[axis] + (along * direction[axis]) - GRASS_CORNER[axis];
+      inside = inside && past >= 0. && past <= GRASS_SIDE;
+      edge = edge || std::abs(past) < 1e-3 || std::abs(past - GRASS_SIDE) < 1e-3;
+    }
+    *near_edge = *near_edge || edge;
+    return inside ? along : MET_NOTHING;
+  };
+  const std::string number = (grass ? "N-3" : "N-1");
 
   Picture picture(gpu, repository, include);
   picture.lamps_lit = false;
@@ -75,8 +94,9 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   // The helper's is R16_FLOAT, which cuts the value down to its last step; here the value itself is judged.
   const ComPtr<ID3D12Resource> told = gpu->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
   picture.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R32_FLOAT};
-  if (!picture.CreateUnderSky(SkyScene::HOUSE)) return Check(false, "N-1: the corner");
+  if (!picture.CreateUnderSky(SkyScene::HOUSE, grass)) return Check(false, number + ": the corner");
   for (const auto& [paths, sky_first] : {std::pair{1u, true}, std::pair{4u, true}, std::pair{1u, false}}) {
+    if (grass && !sky_first) continue;  // no ray asks for grass there
     const double met_nothing_told = sky_first ? MET_NOTHING : 0.;
     PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = sky_first, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye};
     twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &frame);
@@ -84,16 +104,16 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     const std::string count = std::format("TEST_PT_PATHS={}", paths);
     const uint32_t slot = constants.restirPT.bufferIndices.initialPathTracerOutputBufferIndex;
     const auto run = [&](const std::string& file, const std::vector<std::string>& defines) { return picture.Run(file, defines, constants, camera, camera); };
-    if (!run("", {"PICTURE_GBUFFER"}) || !run("", {"PICTURE_FIRST_RAYS"})) return Check(false, "N-1: the first rays");
+    if (!run("", {"PICTURE_GBUFFER"}) || !run("", {"PICTURE_FIRST_RAYS"})) return Check(false, number + ": the first rays");
     const std::vector<Row4> rays = picture.Rows(size_t{PICTURE_PIXELS} * 6);
     const std::vector<std::array<uint8_t, 4>> albedo = picture.Albedo();
-    if (!run("rt_pt_initial.hlsl", {count})) return Check(false, "N-1: the plain pass");
+    if (!run("rt_pt_initial.hlsl", {count})) return Check(false, number + ": the plain pass");
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
     // PT_MATTE is no fault: the pass of the frames without the shine's code must tell the same.
-    for (const std::string mutant : {"", "PT_MATTE", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
+    for (const std::string mutant : {"", "PT_MATTE", grass ? "MUTANT_GRASS_FAR" : (sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR")}) {
       const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};
-      if (!run("rt_pt_initial.hlsl", defines)) return Check(false, "N-1: the pass for NRD");
+      if (!run("rt_pt_initial.hlsl", defines)) return Check(false, number + ": the pass for NRD");
       const std::vector<Stored> stored = picture.Reservoirs(slot);
       const std::vector<Row4> sky = picture.OwnSky();
       const bool same = std::memcmp(stored.data(), plain.data(), stored.size() * sizeof(Stored)) == 0 && std::memcmp(sky.data(), plain_sky.data(), sky.size() * sizeof(Row4)) == 0;
@@ -104,6 +124,8 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
       size_t skipped = 0;
       size_t nothing = 0;
       size_t by_later_path = 0;
+      size_t in_grass = 0;
+      size_t through_grass = 0;  // a wall behind it
       double worst = 0.;
       std::string examples;
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
@@ -114,6 +136,12 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         bool near_edge = false;
         for (uint32_t path = 0; path < paths && expected == MET_NOTHING && !colourless; ++path) {
           expected = distance_of(row[0], row[1], row[2 + path], &near_edge);
+          if (grass) {
+            const double blade = grass_of(row[1], row[2 + path], &near_edge);
+            in_grass += (expected == MET_NOTHING && blade != MET_NOTHING) ? 1 : 0;
+            through_grass += (expected != MET_NOTHING && blade != MET_NOTHING) ? 1 : 0;
+            if (expected == MET_NOTHING) expected = blade;
+          }
           by_later_path += (path != 0 && expected != MET_NOTHING) ? 1 : 0;
         }
         if (near_edge) {
@@ -135,11 +163,13 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         }
         if (right && expected != MET_NOTHING) worst = std::max(worst, error);
       }
-      const std::string text = std::format("{}{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} at an edge left out)",
-                                           (mutant == "PT_MATTE") ? "without the shine's code, " : "", sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, skipped);
+      const std::string text = std::format("{}{}{} first path{}: {} of {} pixels told another distance than their first ray's (the right ones within {:.4f} m; {} met nothing, {} took a later path's, {} the grass's, {} a wall's behind grass, {} at an edge left out)",
+                                           (mutant == "PT_MATTE") ? "without the shine's code, " : "", sky_first ? "" : "without its first ray's sky, ", paths, (paths == 1) ? "" : "s", off, judged, worst, nothing, by_later_path, in_grass, through_grass, skipped);
       if (!planted) {
-        Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text + examples);
-        Check(same, std::format("N-2: {}{} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", mutant.empty() ? "" : "without the shine's code, ", paths, (paths == 1) ? "" : "s"));
+        Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500) && (!grass || (in_grass >= 500 && through_grass >= 300)), number + ": " + text + examples);
+        Check(same, std::format("N-2: {}{}{} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", grass ? "with grass, " : "", mutant.empty() ? "" : "without the shine's code, ", paths, (paths == 1) ? "" : "s"));
+      } else if (grass) {
+        Check(off >= 500, "N-3 control, a miss told where grass stopped the ray: " + text);
       } else if (paths != 1 || !sky_first) {
         Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
       }

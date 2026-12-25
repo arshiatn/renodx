@@ -104,10 +104,14 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
 
 // CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
 // x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+// With `grass` in WALL or HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
 enum class SkyScene : uint8_t { OPEN,
                                 WALL,
                                 HOUSE,
                                 RIDGE };
+
+inline constexpr std::array<float, 3> GRASS_CORNER = {-6.f, 0.2f, 6.f};
+inline constexpr float GRASS_SIDE = 4.f;
 
 struct LightConstants {
   std::array<Row4, 128> lights = {};
@@ -286,7 +290,7 @@ class Picture {
     return Fill();
   }
 
-  bool CreateUnderSky(SkyScene scene) {
+  bool CreateUnderSky(SkyScene scene, bool grass = false) {
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
@@ -299,6 +303,12 @@ class Picture {
     } else if (scene == SkyScene::HOUSE) {
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    if (grass) {
+      box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+      Quad(GRASS_CORNER, {0.f, 0.f, GRASS_SIDE}, {GRASS_SIDE, 0.f, 0.f});
+      sheet_triangle_ = holed_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+      body_mask_ = 0x20;  // the still blades' (rt_scene.hlsli GRASS_STILL's own bit)
     }
     return Fill();
   }
@@ -727,8 +737,8 @@ class Picture {
       const bool holed = mesh == HOLED_MESH;
       const ComPtr<ID3D12Resource>& built = bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
       if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES)) continue;
-      // The leaves' mask: rt_scene.hlsli LEAVES.
-      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
+      // The holed leaves' mask: rt_scene.hlsli LEAVES.
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : ((mesh == BODY_INSTANCE) ? body_mask_ : 1u), .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
       if (mesh == BODY_INSTANCE) {
         for (const BodyPose& body : bodies_) {
@@ -770,6 +780,7 @@ class Picture {
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
   uint32_t slice_ = 0;
   uint32_t box_triangle_ = 0;    // the box's first
+  uint32_t body_mask_ = 1;       // and its instances' mask
   uint32_t sheet_triangle_ = 0;  // the sheet's
   uint32_t holed_triangle_ = 0;  // the leaves with holes'
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there

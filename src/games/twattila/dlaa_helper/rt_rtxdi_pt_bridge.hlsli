@@ -204,7 +204,7 @@ struct RAB_PathTracerUserData {
   bool first_matte;      // and the matte lobe drew it
 };
 #if defined(PT_NRD)
-static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
+static const float PT_NRD_FAR = 65504.f;  // no first ray met anything, grass either (rt_pt_initial.hlsl); R16_FLOAT's largest
 #endif
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {
@@ -1018,6 +1018,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else {
         open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
+#if defined(PT_NRD) && !defined(MUTANT_GRASS_FAR)
+      // Grass stopped the first ray (FirstSkyOpen), so NRD hears how far that grass is, as of the ambient light's rays (rt_trace.cs_6_5.hlsl);
+      // until every ray meets grass (OP-267) [NV: NRD 8f54396 README.md:513 "`hitT` must approach `0` at contact points", :516].
+      if (primary && initial && !mirrored && !open && user_data.nrd_distance == PT_NRD_FAR) {
+        RayDesc grass_ray = ray;
+        grass_ray.TMax = min(ray.TMax, GRASS_AMBIENT_RANGE);
+        TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) user_data.nrd_distance = grass_query.CommittedRayT();
+      }
+#endif
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
