@@ -427,7 +427,12 @@ float4 HdrToScreen(float3 hdr_linear_colour, float3 bloom, float tone_mapper_bri
     const float3 above = mid_gray * renodx::tonemap::psychov::custom_psycho35_ApplyAnchoredTonalGrading(
                                         curve_input / 0.18f, g_tone_mapping_film_slope / 0.88f, 0.f, 1.f, 1.f, 1.f, 1.f, unused_slope);
     const float3 game_above = game * pow(max(curve_input / 0.18f, 1.f), -V35_GAME_FADE);
-    float3 handoff = AP1ToBT709((curve_input < 0.18f) ? game : max(above, game_above));
+    float3 handoff = (curve_input < 0.18f) ? game : max(above, game_above);
+    // The brightness stays; the colour the curve takes out channel by channel comes back with RenoDX's ramp (shaders/draw.hlsl
+    // ApplyPerChannelCorrection: saturate(Y / 0.36)), PsychoV35's line scaled as a whole: without it pale colours turn grey at
+    // 100 nits and colourful at 140.
+    const float handoff_y = dot(handoff, AP1_TO_LUMA);
+    handoff = AP1ToBT709(lerp(handoff, above * (handoff_y / max(dot(above, AP1_TO_LUMA), 1e-6f)), saturate(handoff_y / 0.36f)));
     // Hue Clip Emulation toward the hue the game's curve gives each channel, clipped; it replaces V31's highlight shifts.
     [branch]
     if (SI.hue_clip > 0.f) {

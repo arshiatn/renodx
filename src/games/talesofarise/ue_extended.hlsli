@@ -88,6 +88,13 @@ float3 ApplyFilmCurveShadows(float3 x, FilmCurve c) {
   return (x < 0.18f) ? game : max(x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f), game);
 }
 
+// PsychoV35's input after ApplyFilmCurveShadows / the legacy curve: its brightness, the colour the curve took out given back
+// from the scene with RenoDX's ramp (shaders/draw.hlsl ApplyPerChannelCorrection: saturate(Y / 0.36)).
+float3 RestoreSceneColour(float3 curve_bt709, float3 scene_bt709) {
+  const float y = renodx::color::y::from::BT709(curve_bt709);
+  return lerp(curve_bt709, scene_bt709 * (y / max(renodx::color::y::from::BT709(scene_bt709), 1e-6f)), saturate(y / 0.36f));
+}
+
 // The film curve below mid gray; above it, its tangent at mid gray (output there taken as 0.18): no shoulder.
 float3 ApplyFilmCurveExtended(float3 x, float3 vanilla, FilmCurve c) {
   const float eps = 0.18f / 1024.f;

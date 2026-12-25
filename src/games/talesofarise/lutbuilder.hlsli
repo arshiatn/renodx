@@ -621,9 +621,12 @@ float4 GenerateHDRLut(float3 untonemapped_ap1)
     int target_gamut;
     [branch]
     if (HDR >= 3.f) {
-      // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows); Hue Clip Emulation toward
-      // the hue the game's curve gives each channel, clipped (it replaces V31's highlight shifts).
-      float3 handoff = GameShadows(untonemapped_ap1);
+      // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows), above it the colour of
+      // what that curve works on (RestoreSceneColour); Hue Clip Emulation toward the hue the game's curve gives each channel,
+      // clipped (it replaces V31's highlight shifts).
+      float3 handoff = ue_extended::RestoreSceneColour(
+          GameShadows(untonemapped_ap1),
+          (cb0[35].w != 0.f) ? renodx::color::bt709::from::AP1(untonemapped_ap1) : LegacyCurveInput(untonemapped_ap1));
       [branch]
       if (SI.hue_clip > 0.f) {
         // HueTransfer moves a sky colour (blue the largest, red the smallest magnitude) twice as far: half the strength at

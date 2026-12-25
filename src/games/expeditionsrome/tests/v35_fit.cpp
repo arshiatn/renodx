@@ -17,8 +17,11 @@
  * 15 nits within 1 % of SDR's, 15 - 100 nits not under 0.99 of it (Warhammer III's, tw_psychov35 8b), colour where SDR shows
  * 1 - 30 nits within 5 % (the old fit's), highlights as the old fit's: grey within 15 % of Musa's own at 1000 / 203 and
  * within 20 % at 2500 / 275, from 100 nits to 95 % of Peak. Musa's own: PsychoV35 on the scene's light alone (lut00 compiled
- * from this tree without the game's curve). CONTROLS that must miss the first: Contrast 1.2, Musa's own; HDR (UE Extended:
- * the film curve below mid grey) must be the game's grey within 0.5 %; the grey ramps rise, SDR reaches 150 nits.
+ * from this tree without the game's curve; it has the new clip point too: against PsychoV35 as it was before, the highlights move
+ * up to 4.6 % at 1000 / 203 and 10.8 % at 2500 / 275, by sums). CONTROLS that must miss the first: Contrast 1.2, Musa's own;
+ * HDR (UE Extended: the film curve below mid grey) must be the game's grey within 0.5 %; the grey ramps rise, SDR reaches 150 nits.
+ * Pale colours (test/tw_hdr_colour.hpp PaleColourFall): never more than 0.010 of OkLab chroma under their highest so far;
+ * CONTROL: lut00 without the scene's colour (RestoreSceneColour) must miss it.
  * Built and run by test/tw_expeditions_unit/run.ps1 (after the expeditionsrome target); -Tests v35_fit.
  */
 
@@ -34,6 +37,7 @@
 
 #include "./lut_picture.hpp"
 #include "test/tw_changed_shader.hpp"
+#include "test/tw_hdr_colour.hpp"
 
 namespace {
 
@@ -149,19 +153,27 @@ int wmain(int argc, wchar_t** argv) {
   const float control = grey_error(Compare(sdr, Run(steeper)));
   std::printf("   control, Contrast 1.2: shadows %.1f %% off (must be over 1 %%)\n", 100.f * control);
   CHECK(control > 0.01f, "control: Contrast 1.2 passes: the measure sees nothing");
-  // Musa's own, drawn by its own lut00 in the built one's place.
+  // lut00 with one text of ue_extended.hlsli changed, drawn in the built one's place.
   const std::filesystem::path source = argv[1];
-  const auto musa_code = tw_test::CompileChanged(source / "shaders/lut00_0x61F067B4.ps_5_0.hlsl", source / "../talesofarise/ue_extended.hlsli",
-                                                 "return (x < 0.18f) ? game : max(x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f), game);",
-                                                 "return x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f);");
-  ComPtr<ID3D11PixelShader> musa;
-  device->CreatePixelShader(musa_code->GetBufferPointer(), musa_code->GetBufferSize(), nullptr, musa.GetAddressOf());
-  const auto run_musa = [&musa](const Injection& si) {
-    std::swap(lut00, musa);
-    const auto picture = Run(si);
-    std::swap(lut00, musa);
-    return picture;
+  const auto changed = [&source](const std::string& from, const std::string& to) {
+    const auto code = tw_test::CompileChanged(source / "shaders/lut00_0x61F067B4.ps_5_0.hlsl", source / "../talesofarise/ue_extended.hlsli", from, to);
+    ComPtr<ID3D11PixelShader> shader;
+    device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf());
+    return [shader](const Injection& si) mutable {
+      std::swap(lut00, shader);
+      const auto picture = Run(si);
+      std::swap(lut00, shader);
+      return picture;
+    };
   };
+  auto run_curve_colour = changed("saturate(y / 0.36f)", "0.f");
+  const float fall = tw_test::PaleColourFall(sdr, v35, WIDTH, OkLab);
+  const float curve_fall = tw_test::PaleColourFall(sdr, run_curve_colour(own), WIDTH, OkLab);
+  std::printf("   pale colours: chroma %.4f at most under its highest so far; control, the curve's own colour: %.4f\n", fall, curve_fall);
+  CHECK(fall <= 0.01f, "a pale colour turns grey and back: chroma falls by %.4f", fall);
+  CHECK(curve_fall > 0.01f, "control: the curve's own colour passes (%.4f)", curve_fall);
+  auto run_musa = changed("return (x < 0.18f) ? game : max(x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f), game);",
+                          "return x * (ApplyFilmCurve(0.18f.xxx, c).x / 0.18f);");
   const float musa_grey = grey_error(Compare(sdr, run_musa(own)));
   std::printf("   control, Musa's own: shadows %.1f %% off (must be over 1 %%)\n", 100.f * musa_grey);
   CHECK(musa_grey > 0.01f, "control: Musa's own passes: the measure sees nothing");

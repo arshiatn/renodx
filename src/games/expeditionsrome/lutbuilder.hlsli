@@ -631,10 +631,10 @@ float4 GenerateHDRLut(float3 untonemapped_ap1, float3 scene_ap1)
     float3 mid_gray = UEExtendedPostGrade(ApplySDRLuts(ue_extended::ToneMap(ApplyExtendedGrading(0.18f.xxx), curve)));
     color = renodx::color::correct::GammaSafe(ue_extended::DisplayMap(graded, mid_gray, peak));
   } else if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows); Hue Clip Emulation toward
-    // the hue of the game's SDR picture, its gamut expansion included (only the hue: the HDR colour itself stays without the
-    // expansion).
-    float3 handoff = GameShadows(untonemapped_ap1);
+    // PsychoV35 (twattila/psycho35.hlsli) behind the game's own curve below mid gray (GameShadows), above it the scene's
+    // colour (RestoreSceneColour); Hue Clip Emulation toward the hue of the game's SDR picture, its gamut expansion included
+    // (only the hue: the HDR colour itself stays without the expansion).
+    float3 handoff = ue_extended::RestoreSceneColour(GameShadows(untonemapped_ap1), renodx::color::bt709::from::AP1(untonemapped_ap1));
     const float3 sdr_reference = saturate(ToneCurve(GradeAP1(scene_ap1, true)));
     const float3 magnitude = abs(handoff);
     const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;

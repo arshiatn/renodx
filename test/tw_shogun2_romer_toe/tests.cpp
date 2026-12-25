@@ -7,7 +7,10 @@
 // chroma at equal lightness) where SDR is 1 - 30 and 30 - 150 nits (tw_psychov35 part 8's bands); each grey ramp must
 // rise and SDR reach 150 nits (the bindings reach the curves). Shogun 2's PsychoV35 sits behind each map's own film curve:
 // its bars on all four curves of the game (below), PsychoV35's highlights within 15 % of Musa's own at 1000 / 203 and 20 % at
-// 2500 / 275 among them; controls: Musa's own must fail the shadows, HDR (Extended) must be the game's grey. Then the V35 FIT for
+// 2500 / 275 among them; controls: Musa's own must fail the shadows, HDR (Extended) must be the game's grey. On the battle
+// maps' curve also (test/tw_hdr_colour.hpp; each control is this shader with one text changed): a pale colour never more than
+// 0.010 of OkLab chroma under its highest so far (control: the curve's own colour), the sky's hue where SDR's brightest channel
+// is 0.8 or more at most 5 degrees off SDR's on average (control: the sky moved twice). Then the V35 FIT for
 // Rome Remastered: PsychoV35's sliders minimax-fitted to the game's SDR below white, shared.h ROME_V35_* within 5 % and
 // within 0.5 % of the fit's best; control: Musa's own sliders must fail the 5 %.
 // At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fits
@@ -37,6 +40,7 @@
 
 #include "../tw_changed_shader.hpp"
 #include "../tw_device.hpp"
+#include "../tw_hdr_colour.hpp"
 #include "../tw_tiles.hpp"
 
 namespace shogun2 {
@@ -142,12 +146,16 @@ static Float3 Hue(float degrees, float saturation) {
   return rgb;
 }
 
-// Each column's colour at one luminance a row: white x 2^(first_stop + row / 4).
-static std::vector<Float4> Scene(float first_stop, float white) {
+static std::vector<Float3> HueColumns() {
   std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
   for (int h = 0; h < 21; ++h) {
     for (const float s : {0.4f, 0.8f, 0.95f}) columns.push_back(Hue(h * 360.f / 21.f, s));
   }
+  return columns;
+}
+
+// Each column's colour at one luminance a row: white x 2^(first_stop + row / 4).
+static std::vector<Float4> Scene(float first_stop, float white, const std::vector<Float3>& columns = HueColumns()) {
   std::vector<Float4> texels(WIDTH * HEIGHT);
   for (UINT y = 0; y < HEIGHT; ++y) {
     const float brightness = white * std::exp2(first_stop + 0.25f * y);
@@ -238,7 +246,7 @@ static Injection Psycho35(float hdr, float hue_clip, float contrast, float roll_
 // Shogun 2's scene and constants, without the add-on's (b13): the game's constants (data.pack *.lighting TONE_MAPPING:
 // toe 0.5, black clip 0, white clip 0.04; `slope` and `shoulder` by map), Brightness 1 without auto exposure, Gamma 2.0
 // (g_inv_gamma_output 0.5), the grading neutral; `brightness`: the menu's Brightness (g_brightness, 1 at 10).
-static Bindings Shogun2Scene(float slope, float toe, float shoulder, float brightness = 1.f) {
+static Bindings Shogun2Scene(float slope, float toe, float shoulder, float brightness = 1.f, const std::vector<Float3>& columns = HueColumns()) {
   std::array<float, 38 * 4> camera = {};
   camera[(37 * 4) + 0] = tw_test::SCREEN_WIDTH;
   camera[(37 * 4) + 1] = tw_test::SCREEN_HEIGHT;
@@ -259,7 +267,7 @@ static Bindings Shogun2Scene(float slope, float toe, float shoulder, float brigh
   grading[(22 * 4) + 0] = 0.09f;  // cg_shadows_max
   grading[(22 * 4) + 1] = grading[(22 * 4) + 2] = 0.5f;  // cg_mids_max, cg_highlights_max
   grading[(22 * 4) + 3] = 6500.f;  // cg_color_temp
-  return {.views = {Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(Scene(-16.f, 1.f), WIDTH, HEIGHT)),
+  return {.views = {Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(Scene(-16.f, 1.f, columns), WIDTH, HEIGHT)),
                     Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, std::vector<Float4>(size_t{tw_test::SCREEN_WIDTH} * tw_test::SCREEN_HEIGHT)),
                     Structured({1.f, 0.f, 0.f, 0.f})},
           .constants = {{0, Constants(camera.data(), sizeof(camera))},
@@ -707,10 +715,29 @@ int main(int argc, char** argv) {
     // curve). CONTROLS that must miss the first bar: Contrast 1.2 and Musa's own.
     constexpr std::array<float, DISPLAYS.size()> HIGHLIGHT_TOLERANCE = {0.15f, 0.2f};
     const std::filesystem::path shaders = build.parent_path() / "src/games/twshogun2completeedition/shaders";
-    const auto musa_code = tw_test::CompileChanged(shaders / "tonemap00_0xEF060C7C.ps_5_0.hlsl", shaders / "tonemap.hlsli",
-                                                   "AP1ToBT709((curve_input < 0.18f) ? game : max(above, game_above))", "AP1ToBT709(above)");
-    ComPtr<ID3D11PixelShader> musa;
-    device->CreatePixelShader(musa_code->GetBufferPointer(), musa_code->GetBufferSize(), nullptr, musa.GetAddressOf());
+    const auto changed = [&shaders](const std::string& from, const std::string& to) {
+      const auto code = tw_test::CompileChanged(shaders / "tonemap00_0xEF060C7C.ps_5_0.hlsl", shaders / "tonemap.hlsli", from, to);
+      ComPtr<ID3D11PixelShader> shader;
+      device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf());
+      return shader;
+    };
+    const auto musa = changed("(curve_input < 0.18f) ? game : max(above, game_above)", "above");
+    const float fall = tw_test::PaleColourFall(sdr, draw(own), WIDTH, OkLab);
+    const float curve_fall =
+        tw_test::PaleColourFall(sdr, RunShogun2(changed("saturate(handoff_y / 0.36f)", "0.f").Get(), battle, own), WIDTH, OkLab);
+    std::printf("   pale colours: chroma %.4f at most under its highest so far; control, the curve's own colour: %.4f\n", fall, curve_fall);
+    CHECK(fall <= 0.01f, "a pale colour turns grey and back: chroma falls by %.4f", fall);
+    CHECK(curve_fall > 0.01f, "control: the curve's own colour passes (%.4f)", curve_fall);
+    auto sky_columns = HueColumns();
+    std::copy(tw_test::SKY_COLOURS.begin(), tw_test::SKY_COLOURS.end(), sky_columns.begin());
+    const Bindings sky = Shogun2Scene(0.88f, 0.5f, 0.135f, 1.f, sky_columns);
+    const auto sky_sdr = RunShogun2(tonemap00.Get(), sky, Psycho35<ShogunData>(0.f, 0.7f, 1.f, 1.f));
+    const float sky_error = tw_test::SkyHueError(sky_sdr, RunShogun2(tonemap00.Get(), sky, own), WIDTH, 0, OkLab);
+    const float sky_twice = tw_test::SkyHueError(
+        sky_sdr, RunShogun2(changed("#define TW_HUE_SKY_SCALE 1.f", "#define TW_HUE_SKY_SCALE 2.f").Get(), sky, own), WIDTH, 0, OkLab);
+    std::printf("   the sky's hue %.1f degrees off SDR's; control, moved twice: %.1f\n", sky_error, sky_twice);
+    CHECK(sky_error <= 5.f, "the sky's hue %.1f degrees off SDR's", sky_error);
+    CHECK(sky_twice > 5.f, "control: the sky moved twice passes (%.1f degrees)", sky_twice);
     for (const auto& [label, slope, toe, shoulder] : std::array<std::tuple<const char*, float, float, float>, 4>{
              {{"battle maps", 0.88f, 0.5f, 0.135f}, {"bos_japan winter", 0.519126f, 0.52459f, 0.229508f},
               {"bos_japan B", 0.628415f, 0.442623f, 0.284153f}, {"bos_japan C", 0.68306f, 0.393443f, 0.398907f}}}) {
