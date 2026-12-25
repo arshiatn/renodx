@@ -77,6 +77,7 @@ static_assert(sizeof(MarchSettings) == 2 * 16);
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool made = false;  // the shaders, buffers and the sampler
+  AskAgain again;     // one of them was refused: neither the pass nor the rays' blurs ask meanwhile
   ComPtr<ID3D11ComputeShader> depth;
   ComPtr<ID3D11ComputeShader> depth_down;
   ComPtr<ID3D11ComputeShader> march;
@@ -159,9 +160,8 @@ inline void ReleaseFrame() {
 // The device's shaders, buffers and sampler; false: not all of them.
 inline bool PrepareDevice(ID3D11Device* device) {
   auto& objects = runtime.objects;
-  if (objects.device.Get() == device) return objects.made;
-  objects = {};
-  objects.device = device;
+  if (objects.device.Get() == device && (objects.made || objects.again.Waits(runtime.frame))) return objects.made;
+  objects = {.device = device, .again = (objects.device.Get() == device ? objects.again : AskAgain{})};
   const auto compute = [device](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader) {
     return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
   };
@@ -188,6 +188,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
     objects.made = objects.made
                    && SUCCEEDED(device->CreatePixelShader(blur_codes[index].data(), blur_codes[index].size(), nullptr,
                                                           objects.game_blurs[index].GetAddressOf()));
+  }
+  if (objects.made) {
+    objects.again = {};
+  } else {
+    objects.again.Failed(runtime.frame);
   }
   return objects.made;
 }
