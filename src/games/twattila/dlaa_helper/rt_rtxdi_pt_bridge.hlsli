@@ -409,15 +409,18 @@ void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3
 #endif
 }
 
-// PathRadiance's draw: the pass-through coin (only where the surface passes light), then the cosine direction.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceImportanceSampleBrdf.
+// PathRadiance's draw: the pass-through coin, then the cosine direction. Three numbers at every surface, also where nothing passes: a path
+// that is walked again over the other kind of surface finds its later numbers in place. With two at a wall and three at a leaf the direction
+// to the joint had its first number in the walk before it too, and what a neighbour lent was no fair share (Lin et al. 2022, 8.1 "Mixing
+// PSS and path space shifts": numbers and paths one to one).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:343-348 (three at every surface).
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
 #if defined(MUTANT_LEAF_COIN)
-  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
-#elif PT_BODY_POINTS == 3
-  const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;  // always drawn: three numbers a surface (PtLightAnew counts them)
+  const bool through = RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
+#elif defined(MUTANT_LEAF_NUMBERS)
+  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;  // tests only: no number at a wall
 #else
-  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
+  const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;  // 0 never passes
 #endif
   const float u = RTXDI_GetNextRandom(rng);
   direction = CosineDirection(through ? -surface.normal : surface.normal, u, RTXDI_GetNextRandom(rng));
