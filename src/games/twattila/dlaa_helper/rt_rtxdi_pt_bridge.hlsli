@@ -32,8 +32,8 @@
 //    meets one);
 //  - [OURS] 22b the local lights' picks are ReGIR's or the sum's (PickTorchLight, PickLocalLight), not power-sampled; they
 //    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
-//  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
-//    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
+//  - [OURS OP-256] only where the draw gave no normal: the primary then has the face rule only where it shines, by the plane through its
+//    neighbours' positions where they lie on one (PlaneTrusted); else by its drawn triangle, shining or not (a plant's matt light: none);
 //  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
 //    environment map. With PT_SKY_FIRST a shift that moves that surface works it out anew; without it the neighbour's scale
 //    stays with the sample: a small known bias.
@@ -153,13 +153,14 @@ struct RAB_Surface {
   float3 origin;          // where its rays (its sun and torch rays too) leave on the side the path came from
   float3 behind;          // where they leave on the other side (through a leaf, cloth or sail; toward a sun behind it)
   float3 normal;          // facing that side
-  float3 face_normal;     // a path surface's triangle's own, a shiny primary's plane, facing that side; 0: no face rule
+  float3 face_normal;     // a path surface's triangle's own, a primary's drawn one (a plant's none) or a shiny primary's plane, facing that side; 0: no face rule
   float3 view_direction;  // toward the camera or the vertex before
   float3 albedo;          // the G-buffer's base colour at the primary surface, HitAlbedo's at a path's
   float3 specular_f0;     // the primary surface's (linear); 0: matte, as every path surface
   float roughness;        // the primary surface's (the G-buffer's guide)
   float transmittance;    // leaves, cloth and sails pass this share through (0 at the primary surface)
   float view_depth;       // the primary surface's view Z (RTXDI's linear depth); 0 at a path's surface
+  DrawnFace face;         // the primary surface's drawn triangle; with one `origin` and `behind` are its place (RayStart); none at a path's surface
 #if defined(PT_BODY_POINTS)
   uint4 body;  // a new path's surface: {body, triangle, barycentrics (rt_body_place.hlsli), PT_BODY_*}; w 0: a place in the world
 #endif
@@ -249,6 +250,7 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.body = 0u;  // the library makes the sky's point of the last surface
 #endif
   surface.position = EyePlace(position);
+  surface.face = NO_DRAWN_FACE;  // a sky's or a joint's place is no pixel's
 #if PT_BODY_POINTS == 3 || defined(CONTROL_RAY_START)
   surface.origin = surface.position;
 #endif
@@ -337,7 +339,8 @@ PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
                    + (lobes.mirror ? 0.f : (1.f - lobes.matte) * MaterialShineDensity(lobes.view, light, lobes.alpha));
   const bool clear = PtClearOfFace(surface, direction);
   shares.matte = clear ? PtMatteValue(surface, light.z) : 0.f;
-  shares.shine = (clear && !lobes.mirror) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
+  // A plant's shine asks its triangle, its matt light does not (UnderFace).
+  shares.shine = (clear && !lobes.mirror && !UnderTriangle(surface.face, direction)) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
   return shares;
 }
 
@@ -499,9 +502,14 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
-  if (light_sample.light == PT_SUN_LIGHT) return SunReaches(surface.origin, surface.behind, surface.normal);
-  const float light_distance = distance(light_sample.position, surface.origin);
-  return LightReaches(surface.origin, (light_sample.position - surface.origin) / max(light_distance, 1e-6f), light_distance);
+  const float begin = RayBegin(surface.face, REUSE_RAY_OFFSET);
+  if (light_sample.light == PT_SUN_LIGHT) {
+    const float3 toward_sun = sun[uint2(0, 0)].xyz;
+    return SunReaches(RayStart(surface.origin, surface.face, toward_sun), RayStart(surface.behind, surface.face, toward_sun), surface.normal, begin);
+  }
+  const float3 start = RayStart(surface.origin, surface.face, light_sample.position - surface.origin);
+  const float light_distance = distance(light_sample.position, start);
+  return LightReaches(start, (light_sample.position - start) / max(light_distance, 1e-6f), light_distance, begin);
 }
 
 // How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
@@ -537,12 +545,14 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #endif
   position = EyePlace(position);
 #if defined(MUTANT_LEAF_START)
-  const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
+  const float3 side = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
 #elif defined(MUTANT_VERTEX_START_UNDER)
-  const float3 start = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
+  const float3 side = surface.origin - surface.normal * 0.02f;  // tests only: inside the solid the surface bounds
 #else
-  const float3 start = (dot(position - PT_LEAVING_PLACE(surface), surface.normal) >= 0.f) ? surface.origin : surface.behind;
+  const float3 side = (dot(position - PT_LEAVING_PLACE(surface), surface.normal) >= 0.f) ? surface.origin : surface.behind;
 #endif
+  const float3 start = RayStart(side, surface.face, position - PT_LEAVING_PLACE(surface));
+  const float begin = RayBegin(surface.face, REUSE_RAY_OFFSET);
   const float vertex_distance = distance(position, start);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     // The sky's vertex stands for a direction, taken from the surface point as it was made there and as NVIDIA's ray takes it.
@@ -551,14 +561,14 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
     // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
     const float3 direction = PT_VERTEX_DIRECTION(normalize(position - PT_LEAVING_PLACE(surface)));
     // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
-    if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
-    return !SURFACE_OCCLUDED(start, direction, PT_REACH);
+    if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH, begin)) return false;
+    return !SURFACE_OCCLUDED_FROM(start, direction, begin, PT_REACH);
   }
   const float3 direction = PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));
 #if defined(MUTANT_FAR_END_RELATIVE)
-  return !SURFACE_OCCLUDED(start, direction, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
+  return !SURFACE_OCCLUDED_FROM(start, direction, begin, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
 #endif
-  return !SURFACE_OCCLUDED(start, direction, max(vertex_distance - PT_VERTEX_CLEARANCE, 0.f));
+  return !SURFACE_OCCLUDED_FROM(start, direction, begin, max(begin, vertex_distance - PT_VERTEX_CLEARANCE));
 }
 
 // The light a reconnected vertex at `position` sends (`radiance`) as `surface` takes it: its lobe's base colour / pi x
@@ -690,13 +700,26 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
   surface.view_direction = normalize(eye - position.xyz);
-  // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
+  if (!OnTracedGround(start_place)) {
+    if (previous) {
+      surface.face = FaceBefore(pixel);
+    } else {
+      surface.face = DrawnFaceOf(geo_normals[pixel]);
+    }
+  }
+  const bool drawn = any(surface.face.normal != 0.f);
+  // One sheet seen from behind, as TexelSurface's. Last frame's was kept turned and bent: not again.
+  if (drawn && !surface.face.plant && !previous) surface.normal = PT_KEPT_NORMAL(NrdNormal(surface.normal, surface.face.normal, surface.view_direction));
+  // [OURS OP-256]: where the draw gave no normal a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
   // Where it shines its lobes stand about the reflections' own normal (LobeNormal, rt_path.hlsli ReflectPixel), but its rays start
   // along the plane, or along the normal as it was drawn, never along the bent one. Last frame's normal was kept bent: not again.
   float3 leaving = surface.normal;
-  if (PtShines(surface)) {
+  if (drawn) {
+    // The bend about the drawn triangle, a plant's too, as the reflections' (PlaneKnown).
+    if (!previous && PtShines(surface)) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face.normal, surface.view_direction));
+  } else if (PtShines(surface)) {
     const float3 plane = previous ? SurfaceNormalBy(pixel, int2(width, height), position, neighbours, previous_view_projection, eye)
                                   : SurfaceNormalOf(pixel, position, neighbours);
     if (PlaneTrusted(position, plane, neighbours, true)) {
@@ -714,6 +737,12 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   surface.origin = OnTracedGround(start_place) ? start_place.xyz
                                                : position.xyz + ((planar || from_eye) ? leaving : surface.view_direction) * step_off;
   surface.behind = start_place.xyz - leaving * step_off;
+  if (drawn) {
+    surface.origin = surface.behind = start_place.xyz;  // the place; RayStart takes the step where a ray is made
+#if !defined(MUTANT_NO_FIRST_FACE_RULE)
+    surface.face_normal = surface.face.plant ? 0.f : surface.face.normal;  // the rule at every solid, shining or not
+#endif
+  }
   surface.view_depth = previous ? ClipOf(position.xyz, previous_view_projection).w : ClipOf(position.xyz, view_projection).w;
 #if defined(MUTANT_PREV_DEPTH_W)
   if (previous) surface.view_depth = position.w;  // tests only: the distance the positions hold
@@ -724,10 +753,12 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #if defined(PT_LAST_NUMBERS)
   // A pixel whose surface moved asks from where that surface is now, in today's scene, with last frame's normal: RTX Remix's
   // (dxvk-remix RtxdiApplicationBridge.slangh:1026-1050; its material is today's, here last frame's), until the draw names the triangle and Falcor's own hit is known.
-  if (PT_KEEPS_LAST_PLACE && previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin, NO_DRAWN_FACE))) {
+  if (PT_KEEPS_LAST_PLACE && previous && RAB_IsSurfaceValid(pt_today) && (pt_today_moved || SurfaceGone(position, surface.origin, surface.face))) {
     surface.position = pt_today.position;
     surface.origin = pt_today.origin;
     surface.behind = pt_today.behind;
+    surface.face = pt_today.face;
+    surface.face_normal = pt_today.face_normal;
     surface.view_direction = pt_today.view_direction;
   }
 #endif
@@ -890,9 +921,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     const float3 leaving_normal = (dot(ray_sample.outDirection, from.normal) < 0.f) ? -from.normal : from.normal;
     RayDesc ray;
-    ray.Origin = (dot(ray_sample.outDirection, from.normal) < 0.f) ? from.behind : from.origin;
+    ray.Origin = RayStart((dot(ray_sample.outDirection, from.normal) < 0.f) ? from.behind : from.origin, from.face, ray_sample.outDirection);
     ray.Direction = ray_sample.outDirection;
-    ray.TMin = 0.f;
+    ray.TMin = RayBegin(from.face, PATH_RAY_TMIN);
     ray.TMax = PT_REACH;
 #if defined(PT_LAB_IDENTITY)
     if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
@@ -914,9 +945,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     // Path-Traced Ambient's own sky (own_sky, read by the next frame's surfaces the screen shows): the first ray's, blocked
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
-    if (primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
+    if (primary && initial && PtClearOfFace(from, ray.Direction) && (!hit || query.CommittedRayT() > FirstRange())) {  // a black surface comes here without its lobe's test
       float3 first_sky;
-      EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), SkyCalibration(from.normal), from.normal, KeptShade(), first_sky);
+      EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), ray.TMin, SkyCalibration(from.normal), from.normal, KeptShade(), first_sky);
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.
       if (shiny) first_sky *= mirrored ? 0.f : (max(dot(ray.Direction, from.normal), 0.f) * (1.f / 3.14159265f) / ray_sample.outPdf);
       user_data.sky_sum += first_sky;
@@ -1005,7 +1036,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       bool open;
       if (shiny) {
         // Grass near the start blocks both skies, as it blocks the matte one's ray.
-        open = !PT_FIRST_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax);
+        open = !PT_FIRST_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax, ray.TMin);
         float3 matte_sky;
         PtSkies(from, ray.Direction, matte_sky, sky);
         if (mirrored) {
@@ -1016,7 +1047,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           sky = select(both > 0.f, (shares.matte * matte_sky + shares.shine * sky) / both, 0.f);
         }
       } else {
-        open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
+        open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, ray.TMin, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)

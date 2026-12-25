@@ -30,7 +30,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     const uint2 packed = PackGiSurface(surface_normal[texel].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
                                        guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
     gi_surfaces[REUSE_SET][texel] = packed;
-    surface = GiSurface(surface_origins[REUSE_SET][texel], packed, false);
+    const float4 start = surface_origins[REUSE_SET][texel];
+    surface = GiSurface(start, packed, DrawnFaceAt(int2(pixel), start), false);
   }
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {

@@ -287,7 +287,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     if (met == surfaces) {
       float3 sky;
-      if (!hit && EscapedSky(throughput, 1u, ray.Origin, PT_SKY_DIRECTION(direction), ray.TMax, 0.f, behind ? -from.normal : from.normal, KeptShade(), sky)) {
+      if (!hit && EscapedSky(throughput, 1u, ray.Origin, PT_SKY_DIRECTION(direction), ray.TMax, 0.f, 0.f, behind ? -from.normal : from.normal, KeptShade(), sky)) {
         reservoir.radiance = sky * reservoir.odds;
       }
       return;

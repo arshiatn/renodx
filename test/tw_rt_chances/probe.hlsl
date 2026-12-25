@@ -91,7 +91,7 @@ float Claim(float3 direction) {
   return max(dot(axis, direction), 0.f) / 3.14159265f;  // what its callers count on: no function of its own
 #elif defined(CASE_BOUNCE)
   // The lobe ReSTIR GI weighs the direction by, its normal through the texel's packed surface.
-  return GiLobe(GiSurface(positions[uint2(2, 2)], PackGiSurface(DrawnNormal(), 1.f, 1.f, 0.f), false), direction).x;
+  return GiLobe(GiSurface(positions[uint2(2, 2)], PackGiSurface(DrawnNormal(), 1.f, 1.f, 0.f), NO_DRAWN_FACE, false), direction).x;
 #elif defined(CASE_LEAF)
   return RAB_SurfaceEvaluateBrdfPdf(Leaf(), direction);
 #elif defined(CASE_LOBE)

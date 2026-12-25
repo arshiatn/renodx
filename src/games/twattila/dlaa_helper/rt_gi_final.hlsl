@@ -109,7 +109,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
 #endif
   if (RTXDI_IsValidGIReservoir(reservoir)) {
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
-    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, direction, sample_distance)) arriving = 0.f;
+    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, reservoir.position, SHADE_RAY_OFFSET)) arriving = 0.f;
   }
   // Before the own path's sample comes in, on the light with the surface's colour, only where the history is full and in groups
   // that lie whole in the bounce [REF restir_gi_final_shading.comp.slang:105, :341-342]. A blocked sample counts, with light 0.
