@@ -1082,7 +1082,7 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   Card whole(device, paths, SIZE, CELLS);
   const Got shipped = judge(&whole, {}, false);
   Report(shipped.outside == 0 && shipped.held > 5000, "F5 the history is the processor's step, L14 with the march's own last camera (the trace's is another)");
-  const Change sun_bound = {"last.a = (shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f;", "last.a *= KeptShare(last.a, now.a);"};
+  const Change sun_bound = {"last.a = max((shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f, 0.f);", "last.a *= KeptShare(last.a, now.a);"};
   const Change last_rows = {"{march_last_rows[0], march_last_rows[1], (float4)0.f, march_last_rows[2]};", "{previous_view_projection[0], previous_view_projection[1], (float4)0.f, previous_view_projection[3]};"};
   Caught(judge(&whole, {.name = "sun_bound_on_plain_share", .march = {sun_bound}}, false).outside > 16, "F5 the bound on the plain share");
   Caught(judge(&whole, {.name = "bound_on_real_torches", .march = {{"if ((march_bits & 4u) == 0u) last.rgb", "last.rgb"}}}, false).outside > 16, "F5 the bound on real torches");
@@ -1393,7 +1393,7 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   short_list.lights = short_list.lights_last = 128;
   fault({}, "L1 the list cut at 128", short_list, {.frames = 1024}, thick_truth);
   fault({.name = "torches_out_of_the_weight", .cells = {{"const float weight = target * (float)listed_lights;", "const float weight = target;"}}}, "L1 the number of torches left out of the weight", still, {.frames = 1024}, thick_truth);
-  fault({.name = "no_random_start", .cells = {{"min((uint)(Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights), listed_lights - 1u);", "0u;"}}}, "L1 strides without a random start", still, {.frames = 1024}, thick_truth);
+  fault({.name = "no_random_start", .cells = {{"first = Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights;", "first = 0.f;"}}}, "L1 strides without a random start", still, {.frames = 1024}, thick_truth);
   fault({.name = "weight_of_another_cell", .march = {{"* pick.weight * TorchFogLeft(", "* UnpackFogPick(fog_picks[1][FogCellIndex(uint3(clamp(found + float3(3.f, 0.f, 0.f), 0.f, size - 1.f)))]).weight * TorchFogLeft("}}}, "L1 another cell's weight", still, {.frames = 1024}, thick_truth);
   fault({.name = "no_fog_on_the_lights_way", .march = {{"pick.weight * TorchFogLeft(true, FogLampPoint(torch, at, pick.uv), at));", "pick.weight);"}}}, "L1 the fog between torch and step left out of the light", still, {.frames = 1024}, thick_truth);
 
@@ -1628,7 +1628,7 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
     std::string first;
   };
   // `torches`: of the 80, this many at a time; one goes and one comes in each frame, and the list's order changes.
-  const auto judge = [&](const Build& build, uint32_t torches, bool whole_stride, bool early_last) {
+  const auto judge = [&](const Build& build, uint32_t torches, bool early_last) {
     Card::Kernels kernels = card.Make(build);
     Got got;
     std::vector<uint32_t> order(torches);
@@ -1660,7 +1660,7 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
       shot.plane = {1.f, 0.f, 0.f, static_cast<float>(sheet)};
       card.Run(&kernels, shot, early_last);
 
-      cells_reference::Frame frame = {.size = CELLS, .frame = shot.frame, .far_plane = FAR_PLANE, .unit = DIFFUSE_SCALE, .history = shot.picks_hold, .whole_stride = whole_stride, .last_to_now = last_to_now};
+      cells_reference::Frame frame = {.size = CELLS, .frame = shot.frame, .far_plane = FAR_PLANE, .unit = DIFFUSE_SCALE, .history = shot.picks_hold, .last_to_now = last_to_now};
       const auto rows_of = [&](const Camera& of) {
         const Rows rows = of.Registers(camera.eye);
         cells_reference::Camera cells = {.near_plane = NEAR_PLANE};
@@ -1720,16 +1720,17 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
   };
   const auto say = [](const Got& got) { return std::format("{} of 6144 picks differ, {} left out, {} hidden{}{}", got.wrong, got.unsure, got.hidden, got.first.empty() ? "" : "; ", got.first); };
   const Build base = {.name = "sixteen_slices", .slices = 16};
-  const Got even_stride = judge(base, 64, false, false);
+  const Got even_stride = judge(base, 64, false);
   Report(even_stride.wrong == 0 && even_stride.unsure * 20 <= 6144 && even_stride.hidden > 20, "L9 64 torches, a stride of 2: " + say(even_stride));
-  const Got forty = judge(base, 40, false, false);
+  const Got forty = judge(base, 40, false);
   Report(forty.wrong == 0 && forty.unsure * 20 <= 6144, "L9 40 torches, a stride of 1.25 as in RTXDI: " + say(forty));
-  if (forty.wrong != 0) std::printf("INFO L9 against a copy whose stride is cut to 1: %s\n", say(judge(base, 40, true, false)).c_str());
-  const auto fault = [&](const std::string& name, const Changes& cells, const std::string& what) {
-    const Got got = judge({.name = name, .cells = cells, .slices = 16}, 64, false, false);
+  const auto fault = [&](const std::string& name, const Changes& cells, const std::string& what, uint32_t torches = 64) {
+    const Got got = judge({.name = name, .cells = cells, .slices = 16}, torches, false);
     Caught(got.wrong > 16, "L9 " + what + ": " + say(got));
   };
-  Caught(judge(base, 64, false, true).wrong > 16, "L9 last frame's picks from before its neighbours");
+  Caught(judge(base, 64, true).wrong > 16, "L9 last frame's picks from before its neighbours");
+  fault("whole_stride", {{"stride = (float)listed_lights / (float)candidates;", "stride = (float)(listed_lights / candidates);"}}, "40 torches, the stride cut to 1", 40);
+  fault("whole_start", {{"first = Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights;", "first = floor(Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights);"}}, "40 torches, the start cut to a whole number", 40);
   fault("neighbour_rounded", {{"int3(float3(id) + away * FOG_NEIGHBOUR_REACH)", "int3(round(float3(id) + away * FOG_NEIGHBOUR_REACH))"}}, "a neighbour rounded, not cut");
   fault("hidden_last_pick", {{"torch < listed_lights && other.seen && other.weight > 0.f", "torch < listed_lights && other.weight > 0.f"}}, "a hidden last pick counted");
   fault("gone_torch_counted", {{"    if (torch != NO_LISTED_LIGHT && torch < listed_lights", "    if (other.torch != FOG_NO_TORCH && torch == NO_LISTED_LIGHT) pick.count += other.count;\n    if (torch != NO_LISTED_LIGHT && torch < listed_lights"}}, "a gone torch's count");

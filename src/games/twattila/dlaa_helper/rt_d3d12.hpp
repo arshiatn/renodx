@@ -2998,6 +2998,7 @@ class RtScene12 {
     fog_cells_ = {};
     fog_cells_frame_ = UINT32_MAX;
     fog_cells_refused_ = UINT32_MAX;
+    fog_march_refused_ = false;
     tint_.Reset();
     ResetLateTextures();
     late_rays_.Reset();
@@ -6956,6 +6957,8 @@ class RtScene12 {
     // reaches it).
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
+      fog_cells_refused_ = UINT32_MAX;
+      fog_march_refused_ = false;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
@@ -16385,8 +16388,8 @@ class RtScene12 {
     return false;
   }
   // The fog march's light cells (rt_fog_cells.hlsli), `cells` across and down and FOG_CELL_SLICES deep: two sets of picks, two of keys.
-  // Another size: made again. False: no memory or too little of it free, by EnsurePt's rule (said once, tried again for fewer cells or a
-  // new set).
+  // Another size: made again. False: no memory or too little of it free, by EnsurePt's rule (said once, tried again for fewer cells, a
+  // new set or a new scene).
   bool EnsureFogCells(const std::array<uint32_t, 2>& cells) {
     if (fog_cells_ == cells) return true;
     const uint32_t count = cells[0] * cells[1] * FOG_CELL_SLICES;
@@ -19754,22 +19757,7 @@ class RtScene12 {
                                               : smoke_light_auto_);
     // NVIDIA's fog march (v81), its pipeline and the last frame's copy made at its first request.
     bool march = version >= dlaa_bridge::RT_FOG_MARCH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0
-                 && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_march_ && !fog_march_failed_;
-    if (march && !fog_march_last_) {
-      const D3D12_RESOURCE_DESC size = fog_march_->GetDesc();
-      const D3D12_SHADER_RESOURCE_VIEW_DESC last_view = {.Format = size.Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
-                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                         .Texture2D = {.MipLevels = 1}};
-      march = (fog_march_pipeline_ || (dxr12_ ? MakePso(std::data(RT_FOG_MARCH_OMM), std::size(RT_FOG_MARCH_OMM), &fog_march_pipeline_)
-                                              : MakePso(std::data(RT_FOG_MARCH), std::size(RT_FOG_MARCH), &fog_march_pipeline_)))
-              && Texture(size.Format, &fog_march_last_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 1, 0, {static_cast<UINT>(size.Width), size.Height});
-      if (march) {
-        device_->CreateShaderResourceView(fog_march_last_.Get(), &last_view, Descriptor(FOG_MARCH_LAST));
-      } else {
-        fog_march_failed_ = true;
-        slow_report_ += std::format("{}[TW ray tracing] Fog Light: the fog march could not be made: the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"));
-      }
-    }
+                 && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_march_ && !fog_march_failed_ && !fog_march_refused_;
     // Its torches: real ones, from the light cells, of 16 render pixels a side at Ultra, 32, 64 and 128 below [NV: dxvk-remix a437ee8
     // rtx_global_volumetrics.cpp:202-208]. The game's own have the older pass until the march knows them.
     bool march_torches = false;
@@ -19781,6 +19769,23 @@ class RtScene12 {
       if (march_torches) {
         fog_cells_wanted_ = frame;
         march = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0 && MakeFogCellPasses() && EnsureFogCells(fog_cells);
+      }
+    }
+    // After the cells: a march they have no room for must not have it made and given back in every frame.
+    if (march && !fog_march_last_) {
+      const D3D12_RESOURCE_DESC size = fog_march_->GetDesc();
+      const D3D12_SHADER_RESOURCE_VIEW_DESC last_view = {.Format = size.Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                         .Texture2D = {.MipLevels = 1}};
+      const bool pipeline = fog_march_pipeline_ || (dxr12_ ? MakePso(std::data(RT_FOG_MARCH_OMM), std::size(RT_FOG_MARCH_OMM), &fog_march_pipeline_)
+                                                           : MakePso(std::data(RT_FOG_MARCH), std::size(RT_FOG_MARCH), &fog_march_pipeline_));
+      march = pipeline && Texture(size.Format, &fog_march_last_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 1, 0, {static_cast<UINT>(size.Width), size.Height});
+      if (march) {
+        device_->CreateShaderResourceView(fog_march_last_.Get(), &last_view, Descriptor(FOG_MARCH_LAST));
+      } else {
+        fog_march_failed_ = !pipeline;
+        fog_march_refused_ = pipeline;
+        slow_report_ += std::format("{}[TW ray tracing] Fog Light: the fog march could not be made: the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"));
       }
     }
     if (march) textures.emplace_back(fog_march_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -25663,8 +25668,9 @@ class RtScene12 {
   bool fog_march_ran_ = false;
   ComPtr<ID3D12PipelineState> fog_march_pipeline_;
   bool fog_march_failed_ = false;
+  bool fog_march_refused_ = false;  // no room for the last frame's copy (until a new scene or Close)
   // Its light cells (rt_fog_cells.hlsli): across and down (0: none), the last frame that ran them, that asked for them, the fewest there
-  // was no room for (until Close); the passes in their order.
+  // was no room for (until a new scene or Close); the passes in their order.
   std::array<ComPtr<ID3D12Resource>, 2> fog_picks_;
   std::array<ComPtr<ID3D12Resource>, 2> fog_keys_;
   std::array<uint32_t, 2> fog_cells_ = {};

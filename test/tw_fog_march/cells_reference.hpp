@@ -9,7 +9,7 @@
 // - the walk turns away from the lamp's point as the cell's own random point sees it, the one its ray went to (first: as the middle sees it);
 // - the far end is the last slice's, near plane + 2000 (first: 2000, 0.3 m short, which cut the end into the slice before);
 // - the candidates' way through the list is read from the original: a start and a stride with fractions, both cut only for the number
-//   [NV: RTXDI ResamplingFunctions.slangh:2057-2093]; `whole_stride` is the shader's reading of 12-25, for the test's words alone.
+//   [NV: RTXDI ResamplingFunctions.slangh:2057-2093]; the shader follows it since.
 #pragma once
 
 #include <algorithm>
@@ -97,7 +97,6 @@ struct Frame {
   double unit = 1.;         // sun[2].w
   bool history = false;     // false: first frame, new size, reset or camera cut
   bool ends_at_near = true;   // the walk's line also ends at the near plane, as the shader's (the design names the sides and the far plane)
-  bool whole_stride = false;
   std::vector<Torch> torches;
   std::vector<uint32_t> last_to_now;  // last frame's number -> this frame's, NONE: gone
   std::array<int, 2> shuffle = {};    // 0 to 3 an axis
@@ -241,7 +240,7 @@ class Passes {
     if (torches == 0) return pick;
     const Vector place = Point(cell);
     const uint32_t looks = std::min(CANDIDATES, torches);
-    const double stride = in_.whole_stride ? (torches / looks) : (static_cast<double>(torches) / looks);
+    const double stride = static_cast<double>(torches) / looks;
     double at = Draw(cell, KIND_PICK + 3u) * torches;
     double sum = 0.;
     for (uint32_t look = 0; look < looks; ++look, at += stride) {

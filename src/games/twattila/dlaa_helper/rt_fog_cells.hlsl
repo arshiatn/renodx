@@ -116,7 +116,8 @@ void FinishPick(inout FogPick pick, float sum) {
 }
 
 #if defined(FOG_CELLS_TRACED)
-// What a cell's own way of picking gives the torch of `pick` at its point `at`, a hidden one nothing.
+// What another cell's way of picking gives the torch of `pick` at its point `at`, a hidden one nothing. The cell's own pick needs no ray
+// [NV: ResamplingFunctions.slangh:1894-1895, :1986-1987].
 float TargetSeen(FogPick pick, float3 at) {
   const ListedLight torch = ListedLightOf(pick.torch, false);
   const float target = Luminance(FogLightOn(torch, at, pick.uv));
@@ -135,12 +136,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 at = CellPointNow(id);
   const uint candidates = min(FOG_CANDIDATES, listed_lights);
   if (candidates != 0u) {
-    const uint stride = listed_lights / candidates;
-    const uint first = min((uint)(Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights), listed_lights - 1u);
+    // Even steps over the whole list, the start and the step with their fractions [NV: ResamplingFunctions.slangh:2059-2093].
+    const float first = Random(uint4(seed, frame, DIM_FOG_CELL + 3u)) * (float)listed_lights;
+    const float stride = (float)listed_lights / (float)candidates;
     float sum = 0.f;
     [loop]
     for (uint candidate = 0u; candidate < candidates; ++candidate) {
-      const uint torch = (first + candidate * stride) % listed_lights;
+      const uint torch = (uint)(first + (float)candidate * stride) % listed_lights;
       const float2 uv = float2(Random(uint4(seed, frame, DIM_FOG_CELL + 4u + candidate * 3u)), Random(uint4(seed, frame, DIM_FOG_CELL + 5u + candidate * 3u)));
       const float target = Luminance(FogLightOn(ListedLightOf(torch, false), at, uv));
       const float weight = target * (float)listed_lights;
@@ -210,7 +212,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint own_count = pick.count;
       const bool taken = Join(pick, sum, other, at, Random(uint4(seed, frame, DIM_FOG_CELL_REUSE)));
       if (pick.torch != FOG_NO_TORCH) {
-        const float own = TargetSeen(pick, at);
+        const float own = pick.target;
         const float theirs = TargetSeen(pick, CellPoint(uint3(last_cell), frame - 1u, march_last_eye, march_last_rows[0], march_last_rows[1], march_last_rows[2], fog_cells_last_near));
         const float chances = own * (float)own_count + theirs * (float)other.count;
         pick.weight = (pick.target > 0.f && chances > 0.f) ? sum * (taken ? theirs : own) / (chances * pick.target) : 0.f;
@@ -249,7 +251,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   FinishPick(pick, sum);
 #if defined(FOG_CELLS_TRACED)
   if (pick.torch != FOG_NO_TORCH) {
-    const float own = TargetSeen(pick, at);
+    const float own = pick.target;
     float picker = own;
     float chances = own * (float)own_count;
     [loop]

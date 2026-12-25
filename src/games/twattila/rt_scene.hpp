@@ -3543,7 +3543,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Fog Light",
           .section = section,
-          .tooltip = "How torches and the sun light the fog. Fog: finer shafts and every torch near you, costs more.",
+          .tooltip = "How torches and the sun light the fog. Fog: finer shafts and every torch near you, costs more. Needs Real torches so far.",
           .labels = {"Simple", "Fog"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->fog_shadows != 0.f; },
           .is_visible = [sliders] { return internal::fog_shadows_installed && internal::host.fog_march && sliders->fog_shadows != 0.f; },

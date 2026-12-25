@@ -1127,6 +1127,10 @@ static bool OldFogKeepsFarTorches(Scene* scene) {
   bool ok = asked != nullptr && (asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u && (asked->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u && asked->air_lights == 2u;
   const auto& sent = bridge_api::bridge.shared->rt_air_lights;
   ok = ok && sent[0].place[0] == 50.f && sent[0].reach == 4.f && sent[0].colour[0] == 90.f && sent[1].place[0] == 40.f && cut.fog_lights;
+  // Real torches bring Torch Brightness along, as those within the row do.
+  RunFrame(scene, {.lights = past, .real = true, .brightness = 2.f});
+  const FrameOut bright = RunFrame(scene, {.lights = past, .real = true, .brightness = 2.f});
+  ok = ok && Asked(bright, 1) != nullptr && Asked(bright, 1)->air_lights == 2u && sent[0].place[0] == 50.f && sent[0].colour[0] == 180.f && sent[1].colour[0] == 4.f;
   scene->settings.light_range = 0.f;
   RunFrame(scene, {.lights = past});
   const FrameOut whole = RunFrame(scene, {.lights = past});

@@ -37,9 +37,9 @@ RWTexture2D<float4> march : register(u6, space4);     // rgb the torches' mean l
 
 static const float MARCH_SKIP = 2.f;           // metres a shadow ray leaves out at its start [NV: fog_raymarch.comp.hlsl:103]
 static const float MARCH_SUN_RANGE = 10000.f;  // metres toward the sun [NV: fog_common.h:335]
-static const float MARCH_NO_FOG = 1e-4f;       // the most fog a ray may hold and still count as one without
+static const float MARCH_NO_FOG = 1e-4f;       // the most fog a ray may hold and still count as one without [OURS: a fortieth of an 8-bit step; hers has no near end]
 static const float MARCH_NO_DATA = -1.f;        // the sun's share of a texel without a value
-static const float MARCH_KEEPS = 0.92f;        // of the last frame [NV: renderer.hpp:1003]
+static const float MARCH_KEEPS = 0.92f;        // of the last frame [NV: renderer.hpp:998]
 static const float MARCH_HIGHEST = 60000.f;    // room in a half float [NV: fog_raymarch.comp.hlsl:315]
 static const float3 MARCH_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
 
@@ -293,7 +293,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             // game's own torches, a sum without chance; real ones are picked by chance (no bound) [NV: RTX Remix averages its picks without one].
             const float shown_now = 0.2f + 0.8f * now.a;
             const float shown_last = 0.2f + 0.8f * last.a;
-            last.a = (shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f;
+            last.a = max((shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f, 0.f);  // her floor [NV: fog_raymarch.comp.hlsl:375]; under 0 is "no value" here
             if ((march_bits & 4u) == 0u) last.rgb *= KeptShare(dot(last.rgb, MARCH_LUMINANCE), dot(now.rgb, MARCH_LUMINANCE));
             now = lerp(now, last, MARCH_KEEPS * (1.f - 0.75f * saturate(length(moved) * 0.5f / 8.f)));
           }

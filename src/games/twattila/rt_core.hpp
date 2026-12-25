@@ -6369,7 +6369,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
               .place = {light.light[0], light.light[1], light.light[2]}, .reach = light.light[3], .kind = static_cast<uint32_t>(light.falloff)});
           if (!light.shadows_only) {
             air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0], light.colour[1], light.colour[2], static_cast<float>(light.falloff)};
-            std::copy_n(light.colour.begin(), 3, sent.colour);
+            for (size_t channel = 0; channel < 3; ++channel) sent.colour[channel] = light.colour[channel] * torch_brightness;
           }
         }
         air[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(end - brightest.begin())), runtime.settings.light_glow};

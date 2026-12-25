@@ -156,7 +156,9 @@ $mutants = @(
   @{ N = 77; Gate = 24; File = 'rt_core.hpp'; What = 'the march bound by the answer alone'; Anchor = 'internal::host.fog_march && runtime.fog_march_frame == runtime.frame &&'
      Edit = 'internal::host.fog_march && (runtime.fog_march_frame == runtime.frame || tw_host_mutant == 77) &&' },
   @{ N = 78; Gate = 25; File = 'rt_core.hpp'; What = 'the far torches sent and not asked for'; Anchor = '(lights || runtime.air_apart || (fog_march_ask'
-     Edit = '(lights || (runtime.air_apart && tw_host_mutant != 78) || (fog_march_ask' }
+     Edit = '(lights || (runtime.air_apart && tw_host_mutant != 78) || (fog_march_ask' },
+  @{ N = 79; Gate = 25; File = 'rt_core.hpp'; What = 'the far torches without Torch Brightness'; Anchor = 'sent.colour[channel] = light.colour[channel] * torch_brightness;'
+     Edit = 'sent.colour[channel] = light.colour[channel] * (tw_host_mutant == 79 ? 1.f : torch_brightness);' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
