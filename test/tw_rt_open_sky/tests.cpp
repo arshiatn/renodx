@@ -99,8 +99,8 @@
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
 // 19. The occlusion where no ray draws the reflection (NVIDIA's ray: RTXPT v1.9.0 RTAOTrace.hlsl:63-93, one cosine-weighted ray round the
 //    normal, 50 m): upright armour 1.5 m, a wall 4 m and 15 m over open ground, ground 15 m and 60 m before a wall 10 m high and
-//    at the foot of an endless one, each seen 35 degrees from above, against closed forms, the same at every roughness. A
-//    direction's two parts in the surface are even over a disk: ground h below an upright surface takes the segment beyond h / 50.
+//    at the foot of an endless one, each seen 35 degrees from above, against closed forms, the same at every roughness, in the
+//    player's kernel and in the exact picture's (rt_reference.cs_6_5.hlsl REF_REFLECT). A direction's two parts in the surface are even over a disk: ground h below an upright surface takes the segment beyond h / 50.
 //    CONTROLs: MUTANT_REFLECT_OCCLUSION_LOBE (50 m along the reflection) misses every upright cell, a reach of 10 m every
 //    upright place and shipped 50 m nowhere.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
@@ -3443,6 +3443,8 @@ int main(int argc, char** argv) {
     Pass along_reflection;
     CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &occlusion));
     CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"MUTANT_REFLECT_OCCLUSION_LOBE"}, &along_reflection));
+    Pass exact_picture;
+    CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture));
     const ComPtr<ID3D12Resource> places_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
     const ComPtr<ID3D12Resource> facing_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
     const ComPtr<ID3D12Resource> material_texture = texture(SPAN, CELL, DXGI_FORMAT_R32_FLOAT);
@@ -3450,6 +3452,7 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> share_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16_FLOAT);
     const ComPtr<ID3D12Resource> light_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16B16A16_FLOAT);
     bool shipped_holds = true;
+    bool exact_picture_holds = true;
     std::array<size_t, 2> upright_missed = {};  // the lobe's cells, the 10 m reach's
     size_t upright_cells = 0;
     for (const Place& place : occluded_places) {
@@ -3527,7 +3530,50 @@ int main(int argc, char** argv) {
         }
         std::printf("\n");
       }
+      // One slice of the exact picture's, from the player's start: the open rays over the rays.
+      constexpr uint32_t REF_SAME_START = 1;
+      constexpr uint32_t EXACT_SAMPLES = 64;
+      const ComPtr<ID3D12Resource> sums_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const std::vector<std::array<float, 4>> no_sums(texels.size(), {0.f, 0.f, 0.f, 0.f});
+      fill(sums_texture.Get(), no_sums.data(), 16);
+      CHECK(execute());
+      bind_pass(&exact_picture, {{"scene", place_scene.tlas.Get()},
+                                 {"position_pool", place_scene.vertices.Get()},
+                                 {"positions", places_texture.Get()},
+                                 {"sun", eye_texture.Get()},
+                                 {"guide_normals", facing_texture.Get()},
+                                 {"guide_roughness", material_texture.Get()},
+                                 {"ref_group_sum", sums_texture.Get()}});
+      set_uint(&exact_picture, "Settings", "width", SPAN);
+      set_uint(&exact_picture, "Settings", "height", CELL);
+      set_uint(&exact_picture, "Paths", "path_flags", OCCLUSION_AND_GUIDES);
+      set_float(&exact_picture, "Paths", "reflection_range", static_cast<float>(REACH));
+      set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START);
+      set_uint(&exact_picture, "Reference", "ref_a", EXACT_SAMPLES);
+      set_uint(&exact_picture, "Reference", "ref_d", EXACT_SAMPLES);
+      set_uint(&exact_picture, "Reference", "ref_f", SPAN);
+      set_uint(&exact_picture, "Reference", "ref_g", CELL);
+      CHECK(dispatch(&exact_picture, SPAN, CELL));
+      const std::vector<uint8_t> sums = read(sums_texture.Get(), 16);
+      std::array<Stats, 6> exact_cells = {};
+      for (uint32_t y = 1; y < CELL - 1; ++y) {
+        for (uint32_t x = 0; x < SPAN; ++x) {
+          if (x % CELL == 0 || x % CELL == CELL - 1) continue;
+          std::array<float, 4> sum;
+          std::memcpy(sum.data(), sums.data() + (((size_t{y} * SPAN) + x) * 16), 16);
+          exact_cells[x / CELL].Add((sum[1] > 0.f) ? (sum[0] / sum[1]) : -1.0);
+        }
+      }
+      std::printf("   19 %s, the exact picture's kernel:", place.name);
+      for (size_t column = 0; column < materials.size(); ++column) {
+        const bool holds = std::abs(exact_cells[column].Mean() - expected) <= 4.0 * exact_cells[column].Error() + 1e-3;
+        exact_picture_holds = exact_picture_holds && holds;
+        std::printf(" r %.2f %.4f%s", materials[column], exact_cells[column].Mean(), holds ? "" : "*");
+      }
+      std::printf("\n");
     }
+    std::printf("%s 19 the exact picture's kernel: every cell the closed form's%s\n", exact_picture_holds ? "PASS" : "FAIL", exact_picture_holds ? "" : " (NOT: *)");
+    failures += exact_picture_holds ? 0 : 1;
     const bool lobe_missed = upright_missed[0] == upright_cells;
     const bool reach_missed = upright_missed[1] == upright_cells;
     std::printf("%s 19 the occlusion round the normal: every cell the closed form's%s\n", shipped_holds ? "PASS" : "FAIL", shipped_holds ? "" : " (NOT: *)");
