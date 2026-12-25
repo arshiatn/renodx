@@ -397,6 +397,13 @@ struct Operand {
   bool relative = false;
   std::array<uint32_t, 2> index = {};
   std::array<uint32_t, 4> values = {};  // an immediate's (a scalar's for every component)
+
+  // The component a source reads for its instruction's component `component`.
+  [[nodiscard]] uint32_t Component(uint32_t component) const {
+    if (mode == 1) return (select >> (2 * component)) & 3;
+    if (mode == 2) return select & 3;
+    return component;
+  }
 };
 
 // An operand at `at` (before `end`); its length 0: malformed.

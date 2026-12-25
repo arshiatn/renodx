@@ -1,5 +1,10 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Sparks and embers below 100 % (2026-12-25; built only, not run in game)
+
+- Fixed: with DLSS, FSR or XeSS below 100 %, the smallest **sparks and embers** came out up to three times too big and too bright.
+  They have their size of 100 % now, and the thinnest ones their brightness too.
+
 ### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
 
 - Fixed: **the guide holds the blur alone.** The game's first depth of field pass also moves the picture by the heat haze over fires;

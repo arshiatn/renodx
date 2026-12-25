@@ -24,6 +24,8 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
   [SVGF_LICENSE.txt]
 - The nested maps of the smoke's shadows without rays: after NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION,
   MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
+- The size and brightness of the smallest sparks below 100 % (Warhammer I to III, Troy, Pharaoh): after NVIDIA's RTX Remix,
+  Copyright (c) 2026 NVIDIA CORPORATION, MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
 - Ray march of the screen-space reflections: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, Inc.,
   MIT License. Changed by this mod. [FFX_SSSR_LICENSE.txt]
 - The AMD FidelityFX choice of those reflections and its denoiser: AMD FidelityFX SDK 1.1.4 (SSSR), Copyright (C) 2024

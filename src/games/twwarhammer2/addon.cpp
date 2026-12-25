@@ -54,6 +54,7 @@
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/old_addon_files.hpp"
+#include "../twattila/particle_size.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/smoke_map.hpp"
@@ -2825,7 +2826,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true,
-                                               .smaa = true, .cmaa2 = true, .detours = true}),
+                                               .smaa = true, .cmaa2 = true, .detours = true, .remix_particles = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3066,6 +3067,8 @@ bool AttachAddon() {
   renodx::utils::command_action::Register(
       LowFogRays::OnDraw, {.shader_hash = LowFogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   reshade::register_event<reshade::addon_event::destroy_device>(LowFogRays::OnDestroyDevice);
+  // Before the smoke's capture: they find our shader bound.
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x1FC776EF, 0xC3300B96}, &twattila::view_share::FrameShare);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   // The Debug View's Screen-Space AO: before every other sun draw hook (they replace the AO the draw reads). No AO pass hook
   // keeps it here (the game's AO is compute line sweeps).
@@ -3163,6 +3166,7 @@ void DetachAddon() {
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
+  twattila::particle_size::Uninstall();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   twattila::light_bounce::Uninstall();

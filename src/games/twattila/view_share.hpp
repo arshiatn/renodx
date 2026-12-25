@@ -217,12 +217,7 @@ inline Source CameraRegister(const Reflection& reflection, uint32_t reg) {
   return Source::UNKNOWN;
 }
 
-// The component a source operand reads for its instruction's component `component`.
-inline uint32_t SourceComponent(const Operand& operand, uint32_t component) {
-  if (operand.mode == 1) return (operand.select >> (2 * component)) & 3;
-  if (operand.mode == 2) return operand.select & 3;
-  return component;
-}
+inline uint32_t SourceComponent(const Operand& operand, uint32_t component) { return operand.Component(component); }
 
 // A mad whose two written components take immediates (`a0`, `a1`) x and (`b0`, `b1`) +: its first two components
 // (`more`: it may write others too).
@@ -1054,58 +1049,38 @@ constexpr auto OnCommand = []<typename Context>(Context& command) -> renodx::uti
   if constexpr (COMPUTE) {
     if (!frame_history::tonemapped.load(std::memory_order_relaxed)) values = {frame_x, frame_y, frame_x, frame_y};
   } else {
-    D3D11_VIEWPORT viewport = {};
-    UINT viewport_count = 1;
-    native->RSGetViewports(&viewport_count, &viewport);
-    ComPtr<ID3D11RenderTargetView> target;
-    ComPtr<ID3D11DepthStencilView> depth;
-    native->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
-    ComPtr<ID3D11Resource> resource;
-    if (target) {
-      target->GetResource(resource.GetAddressOf());
-    } else if (depth) {
-      depth->GetResource(resource.GetAddressOf());
-    }
-    if (ComPtr<ID3D11Texture2D> texture; resource && SUCCEEDED(resource.As(&texture)) && viewport_count != 0) {
-      D3D11_TEXTURE2D_DESC desc = {};
-      texture->GetDesc(&desc);
-      // Only a viewport the render scale made (at the target's corner, its render share): a small view's own (a
-      // portrait at an offset, a full one after DLSS) is whole.
-      const float width = static_cast<float>(desc.Width);
-      const float height = static_cast<float>(desc.Height);
-      if (viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f && std::abs(viewport.Width - (width * frame_x)) <= 1.5001271f
-          && std::abs(viewport.Height - (height * frame_y)) <= 1.5003952f) {
-        if (reads->whole) {
-          // As at 100%: its region reads take the frame's share, its readers (whole textures) the draw's out.
-          UINT scissor_count = 0;
-          native->RSGetScissorRects(&scissor_count, nullptr);
-          whole_draw = {.viewport = viewport, .scissor_bound = scissor_count != 0};
-          if (whole_draw.scissor_bound) {
-            scissor_count = 1;
-            native->RSGetScissorRects(&scissor_count, &whole_draw.scissor);
-            const D3D11_RECT scissor = {.right = static_cast<LONG>(desc.Width), .bottom = static_cast<LONG>(desc.Height)};
-            native->RSSetScissorRects(1, &scissor);
-          }
-          const D3D11_VIEWPORT whole = {.Width = width, .Height = height, .MinDepth = viewport.MinDepth, .MaxDepth = viewport.MaxDepth};
-          native->RSSetViewports(1, &whole);
-          Bind(native, values, reshade::api::pipeline_stage::pixel_shader);
-          // Put back at finalize: also when a later callback leaves the draw out (bypass runs no post callback; the AO
-          // blurs under Path-Traced Ambient, rt_scene.hpp OnAmbientBlurDraw).
-          return {
-              .post_data = &whole_draw,
-              .finalize_callback = [](Context& drawn, const void* data) {
-                auto* context = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
-                renodx::utils::directx::TryNativeFromReShadeProxy(&context);
-                if (context == nullptr) return;
-                const auto& replaced = *static_cast<const WholeDraw*>(data);
-                context->RSSetViewports(1, &replaced.viewport);
-                if (replaced.scissor_bound) context->RSSetScissorRects(1, &replaced.scissor);
-              },
-          };
+    if (const auto scaled = frame_history::RenderScaleDraw(native, {frame_x, frame_y}); scaled.has_value()) {
+      const auto& [viewport, width, height] = *scaled;
+      if (reads->whole) {
+        // As at 100%: its region reads take the frame's share, its readers (whole textures) the draw's out.
+        UINT scissor_count = 0;
+        native->RSGetScissorRects(&scissor_count, nullptr);
+        whole_draw = {.viewport = viewport, .scissor_bound = scissor_count != 0};
+        if (whole_draw.scissor_bound) {
+          scissor_count = 1;
+          native->RSGetScissorRects(&scissor_count, &whole_draw.scissor);
+          const D3D11_RECT scissor = {.right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)};
+          native->RSSetScissorRects(1, &scissor);
         }
-        values[0] = std::clamp(viewport.Width / width, 0.f, 1.f);
-        values[1] = std::clamp(viewport.Height / height, 0.f, 1.f);
+        const D3D11_VIEWPORT whole = {.Width = width, .Height = height, .MinDepth = viewport.MinDepth, .MaxDepth = viewport.MaxDepth};
+        native->RSSetViewports(1, &whole);
+        Bind(native, values, reshade::api::pipeline_stage::pixel_shader);
+        // Put back at finalize: also when a later callback leaves the draw out (bypass runs no post callback; the AO
+        // blurs under Path-Traced Ambient, rt_scene.hpp OnAmbientBlurDraw).
+        return {
+            .post_data = &whole_draw,
+            .finalize_callback = [](Context& drawn, const void* data) {
+              auto* context = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
+              renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+              if (context == nullptr) return;
+              const auto& replaced = *static_cast<const WholeDraw*>(data);
+              context->RSSetViewports(1, &replaced.viewport);
+              if (replaced.scissor_bound) context->RSSetScissorRects(1, &replaced.scissor);
+            },
+        };
       }
+      values[0] = std::clamp(viewport.Width / width, 0.f, 1.f);
+      values[1] = std::clamp(viewport.Height / height, 0.f, 1.f);
     }
   }
   Bind(native, values, COMPUTE ? reshade::api::pipeline_stage::compute_shader : reshade::api::pipeline_stage::pixel_shader);
@@ -1142,6 +1117,11 @@ inline void Update(ID3D11DeviceContext* context, bool scaled, const std::array<u
   context->CSSetConstantBuffers(internal::SLOT, 1, &none);
   context->VSSetConstantBuffers(internal::SLOT, 1, &none);
   internal::runtime.bound = false;
+}
+
+// This frame's render over display size (width, height); 0: not scaled.
+inline std::array<float, 2> FrameShare() {
+  return {internal::frame_share_x.load(std::memory_order_relaxed), internal::frame_share_y.load(std::memory_order_relaxed)};
 }
 
 // The game's hash of a shader this module patched as the game created it (`code`: the code it gave the game, or another

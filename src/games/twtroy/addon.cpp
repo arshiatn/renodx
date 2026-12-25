@@ -36,6 +36,7 @@
 #include "../twattila/light_count.hpp"
 #include "../twattila/old_addon_files.hpp"
 #include "../twattila/particle_layer.hpp"
+#include "../twattila/particle_size.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/device_loss.hpp"
 #include "../twattila/lighting_settings.hpp"
@@ -1958,7 +1959,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true}),
+                                               .cmaa2 = true, .detours = true, .remix_particles = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -2289,6 +2290,8 @@ bool AttachAddon() {
   twattila::light_count::Install(0x143A02ED, 0x643FC156);
   // After view_share's (anti_aliasing::Install): the particle shaders it patched first keep their game hash.
   twtroy::vfx_brightness::Install();
+  // Before the smoke's capture and Particle Resolution: they find our shader bound.
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0xF5CE48CC, 0xCA9A9498}, &twattila::view_share::FrameShare);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
@@ -2352,6 +2355,7 @@ void DetachAddon() {
   twattila::engine_tests::StopAtStart(&at_start_stop);
   tw::engine_tweaks::Uninstall(graphics_options);
   twattila::anti_aliasing::Uninstall();
+  twattila::particle_size::Uninstall();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   twattila::contact_shadows_off::Uninstall();

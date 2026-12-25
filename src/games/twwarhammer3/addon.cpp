@@ -44,6 +44,7 @@
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/lighting_settings.hpp"
 #include "../twattila/old_addon_files.hpp"
+#include "../twattila/particle_size.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/ao_skip.hpp"
 #include "../twattila/anti_aliasing.hpp"
@@ -3761,7 +3762,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true})
+                                               .cmaa2 = true, .detours = true, .remix_particles = true})
                    + "\nDepth of field: NVIDIA Compute Filter sample, Copyright (c) 2014 NVIDIA Corporation, BSD 3-Clause License.",
           .section = "About",
       },
@@ -4009,6 +4010,11 @@ bool AttachAddon() {
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
+  // Before the held sprites and the rays' capture: they find our shader bound.
+  twattila::particle_size::Install(std::array<uint32_t, 4>{0xEAEA079A, 0x0BE2E155, 0x7C798274, 0x652893D4}, []() -> std::array<float, 2> {
+    const float share = twwarhammer3::taa_dlss::RenderShare();
+    return {share, share};
+  });
   twwarhammer3::vfx_particles::Install();
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
@@ -4130,6 +4136,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnCascadeCaster);
   renodx::utils::command_action::Unregister(OnShadowSizeDraw);
   twwarhammer3::object_motion::Uninstall();
+  twattila::particle_size::Uninstall();
   twwarhammer3::vfx_particles::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);

@@ -29,6 +29,7 @@
 #include "../../utils/log.hpp"
 #include "./frame_history.hpp"
 #include "./particle_history.hpp"
+#include "./particle_size.hpp"
 
 // Particle Resolution (Experimental): Attila's particles (particle_vfx_main: one vertex a particle, a geometry shader making
 // its quad, blended straight into the light buffer at the render size against the scene's read-only depth; Attila's only
@@ -553,6 +554,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   native->PSGetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, game.layer_constants.ReleaseAndGetAddressOf());
   native->OMSetRenderTargets(1, objects.layer.rtv.GetAddressOf(), objects.depth_target.Get());
   native->RSSetViewports(1, &runtime.layer_viewport);
+  particle_size::FollowViewport(native, runtime.layer_viewport);
   native->OMSetBlendState(layer_blend, blend_factor.data(), sample_mask);
   native->VSSetConstantBuffers(internal::CAMERA_SLOT, 1, objects.camera.GetAddressOf());
   native->GSSetConstantBuffers(internal::CAMERA_SLOT, 1, objects.camera.GetAddressOf());
@@ -573,6 +575,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
     post_native->PSSetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, put_back.layer_constants.GetAddressOf());
     // Full-Resolution Particle Edges: the draw again as the game drew it, at the edges alone.
     if (put_back.edge_state) {
+      particle_size::FollowViewport(post_native, put_back.viewports[0]);
       const ComPtr<ID3D11RenderTargetView> cover = (put_back.cover_blend ? cover_source.target(post_native, put_back.target.Get()) : nullptr);
       const std::array edge_targets = {put_back.target.Get(), cover.Get()};
       post_native->OMSetRenderTargets((cover ? 2u : 1u), edge_targets.data(), runtime.objects.edges_target.Get());

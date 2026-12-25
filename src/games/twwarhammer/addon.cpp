@@ -43,6 +43,7 @@
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/old_addon_files.hpp"
+#include "../twattila/particle_size.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/smoke_map.hpp"
@@ -2540,7 +2541,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true,
-                                               .smaa = true, .cmaa2 = true, .detours = true}),
+                                               .smaa = true, .cmaa2 = true, .detours = true, .remix_particles = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -2737,6 +2738,8 @@ bool AttachAddon() {
   // Fog Shadows: the battle fog (shaders/battlefog00, E684D54E: 34 of ATN's 36 traces draw it at the render viewport) reads
   // this frame's fog shadows where they are bound (test/tw_warhammer_shaders part 16).
   twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 1>{0xE684D54E});
+  // Before the smoke's capture: they find our shader bound.
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x9FD3EC63, 0x3883A15B}, &twattila::view_share::FrameShare);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   // The Debug View's Screen-Space AO: before every other sun draw hook (they replace the AO the draw reads). No AO pass hook
   // keeps it here (the game's AO is compute line sweeps).
@@ -2860,6 +2863,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
+  twattila::particle_size::Uninstall();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   twattila::light_bounce::Uninstall();

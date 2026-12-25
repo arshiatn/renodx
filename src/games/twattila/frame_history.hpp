@@ -155,6 +155,41 @@ inline bool MainViewport(ID3D11DeviceContext* context) {
          && viewport.Height == static_cast<float>(render_height.load(std::memory_order_relaxed));
 }
 
+// A draw into the render scale's part of its target: its viewport and the target's size.
+struct ScaledDraw {
+  D3D11_VIEWPORT viewport = {};
+  float width = 0.f;
+  float height = 0.f;
+};
+
+// The draw about to run, if the render scale made its viewport (at the target's corner, `frame_share` of it: the frame's render over display
+// size): a small view's own (a portrait at an offset, a full one after DLSS) is none.
+inline std::optional<ScaledDraw> RenderScaleDraw(ID3D11DeviceContext* context, const std::array<float, 2>& frame_share) {
+  ScaledDraw draw;
+  UINT viewport_count = 1;
+  context->RSGetViewports(&viewport_count, &draw.viewport);
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+  ComPtr<ID3D11Resource> resource;
+  if (target) {
+    target->GetResource(resource.GetAddressOf());
+  } else if (depth) {
+    depth->GetResource(resource.GetAddressOf());
+  }
+  ComPtr<ID3D11Texture2D> texture;
+  if (viewport_count == 0 || !resource || FAILED(resource.As(&texture))) return std::nullopt;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  draw.width = static_cast<float>(desc.Width);
+  draw.height = static_cast<float>(desc.Height);
+  if (draw.viewport.TopLeftX != 0.f || draw.viewport.TopLeftY != 0.f || std::abs(draw.viewport.Width - (draw.width * frame_share[0])) > 1.5001271f
+      || std::abs(draw.viewport.Height - (draw.height * frame_share[1])) > 1.5003952f) {
+    return std::nullopt;
+  }
+  return draw;
+}
+
 // This frame's 3D size for a display of `width` x `height`.
 inline std::array<UINT, 2> RenderSize(UINT width, UINT height) {
   const uint32_t scaled_width = render_width.load(std::memory_order_relaxed);

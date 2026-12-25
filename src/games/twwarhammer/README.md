@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with DLSS, FSR or XeSS below 100 %, the smallest **sparks and embers** came out up to three times too big and too bright.
+  They have their size of 100 % now, and the thinnest ones their brightness too. (Not run in game.)
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to

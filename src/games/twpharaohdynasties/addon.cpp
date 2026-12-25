@@ -51,6 +51,7 @@
 #include "../twattila/old_addon_files.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/particle_layer.hpp"
+#include "../twattila/particle_size.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/smoke_map.hpp"
 #include "../twattila/sun_replace_maps.hpp"
@@ -3160,7 +3161,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true}),
+                                               .cmaa2 = true, .detours = true, .remix_particles = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -3505,6 +3506,8 @@ bool AttachAddon() {
   // Their falloff 1 - saturate(d / r) unsquared: pointlight02, 03, 06, 07 (names.tsv pointlightlinearfalloff*) and the fires
   // (particlelight00: used once).
   twattila::rt_scene::InstallLinearFalloff(std::array<uint32_t, 5>{0xF8E063A1, 0x30261389, 0x4D9F5B28, 0x663B02B9, 0x5AD46115});
+  // Before the smoke's capture and Particle Resolution: they find our shader bound.
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x109B79CE, 0x578435F4}, &twattila::view_share::FrameShare);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   twattila::light_count::Install(0xE318CE77, 0x5AD46115);
   // Fog Shadows: rt_scene's fog hook binds the rays, then ours swaps the fog's shader where they are bound (registration order).
@@ -3593,6 +3596,7 @@ void DetachAddon() {
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::engine_tests::StopAtStart(&at_start_stop);
   twattila::anti_aliasing::Uninstall();
+  twattila::particle_size::Uninstall();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   twattila::contact_shadows_off::Uninstall();
