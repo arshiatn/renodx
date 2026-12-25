@@ -84,8 +84,8 @@ when every gate passes and every control fails.
 | M22 | torch_di.hpp: the pack's rect uploaded only once | size |
 | M23-M26 | torch_di.hpp: the main-view test, the once-a-frame composite, the once-a-frame pack, the slm test, each removed | guards |
 | M34, M35, M38 | torch_di.hpp: the request's answer ignored; the refusal not told to the host (skinlm first, slm first) | refused |
-| M25, M63-M65, M67, M68 | torch_di.hpp: a pack at every draw; the composite due with the sun alone asked; no checks where no sun was asked; the share not cleared; the channels from the light draws' slots; the request without the sun | sun, no torches |
-| M66, M69 | torch_di.hpp: no rule for low-definition sun draws; the checks' verdict not asked | sun asks |
+| M25, M63, M65, M67, M68 | torch_di.hpp: a pack at every draw; the composite due with the sun alone asked; the share not cleared; the channels from the light draws' slots; the request without the sun | sun, no torches |
+| M64, M66, M69 | torch_di.hpp: no checks where no sun was asked (a light draw would run them, by day there is none); no rule for low-definition sun draws; the checks' verdict not asked | sun asks |
 | M39 | torch_di.hpp: asks go on after the last light draw | asks |
 | M6, M13 | torch_di.hpp: the DI clear; the sent-request check before the composite, each removed | W3b frames 2, 4 |
 | M8 | torch_di.hpp: the lowdef rule removed | lowdef |

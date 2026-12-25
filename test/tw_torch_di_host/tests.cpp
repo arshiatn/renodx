@@ -1296,7 +1296,7 @@ RWTexture2DArray<uint> slices : register(u0);
   for (uint layer = id.z; layer < size.z; layer += 4) slices[uint3(id.xy, layer)] = 0x80008000u;
 })";
   constexpr int MINUS_ONE = 0xBC00;       // as a 16-bit float, 1 - 4 x 0.5
-  constexpr int SEVEN_EIGHTHS = 57343;    // of 65535, 1 - 0.25 x 0.5
+  constexpr int DIMMED = 57311;           // of 65535, 1 - 64/255 x 0.5: the exact ray's occlusion has 8 bits, 0.75 is 191 of 255 there
   auto* device = scene->device.Get();
   auto* context = scene->context.Get();
   auto& runtime = core::internal::runtime;
@@ -1368,7 +1368,7 @@ RWTexture2DArray<uint> slices : register(u0);
     if (!ok) break;
     const int dark = word(on_share);
     const int plain = word(on_exact);
-    ok = std::abs(dark - MINUS_ONE) <= 2 && std::abs(plain - SEVEN_EIGHTHS) <= 4;
+    ok = std::abs(dark - MINUS_ONE) <= 2 && std::abs(plain - DIMMED) <= 4;
     if (!ok && tw_host_mutant == 0) std::printf("  the smoke's map, %s first: the share %04x, the exact ray's %d\n", share_first ? "the share" : "the exact ray's", dark, plain);
   }
   context->ClearState();
@@ -1568,7 +1568,8 @@ int main() {
     failed += order_unseen ? 1 : 0;
     action::Unregister(host::OnLightDraw);
     host::Install(SUN_DRAWS);
-    // The torches' memory is asked at the picture's own sun draws, never at the water mirror's.
+    // The torches' memory is asked at the picture's own sun draws, never at the water mirror's. A registration is two callbacks: the
+    // draw's and the indexed draw's.
     const auto first_sun = [](uint32_t hash) {
       size_t callbacks = 0;
       action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(hash, [&](const auto& entry) {
@@ -1577,9 +1578,15 @@ int main() {
       });
       return callbacks;
     };
-    const bool mirror_left_out = first_sun(SUN) == 1 && first_sun(LOWDEF_SUN) == 1 && first_sun(MIRROR_SUN) == 0;
+    const bool mirror_left_out = first_sun(SUN) == 2 && first_sun(LOWDEF_SUN) == 2 && first_sun(MIRROR_SUN) == 0;
     std::printf("%s the water mirror's sun draw asks for nothing\n", mirror_left_out ? "PASS" : "FAIL");
     failed += mirror_left_out ? 0 : 1;
+    // Must fail: the mirror's row without its mark.
+    static constexpr std::array<twattila::light_bounce::SunDraw, 1> UNMARKED_MIRROR = {{{.shader_hash = MIRROR_SUN, .standard = true}}};
+    host::InstallFirstSunDraw(UNMARKED_MIRROR);
+    const bool mark_unseen = first_sun(MIRROR_SUN) == 0;
+    std::printf("CONTROL the water mirror's row without its mark: %s\n", mark_unseen ? "PASSED (wrong)" : "fails as it must");
+    failed += mark_unseen ? 1 : 0;
     // The add-on's end: no callback and no object of ours left; with the callbacks or the objects left, this fails.
     Restart(&scene);
     RunFrame(&scene, {});

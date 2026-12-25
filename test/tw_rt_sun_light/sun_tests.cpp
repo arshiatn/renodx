@@ -19,7 +19,9 @@
 // sum stays right).
 // The sun's share out of the torches' memory at the sun draws (R-2545, step A3): the same builds as the add-on patches them for Attila 64
 // (screen_space_shadows.hpp Patch, `above_one`) with 1 - K at t49, in the whole sun and in a half shadow. K 0 to 1: the picture of the patch
-// before, bit for bit. K 4: 4 times K 1's, relative 1e-4, the skins' light from behind included. Must fail: the patch before at K 4.
+// before, bit for bit; where the driver fuses once the saturate is gone (any pixel apart), at most one 16-bit float step as shipped and bit
+// for bit without refactoringAllowed (rule of 12-25, before the first run). K 4: 4 times K 1's, relative 1e-4, the skins' light from behind
+// included. Must fail: the patch before at K 4.
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
 // Not drawn: the 12 multisampled builds (the same steps once a sample, read side by side with their twins here).
 
@@ -47,6 +49,8 @@
 #include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../tw_particle_history/mock_reshade.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "Sun term test";  // utils/settings.hpp's, behind screen_space_shadows.hpp
 
 namespace {
 
@@ -623,8 +627,12 @@ int main(int argc, char** argv) {
     if (shader.hash == 0x9ECED7F8) continue;  // the water's mirror view: never given a share
     const Game::Loaded before = game.Load(shader, true, Game::SunPatch::TO_ONE);
     const Game::Loaded now = game.Load(shader, true, Game::SunPatch::ABOVE_ONE);
+    const Game::Loaded before_unfused = game.Load(shader, false, Game::SunPatch::TO_ONE);
+    const Game::Loaded now_unfused = game.Load(shader, false, Game::SunPatch::ABOVE_ONE);
     size_t compared = 0;
-    size_t apart = 0;    // K 0 to 1
+    size_t apart = 0;          // K 0 to 1: pixels, as shipped
+    size_t apart_wide = 0;     // channels of them more than one 16-bit float step apart
+    size_t apart_unfused = 0;  // pixels of the same draws without refactoringAllowed
     size_t lit = 0;
     size_t not_four = 0;  // K 4
     double worst = 0.0;
@@ -636,11 +644,22 @@ int main(int argc, char** argv) {
           for (const float share : {0.f, 0.3f, 0.75f, 1.f}) {
             const std::vector<Float4> old_picture = game.Draw(before, surfaces, cascades, map, 1.f - share);
             const std::vector<Float4> picture = game.Draw(now, surfaces, cascades, map, 1.f - share);
+            const size_t apart_so_far = apart;
             for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
               ++compared;
-              // Any apart: the driver may fuse once the saturate is gone. Then both patches again without refactoringAllowed: 0 apart
-              // there, at most one 16-bit float step as shipped (rule of 12-25, before the first run).
-              if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) != 0) ++apart;
+              if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) == 0) continue;
+              ++apart;
+              if (pixel == NO_NORMAL) continue;
+              for (int channel = 0; channel < 4; ++channel) {
+                const double wanted = old_picture[pixel][channel];
+                if (!(std::abs(double(picture[pixel][channel]) - wanted) <= HalfStep(wanted))) ++apart_wide;
+              }
+            }
+            if (apart == apart_so_far) continue;
+            const std::vector<Float4> old_unfused = game.Draw(before_unfused, surfaces, cascades, map, 1.f - share);
+            const std::vector<Float4> unfused = game.Draw(now_unfused, surfaces, cascades, map, 1.f - share);
+            for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+              if (std::memcmp(&old_unfused[pixel], &unfused[pixel], sizeof(Float4)) != 0) ++apart_unfused;
             }
           }
           if (ambient) {  // beside the game's ambient light: K 4 adds 4 times what K 1 adds
@@ -675,7 +694,7 @@ int main(int argc, char** argv) {
         }
       }
     }
-    report(apart == 0 && not_four == 0 && lit >= PIXELS, std::format("A3 {:08X} the sun's share at the draw: {} pixels at K 0 to 1, {} not as before; {} channels at K 4, {} not 4 times K 1's, worst {:.2e}", shader.hash, compared, apart, lit, not_four, worst));
+    report(apart_wide == 0 && apart_unfused == 0 && not_four == 0 && lit >= PIXELS, std::format("A3 {:08X} the sun's share at the draw: {} pixels at K 0 to 1, {} not as before ({} channels by more than a 16-bit step, {} pixels without refactoringAllowed); {} channels at K 4, {} not 4 times K 1's, worst {:.2e}", shader.hash, compared, apart, apart_wide, apart_unfused, lit, not_four, worst));
   }
   report(cut_at_one > 0, std::format("planted, must be caught: the shadow still cut at 1: {} channels outside at K 4", cut_at_one));
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));

@@ -2300,8 +2300,6 @@ int main(int argc, char** argv) {
     control("M25 a pack at every draw (sun)", !m25_sun, m25_sun_text);
     const auto [m63, m63_text] = sun_case(M63{}, SunTorches::NONE);
     control("M63 the composite due with the sun alone asked (sun)", !m63, m63_text);
-    const auto [m64, m64_text] = sun_case(M64{}, SunTorches::NONE);
-    control("M64 no checks where no sun was asked (sun)", !m64, m64_text);
     const auto [m65, m65_text] = sun_case(M65{}, SunTorches::NONE);
     control("M65 the share not cleared (sun)", !m65, m65_text);
     const auto [m67, m67_text] = sun_case(M67{}, SunTorches::NONE);
@@ -2329,6 +2327,9 @@ int main(int argc, char** argv) {
     };
     const auto [sun_asks_right, sun_asks_text] = sun_asks_case(Real{});
     gate("sun asks: after a frame with a main-view sun draw that passed the checks, no low-definition one for five frames", sun_asks_right, sun_asks_text);
+    // Here, not in `sun`: that gate's light draw runs the checks too (AskOnce); by day there is none.
+    const auto [m64, m64_text] = sun_asks_case(M64{});
+    control("M64 no checks where no sun was asked (sun asks)", !m64, m64_text);
     const auto [m66, m66_text] = sun_asks_case(M66{});
     control("M66 no rule for low-definition sun draws (sun asks)", !m66, m66_text);
     const auto [m69, m69_text] = sun_asks_case(M69{});
