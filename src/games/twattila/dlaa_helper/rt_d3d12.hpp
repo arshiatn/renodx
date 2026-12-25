@@ -834,7 +834,6 @@ class RtScene12 {
     // The Agility SDK through a device factory of its own (no developer mode; frame generation and Ray Reconstruction
     // keep Windows' runtime).
     std::string sdk = "Windows' D3D12";
-    const std::string agility = AgilitySdkPath(folder);
     ComPtr<ID3D12SDKConfiguration1> configuration;
     ComPtr<ID3D12DeviceFactory> factory;
     // DRED (Device Removed Extended Data): after a GPU fault or hang (ATN 2026-10-28: frozen, then no ray tracing until
@@ -846,9 +845,9 @@ class RtScene12 {
       settings->SetPageFaultEnablement(enablement);
       settings->SetBreadcrumbContextEnablement(enablement);
     };
-    if (!agility.empty() && std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
+    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
         && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, agility.c_str(), IID_PPV_ARGS(factory.GetAddressOf())))) {
+        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AgilitySdkPath(folder).c_str(), IID_PPV_ARGS(factory.GetAddressOf())))) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
           SUCCEEDED(factory->GetConfigurationInterface(DRED_CONFIGURATION, IID_PPV_ARGS(settings.GetAddressOf())))) {

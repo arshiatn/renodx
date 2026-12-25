@@ -24,13 +24,13 @@ namespace twattila::dlaa_helper {
 inline constexpr UINT AGILITY_SDK_VERSION = 621;
 inline constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};  // CLSID_D3D12SDKConfiguration
 
-// The Agility SDK's folder as CreateDeviceFactory takes it (LPCSTR). Empty where this PC's code page can not spell it
-// (path::string() throws there): Windows' own D3D12 then.
+// The Agility SDK's folder as CreateDeviceFactory takes it (LPCSTR). Where this PC's code page can not spell it (path::string() throws
+// there) relative to the exe, whose folder `folder` is: the form ID3D12SDKConfiguration::SetSDKVersion documents for its SDKPath.
 inline std::string AgilitySdkPath(const std::filesystem::path& folder) {
   try {
     return (folder / L"D3D12").string() + "\\";
   } catch (const std::system_error&) {
-    return {};
+    return ".\\D3D12\\";
   }
 }
 

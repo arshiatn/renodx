@@ -86,13 +86,9 @@ class Upscaler12 {
       ComPtr<ID3D12SDKConfiguration1> configuration;
       ComPtr<ID3D12DeviceFactory> factory;
       ComPtr<ID3D12Device> newer;
-      const std::string agility = AgilitySdkPath(folder);
-      HRESULT made = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
-      if (!agility.empty()) {
-        made = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
-      }
+      HRESULT made = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
       if (SUCCEEDED(made)) {
-        made = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, agility.c_str(), IID_PPV_ARGS(factory.GetAddressOf()));
+        made = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AgilitySdkPath(folder).c_str(), IID_PPV_ARGS(factory.GetAddressOf()));
       }
       if (SUCCEEDED(made)) {
         made = factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
