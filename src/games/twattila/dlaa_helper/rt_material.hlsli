@@ -143,9 +143,10 @@ float2 MaterialHalves(uint word) { return f16tof32(uint2(word, word >> 16u)); }
 // A corner's three vectors in the world, the way each family's Turn says (rt_material_inputs.hpp).
 void MaterialVectors(uint kind, uint4 low, uint4 high, MaterialWords words, out float3 vectors[3]) {
   const uint3 packed = high.yzw;
+  vectors = (float3[3])0;
   uint i;
   if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_BLEND) {
-    float4 rows[3];
+    float4 rows[3] = (float4[3])0;
     for (i = 0u; i < 3u; ++i) rows[i] = (kind == MATERIAL_KIND_RIGID) ? words.rows[i] : asfloat(words.instance[1u + i]);
     for (i = 0u; i < 3u; ++i) {
       const float3 v = MaterialCodes(packed[i]);

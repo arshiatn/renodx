@@ -112,7 +112,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   // The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
   const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
   const HitCorners corners = hit_corners[records[record_index].y + primitive];
-  MaterialWords words;
+  MaterialWords words = (MaterialWords)0;  // as `uvs` below whole before its loop: dxc carries an unset one around the paths' vertex loop
   uint i;
   for (i = 0u; i < 3u; ++i) {
     words.low[i] = corners.words[2u * i];
@@ -128,7 +128,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   float3 positions_there[3];
   TriangleCorners(record_index, primitive, positions_there[0], positions_there[1], positions_there[2]);
   const bool halves = words_kind == MATERIAL_KIND_BRANCH || words_kind == MATERIAL_KIND_LEAF;
-  float4 uvs[3];
+  float4 uvs[3] = (float4[3])0;
   for (i = 0u; i < 3u; ++i) uvs[i] = halves ? float4(MaterialHalves(words.low[i].x), MaterialHalves(words.high[i].w)) : asfloat(words.low[i]);
   const float3 edges[2] = {mul(object_to_world, positions_there[1] - positions_there[0]), mul(object_to_world, positions_there[2] - positions_there[0])};
   const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};

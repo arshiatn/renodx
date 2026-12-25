@@ -11,7 +11,8 @@
 // The meshes stand out of the camera's view, so what is not drawn stays. Cells:
 //   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
 //          one draw left out, the other, both, a frame number skipped (a frame without a trace): each placement has its own draw's
-//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too;
+//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too
+//          (the textures' level bias for an output of twice the render size: -2);
 //          seen from below the same. Every texture has another colour in each mip, every second one an sRGB view; some slots are empty (the
 //          word 0), some hold a texture no page can take (0xFFFF).
 //          Fault: half (the entries' half by the frame's number).
@@ -369,6 +370,8 @@ class Scene {
     const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
     context->UpdateSubresource(bridge_api::bridge.rt_vertices.texture.Get(), 0, &box, vertices.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
     hit::pages.Write(context.Get());
+    bridge_api::bridge.shared->output_width = WIDTH * 2;
+    bridge_api::bridge.shared->output_height = HEIGHT * 2;
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
@@ -469,6 +472,7 @@ class Scene {
       }
     }
     if (frame_values) {
+      differ(got.level_bias == -2.f, "textures' level bias");
       bool same = true;
       for (size_t word = 0; word < frame_values_.size(); ++word) same = same && (!frame_value_known_[word] || std::bit_cast<uint32_t>(got.frame_values[word]) == std::bit_cast<uint32_t>(frame_values_[word]));
       differ(same, "frame's values");

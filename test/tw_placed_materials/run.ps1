@@ -26,6 +26,8 @@ $HelperFaults = @(
   # Wiring: a placed draw has the surface of the first one of its mesh's record in the request.
   @{ Name = 'record'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('    return ring_first_ + number - 1;',
       "    static std::map<std::pair<uint32_t, uint32_t>, uint32_t> first;`n    return ring_first_ + first.try_emplace({requests_, record}, number).first->second - 1;")) },
+  # The textures' level is the render size's alone, without the upscaler's term.
+  @{ Name = 'level'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('std::max(shared.output_width, shared.rt_width)', 'shared.rt_width')) },
   # An sRGB texture is read as a linear one.
   @{ Name = 'linear'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_hit_textures.hpp'; Edits = @(
       @('        texture.view = view;', '        texture.view = (view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : view);'),
