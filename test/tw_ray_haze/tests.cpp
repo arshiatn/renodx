@@ -457,6 +457,16 @@ int main(int argc, char** argv) {
     Report(views == 3 && times("CreateShaderResourceView(FogSky(), &FOG_SKY_VIEW") == 2 && times("CreateShaderResourceView(nullptr, &FOG_SKY_VIEW") == 1, std::format("host: {} views of the fog's cube, each by the slices' test or of nothing", views));
     Report(times("return (environment_cube_ && environment_cube_->GetDesc().DepthOrArraySize >= 12) ? environment_cube_.Get() : nullptr;") == 1 && times(".First2DArrayFace = 6, .NumCubes = 1}") == 1, "host: the slices' test, and the view behind the first six");
     Report(times("std::memcpy(slot.paths_data + offsetof(PathConstants, flags), &fog_flag, sizeof(fog_flag));") == 1, "host: the Rays step's flag");
+    Report(times("Descriptor(FOG_SKY)") == 1 && times("Descriptor((table * DESCRIPTOR_COUNT) + FOG_SKY)") == 1 && times("Descriptor(DESCRIPTOR_COUNT + FOG_SKY)") == 1
+               && times(".BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = FOG_SKY}") == 1,
+           "host: the fog's cube at t34, in every table");
+    Report(times("gi_haze_ = (constants.flags & PATH_REFLECT_FOG) != 0;") == 1 && times("((gi_frame_ == frame && gi_haze_) ? PATH_REUSE_HAZE : 0u)") == 1,
+           "host: Reflection Reuse hears whether this frame's reservoirs were chosen through the haze");
+    // Each part of a ReSTIR PT path starts where its ray left (PT_LEAVING_PLACE): the surface's place itself in the shipped builds, so no picture shows it.
+    const std::string bridge = TextOf(std::filesystem::path(helper) / "rt_rtxdi_pt_bridge.hlsli");
+    const auto once = [&](const std::string& text) { return bridge.find(text) != std::string::npos && bridge.find(text) == bridge.rfind(text); };
+    Report(once("FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left") && once("FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary)"),
+           "ReSTIR PT: the haze's parts start where their rays left");
   }
   std::printf("[%.1f s]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
 

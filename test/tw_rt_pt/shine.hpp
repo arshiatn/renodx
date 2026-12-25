@@ -737,7 +737,7 @@ class ShineTest {
           most = std::max(most, change);
         }
         const std::string text = std::format("{}, the kernels without the shine's code, {}: {} of {} pixels differ from the whole kernels' ({} lit, the light by at most {:.2e}, {} by more than 0.1 %)", haze ? "Haze" : "Shine", preset, other, size_t{PICTURE_PIXELS}, lit, most, apart);
-        Check(shines ? (other >= 10000) : (lit >= 10000 && (haze ? apart * 1000 <= lit : other == 0)), (shines ? "planted fault, they run with the shine on: " : "") + text);
+        Check(shines ? (haze ? apart * 1000 > lit : other >= 10000) : (lit >= 10000 && (haze ? apart * 1000 <= lit : other == 0)), (shines ? "planted fault, they run with the shine on: " : "") + text);
       }
     }
   }

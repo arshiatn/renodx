@@ -228,7 +228,7 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   std::vector<TextChange> changes;    // and with these planted faults
-  std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: no `fog_sky`)
+  std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
@@ -431,6 +431,7 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
+        {"fog_sky", texture(fog_sky_)},
         {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
@@ -656,6 +657,9 @@ class Picture {
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu_->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube, black; without one there is no haze
+    constexpr std::array<uint16_t, 4> BLACK = {};
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(fog_sky_.Get(), side, BLACK.data(), 8);
     slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
     reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);
@@ -786,7 +790,7 @@ class Picture {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
-  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, fog_sky_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;

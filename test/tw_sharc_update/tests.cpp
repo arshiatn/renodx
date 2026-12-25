@@ -331,6 +331,7 @@ class Cache {
     for (size_t index = 0; index < buffers_.size(); ++index) buffers_[index] = gpu->Buffer(uint64_t{ENTRIES} * strides_[index]);
     zero_ = gpu->Buffer(uint64_t{ENTRIES} * strides_[2]);
     sun_ = gpu->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube (new memory is 0); without one there is no haze
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
@@ -371,7 +372,8 @@ class Cache {
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
                {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
-               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
+               {"fog_sky", {.resource = fog_sky_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
       gpu_->Bind(pass, tables_, scene_->tlas->GetGPUVirtualAddress());
       gpu_->Set(pass, "Settings", "width", picture_.width);
@@ -472,7 +474,7 @@ class Cache {
   std::array<uint32_t, 3> strides_;
   std::array<ComPtr<ID3D12Resource>, 3> buffers_;
   ComPtr<ID3D12Resource> zero_;
-  ComPtr<ID3D12Resource> sun_;
+  ComPtr<ID3D12Resource> sun_, fog_sky_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
   gpu::Views tables_;
