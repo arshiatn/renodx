@@ -99,6 +99,11 @@
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out). A blade one pixel wide,
 //    both pixels beside it half as far again from the eye: no plane is known there, the normal is only pulled toward the eye from
 //    n.v 0.05 [NV: RTXPT ShadingData.hlsli:220-227]. CONTROL CONTROL_PLANE_ACROSS_GAPS (a plane built across the gap).
+// 20. NVIDIA's material on the light (PATH_REFLECT_MATERIAL; the ground's normals and part 17's tilted ones, a cube of 1, Squared
+//    Lobe, every roughness and view): on seven surfaces' F0 the light is the lobe's sum with each ray's Fresnel at its half vector x the
+//    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
+//    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
+//    Ray Reconstruction gets by the bent normal within 1/255, only where the normal was bent and never on water. Each has planted faults.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -126,6 +131,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
@@ -156,6 +162,52 @@ double ReflectAlpha(double roughness, bool squared) {
   const double gloss = 1.0 - roughness;
   return 0.0064 / std::max(gloss * gloss, 0.0625);
 }
+
+// A fault planted in a copy of one shader file in memory: `from` must stand in it once.
+struct Mutation {
+  const wchar_t* file = nullptr;  // the end of its path
+  const char* from = nullptr;
+  const char* to = nullptr;
+};
+
+// The compiler's files as they are on the disk, but for the mutation's (lives on the stack: never counted).
+struct MutatedIncludes final : IDxcIncludeHandler {
+  MutatedIncludes(IDxcUtils* utils, IDxcIncludeHandler* files, const Mutation* mutation) : utils(utils), files(files), mutation(mutation) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    if (mutation == nullptr || !std::wstring_view(name).ends_with(mutation->file)) return files->LoadSource(name, source);
+    ComPtr<IDxcBlobEncoding> text;
+    const HRESULT loaded = utils->LoadFile(name, nullptr, &text);
+    if (FAILED(loaded)) return loaded;  // the compiler asks for a name in each folder in turn
+    Replace(&text);
+    *source = text.Detach();
+    return S_OK;
+  }
+
+  void Replace(ComPtr<IDxcBlobEncoding>* source) {
+    std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
+    const size_t at = text.find(mutation->from);
+    if (at == std::string::npos || text.find(mutation->from, at + 1) != std::string::npos) {
+      std::printf("FAIL: not once in %ls: %s\n", mutation->file, mutation->from);
+      std::exit(1);
+    }
+    text.replace(at, std::strlen(mutation->from), mutation->to);
+    source->Reset();
+    if (FAILED(utils->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_ACP, &*source))) std::exit(1);
+    ++replaced;
+  }
+
+  IDxcUtils* utils;
+  IDxcIncludeHandler* files;
+  const Mutation* mutation;
+  size_t replaced = 0;
+};
 
 struct Vec3 {
   double x = 0.0;
@@ -426,15 +478,21 @@ int main(int argc, char** argv) {
     std::map<std::string, ComPtr<ID3D12Resource>> constants;  // by cbuffer name, persistently mapped upload buffers
     std::map<std::string, uint8_t*> mapped;
   };
-  const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass) {
+  const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass, const Mutation* mutation = nullptr) {
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
+    MutatedIncludes mutated(utils.Get(), includes.Get(), mutation);
+    if (mutation != nullptr && std::wstring_view(path).ends_with(mutation->file)) mutated.Replace(&source);
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), &mutated, IID_PPV_ARGS(&result));
+    if (mutation != nullptr && mutated.replaced == 0) {
+      std::printf("FAIL: %ls is not read by %ls: no fault planted\n", mutation->file, file);
+      std::exit(1);
+    }
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -687,7 +745,7 @@ int main(int argc, char** argv) {
   // A lobe's draws as rt_path.hlsli GgxVisibleNormal makes them (Dupuy and Benyoub's spherical cap; `bounded`: its bottom
   // raised to RTXPT's k x the top's height, Microfacet.hlsli:185-207), on a midpoint grid of its two numbers, reflected:
   // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1, its plain mean
-  // over all draws, one below the horizon 0}.
+  // over all draws, one below the horizon 0; the weights' sum over all draws, the weighed light's}.
   const auto cap_draws = [](double alpha, double view_cosine, bool bounded, const auto& light) {
     constexpr int GRID = 1024;
     const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
@@ -720,7 +778,8 @@ int main(int argc, char** argv) {
         plain += light(l);
       }
     }
-    return std::array<double, 3>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID)};
+    return std::array<double, 5>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID),
+                                 weights / (double{GRID} * GRID), lit / (double{GRID} * GRID)};
   };
 
   // Parts 1 and 2: ReflectPixel. Columns: roughness; rows: n.v. A patch a cell, on the ground (y 0) around the camera's
@@ -1674,6 +1733,291 @@ int main(int argc, char** argv) {
                       (pass == &normals_gaps) ? ", CONTROL CONTROL_PLANE_ACROSS_GAPS" : "", off, blade_pixels, pulled);
           if (!passed) ++failures;
         }
+      }
+
+      // 20: NVIDIA's material on the light (PATH_REFLECT_MATERIAL), a cube of 1: eight surfaces side by side in every cell, the last one water.
+      constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
+      constexpr uint32_t MATERIAL_FRAMES = 16;  // a planted fault: 4
+      constexpr size_t SURFACES = 8;
+      constexpr size_t WATER = 7;
+      constexpr uint32_t BORDER = 4;  // round each surface: the built-in filter reads 2 pixels round
+      const std::array<std::array<uint8_t, 4>, SURFACES> f0_codes = {{{0, 0, 0, 0}, {24, 24, 24, 0}, {59, 59, 59, 0}, {255, 255, 255, 0}, {230, 150, 40, 0}, {200, 0, 100, 0}, {128, 128, 128, 0}, {59, 59, 59, 255}}};
+      const uint32_t strip_width = cell_width / SURFACES;
+      const auto surface_at = [&](uint32_t x) { return std::min<size_t>((x % cell_width) / strip_width, SURFACES - 1); };
+      const auto inside = [&](uint32_t x, uint32_t y) {
+        const uint32_t in_strip = (x % cell_width) % strip_width;
+        return x / cell_width < roughnesses.size() && y / cell_height < view_cosines.size() && (x % cell_width) / strip_width < SURFACES && in_strip >= BORDER
+               && in_strip < strip_width - BORDER && y % cell_height >= BORDER && y % cell_height < cell_height - BORDER;
+      };
+      const auto f0_of = [&](size_t surface, size_t channel) { return std::pow(f0_codes[surface][channel] / 255.0, 2.2); };
+      const auto far_end = [&](size_t surface) { return std::min(1.0, 50.0 * f0_of(surface, 1)); };
+      std::vector<std::array<uint8_t, 4>> f0s(positions.size());
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) f0s[size_t{y} * WIDTH + x] = f0_codes[surface_at(x)];
+      }
+      ComPtr<ID3D12Resource> f0_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+      ComPtr<ID3D12Resource> history_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      ComPtr<ID3D12Resource> meta_history_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+      fill(f0_texture.Get(), f0s.data(), 4);
+      // The ground's own normals, and tilted 30 degrees away from the eye (part 17's).
+      std::vector<std::array<float, 4>> tilted_away(normals.size());
+      std::array<std::array<std::array<Vec3, 7>, 6>, 2> normal_of = {};
+      std::array<std::array<Vec3, 7>, 6> view_of = {};
+      for (uint32_t row = 0; row < view_cosines.size(); ++row) {
+        for (uint32_t column = 0; column < roughnesses.size(); ++column) {
+          const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
+          const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
+          normal_of[0][column][row] = up;
+          normal_of[1][column][row] = mix(up, std::cos(PI / 6.0), radial, std::sin(PI / 6.0));
+          view_of[column][row] = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
+          for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
+            for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
+              const Vec3& normal = normal_of[1][column][row];
+              tilted_away[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), (surface_at(x) == WATER) ? -1.f : 2.f};
+            }
+          }
+        }
+      }
+      ComPtr<ID3D12Resource> tilted_away_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      fill(tilted_away_texture.Get(), tilted_away.data(), 16);
+      CHECK(execute());
+      // The light in doubles: the sum of G2 / G1 x Schlick's Fresnel at each draw's half vector over the draws, x the many bounces
+      // of what the lobe loses [NV: RTXPT DeferredLightingCombine.hlsl:93-104]; a draw under the plane counts with nothing.
+      std::array<std::array<std::array<std::array<std::array<double, 3>, SURFACES>, 7>, 6>, 2> material_light = {};  // [tilted][column][row][surface][channel]
+      for (size_t tilt = 0; tilt < 2; ++tilt) {
+        for (size_t column = 0; column < roughnesses.size(); ++column) {
+          for (size_t row = 0; row < view_cosines.size(); ++row) {
+            const Vec3& view = view_of[column][row];
+            const Vec3 bent = bend(normal_of[tilt][column][row], view);
+            const double n_dot_v = Dot(bent, view);
+            const bool mirror = roughnesses[column] < 0.05;
+            double kept = 1.0;                          // the lobe over the plane
+            double grazing = std::pow(1.0 - n_dot_v, 5.0);  // the same x (1 - v.h)^5
+            double whole_lobe = 1.0;
+            if (!mirror) {
+              const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
+              const Vec3 y_axis = Cross(bent, x_axis);
+              const Vec3 local = {std::sqrt(1.0 - n_dot_v * n_dot_v), 0.0, n_dot_v};
+              const auto over = [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; };
+              const double alpha = ReflectAlpha(roughnesses[column], true);
+              const auto draws = cap_draws(alpha, n_dot_v, false, over);
+              whole_lobe = draws[3];
+              kept = draws[4];
+              grazing = cap_draws(alpha, n_dot_v, false, [&](const Vec3& l) { return over(l) * std::pow(1.0 - std::sqrt(0.5 * (1.0 + Dot(local, l))), 5.0); })[4];
+            }
+            for (size_t surface = 0; surface < SURFACES; ++surface) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                const double f0 = f0_of(surface, channel);
+                const double mean = f0 + (far_end(surface) - f0) / 21.0;
+                const double bounces = mirror ? 1.0 : (1.0 + mean * (1.0 - whole_lobe) / (1.0 - mean * (1.0 - whole_lobe)));
+                material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * bounces;
+              }
+            }
+          }
+        }
+      }
+      const auto trace_material = [&](Pass* rays, Pass* filter, ID3D12Resource* guide_normals, ID3D12Resource* f0, bool material, uint32_t frame) {
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
+                                                        {"position_pool", open_scene.vertices.Get()},
+                                                        {"positions", positions_texture.Get()},
+                                                        {"sun", sun_texture.Get()},
+                                                        {"guide_normals", guide_normals},
+                                                        {"guide_roughness", roughness_texture.Get()},
+                                                        {"environment", cubes[0].Get()},
+                                                        {"reflect_lobe_weight", table_texture.Get()},
+                                                        {"specular_accumulated", accumulated_texture.Get()},
+                                                        {"specular_meta", meta_texture.Get()},
+                                                        {"reflection", reflection_texture.Get()},
+                                                        {"specular_open", open_texture.Get()}};
+        if (f0 != nullptr) bound["specular_f0_guide"] = f0;
+        const uint32_t path_flags = PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | (material ? PATH_REFLECT_MATERIAL : 0u)
+                                    | ((filter == nullptr) ? (PATH_REFLECT_WHOLE | PATH_RAW) : 0u);
+        bind_pass(rays, bound);
+        set_constant(rays, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+        set_float(rays, "Paths", "bounce_range", 10.f);
+        set_float(rays, "Paths", "reflection_range", 10.f);
+        set_uint(rays, "Paths", "path_samples", 1);
+        if (filter != nullptr) {
+          for (const char* name : {"scene", "position_pool", "environment", "reflect_lobe_weight"}) bound.erase(name);
+          bound["specular_history"] = history_texture.Get();
+          bound["specular_meta_history"] = meta_history_texture.Get();
+          bind_pass(filter, bound);
+        }
+        for (Pass* const pass : {rays, filter}) {
+          if (pass == nullptr) continue;
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", frame);
+          set_uint(pass, "Paths", "path_flags", path_flags);
+          if (!dispatch(pass, WIDTH, HEIGHT)) std::exit(1);
+        }
+        return read(reflection_texture.Get(), 8);
+      };
+      Pass filter_whole;
+      CHECK(make_pass(L"rt_reflect_filter.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &filter_whole));
+      struct MaterialArm {
+        const char* fault;  // nullptr: must hold; else must fail somewhere
+        bool filtered;      // the built-in filter's pair; else the samples as they come
+        bool in_filter;     // the fault is the filter's
+        Mutation mutation = {};
+      };
+      const std::array<MaterialArm, 12> material_arms = {{
+          {nullptr, false, false},
+          {nullptr, true, false},
+          {"over the mean weight too", false, false, {L"rt_path.hlsli", "(mirror || nrd_occlusion || material) ? 1.f", "(mirror || nrd_occlusion) ? 1.f"}},
+          {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= ManyBounces", "if (false) current.rgb *= ManyBounces"}},
+          {"a far end of 1 at every F0", false, false, {L"material_shine.hlsli", "return f0 + (saturate(50.f * f0.g) - f0) * pow(", "return f0 + (1.f - f0) * pow("}},
+          {"the half vector from the view turned round", false, false,
+           {L"rt_path.hlsli", "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction)))",
+            "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(-view, normalize(direction - view)))"}},
+          {"F0 without its power", false, false, {L"rt_lobe_material.hlsli", "return pow(coded, 2.2f);", "return coded;"}},
+          {"no mark on the light", false, false, {L"rt_path.hlsli", "(material && current.a > 0.f) ? 2.f : current.a", "current.a"}},
+          {"the material on water", false, false, {L"rt_path.hlsli", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}},
+          {"divided out, not multiplied in", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "filtered.rgb *= FilterFactor(", "const float3 left_out = FilterFactor("}},
+          {"the floor on one side alone", true, true, {L"rt_lobe_material.hlsli", "dot(normal, view)), 0.01f);", "dot(normal, view)), 0.f);"}},
+          {"no mark on the filtered light", true, true, {L"rt_reflect_filter.cs_6_5.hlsl", "if (filtered.a > 0.f) filtered.a = 2.f;", ""}},
+      }};
+      for (const MaterialArm& arm : material_arms) {
+        Pass mutated;
+        if (arm.fault != nullptr) {
+          CHECK(make_pass(arm.in_filter ? L"rt_reflect_filter.cs_6_5.hlsl" : L"rt_path.cs_6_5.hlsl",
+                          arm.in_filter ? std::vector<std::wstring>{L"REFLECT_WHOLE_FORM"} : std::vector<std::wstring>{L"REFLECT", L"REFLECT_WHOLE_FORM"}, &mutated, &arm.mutation));
+        }
+        Pass* const rays = (arm.fault != nullptr && !arm.in_filter) ? &mutated : &reflect_whole;
+        Pass* const filter = !arm.filtered ? nullptr : (arm.in_filter ? &mutated : &filter_whole);
+        const double bar = arm.filtered ? 0.02 : 0.01;
+        for (size_t tilt = 0; tilt < ((arm.fault == nullptr) ? 2u : 1u); ++tilt) {
+          ID3D12Resource* const guide_normals = (tilt == 0) ? normals_texture.Get() : tilted_away_texture.Get();
+          std::vector<std::array<Stats, 3>> strips(roughnesses.size() * view_cosines.size() * SURFACES);
+          // The first frame's bytes without the bit, the F0 there or not: today's form at every pixel, and the water's with the bit.
+          const std::vector<uint8_t> today = trace_material(rays, filter, guide_normals, nullptr, false, 1);
+          const bool today_kept = arm.fault != nullptr || trace_material(rays, filter, guide_normals, f0_texture.Get(), false, 1) == today;
+          size_t marks_wrong = 0;
+          size_t water_wrong = 0;
+          size_t black_wrong = 0;
+          for (uint32_t frame = 1; frame <= ((arm.fault == nullptr) ? MATERIAL_FRAMES : 4u); ++frame) {
+            const std::vector<uint8_t> light = trace_material(rays, filter, guide_normals, f0_texture.Get(), true, frame);
+            for (uint32_t y = 0; y < HEIGHT; ++y) {
+              for (uint32_t x = 0; x < WIDTH; ++x) {
+                if (!inside(x, y)) continue;
+                const size_t index = size_t{y} * WIDTH + x;
+                const size_t surface = surface_at(x);
+                if (surface == WATER) {
+                  water_wrong += (frame == 1 && std::memcmp(&light[index * 8], &today[index * 8], 8) != 0) ? 1 : 0;
+                  continue;
+                }
+                marks_wrong += (half_at(light, (index * 4) + 3) != 2.0) ? 1 : 0;
+                std::array<Stats, 3>& strip = strips[((x / cell_width) * view_cosines.size() + (y / cell_height)) * SURFACES + surface];
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const double value = half_at(light, index * 4 + channel);
+                  strip[channel].Add(value);
+                  black_wrong += (surface == 0 && value != 0.0) ? 1 : 0;
+                }
+              }
+            }
+          }
+          // Within the bar, or within 4 standard errors where the samples cannot tell the bar.
+          bool holds = true;
+          double worst = -1.0;
+          std::array<size_t, 4> at = {};
+          size_t judged_by_noise = 0;
+          for (size_t column = 0; column < roughnesses.size(); ++column) {
+            for (size_t row = 0; row < view_cosines.size(); ++row) {
+              for (size_t surface = 1; surface < WATER; ++surface) {
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const Stats& strip = strips[(column * view_cosines.size() + row) * SURFACES + surface][channel];
+                  const double expected = material_light[tilt][column][row][surface][channel];
+                  const double off = std::abs(strip.Mean() - expected);
+                  judged_by_noise += (4.0 * strip.Error() > bar * expected) ? 1 : 0;
+                  holds = holds && off <= std::max(bar * expected, 4.0 * strip.Error());
+                  if (off > worst * std::max(expected, 1e-6)) {
+                    worst = off / std::max(expected, 1e-6);
+                    at = {column, row, surface, channel};
+                  }
+                }
+              }
+            }
+          }
+          const bool all_hold = holds && marks_wrong == 0 && water_wrong == 0 && black_wrong == 0 && today_kept;
+          const bool passed = all_hold == (arm.fault == nullptr);
+          std::printf("%s 20 NVIDIA's material, %s%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known "
+                      "less well than the bar); off: %zu marks, %zu water pixels, %zu values at F0 0; without the bit %s\n",
+                      passed ? "PASS" : "FAIL", arm.filtered ? "the built-in filter's pair" : "the samples as they come", (tilt == 0) ? "" : ", normals tilted 30 degrees",
+                      (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", holds ? "every sum within" : "NOT every sum within", bar * 100.0, worst * 100.0,
+                      roughnesses[at[0]], view_cosines[at[1]], at[2], at[3], strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(),
+                      material_light[tilt][at[0]][at[1]][at[2]][at[3]], judged_by_noise, marks_wrong, water_wrong, black_wrong,
+                      (arm.fault != nullptr) ? "not asked" : (today_kept ? "the F0 changes no byte" : "THE F0 CHANGES BYTES"));
+          if (!passed) ++failures;
+        }
+      }
+      // The specular albedo Ray Reconstruction gets, by the bent normal: the guide's formula worked out in doubles.
+      const auto albedo = [&](size_t surface, size_t channel, double roughness_guide, double c) {
+        const double a = roughness_guide * roughness_guide;
+        const double a3 = a * a * a;
+        const double bias = ((0.99044 - 1.28514 * c) + (1.29678 - 0.755907 * c) * a)
+                            / ((1.0 + 2.92338 * c + 59.4188 * c * c * c) + (20.3225 - 27.0302 * c + 222.592 * c * c * c) * a + (121.563 + 626.13 * c + 316.627 * c * c * c) * a3);
+        const double scale = ((0.0365463 + 3.32707 * c) + (9.0632 - 9.04756 * c) * a)
+                             / ((1.0 + 3.59685 * c * c - 1.36772 * c * c * c) + (9.04401 - 16.3174 * c * c + 9.22949 * c * c * c) * a + (5.56589 + 19.7886 * c * c - 20.2123 * c * c * c) * a3);
+        return std::clamp(f0_of(surface, channel) * std::max(scale, 0.0) + std::max(bias * far_end(surface), 0.0), 0.0, 1.0);
+      };
+      struct AlbedoArm {
+        const char* fault;
+        Mutation mutation = {};
+      };
+      const std::array<AlbedoArm, 4> albedo_arms = {{
+          {nullptr},
+          {"the guide's own normal", {L"rt_reflect_normal.cs_6_5.hlsl", "guide_roughness[id], dot(normal, view)", "guide_roughness[id], dot(normalize(guide.xyz), view)"}},
+          {"F0 without its power", {L"rt_reflect_normal.cs_6_5.hlsl", "RrSpecularAlbedo(LobeF0(specular_f0_guide[id].rgb)", "RrSpecularAlbedo((specular_f0_guide[id].rgb)"}},
+          {"the water's too", {L"rt_reflect_normal.cs_6_5.hlsl", "if (guide.a >= 0.f && any(", "if (any("}},
+      }};
+      const std::vector<std::array<uint8_t, 4>> old_albedo(positions.size(), {90, 91, 92, 93});
+      for (const AlbedoArm& arm : albedo_arms) {
+        Pass mutated;
+        if (arm.fault != nullptr) CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &mutated, &arm.mutation));
+        Pass* const pass = (arm.fault == nullptr) ? &normals_pass : &mutated;
+        ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        ComPtr<ID3D12Resource> albedo_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+        fill(written_texture.Get(), tilted_away.data(), 16);
+        fill(albedo_texture.Get(), old_albedo.data(), 4);
+        CHECK(execute());
+        bind_pass(pass, {{"positions", positions_texture.Get()},
+                         {"sun", sun_texture.Get()},
+                         {"guide_roughness", roughness_texture.Get()},
+                         {"specular_f0_guide", f0_texture.Get()},
+                         {"guide_normals_written", written_texture.Get()},
+                         {"specular_albedo_written", albedo_texture.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+        CHECK(dispatch(pass, WIDTH, HEIGHT));
+        const std::vector<uint8_t> written = read(albedo_texture.Get(), 4);
+        std::array<size_t, 2> pixels = {};  // that keep the guide's, that get their own
+        std::array<size_t, 2> off = {};
+        double worst = 0.0;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            if (!inside(x, y)) continue;
+            const size_t index = size_t{y} * WIDTH + x;
+            const Vec3 view = Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]});
+            const Vec3 normal = Normalize({tilted_away[index][0], tilted_away[index][1], tilted_away[index][2]});
+            const double over = 2.0 * Dot(normal, view) * normal.y - view.y - std::min(0.98 * view.y, 0.01);
+            if (std::abs(over) < 1e-3) continue;  // the bend begins here: either is right
+            const size_t surface = surface_at(x);
+            const size_t kind = (over < 0.0 && surface != WATER) ? 1 : 0;
+            double distance = 0.0;
+            for (size_t channel = 0; channel < 4; ++channel) {
+              const double expected = (kind == 0) ? old_albedo[index][channel] : ((channel == 3) ? 255.0 : (255.0 * albedo(surface, channel, roughness[index], Dot(bend(normal, view), view))));
+              distance = std::max(distance, std::abs(written[index * 4 + channel] - expected));
+            }
+            ++pixels[kind];
+            off[kind] += (distance > ((kind == 0) ? 0.0 : 1.0)) ? 1 : 0;
+            if (kind == 1) worst = std::max(worst, distance);
+          }
+        }
+        const bool passed = (off[0] + off[1] == 0) == (arm.fault == nullptr) && pixels[0] > 1000 && pixels[1] > 1000;
+        std::printf("%s 20 Ray Reconstruction's specular albedo about the bent normal%s%s: %zu of %zu bent pixels more than 1/255 off (worst %.2f), %zu of %zu others written\n",
+                    passed ? "PASS" : "FAIL", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", off[1], pixels[1], worst, off[0], pixels[0]);
+        if (!passed) ++failures;
       }
     }
   }

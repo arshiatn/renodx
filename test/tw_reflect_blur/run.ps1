@@ -13,10 +13,19 @@
 #  B5 b10.y 1, water while its own reflections are off, a reflection of 1 with holes of 0, 0, 0 in the other surfaces (the cut
 #     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
 #     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
+#  B6 (R-2757) t47 with the mark at 2 (the light holds its material) in half of the traced tiles: that light's own bytes there, no
+#     factor, with b10.z 0, 1 and 2; every other pixel as with marks of 1; b10.y's bit 2 alone (Squared Lobe behind the split): the
+#     game's bytes. b10.z 2 on a flat reflection of 1: the game's factor within 1/1024 at every pixel.
+#  B7 (R-2757, H8) the guides (aa_rr_guides_models) with g_shine_marks 1 (NVIDIA's) and 2 (the game's look): water -1; every other
+#     pixel's fourth channel today's + 8 exactly where, for 1, reflectance or (off the skin) the specular colour is 0 in all channels,
+#     for 2, the game's own second blur (0x81D33CEF, no occlusion) gives a reflection of 1 nothing in all channels; the normals
+#     unchanged; with 0 today's. The F0 texture: (reflectance x the colour, on skin x 1) ^ (1 / 2.2) within 1/255, alpha 1 on water alone.
 #  A half-size texel stands for the render pixel its reflection was made for (reflection_pixel.hlsli, 12-22).
 #  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
-#  (each shader); the copy with one face for all, and without its side test.
+#  (each shader); B6 (each shader): the mark of 2 asked after b10.z 2, its form's number the centre's, b10.y read without its bits,
+#  and the game's factor (X: its taps) on the light that holds its material; the copy with one face for all, and without its side test; B7: red alone, F0 in place of the
+#  specular colour under the game's look, F0 without its power, water's alpha left 0.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
@@ -32,6 +41,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
 $stamp = Join-Path $testBuild 'sources.txt'
 $sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl'), (Join-Path $twattila 'reflection_pixel.hlsli')) +
+    ('aa_rr_guides.cs_5_0.hlsl', 'aa_rr_guides_models.cs_5_0.hlsl', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli' | ForEach-Object { Join-Path $twattila $_ }) +
     (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
 if ($RunOnly) {
@@ -64,14 +74,20 @@ $inPass = @{
   water = @(' && !RtWaterReflections()', ' && false')
   mark = @('RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME', 'RT_BLUR_NONE')
   empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
+  material_late = @('(rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection', 'rt_reflection_flags.z != 2u && (rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection')
+  material_centre = @('RT_BLUR_MATERIAL = 4u;', 'RT_BLUR_MATERIAL = 3u;')
+  material_split = @('(rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection', 'rt_reflection_flags.y != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection')
 }
 $blurs = [ordered]@{
-  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{ corner = @('ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy)', 'v0.xy / g_buffers_scale') } }
-  y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb') } }
+  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{ corner = @('ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy)', 'v0.xy / g_buffers_scale')
+                                                          material_factor = @(' || rt_blur == RT_BLUR_MATERIAL', '') } }
+  y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb')
+                                                       material_factor = @('Load(int3(v0.xy, 0)).rgb;', 'Load(int3(v0.xy, 0)).rgb * (r3.yyy * r2.xyz);') } }
   y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'
               own = @{ fresnel = @('r0.x = r3.y * r0.x;', 'r0.x = r3.y;')
                        occlusion = @("    r3.y = 1.f;`n", '')
-                       factor = @('o0.xyz = r3.xzw * r0.xyz;', 'o0.xyz = (rt_blur == RT_BLUR_NONE) ? r3.xzw : (r3.xzw * r0.xyz);') } }
+                       factor = @('o0.xyz = r3.xzw * r0.xyz;', 'o0.xyz = (rt_blur == RT_BLUR_NONE) ? r3.xzw : (r3.xzw * r0.xyz);')
+                       material_factor = @('rt_blur == RT_BLUR_MATERIAL', 'false') } }
 }
 foreach ($blur in $blurs.Keys) {
   $text = & $read (Join-Path $twattila "shaders\$($blurs[$blur].file).ps_4_0.hlsl")
@@ -89,6 +105,18 @@ $copy = & $read (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')
 Build-Shader 'copy' 'cs_5_0' $copy
 Build-Shader 'copy.face' 'cs_5_0' (Edit-Once $copy 'faces.Load(int4(id, 0))' 'faces.Load(int4(id.xy, 0, 0))')
 Build-Shader 'copy.side' 'cs_5_0' (Edit-Once $copy 'if (any(id.xy >= side)) return;' '')
+$models = & $read (Join-Path $twattila 'aa_rr_guides_models.cs_5_0.hlsl')
+$guides = & $read (Join-Path $twattila 'aa_rr_guides.cs_5_0.hlsl')
+Build-Shader 'guides' 'cs_5_0' $models
+$guideFaults = [ordered]@{
+  red = @('colour.a * material.rgb) > 0.f);', 'colour.a * material.rrr) > 0.f);')
+  f0 = @('? f0 : colour.a * material.rgb) > 0.f);', '? f0 : f0) > 0.f);')
+  gamma = @('pow(max(f0, 0.f), 1.f / 2.2f)', 'max(f0, 0.f)')
+  water = @('water ? 1.f : 0.f);', '0.f);')
+}
+foreach ($fault in $guideFaults.Keys) {
+  Build-Shader "guides.$fault" 'cs_5_0' (Edit-Once $models '#include "./aa_rr_guides.cs_5_0.hlsl"' (Edit-Once $guides $guideFaults[$fault][0] $guideFaults[$fault][1]))
+}
 
 $ErrorActionPreference = 'Continue'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

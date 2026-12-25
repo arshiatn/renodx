@@ -72,6 +72,20 @@ $mutants = @(
   @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(FaceNormal(pixel, normal) && geo_normals[pixel] < 0xFFFE0000u)) {'),  # the sea's taken for a mark
   @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] == 0u)) {'),  # none taken for one
   @('no flags SUN.tinted.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz), sun[uint2(1, 0)].xyz - position.xyz)'),  # the neighbours' alone
+  # The light with its material: each end alone, the way to the camera turned round, the guides' normal on one side only, F0 without its power, the
+  # mark taken for a share, the lobe's roughness of the other form.
+  @('REFLECT_MATERIAL.default.front', 'if ((path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f) {', 'if (false) {'),
+  @('REFLECT_MATERIAL.default.round_trip', 'if ((path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f) {', 'if (false) {'),
+  @('REFLECT_MATERIAL.squared.front', '!= 0u && f0_texel.a < 0.5f) {', '!= 0u) {'),
+  @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'f0_texel.rgb, roughness * roughness)'),
+  @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'LobeF0(f0_texel.rgb), roughness)'),
+  @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_texel.xyz, sun', 'NrdReflectionFactor(0.f, sun'),
+  @('REFLECT_MATERIAL.default.round_trip', 'if (share > 1.5f) {', 'if (false) {', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_normals[id.xy].xyz,', 'NrdReflectionFactor(0.f,', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'camera - positions[id.xy].xyz, LobeF0', 'camera + positions[id.xy].xyz, LobeF0', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'max(min(share, 1.f), 1e-3f)', 'max(share, 1e-3f)', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.squared.round_trip', '(lobe & 2u) != 0u', 'false', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.layout', 'cbuffer FinishReflect : register(b0, space1)', 'cbuffer FinishReflect : register(b0)', 'rt_nrd_finish.hlsl'),
   @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
