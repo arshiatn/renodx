@@ -5,7 +5,7 @@
 
 RWTexture2D<float4> picture_positions : register(u200);
 RWTexture2D<float4> picture_normals : register(u201);
-RWTexture2D<unorm float4> picture_albedo : register(u202);
+RWTexture2D<float4> picture_albedo : register(u202);
 RWTexture2D<unorm float> picture_roughness : register(u203);
 RWStructuredBuffer<float4> picture_rows : register(u204);
 RWTexture2D<unorm float4> picture_f0 : register(u205);
@@ -63,6 +63,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_albedo[pixel] = float4(colour, 1.f);
 #if defined(PICTURE_ONE_COLOUR)
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
+#endif
+#if defined(PICTURE_DARK_GROUND)
+  if (position.y < 0.001f) picture_albedo[pixel] = float4((3.f / 255.f).xxx, 1.f);
 #endif
 #if defined(PICTURE_EVEN_HITS)
   // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:

@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Float4 = std::array<float, 4>;
@@ -668,7 +669,7 @@ int main(int argc, char** argv) {
       std::array<float, 4> lens;
       std::array<float, 4> jitter;
     };
-    const auto guides = [&](bool rows) {
+    const auto guides = [&](bool rows, ID3D11ShaderResourceView* glow = nullptr, ID3D11UnorderedAccessView* own = nullptr) {
       GuideConstants constants = {.size = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 1.f / WIDTH, 1.f / HEIGHT},
                                   .lens = lens,
                                   .jitter = {static_cast<float>(jitter_x), static_cast<float>(jitter_y), 0.f, 0.f}};
@@ -678,15 +679,16 @@ int main(int argc, char** argv) {
       const auto normals = Texture(DXGI_FORMAT_R32G32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.normals.data(), WIDTH * 8);
       const auto diffuse = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.diffuse.data(), WIDTH * 4);
       const auto specular = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.specular.data(), WIDTH * 4);
-      const auto diffuse_albedo = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
-      const auto specular_albedo = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      const auto diffuse_albedo = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      const auto specular_albedo = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
       const auto world_normals = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
       const auto roughness = Texture(DXGI_FORMAT_R8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
-      Dispatch(shaders.rt_guides.Get(), {depth_view.Get(), View(normals.Get()).Get(), View(diffuse.Get()).Get(), View(specular.Get()).Get()},
+      Dispatch(shaders.rt_guides.Get(), {depth_view.Get(), View(normals.Get()).Get(), View(diffuse.Get()).Get(), View(specular.Get()).Get(), glow},
                {Unordered(diffuse_albedo.Get()).Get(), Unordered(specular_albedo.Get()).Get(), Unordered(world_normals.Get()).Get(),
-                Unordered(roughness.Get()).Get()},
+                Unordered(roughness.Get()).Get(), own},
                {Constants(constants).Get()});
-      return std::tuple{ReadHalf4(world_normals.Get()), Read(diffuse_albedo.Get(), 4), Read(specular_albedo.Get(), 4), Read(roughness.Get(), 1)};
+      return std::tuple{ReadHalf4(world_normals.Get()), tw_test::AlbedoBytes<uint8_t>(Read(diffuse_albedo.Get(), 8)),
+                        tw_test::AlbedoBytes<uint8_t>(Read(specular_albedo.Get(), 8)), Read(roughness.Get(), 1)};
     };
     const auto [normals, diffuse_albedo, specular_albedo, roughness] = guides(true);
     const auto control_normals = std::get<0>(guides(false));
@@ -765,6 +767,41 @@ int main(int argc, char** argv) {
     CHECK(albedo_wrong == 0 && roughness_worst <= 1 && sky_wrong == 0);
     CHECK(specular_worst <= 1.0);
     CHECK(specular_control > 10.0);
+
+    // 3b. What glows (R-3078): Ray Reconstruction's own diffuse guide is RTXPT's mix of the diffuse colour and gBuffer0's light, within
+    // 2e-3 (light below 0 or not a number: none; without end: 65504); without light the diffuse colour; the sky 0.5; the rays' guide as
+    // before. The reference's own numbers by hand from RTXPT's lines.
+    {
+      constexpr std::array<double, 3> NONE = {};
+      const auto near_to = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        return std::abs(a[0] - b[0]) < 1e-4 && std::abs(a[1] - b[1]) < 1e-4 && std::abs(a[2] - b[2]) < 1e-4;
+      };
+      CHECK(near_to(tw_test::GlowAlbedo(NONE, {1., .5, .25}, NONE), {.4801, .3606, .2761}));
+      CHECK(near_to(tw_test::GlowAlbedo({.5, .5, .5}, {1., .5, .25}, NONE), {.5706, .5, .4501}));
+      std::vector<Float4> lights(g.depth.size());
+      for (size_t i = 0; i < lights.size(); ++i) lights[i] = tw_test::GLOW_LIGHTS[i % tw_test::GLOW_LIGHTS.size()];
+      const auto glow = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, lights.data(), WIDTH * 16);
+      const auto own_guide = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      const auto rays_guide = std::get<1>(guides(true, View(glow.Get()).Get(), Unordered(own_guide.Get()).Get()));
+      const auto own = ReadFloat4(own_guide.Get());
+      double glow_worst = 0.0;
+      for (size_t i = 0; i < own.size(); ++i) {
+        std::array<double, 3> wanted = {.5, .5, .5};
+        if (g.depth[i] < 0.999f) {
+          wanted = tw_test::GlowAlbedo({g.diffuse[i * 4] / 255.0, g.diffuse[i * 4 + 1] / 255.0, g.diffuse[i * 4 + 2] / 255.0},
+                                       {lights[i][0], lights[i][1], lights[i][2]},
+                                       {specular_albedo[i * 4] / 255.0, specular_albedo[i * 4 + 1] / 255.0, specular_albedo[i * 4 + 2] / 255.0});
+        }
+        for (int c = 0; c < 3; ++c) {
+          const double difference = std::abs(own[i][c] - wanted[c]);
+          glow_worst = std::max(glow_worst, std::isnan(difference) ? 1e9 : difference);
+        }
+      }
+      const bool rays_guide_kept = rays_guide == diffuse_albedo;
+      std::printf("3b. what glows: Ray Reconstruction's own diffuse guide within %.2e of RTXPT's mix, the rays' guide kept %d\n", glow_worst, rays_guide_kept ? 1 : 0);
+      CHECK(glow_worst <= 2e-3);
+      CHECK(rays_guide_kept);
+    }
   }
 
   // Sections 4 and 5: the game's sun pass at R1's light over a random G-buffer.

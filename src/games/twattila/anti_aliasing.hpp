@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -214,6 +215,9 @@ struct Settings {
   // [NV: DLSS-RR Integration Guide 310.9.16 3.4.1, 3.4.8, 3.4.9: the surface its depth and motion are of]. Off: a host whose
   // G-buffer's later writes are not checked.
   bool late_guides = false;
+  // Some of the game's surfaces give off light of their own: Ray Reconstruction gets its own diffuse albedo guide with it (`rr_guides`'
+  // u6; dlaa_bridge PrepareOptions::glow_guide). Not with late_guides or a surface_guides_shader: those write the rays' guide alone.
+  bool glow_guide = false;
   bool ray_traced_reflections = false;
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
   // The guides' roughness by the traced reflections' Squared Lobe (rt_scene Configure; the helper's PATH_SQUARED_LOBE).
@@ -1012,7 +1016,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                         const std::array<ID3D11UnorderedAccessView*, 4>* targets = nullptr,
                         ID3D11ShaderResourceView* drawn_depth = nullptr) {
   constexpr UINT VIEWS = 11;
-  constexpr UINT STORAGE = 6;
+  constexpr UINT STORAGE = 7;
   constexpr UINT CONSTANTS = 3;
   const bool single_sample = std::ranges::all_of(gbuffer, [](ID3D11ShaderResourceView* view) {
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
@@ -1083,6 +1087,8 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                                                             bridge.normals.uav.Get(), bridge.roughness.uav.Get(), census.Get()};
   if (targets != nullptr) {
     std::ranges::copy(*targets, guides.begin());
+  } else if (drawn_depth == nullptr) {
+    guides[6] = bridge.rr_diffuse_albedo.uav.Get();
   }
   std::array<ID3D11ShaderResourceView*, VIEWS> inputs = {gbuffer[0], gbuffer[1], gbuffer[2], water_motion};
   std::array<ID3D11Buffer*, CONSTANTS> constants = {runtime.objects.guides_camera.Get()};
@@ -1104,7 +1110,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     constants[1] = water_bed.lighting.Get();
     constants[2] = water_bed.sea.Get();
   }
-  constexpr std::array<UINT, STORAGE> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  constexpr std::array<UINT, STORAGE> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->CSSetShader((drawn_depth != nullptr ? runtime.objects.rr_late_guides : runtime.objects.rr_guides).Get(), nullptr, 0);
   native->CSSetShaderResources(0, VIEWS, inputs.data());
   native->CSSetUnorderedAccessViews(0, STORAGE, guides.data(), KEEP_COUNTS.data());
@@ -1986,6 +1992,7 @@ inline MotionFormats MotionFormatsFor(const Settings& settings) {
 // The set shared with the helper for the frame's settings; false: not available (yet).
 inline bool PrepareBridge(ID3D11Device* device) {
   const auto& settings = runtime.settings;
+  assert(!settings.glow_guide || (!settings.late_guides && surface_guides_shader.empty()));
   const MotionFormats formats = MotionFormatsFor(settings);
   const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
@@ -1997,6 +2004,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
+       .glow_guide = settings.glow_guide && settings.ray_reconstruction,
        .environment = settings.reflection_environment,
        .torch_di = settings.torch_di,
        .geo_normal = object_motion::KnowsPast(),

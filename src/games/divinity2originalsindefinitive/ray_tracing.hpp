@@ -203,9 +203,9 @@ struct State {
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
   Bounce bounce;
-  // rt_ibl.hlsli's inputs as the last ClusteredLightingWithSSAO read them (LinearDepth, GBuffer1-3, DeferredSky's LUT) and their
+  // rt_ibl.hlsli's inputs as the last ClusteredLightingWithSSAO read them (LinearDepth, GBuffer1-3, DeferredSky's LUT; what glows: GBuffer0, the exposure) and their
   // frame: the next frame's guides come from them, before its trace. The textures this frame's G-buffer draws go into (its first one's).
-  std::array<ComPtr<ID3D11ShaderResourceView>, 5> guide_inputs;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 7> guide_inputs;
   uint64_t guide_inputs_frame = UINT64_MAX;
   twattila::gbuffer_views::Targets gbuffer_targets = {};
   uint64_t gbuffer_targets_frame = UINT64_MAX;
@@ -387,7 +387,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   }
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
-  std::array<ComPtr<ID3D11ShaderResourceView>, 5> unused_inputs;  // no lighting kept them last frame: let go after the lock
+  std::array<ComPtr<ID3D11ShaderResourceView>, 7> unused_inputs;  // no lighting kept them last frame: let go after the lock
   const std::unique_lock lock(state.mutex);
   // The bounce's textures let go while its rays are off (60 bytes a pixel: 0.5 GB at 4K and Full).
   if (!settings.light_bounce) {
@@ -536,8 +536,10 @@ inline IblView MakeIblView(const dlaa::internal::Camera& camera) {
   };
 }
 
-// The G-buffer guides (rt_guides) from rt_ibl.hlsli's `inputs`: LinearDepth, GBuffer1-3, DeferredSky's LUT.
-inline void WriteGuides(ID3D11DeviceContext* native, const std::array<ComPtr<ID3D11ShaderResourceView>, 5>& inputs, const IblView& view) {
+// The G-buffer guides (rt_guides) from rt_ibl.hlsli's `inputs`: LinearDepth, GBuffer1-3, DeferredSky's LUT, and what glows: GBuffer0, the exposure
+// and PerFrame (`frame_constants`, the game's b13).
+inline void WriteGuides(ID3D11DeviceContext* native, const std::array<ComPtr<ID3D11ShaderResourceView>, 7>& inputs, const IblView& view,
+                        ID3D11Buffer* frame_constants) {
   ComPtr<ID3D11DeviceContext1> native1;
   if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
   {
@@ -548,13 +550,16 @@ inline void WriteGuides(ID3D11DeviceContext* native, const std::array<ComPtr<ID3
     twattila::dlaa_bridge::BeforeSharedWrites(native);
     const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
     native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
-    const std::array<ID3D11ShaderResourceView*, 5> views = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get(), inputs[3].Get(), inputs[4].Get()};
-    const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                               bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+    const std::array<ID3D11ShaderResourceView*, 7> views = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get(), inputs[3].Get(), inputs[4].Get(),
+                                                            inputs[5].Get(), inputs[6].Get()};
+    const std::array<ID3D11UnorderedAccessView*, 5> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                               bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+                                                               bridge.rr_diffuse_albedo.uav.Get()};
+    const std::array<ID3D11Buffer*, 2> guide_constants = {objects.ibl_view.Get(), frame_constants};
     native->CSSetShader(objects.guides.Get(), nullptr, 0);
     native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-    native->CSSetConstantBuffers(0, 1, objects.ibl_view.GetAddressOf());
+    native->CSSetConstantBuffers(0, static_cast<UINT>(guide_constants.size()), guide_constants.data());
     native->CSSetSamplers(0, 1, objects.linear.GetAddressOf());
     native->Dispatch((view.size[0] + 7) / 8, (view.size[1] + 7) / 8, 1);
   }
@@ -604,18 +609,20 @@ inline void Trace(reshade::api::command_list* cmd_list) {
   native->PSGetConstantBuffers(13, 1, frame_constants.GetAddressOf());
   if (frame_constants) internal::WriteSun(native, frame_constants.Get());
   if (dlaa::guides && twattila::dlaa_bridge::bridge.guides) {
-    std::array<ComPtr<ID3D11ShaderResourceView>, 5> inputs;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 7> inputs;
     {
       auto& state = internal::state;
       const std::shared_lock lock(state.mutex);
       if (state.guide_inputs_frame + 1 == state.frame && state.gbuffer_targets_frame == state.frame
           && twattila::gbuffer_views::SameTextures(std::span(state.guide_inputs).first(1), std::span(std::addressof(depth), 1))
-          && twattila::gbuffer_views::DrawnInto(std::span(state.guide_inputs).subspan(1, 3), state.gbuffer_targets)) {
+          && twattila::gbuffer_views::DrawnInto(std::span(state.guide_inputs).subspan(1, 3), state.gbuffer_targets)
+          && (!state.guide_inputs[5]
+              || (frame_constants && twattila::gbuffer_views::DrawnInto(std::span(state.guide_inputs).subspan(5, 1), state.gbuffer_targets)))) {
         inputs = state.guide_inputs;
       }
     }
     if (inputs[0]) {
-      internal::WriteGuides(native, inputs, internal::MakeIblView(camera));
+      internal::WriteGuides(native, inputs, internal::MakeIblView(camera), frame_constants.Get());
     }
   }
   twattila::rt_scene::Trace(native, depth.Get(),
@@ -695,20 +702,26 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   // rt_ibl.hlsli's inputs: LinearDepth (t6), GBuffer1-3 (t2-t4), this frame's DeferredSky LUT.
   std::array<ComPtr<ID3D11ShaderResourceView>, 5> ibl;
   native->PSGetShaderResources(6, 1, ibl[0].GetAddressOf());
+  // What glows, for Ray Reconstruction's diffuse guide: the exposure (t0) and GBuffer0 (t1).
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> glow;
+  for (UINT index = 0; index < 2; ++index) native->PSGetShaderResources(index, 1, glow[index].GetAddressOf());
   for (UINT index = 1; index < 4; ++index) native->PSGetShaderResources(index + 1, 1, ibl[index].GetAddressOf());
   ibl[4] = lut;
   if (std::ranges::any_of(ibl, [](const auto& view) { return !view; })) return;
   const internal::IblView view = internal::MakeIblView(camera);
   if (guides) {
-    std::array<ComPtr<ID3D11ShaderResourceView>, 5> last_inputs = ibl;  // let go after the lock
+    std::array<ComPtr<ID3D11ShaderResourceView>, 7> inputs = {ibl[0], ibl[1], ibl[2], ibl[3], ibl[4], glow[1], glow[0]};
+    auto last_inputs = inputs;  // let go after the lock
     {
       const std::unique_lock lock(state.mutex);
       last_inputs.swap(state.guide_inputs);
       state.guide_inputs_frame = frame;
     }
     // Written before the trace from these textures and this table: not again.
-    if (!internal::guides_written.load(std::memory_order_relaxed) || !twattila::gbuffer_views::SameTextures(last_inputs, ibl)) {
-      internal::WriteGuides(native, ibl, view);
+    if (!internal::guides_written.load(std::memory_order_relaxed)
+        || !twattila::gbuffer_views::SameTextures(std::span(last_inputs).first(5), std::span(inputs).first(5))
+        || !twattila::gbuffer_views::SameOrNone(std::span(last_inputs).subspan(5), std::span(inputs).subspan(5))) {
+      internal::WriteGuides(native, inputs, view, frame_constants.Get());
     }
   }
   if (!reflect) return;

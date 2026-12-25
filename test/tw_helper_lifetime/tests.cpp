@@ -1758,6 +1758,13 @@ int main(int argc, char** argv) {
   Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
   Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
         "a new set has no answer on Ray Reconstruction yet");
+  const auto format_of = [](const bridge_api::Texture& guide) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    guide.texture->GetDesc(&desc);
+    return desc.Format;
+  };
+  Check(format_of(bridge.diffuse_albedo) == DXGI_FORMAT_R11G11B10_FLOAT && format_of(bridge.specular_albedo) == DXGI_FORMAT_R11G11B10_FLOAT,
+        "both albedo guides in RTXPT's format");
   bridge_api::Release(true);
   Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
         "another anti-aliasing: an empty set");

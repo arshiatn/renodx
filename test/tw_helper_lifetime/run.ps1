@@ -22,7 +22,10 @@ param(
   # half (a build slot is not held while the run waits for its ticket).
   [switch]$NoLock,
   [switch]$BuildOnly,
-  [switch]$RunOnly
+  [switch]$RunOnly,
+  # Planted instead of the whole run (built from a copy of the headers, the repository untouched): guide_format, the bridge's specular
+  # albedo guide in 8 bits. The test must stop at its own line.
+  [ValidateSet('', 'guide_format')][string]$Fault = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -35,14 +38,28 @@ $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
 # Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_helper_lifetime_$Architecture"
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
+if ($Fault) { $testBuild = Join-Path $testBuild $Fault }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
+$sourceRoot = $repairRoot
+if ($Fault) { $sourceRoot = Join-Path $testBuild 'source' }
 if (-not $RunOnly) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+  if ($Fault) {
+    foreach ($folder in 'src\games\twattila', 'src\utils', 'src\mods') {
+      & robocopy (Join-Path $repairRoot $folder) (Join-Path $sourceRoot $folder) *.hpp *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
+      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+    }
+    $header = Join-Path $sourceRoot 'src\games\twattila\dlaa_bridge.hpp'
+    $text = [IO.File]::ReadAllText($header)
+    $right = 'make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo,'
+    if (([regex]::Matches($text, [regex]::Escape($right))).Count -ne 1) { throw "'$right' is not in dlaa_bridge.hpp once" }
+    [IO.File]::WriteAllText($header, $text.Replace($right, 'make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_albedo,'))
+  }
   # /LARGEADDRESSAWARE as the 32-bit games' own exes: the set's 512 MB vertex texture beside the test's own in 2 GB of addresses failed at random.
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE user32.lib d3d11.lib d3d12.lib dxgi.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $sourceRoot /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE user32.lib d3d11.lib d3d12.lib dxgi.lib
   if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
 }
 if ($BuildOnly) { return }
@@ -101,6 +118,14 @@ try {
     exit 0  # the last control ended its program with an error, as it must
   }
   $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
+  if ($Fault) {
+    Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $helperPath -Force
+    $output = @(Invoke-LifetimeTest $testBuild @() 10)
+    $output
+    if ($LASTEXITCODE -eq 0 -or -not @($output | Where-Object { $_.StartsWith("FAIL: both albedo guides in RTXPT's format") }).Count) { throw "Planted fault ${Fault}: not caught by its own line" }
+    "Planted fault ${Fault}: caught"
+    return
+  }
   if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }
   Invoke-LifetimeTest $testBuild @('--missing') 1
   if ($LASTEXITCODE -ne 0) { throw 'Missing-helper regression failed' }

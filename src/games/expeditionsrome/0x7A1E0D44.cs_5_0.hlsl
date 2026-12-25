@@ -17,8 +17,8 @@
 Texture2D<float4> gbuffer_a : register(t0);  // world normal x 0.5 + 0.5
 Texture2D<float4> gbuffer_b : register(t1);  // metallic, specular, roughness, shading model | flags << 4 (/ 255)
 Texture2D<float4> gbuffer_c : register(t2);  // base colour (its sRGB view: linear)
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 
@@ -49,8 +49,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 ndc = (float2(id.xy) + 0.5f) / float2(render_size) * float2(2.f, -2.f) + float2(-1.f, 1.f);
   const float3 view_normal = normal.x * world_to_view[0].xyz + normal.y * world_to_view[1].xyz + normal.z * world_to_view[2].xyz;
   const float n_dot_v = saturate(dot(view_normal, -normalize(float3(ndc / projection, 1.f))));
-  diffuse_albedo[id.xy] = float4(base * (1.f - surface.r), 1.f);
-  specular_albedo[id.xy] = float4(RrSpecularAlbedo(lerp(0.08f * surface.g, base, surface.r), surface.b, n_dot_v), 1.f);
+  const float3 specular = RrSpecularAlbedo(lerp(0.08f * surface.g, base, surface.r), surface.b, n_dot_v);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(base * (1.f - surface.r), specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
   normals[id.xy] = float4(normal, (shading_model == TWO_SIDED_FOLIAGE) ? GUIDE_LIT_BEHIND : 0.f);
   roughness[id.xy] = surface.b;
 }

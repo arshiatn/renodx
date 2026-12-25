@@ -7375,7 +7375,7 @@ inline std::string GameMemory() {
   }
   uint64_t shared_bytes = 0;
   const auto& bridge = dlaa_bridge::bridge;
-  for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
+  for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.rr_diffuse_albedo, &bridge.specular_albedo,
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,

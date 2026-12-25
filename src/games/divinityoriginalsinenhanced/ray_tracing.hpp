@@ -164,6 +164,7 @@ struct State {
   // The G-buffer the sun pass read (its t1-t4: gBuffer1 linear depth, gBuffer2 normals, gBuffer3 diffuse, gBuffer4): the bounce's at
   // the fog and the next frame's guides, before its trace.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  ComPtr<ID3D11ShaderResourceView> glow;  // its t0 (gBuffer0), the light the surfaces give off: Ray Reconstruction's own diffuse guide
   uint64_t gbuffer_frame = UINT64_MAX;
   // The textures this frame's G-buffer draws go into (its first one's).
   twattila::gbuffer_views::Targets gbuffer_targets = {};
@@ -490,9 +491,10 @@ inline bool NativeContext(reshade::api::command_list* cmd_list, ID3D11DeviceCont
   return *context != nullptr && SUCCEEDED((*context)->QueryInterface(IID_PPV_ARGS(context1->ReleaseAndGetAddressOf())));
 }
 
-// The G-buffer guides (d1_rt_guides) from `gbuffer` as the sun pass reads it (its t1-t4), in the add-on's own context state.
+// The G-buffer guides (d1_rt_guides) from `gbuffer` as the sun pass reads it (its t1-t4) and `glow` (its t0), in the add-on's own context state.
 inline void WriteGuides(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, const std::array<ComPtr<ID3D11ShaderResourceView>, 4>& gbuffer,
-                        const upscaling::Camera& camera, const std::array<float, 2>& jitter_ndc, const std::array<UINT, 2>& size) {
+                        const upscaling::Camera& camera, const std::array<float, 2>& jitter_ndc, const std::array<UINT, 2>& size,
+                        ID3D11ShaderResourceView* glow) {
   const auto& bridge = twattila::dlaa_bridge::bridge;
   const GuideConstants guide_constants = {
       .view = {{{camera.view[0], camera.view[1], camera.view[2], 0.f},
@@ -506,12 +508,12 @@ inline void WriteGuides(ID3D11DeviceContext* context, ID3D11DeviceContext1* cont
   {
     const talesofarise::dlss::ContextStateScope scope(context1, state.private_state.Get());
     context->UpdateSubresource(state.guide_constants.Get(), 0, nullptr, &guide_constants, 0, 0);
-    ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
+    ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get(), glow};
     ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
-                                            bridge.roughness.uav.Get()};
+                                            bridge.roughness.uav.Get(), bridge.rr_diffuse_albedo.uav.Get()};
     context->CSSetShader(state.guides.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 4, views);
-    context->CSSetUnorderedAccessViews(0, 4, written, nullptr);
+    context->CSSetShaderResources(0, 5, views);
+    context->CSSetUnorderedAccessViews(0, 5, written, nullptr);
     context->CSSetConstantBuffers(0, 1, state.guide_constants.GetAddressOf());
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
   }
@@ -550,12 +552,15 @@ inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, 
   context->GetDevice(device.GetAddressOf());
   if (!PrepareDevice(device.Get())) return;
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  ComPtr<ID3D11ShaderResourceView> glow;
   {
     const std::unique_lock lock(state.mutex);
     state.traced_frame = state.frame;
     if (state.gbuffer_frame + 1 == state.frame && state.gbuffer_targets_frame == state.frame
-        && twattila::gbuffer_views::DrawnInto(state.gbuffer, state.gbuffer_targets)) {
+        && twattila::gbuffer_views::DrawnInto(state.gbuffer, state.gbuffer_targets)
+        && (!state.glow || twattila::gbuffer_views::DrawnInto(std::span(std::addressof(state.glow), 1), state.gbuffer_targets))) {
       gbuffer = state.gbuffer;
+      glow = state.glow;
     }
   }
   // The jittered view-projection (as the depth and the captures were drawn).
@@ -587,7 +592,7 @@ inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, 
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
   }
   if (gbuffer[0] && talesofarise::upscaling::Guides() && bridge.guides) {
-    WriteGuides(context, context1, gbuffer, camera, jitter_ndc, size);
+    WriteGuides(context, context1, gbuffer, camera, jitter_ndc, size, glow.Get());
   }
   twattila::rt_scene::Trace(context, nullptr, {
                                                   .view_projection = view_projection,
@@ -702,14 +707,20 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   auto& bridge = twattila::dlaa_bridge::bridge;
   const bool guides = talesofarise::upscaling::Guides() && bridge.guides;
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  ComPtr<ID3D11ShaderResourceView> glow;
+  ComPtr<ID3D11ShaderResourceView> last_glow;  // let go after the lock
   bool guides_here = false;  // the trace wrote them from these textures
   if (std::array<ComPtr<ID3D11ShaderResourceView>, 4> last_gbuffer; light_bounce || guides) {  // the one before goes after the lock
     for (UINT index = 0; index < gbuffer.size(); ++index) context->PSGetShaderResources(1 + index, 1, gbuffer[index].GetAddressOf());
+    context->PSGetShaderResources(0, 1, glow.GetAddressOf());
     const std::unique_lock lock(state.mutex);
     last_gbuffer.swap(state.gbuffer);
     state.gbuffer = gbuffer;
+    last_glow.Swap(state.glow);
+    state.glow = glow;
     state.gbuffer_frame = frame;
-    guides_here = state.guides_frame == frame && twattila::gbuffer_views::SameTextures(last_gbuffer, gbuffer);
+    guides_here = state.guides_frame == frame && twattila::gbuffer_views::SameTextures(last_gbuffer, gbuffer)
+                  && twattila::gbuffer_views::SameOrNone(std::span(std::addressof(last_glow), 1), std::span(std::addressof(glow), 1));
   }
   ComPtr<ID3D11Buffer> per_frame;
   context->PSGetConstantBuffers(13, 1, per_frame.GetAddressOf());
@@ -739,7 +750,7 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   upscaling::Camera camera;
   std::array<float, 2> jitter_ndc;
   if (guides && !guides_here && gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3] && upscaling::MainCamera(&camera, &jitter_ndc)) {
-    WriteGuides(context, context1.Get(), gbuffer, camera, jitter_ndc, size);
+    WriteGuides(context, context1.Get(), gbuffer, camera, jitter_ndc, size, glow.Get());
   }
   const auto visibilities = twattila::rt_scene::Visibilities();
   auto* ambient = visibilities[1];
@@ -1019,11 +1030,15 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     state.sun_mask_size = {};
   }
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;  // no sun pass kept it last frame: let go after the lock
+  ComPtr<ID3D11ShaderResourceView> glow;
   {
     const std::unique_lock lock(state.mutex);
     state.settings = settings;
     ++state.frame;
-    if (state.gbuffer_frame + 1 < state.frame) gbuffer = std::exchange(state.gbuffer, {});
+    if (state.gbuffer_frame + 1 < state.frame) {
+      gbuffer = std::exchange(state.gbuffer, {});
+      glow = std::exchange(state.glow, {});
+    }
   }
   twattila::rt_scene::Update(settings);
 }
@@ -1100,6 +1115,7 @@ inline void Release(reshade::api::device* device) {
     state.occlusion.Reset();
     state.occlusion_target.Reset();
     state.gbuffer = {};
+    state.glow.Reset();
     state.kept_frame.Reset();
     state.kept_occlusion.Reset();
     state.sun_mask = {};

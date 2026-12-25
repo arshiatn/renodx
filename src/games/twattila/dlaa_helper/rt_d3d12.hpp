@@ -2967,7 +2967,7 @@ class RtScene12 {
       if (shared.normals != 0 && shared.diffuse_albedo != 0 && shared.roughness != 0 && open(shared.normals, &guide_normals_)
           && open(shared.diffuse_albedo, &guide_albedo_) && open(shared.roughness, &guide_roughness_)) {
         const auto normals_view = view(DXGI_FORMAT_R16G16B16A16_FLOAT);
-        const auto albedo_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        const auto albedo_view = view(AlbedoFormat(guide_albedo_.Get()));
         const auto roughness_view = view(DXGI_FORMAT_R8_UNORM);
         device_->CreateShaderResourceView(guide_normals_.Get(), &normals_view, Descriptor(GUIDE_NORMALS));
         guide_normals_writable_ = (guide_normals_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
@@ -2983,7 +2983,7 @@ class RtScene12 {
       // rr_specular.hlsli) for ReSTIR GI's test of like materials, and to record it (older recordings have none, their player
       // block's handle 0).
       if (shared.specular_albedo != 0 && open(shared.specular_albedo, &guide_specular_albedo_)) {
-        const auto specular_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        const auto specular_view = view(AlbedoFormat(guide_specular_albedo_.Get()));
         device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &specular_view, Descriptor(GUIDE_SPECULAR_ALBEDO));
       } else {
         guide_specular_albedo_.Reset();
@@ -15608,7 +15608,8 @@ class RtScene12 {
            .descriptor = PREVIOUS_POSITIONS, .view = ReferenceView::ARRAY, .format = DXGI_FORMAT_R32G32B32A32_FLOAT});
       add({.name = "guide_normals", .source = guide_normals_.Get(), .state = guide_state, .descriptor = GUIDE_NORMALS, .format = DXGI_FORMAT_R16G16B16A16_FLOAT,
            .written = true});
-      add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO, .format = DXGI_FORMAT_R8G8B8A8_UNORM, .written = true});
+      add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO,
+           .format = AlbedoFormat(guide_albedo_.Get()), .written = true});
       add({.name = "guide_roughness", .source = guide_roughness_.Get(), .state = guide_state, .descriptor = GUIDE_ROUGHNESS, .format = DXGI_FORMAT_R8_UNORM,
            .written = true});
       add({.name = "visibility", .source = visibility_.Get(), .state = WRITTEN, .descriptor = VISIBILITY, .view = ReferenceView::TEXTURE_UAV,
@@ -16006,6 +16007,11 @@ class RtScene12 {
     return host.context->Begin(ask);
   }
 
+  // An albedo guide's own format: 8 bits a channel from an add-on or a take before v80.
+  static DXGI_FORMAT AlbedoFormat(ID3D12Resource* guide) {
+    return (guide != nullptr) ? guide->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT;
+  }
+
   // What each place's Record takes alike. The guides' and the motion's states as they are on `list` now.
   RrgRequest RrgRequestOf(const dlaa_bridge::Shared& shared, uint32_t version, ID3D12GraphicsCommandList* list, UINT slot, const std::array<D3D12_RESOURCE_STATES, 4>& guides,
                           D3D12_RESOURCE_STATES motion) const {
@@ -16028,8 +16034,8 @@ class RtScene12 {
     }
     request.inputs[0] = {.resource = guide_normals_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT, .state = guides[0]};
     request.inputs[1] = {.resource = guide_roughness_.Get(), .format = DXGI_FORMAT_R8_UNORM, .state = guides[1]};
-    request.inputs[2] = {.resource = guide_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[2]};
-    request.inputs[3] = {.resource = guide_specular_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[3]};
+    request.inputs[2] = {.resource = guide_albedo_.Get(), .format = AlbedoFormat(guide_albedo_.Get()), .state = guides[2]};
+    request.inputs[3] = {.resource = guide_specular_albedo_.Get(), .format = AlbedoFormat(guide_specular_albedo_.Get()), .state = guides[3]};
     if (moved != nullptr) {
       request.inputs[4] = {.resource = moved, .format = moved->GetDesc().Format, .state = motion};
     }

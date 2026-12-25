@@ -471,7 +471,8 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   return twattila::dlaa_bridge::Prepare(device, width, height, rays && guides, rays, twattila::frame_generation::Format(), reflections,
                                         twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend, 0u,
-                                        rays && aa.ray_reconstruction && aa.reflection_distance_hint);
+                                        rays && aa.ray_reconstruction && aa.reflection_distance_hint,
+                                        {.glow_guide = rays && aa.ray_reconstruction});
 }
 
 // The scene's depth as kept this frame (null: none yet) and its size.

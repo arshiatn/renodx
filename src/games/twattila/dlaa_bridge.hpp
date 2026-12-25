@@ -243,6 +243,7 @@ struct PrepareOptions {
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
+  bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
@@ -396,6 +397,7 @@ struct Bridge {
   Texture output;
   // Ray Reconstruction's guides (made when it is on).
   Texture diffuse_albedo;
+  Texture rr_diffuse_albedo;  // PrepareOptions::glow_guide's
   Texture specular_albedo;
   Texture normals;
   Texture roughness;
@@ -1143,6 +1145,7 @@ struct SharedSet {
   uint64_t output = 0;
   uint64_t fence = 0;
   uint64_t diffuse_albedo = 0;
+  uint64_t rr_diffuse_albedo = 0;
   uint64_t specular_albedo = 0;
   uint64_t normals = 0;
   uint64_t roughness = 0;
@@ -1215,6 +1218,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.output = set.output;
   shared.fence = set.fence;
   shared.diffuse_albedo = set.diffuse_albedo;
+  shared.rr_diffuse_albedo = set.rr_diffuse_albedo;
   shared.specular_albedo = set.specular_albedo;
   shared.normals = set.normals;
   shared.roughness = set.roughness;
@@ -1376,6 +1380,7 @@ inline void Release(bool tell_helper = false) {
   bridge.motion = {};
   bridge.output = {};
   bridge.diffuse_albedo = {};
+  bridge.rr_diffuse_albedo = {};
   bridge.specular_albedo = {};
   bridge.normals = {};
   bridge.roughness = {};
@@ -1514,6 +1519,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
+  options.glow_guide = options.glow_guide && guides;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   options.geo_normal = options.geo_normal && ray_tracing;
@@ -1591,6 +1597,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.motion = {};
     bridge.output = {};
     bridge.diffuse_albedo = {};
+    bridge.rr_diffuse_albedo = {};
     bridge.specular_albedo = {};
     bridge.normals = {};
     bridge.roughness = {};
@@ -1759,10 +1766,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make(options.depth_format, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output)
                     && (!guides
-                        || (make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.diffuse_albedo, &shared.diffuse_albedo)
-                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_albedo, &shared.specular_albedo)
+                        || (make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.diffuse_albedo, &shared.diffuse_albedo)
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo, &shared.specular_albedo)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.normals, &shared.normals)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.roughness, &shared.roughness)))
+                    && (!options.glow_guide || make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rr_diffuse_albedo, &shared.rr_diffuse_albedo))
                     && (!ray_tracing
                         || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, RT_TRANSFER_HEIGHT)
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_positions, &shared.rt_positions)

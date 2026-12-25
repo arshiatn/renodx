@@ -49,7 +49,10 @@ namespace twattila::dlaa_bridge {
 // v78 (no bytes, R-2806): the add-on takes the battle fog's mark (rt_battle_fog.hlsli) away when the fog is gone, and the helper dims
 // a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
 // v79 (R-2824): the mean and the spread of a river's waves in each pixel, at the block's end (rt_water_lobe).
-constexpr uint32_t VERSION = 79;
+// v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
+// would read them through views of the old format.
+// v81 (R-3078): Ray Reconstruction's own diffuse albedo guide where surfaces glow, at the block's end (rr_diffuse_albedo).
+constexpr uint32_t VERSION = 81;
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
@@ -863,7 +866,7 @@ struct Shared {
   uint32_t output_height = 0;
   // The addon's (v3): Ray Reconstruction (NVIDIA's denoising upscaler in place of DLAA / DLSS) when `ray_reconstruction`
   // is 1: its guides at the input's size (made with the other textures, opened with them: diffuse and specular albedo
-  // RGBA8, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
+  // R11G11B10F, RGBA8 before v80, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
   uint64_t diffuse_albedo = 0;
   uint64_t specular_albedo = 0;
   uint64_t normals = 0;
@@ -1265,6 +1268,9 @@ struct Shared {
   // v79, Far Water From Waves (RT_REFLECTION_WATER_LOBE). The addon's: a R32G32_UINT texture of the G-buffer's size, water_lobe.hlsli's two
   // words where a river was drawn, 0 elsewhere; 0: none.
   uint64_t rt_water_lobe = 0;
+  // v81. The addon's: Ray Reconstruction's diffuse albedo guide with what glows in it (rr_specular.hlsli RrGlowAlbedo;
+  // R11G11B10_FLOAT, written with the other guides), or 0: it takes `diffuse_albedo`, which stays the rays' base colour.
+  uint64_t rr_diffuse_albedo = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1277,7 +1283,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 79) return sizeof(Shared);
+  if (version >= 81) return sizeof(Shared);
+  if (version >= 79) return offsetof(Shared, rr_diffuse_albedo);
   if (version >= 77) return offsetof(Shared, rt_water_lobe);  // v78: no bytes
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
@@ -1366,7 +1373,9 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(78) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v79 starts right after v77's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
+static_assert(SharedBytes(79) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
+              "v81 starts right after v79's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rr_diffuse_albedo) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

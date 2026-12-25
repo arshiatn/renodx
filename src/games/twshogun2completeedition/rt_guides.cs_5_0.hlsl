@@ -24,8 +24,8 @@ Texture2D<float4> gbuffer_normal : register(t0);     // spherical angles in xy
 Texture2D<float4> gbuffer_colour : register(t1);
 Texture2D<float4> gbuffer_constants : register(t2);  // metallic, gloss, alpha the flags (x 255)
 Texture2D<float> gbuffer_depth : register(t3);
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 
@@ -44,7 +44,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     roughness[id.xy] = 0.f;
     return;
   }
-  diffuse_albedo[id.xy] = float4(colour * (1.f - constants.x) * 0.96f, 1.f);
   const float2 angles = gbuffer_normal[id.xy].xy * float2(3.14159265f, 6.2831853f) - float2(1.57079633f, 3.14159265f);
   float2 sines;
   float2 cosines;
@@ -57,5 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 uv = (float2(id.xy) + 0.5f) * g_viewport_dimensions.zw;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);
   const float3 to_camera = normalize(camera_position - on_ray.xyz / on_ray.w);
-  specular_albedo[id.xy] = float4(RrSpecularAlbedo(lerp(0.04f, colour, constants.x), linear_roughness, dot(normal, to_camera)), 1.f);
+  const float3 specular = RrSpecularAlbedo(lerp(0.04f, colour, constants.x), linear_roughness, dot(normal, to_camera));
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(colour * (1.f - constants.x) * 0.96f, specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
 }

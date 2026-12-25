@@ -3073,7 +3073,7 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> kinds_of_things = default_buffer(cloth.data(), sizeof(cloth));
       const ComPtr<ID3D12Resource> guide = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-      fill(guide.Get(), std::vector<Float4>(size_t{WIDTH} * HEIGHT, {0.8f, 0.2f, 0.1f, 1.f}).data(), 16);
+      fill(guide.Get(), std::vector<Float4>(size_t{WIDTH} * HEIGHT, {204.f / 255.f, 51.f / 255.f, 24.f / 255.f, 1.f}).data(), 16);  // in whole bytes, as rt_sun.hlsli ThinColour reads it
       CHECK(execute());
       const std::array<Float4, 4> no_sun = {};
       const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
@@ -3120,7 +3120,7 @@ int main(int argc, char** argv) {
         return true;
       };
       const auto as_promised = [&](const std::array<std::array<double, 4>, 2>& found) {
-        constexpr std::array<std::array<double, 4>, 2> PROMISED = {{{CLOTH_SEEN, 0.0, 0.75, 0.875}, {1.0, 0.0, 0.0, 0.0}}};
+        constexpr std::array<std::array<double, 4>, 2> PROMISED = {{{CLOTH_SEEN, 0.0, 0.75, 1.0 - (24.0 / 204.0)}, {1.0, 0.0, 0.0, 0.0}}};
         bool good = true;
         for (size_t place_of = 0; place_of < 2; ++place_of) {
           for (size_t value = 0; value < 4; ++value) good = good && std::abs(found[place_of][value] - PROMISED[place_of][value]) <= ((value == 0) ? 0.01 : 0.003);
@@ -3132,7 +3132,7 @@ int main(int argc, char** argv) {
       CHECK(shades(shipped[3], &found));
       CHECK(shades(with_mutant(shipped[3], L"rt_di_shade.hlsl", "float4(1.f - colour, 0.f)", "float4(colour, 0.f)"), &planted));
       const bool part30 = as_promised(found) && !as_promised(planted);
-      std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.875), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
+      std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.8824), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
                   part30 ? "PASS" : "FAIL", found[0][0], found[0][1], found[0][2], found[0][3], found[1][0], found[1][1], found[1][2], found[1][3], as_promised(planted) ? 0 : 1);
       failures += part30 ? 0 : 1;
     }

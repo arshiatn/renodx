@@ -684,7 +684,13 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     neighbours = LoadNeighbours(pixel);
     surface.normal = PT_KEPT_NORMAL(PixelNormalOf(at, position, GuideNormal(at), neighbours));
     planar = PlanarOf(position, surface.normal, neighbours);
+#if defined(MUTANT_GUIDE_COLOUR)
     surface.albedo = guide_albedo[at].rgb;
+#else
+    // In PtPackMaterial's eight bits, as the next frame reads it back: the guide is finer (R11G11B10_FLOAT), and a colour under
+    // half a step would have a lobe now and none then.
+    surface.albedo = round(saturate(guide_albedo[at].rgb) * 255.f) / 255.f;
+#endif
     surface.roughness = guide_roughness[at];
     if (PT_SHINE_ON) surface.specular_f0 = PtLinearF0(PT_GUIDE_F0(at));
   }

@@ -33,8 +33,8 @@ cbuffer water_plane : register(b1)
 Texture2D<float> depth_tex : register(t0);   // ssrhiz00's t0
 Texture2D<float> meshes_tex : register(t1);  // the water planes' depth (cleared to 1)
 RWTexture2D<float> surface_depth : register(u0);
-RWTexture2D<unorm float4> diffuse_albedo : register(u1);
-RWTexture2D<unorm float4> specular_albedo : register(u2);
+RWTexture2D<float4> diffuse_albedo : register(u1);
+RWTexture2D<float4> specular_albedo : register(u2);
 RWTexture2D<float4> normals : register(u3);
 RWTexture2D<unorm float> roughness : register(u4);
 RWTexture2D<unorm float> water_mask : register(u5);

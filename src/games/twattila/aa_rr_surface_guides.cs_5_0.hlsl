@@ -15,8 +15,8 @@ Texture2D<float4> t_albedo : register(t1);    // diffuse colour, reflectance
 Texture2D<float4> t_specular : register(t2);  // specular colour
 Texture2D<float> t_drawn_depth : register(t3);
 Texture2D<float> t_depth : register(t4);  // the final depth
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 RWTexture2D<float> specular_hit_distance : register(u4);  // unbound: none kept this frame
@@ -45,8 +45,9 @@ void main(uint3 id : SV_DispatchThreadID)
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
-  diffuse_albedo[id.xy] = float4(albedo.rgb * (1.f - albedo.a), 1.f);
-  specular_albedo[id.xy] = float4(RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v), 1.f);
+  const float3 specular = RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(albedo.rgb * (1.f - albedo.a), specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = linear_roughness;
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);

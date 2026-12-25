@@ -29,8 +29,8 @@ Texture2D<float4> normal_texture : register(t0);
 Texture2D<float4> specular_texture : register(t1);
 Texture2D<float4> diffuse_texture : register(t2);
 Texture2D<float> depth_texture : register(t3);  // linear depth / far
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 
@@ -61,9 +61,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 uv = (float2(id.xy) + 0.5f) * screen_size.zw;
   const float3 from_camera = frustum_top_left.xyz + uv.x * (frustum_top_right.xyz - frustum_top_left.xyz)
                              + uv.y * (frustum_bottom_left.xyz - frustum_top_left.xyz);
-  diffuse_albedo[id.xy] = float4(diffuse * diffuse, 1.f);
-  specular_albedo[id.xy] = float4(RrSpecularAlbedo(specular_colour * specular_colour, linear_roughness,
-                                                   dot(world_normal, -normalize(from_camera))), 1.f);
+  const float3 reflectance = RrSpecularAlbedo(specular_colour * specular_colour, linear_roughness, dot(world_normal, -normalize(from_camera)));
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(diffuse * diffuse, reflectance), 1.f);
+  specular_albedo[id.xy] = float4(reflectance, 1.f);
   normals[id.xy] = float4(world_normal, translucent ? GUIDE_LIT_BEHIND : 0.f);
   roughness[id.xy] = linear_roughness;
 }

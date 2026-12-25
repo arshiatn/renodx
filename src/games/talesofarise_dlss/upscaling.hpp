@@ -30,6 +30,7 @@ struct BridgeUse {
   uint32_t upscaler = 0;
   uint32_t ray_reconstruction = 0;
   bool reflection_distance_hint = false;
+  bool glow_guide = false;  // dlaa_bridge PrepareOptions::glow_guide, with Ray Reconstruction (Divinity 1)
   DXGI_FORMAT frame_format = DXGI_FORMAT_UNKNOWN;
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   UINT width = 0;
@@ -75,7 +76,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
   if (use.width == 0 || use.height == 0 || !twattila::dlaa_bridge::HelperInstalled()) return false;
   return twattila::dlaa_bridge::Prepare(device, use.width, use.height, Guides(), use.ray_tracing, use.frame_format, use.reflections,
                                         (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS, use.frame_backend,
-                                        0u, use.ray_reconstruction != 0 && use.reflection_distance_hint);
+                                        0u, use.ray_reconstruction != 0 && use.reflection_distance_hint,
+                                        {.glow_guide = use.glow_guide && use.ray_reconstruction != 0});
 }
 
 }  // namespace talesofarise::upscaling

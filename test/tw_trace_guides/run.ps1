@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, G2, L1-L3, N1, S1, S2, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, G2, L1-L3, E1, N1, S1, S2, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -142,7 +142,11 @@ $mutantList = @(
   @{ Name = 'M23'; File = 'material_id.hlsli'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '  if ((stencil & 0x0Cu) != 0u) return 0.f;'; New = '' },
   # Inside a ship's body: skin written again by a stencil one less; and its mask read as water.
   @{ Name = 'M24'; File = 'anti_aliasing.hpp'; Kills = 'L3'; Old = '    late_layers = WATER_ALONE;'; New = '    late_layers = 0;' },
-  @{ Name = 'M25'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L3'; Shader = 'aa_rr_guides_models'; Old = 'model <= 1u'; New = '!skin' }
+  @{ Name = 'M25'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L3'; Shader = 'aa_rr_guides_models'; Old = 'model <= 1u'; New = '!skin' },
+  # What glows: Ray Reconstruction's own guide not bound; bound for G-1's scratch textures too.
+  @{ Name = 'M26'; File = 'anti_aliasing.hpp'; Kills = 'E1'; Old = '    guides[6] = bridge.rr_diffuse_albedo.uav.Get();'; New = '' },
+  @{ Name = 'M27'; File = 'anti_aliasing.hpp'; Kills = 'E1'
+     Old = "  } else if (drawn_depth == nullptr) {`n    guides[6] ="; New = "  }`n  if (drawn_depth == nullptr) {`n    guides[6] =" }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

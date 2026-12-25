@@ -44,6 +44,39 @@ class SkyTest {
     LostTargets();
   }
 
+  // Part dark (OP-007, rt_pt_common.hlsli PtBaseColour): the light on the ground beside a wall in the sun, at Medium without the first
+  // surface's sky, whose minimum throughput is 0.05, is the same whether the ground's colour is 0.5 or 3 / 255. The wall is so dark
+  // that the minimum throughput ends the path there on either ground (0.5 x |its colour| is 0.039), so the ground's colour is in nothing
+  // but the throughput, the target and the last pass's division. On a wall of 0.4 only the bright ground's path would go on, and the
+  // light past the wall be missing over the dark one: the minimum throughput's own loss, not the floor's. Without the floor every path
+  // ends at the dark ground: no light at all.
+  void RunDark() {
+    Picture picture = Scene({0.4f, 0.1f, 0.1f, 0.025f, 0.1f, 0.1f}, {0.050f, 0.045f, 0.040f, 1.f});
+    picture.sun_up = true;
+    picture.more_defines.emplace_back("PICTURE_ONE_COLOUR");
+    if (!picture.CreateUnderSky(SkyScene::WALL)) return Check(false, "Dark ground: the scene");
+    const std::vector<Region> regions = {{"the ground up to 4 m from the wall", [](const Row4& at, size_t) { return at[1] < 0.001f && at[0] > 0.3f && at[0] < 4.f; }, [](const Row4&) { return 1.; }}};
+    constexpr uint32_t SEEDS = 24;
+    std::vector<Shown> light;
+    if (!Light(&picture, BesideTheWall(), regions, SEEDS, &light, "", false)) return Check(false, "Dark ground: the passes");
+    const std::vector<double> bright = light[0].light;
+    const double mean = MeanOf(bright).value;
+    picture.more_defines.emplace_back("PICTURE_DARK_GROUND");
+    for (const std::string mutant : {"", "MUTANT_NO_ALBEDO_FLOOR"}) {
+      if (!Light(&picture, BesideTheWall(), regions, SEEDS, &light, mutant, false)) return Check(false, "Dark ground: the passes");
+      std::vector<double> apart;
+      for (size_t seed = 0; seed < SEEDS; ++seed) apart.push_back((light[0].light[seed] - bright[seed]) / mean);
+      const Mean off = MeanOf(apart);
+      const std::string text = std::format("Dark ground, {}: {:.5f} on colour 3 / 255 for {:.5f} on 0.5, {:+.3f} % +- {:.3f} (limit 1.0; {} pixels)", regions[0].name, MeanOf(light[0].light).value, mean,
+                                           100. * off.value, 100. * off.error, light[0].pixels);
+      if (mutant.empty()) {
+        Check(mean > 0. && std::abs(off.value) <= 0.01 && off.error * 3. <= 0.01, text);
+      } else {
+        Check(off.value < -0.9, mutant + " loses it: " + text);  // the picture's edge pixels keep the hits' colour
+      }
+    }
+  }
+
  private:
   using Vector = std::array<double, 3>;
   using Cube = std::array<float, 6>;

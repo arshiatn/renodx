@@ -294,7 +294,9 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   the G-buffer guides written at ClusteredLightingWithSSAO's draw as
   DeferredSky lights the pixel (`rt_guides`: diffuse colour, specular colour
   through its LUT, world normal, roughness; the sky NVIDIA's values, diffuse 0.5
-  and the rest 0); the paths read them too.
+  and the rest 0); the paths read them too. Changed: Ray Reconstruction is told how
+  bright things that glow are, and the light edge the game gives its characters, as
+  NVIDIA's path tracer does (a diffuse colour of its own; the paths keep the surface's).
 - **Ray-traced reflections / specular occlusion** (Experimental, off): traced
   once a frame at ClusteredLightingWithSSAO's draw, after the guides, and
   blended into the IBL specular it reads (`rt_reflect_apply`, one / inverse

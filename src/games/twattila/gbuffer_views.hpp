@@ -37,6 +37,11 @@ inline bool SameTextures(std::span<const View> views, std::span<const View> othe
   });
 }
 
+// As SameTextures, for views a pass may lack: none in both is the same.
+inline bool SameOrNone(std::span<const View> views, std::span<const View> others) {
+  return std::ranges::equal(views, others, [](const View& view, const View& other) { return internal::TextureOf(view.Get()) == internal::TextureOf(other.Get()); });
+}
+
 // The textures of the bound render targets, to compare only (DrawnInto).
 using Targets = std::array<const ID3D11Resource*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT>;
 inline Targets BoundTargets(ID3D11DeviceContext* context) {

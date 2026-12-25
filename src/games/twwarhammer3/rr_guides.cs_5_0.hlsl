@@ -12,8 +12,8 @@
 // water is not the water's, and what it lets through is not in this picture's surface; RRG 3.4.1 asks for the transparent surface's]. The sun shaders differ (as in light_bounce.hlsli): diffuse_rule 1: F0 0.08 x colour alpha;
 // 2: F0 0.04; 0: F0 0.04, no metal and no flags in this G-buffer, roughness in the material's z, the normal in the upper 8 of
 // each 10 bits. Nothing drawn (no unit normal to rebuild): the bare F0. The sky (no G-buffer write: channel 1's xy cleared
-// to 0, e = (-1, -1), deep in that set): src: RRG 3.4.2 / 3.4.3 / 3.4.4: specular albedo 0, normal (0, 0, 0), roughness 0
-// (they were the bare F0, inv_view's z axis and the material's roughness before). The normals' fourth channel: which surfaces the
+// to 0, e = (-1, -1), deep in that set): src: RRG 3.4.1 to 3.4.4: diffuse albedo 0.5, specular albedo 0, normal (0, 0, 0), roughness 0
+// (they were channel 2's colour, the bare F0, inv_view's z axis and the material's roughness before). The normals' fourth channel: which surfaces the
 // sun lights though turned from it (material_id.hlsli). Foliage (the flags' 128): 24F97B7B's and 9EAD8951's wrapped light and
 // light through leaves. Every other one: the highlight, scaled by 1 - sin(roughness x pi / 2) there, not ended (24F97B7B, 9EAD8951,
 // CCEF2C1E, F0E2D5EC, 76A707E5). diffuse_rule 0 (18A84893, F9F8CE80): a draw's constant says whether it is skin, the G-buffer does
@@ -24,8 +24,8 @@
 Texture2D<float4> gbuffer_normal : register(t0);    // channel 1
 Texture2D<float4> gbuffer_colour : register(t1);    // channel 2
 Texture2D<float4> gbuffer_material : register(t2);  // channel 3: x metal, y roughness, alpha the flags (x 255)
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 
@@ -61,14 +61,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float metal = has_material ? material.x : 0.f;
   const float dielectric = (diffuse_rule == 1.f) ? colour.a * 0.08f : 0.04f;
   const float3 specular = water ? (float3)0.02f : lerp((float3)dielectric, colour.rgb, metal);
-  diffuse_albedo[id.xy] = float4(water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular), 1.f);
   const float linear_roughness = saturate(has_material ? material.y : material.z);
   // Water's least roughness: a mirror's 0 has no width for the rays' filter and NVIDIA's denoiser [OURS: the game's water has no roughness].
   const float guide_roughness = water ? max(0.010000086f, water_roughness) : linear_roughness;
   const float2 uv = (float2(id.xy) + 0.5f - g_viewport_origin + g_vpos_texel_offset) * g_viewport_dimensions.zw;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), inv_projection);
   const float n_dot_v = dot(view, normalize(on_ray.xyz / on_ray.w));
-  specular_albedo[id.xy] = float4(sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v)), 1.f);
+  const float3 reflectance = sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v));
+  const float3 diffuse = water ? (float3)0.f : colour.rgb * (1.f - metal) * (1.f - specular);
+  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance), 1.f);
+  specular_albedo[id.xy] = float4(reflectance, 1.f);
   const bool lit_behind = !has_material || (flags & 128u) != 0u;
   normals[id.xy] = sky ? (float4)0.f : float4(normalize(world), lit_behind ? GUIDE_LIT_BEHIND : GUIDE_GLINT);
   roughness[id.xy] = sky ? 0.f : guide_roughness;
