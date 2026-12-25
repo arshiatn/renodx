@@ -75,7 +75,9 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
 - Anti-Aliasing: the game's FXAA / SMAA, or the helper's DLSS (as DLAA), FSR or XeSS at 100% (`upscaling.hpp`). The
   game has no jitter and no motion vectors: the main view's PerView (b12, a perspective at the display's size) is
   jittered as the game uploads it (Halton 2 / 3 over 8 frames, 32 under Ray Reconstruction), the depth comes from gBuffer1's linear depth (kept at
-  the sun pass 0xCCCB7253) and the camera's motion from that depth and both frames' cameras (`d1_upscale_inputs`). At
+  the sun pass 0xCCCB7253) and the camera's motion from that depth and both frames' cameras (`d1_upscale_inputs`),
+  over it that of everything that moves on its own (Object Motion Vectors, on: `object_motion.hpp`: characters, moving things,
+  trees, grass and cloth drawn again with the game's own vertex shaders, each vertex at its place now and in the last frame). At
   the tone mapper's draw its Base goes through the upscaler and the result is written back into it
   (`d1_upscale_output`): fog of war, outlines and the UI stay the game's. Every upscaler and Ray
   Reconstruction get the scene's light as it is, NVIDIA's form before a tone mapper; DLSS Square Root (Experimental, off)

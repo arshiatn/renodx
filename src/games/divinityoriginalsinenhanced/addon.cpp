@@ -101,6 +101,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "Needs an upscaler. Restart the game after turning it on.",
     .gi_tooltip_start = "Sunlit ground, walls and characters bounce their light and colour into nearby shadows.\n",
     .gi_tooltip_end = "\nRestart the game after turning it on.",
+    .object_motion_tooltip = divinity::object_motion::TOOLTIP,
     .units_range_label = "Characters Ray Tracing Range (Experimental)",
     .units_range_tooltip = "Characters farther than this are left out of the ray tracing (their shadows there are a few pixels).\n"
                            "0 m: all characters.",
@@ -544,6 +545,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .frame_backend = aa.frame_backend,
       .width = display.width,
       .height = display.height,
+      .motion_target = true,
   });
   const float texture_steps = twattila::texture_lod_bias::SharperSteps(aa.texture_lod_bias, aa.method == twattila::anti_aliasing::Method::XESS);
   // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
@@ -560,6 +562,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                    aa.method == twattila::anti_aliasing::Method::DLAA, true),
                                .ray_reconstruction = ray_reconstruction,
                                .ray_reconstruction_preset = aa.ray_reconstruction_preset,
+                               .object_motion = aa_sliders.object_motion != 0.f,
+                               .trace = twattila::frame_trace::internal::state.tracing.load(std::memory_order_relaxed),
                                .debug_view = aa_sliders.debug_view != 0.f,
                                .fsr_sharpness = aa.fsr_sharpness,
                                .texture_lod_bias = (aa.texture_lod_bias != 0 ? -texture_steps : 0.f)},
@@ -769,17 +773,18 @@ void ConfigureAddon() {
   twattila::psycho35::InsertBefore(&settings, "Game's Graphics", vfx_rows);
 
   // Graphics: the helper's upscalers at 100% (the game has no render scale of its own), Ray Reconstruction, frame
-  // generation and Reflex; not the shader anti-aliasing (TW's) or object motion (the camera's alone here). Then the rays'
+  // generation and Reflex; not the shader anti-aliasing (TW's). Then the rays'
   // rows (ray_tracing.hpp: sun shadows, AO, Global Illumination's strength and methods, Path-Traced Ambient), the rows the
   // methods leave at Attila's RT/PT values, and the page.
   twattila::feature_settings::AppendAa(&settings, &aa_sliders, false, true, true);
   std::erase_if(settings, [](renodx::utils::settings::Setting* setting) {
-    constexpr std::array<std::string_view, 5> SHADER_AA_ROWS = {"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength",
-                                                                "AntiAliasingSharpening", "AntiAliasingObjectMotion"};
+    constexpr std::array<std::string_view, 4> SHADER_AA_ROWS = {"AntiAliasingQuality", "AntiAliasingExtraSharpness", "AntiAliasingTaaStrength",
+                                                                "AntiAliasingSharpening"};
     if (std::ranges::find(SHADER_AA_ROWS, setting->key) == SHADER_AA_ROWS.end()) return false;
     delete setting;
     return true;
   });
+  divinity::object_motion::AppendRow(&settings, &aa_sliders);
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders);
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "light_bounce_strength",
@@ -830,6 +835,7 @@ void ConfigureAddon() {
                                              .aa_methods = AA_METHODS,
                                              .upscaler_status = &UpscalerStatus,
                                              .has_scale_rows = false,
+                                             .has_object_motion = true,
                                              .lod_bias_at_game_scale = true,
                                              .has_foliage_light = false,
                                              .rays_preset_as_attila = true,
