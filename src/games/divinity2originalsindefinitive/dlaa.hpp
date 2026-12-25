@@ -27,6 +27,8 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../divinityoriginalsinenhanced/object_motion.hpp"
+#include "../talesofarise_dlss/frame_trace.hpp"
 #include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/feature_settings.hpp"
@@ -43,7 +45,7 @@
 // linear scene (R11G11B10F) at t0 and writes the PQ picture; SMAA (edges, weights 50B25933, blend) or FXAA (02DC3AD9) run
 // on that PQ picture, CombineUI_HDR (2EDB0AFA, ui00) lays the UI over it. The inventory's portrait (610x900) draws the
 // same chain first, with its own camera. Here: a Halton jitter written into every upload of the main camera, the camera's
-// motion from the depth (aa_dlaa_prepare), the helper's DLAA on PPApplyLUT's input in its place (the result bound at its
+// motion from the depth (aa_dlaa_prepare), over it that of what moves on its own (object_motion.hpp), the helper's DLAA on PPApplyLUT's input in its place (the result bound at its
 // t0), the game's SMAA weights not drawn (its blend then copies) and FXAA copied, frame generation's HUD-less frame the
 // picture before CombineUI_HDR. An orthographic camera gets no jitter: DLAA stays off there. A camera that jumped
 // (twattila/camera_cut.hpp) starts every history again. While results come, the materials' textures are sampled one level
@@ -200,8 +202,8 @@ inline bool IsCameraBuffer(ID3D11Buffer* buffer) {
 
 // An upload into a PerView-sized constant buffer: the main view's camera (a perspective projection whose row 3 is
 // (0, 0, 1, 0), ViewInfo's size the display's with the projection's aspect, rows 8-11 = rows 4-7 x rows 0-3) noted and
-// jittered in place. The shadow cascades' views are orthographic, a light probe's and the portrait's another size.
-inline void JitterCamera(float* c) {
+// jittered in place. The shadow cascades' views are orthographic, a light probe's and the portrait's another size (false).
+inline bool JitterCamera(float* c) {
   const std::unique_lock lock(state.mutex);
   const float* projection = c + PROJECTION;
   const float* view_info = c + VIEW_INFO;
@@ -210,16 +212,16 @@ inline void JitterCamera(float* c) {
   if (projection[12] != 0.f || projection[13] != 0.f || projection[14] != 1.f || projection[15] != 0.f || projection[0] <= 0.f
       || projection[5] <= 0.f || !(width >= 1.f) || !(height >= 1.f)
       || std::abs((projection[0] * width) - (projection[5] * height)) > 1.0002662e-3f * projection[5] * height) {
-    return;
+    return false;
   }
   const auto [display_width, display_height] = state.display;
-  if (display_width != 0 && (static_cast<float>(display_width) != width || static_cast<float>(display_height) != height)) return;
+  if (display_width != 0 && (static_cast<float>(display_width) != width || static_cast<float>(display_height) != height)) return false;
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {
       float product = 0.f;
       for (size_t k = 0; k < 4; ++k) product += projection[(row * 4) + k] * c[(k * 4) + column];
       const float stored = c[VIEW_PROJECTION + (row * 4) + column];
-      if (std::abs(product - stored) > 1.0003052e-3f * (1.f + std::abs(stored))) return;
+      if (std::abs(product - stored) > 1.0003052e-3f * (1.f + std::abs(stored))) return false;
     }
   }
   if (!std::exchange(state.upload_seen, true)) {
@@ -291,6 +293,7 @@ inline void JitterCamera(float* c) {
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) camera.inverse_view_projection[(row * 4) + column] = static_cast<float>(rows[row][4 + column]);
   }
+  return true;
 }
 
 inline void OnMapBufferRegion(reshade::api::device* device, reshade::api::resource resource, uint64_t offset, uint64_t,
@@ -308,8 +311,9 @@ inline void OnMapBufferRegion(reshade::api::device* device, reshade::api::resour
 // Before the native Unmap, while the pointer is still valid.
 inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource resource) {
   if (mapped_buffer == nullptr || mapped_buffer != reinterpret_cast<ID3D11Buffer*>(resource.handle)) return;
-  mapped_buffer = nullptr;
-  JitterCamera(std::exchange(mapped_data, nullptr));
+  float* view = std::exchange(mapped_data, nullptr);
+  const bool main_view = JitterCamera(view);
+  divinity::object_motion::NoteView(std::exchange(mapped_buffer, nullptr), main_view ? view : nullptr, PER_VIEW_BYTES);
 }
 
 // UpdateSubresource: the main camera uploaded jittered instead (true: the game's update skipped).
@@ -322,7 +326,8 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
   if (!IsCameraBuffer(buffer)) return false;
   std::array<float, PER_VIEW_BYTES / 4> camera;
   std::memcpy(camera.data(), data, PER_VIEW_BYTES);
-  JitterCamera(camera.data());
+  const bool main_view = JitterCamera(camera.data());
+  divinity::object_motion::NoteView(buffer, main_view ? camera.data() : nullptr, PER_VIEW_BYTES);
   if (std::memcmp(camera.data(), data, PER_VIEW_BYTES) == 0) return false;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -354,6 +359,8 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   const bool reconstruction = rays && aa.ray_reconstruction;
   float texture_lod_bias = 0.f;
+  // What moves on its own is followed only after a frame DLAA ran, as the jitter.
+  divinity::object_motion::Frame motion_frame = {.log = talesofarise::frame_trace::internal::state.tracing.load(std::memory_order_relaxed)};
   {
     const std::unique_lock lock(state.mutex);
     if (swapchain != nullptr) {
@@ -362,7 +369,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     }
     const uint32_t phases = (reconstruction ? RR_PHASES : JITTER_PHASES);
     const uint32_t phase = static_cast<uint32_t>(state.frame % phases) + 1u;
+    motion_frame.size = state.display;
     if (sliders.method != 0.f && state.evaluated_frame == state.frame) {
+      motion_frame.recording = sliders.object_motion != 0.f;
       state.jitter = {halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f};
       // log2(render / display), 0 here, minus the Texture LOD Bias row's steps [NV: DLSS Programming Guide 310.9.16 3.5:
       // log2(render / display) - 1, so -1 at DLAA]; off: the game's own.
@@ -374,6 +383,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     }
     ++state.frame;
   }
+  divinity::object_motion::OnPresent(motion_frame);
   twattila::camera_cut::frame_cut.store(false, std::memory_order_relaxed);
   twattila::texture_lod_bias::SetTracking(queue, texture_lod_bias != 0.f);
   twattila::texture_lod_bias::SetBias(texture_lod_bias);
@@ -408,6 +418,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     state.evaluated_frame = 0;
   }
   if (objects.device.Get() == native) objects = {};
+  divinity::object_motion::OnDestroyDevice(native);
   twattila::dlaa_bridge::OnDestroyDevice(native);
 }
 
@@ -471,7 +482,7 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   return twattila::dlaa_bridge::Prepare(device, width, height, rays && guides, rays, twattila::frame_generation::Format(), reflections,
                                         twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend, 0u,
-                                        rays && aa.ray_reconstruction && aa.reflection_distance_hint);
+                                        rays && aa.ray_reconstruction && aa.reflection_distance_hint, {.motion_target = true});
 }
 
 // The scene's depth as kept this frame (null: none yet) and its size.
@@ -625,7 +636,7 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
   const float height_f = static_cast<float>(height);
   const internal::ShaderSettings shader_settings = {
       .metrics = {1.f / width_f, 1.f / height_f, width_f, height_f},
-      // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
+      // The DLSS Debug View: its Motion Vectors (1) alone here.
       .dlaa_debug = {(sliders.debug_view != 0.f ? 1.f : 0.f), width_f, height_f, (square_root ? 1.f : 0.f)},
   };
   native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &shader_settings, 0, 0);
@@ -667,6 +678,7 @@ inline void OnApplyLut(reshade::api::command_list* cmd_list) {
   bind(objects.prepare.Get(), {input.Get(), depth.Get()}, {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()});
   native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   bind(nullptr, {}, {});
+  divinity::object_motion::Draw(native, {.jitter = camera.jitter, .continued = !restart});
   // The camera as row vectors (the rows' transpose), without the jitter: Ray Reconstruction's, and FSR's and XeSS's near, far
   // and field of view.
   const std::array<float, 16> view_to_clip = internal::Transposed(camera.projection);
@@ -877,6 +889,7 @@ inline void OnOutlineMaskDrawn(reshade::api::command_list* cmd_list) {
 }
 
 inline void Install() {
+  divinity::object_motion::Install();  // before the hooks below: it hands the game a room of its own for some buffers
   reshade::register_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::register_event<reshade::addon_event::unmap_buffer_region>(internal::OnUnmapBufferRegion);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
@@ -904,6 +917,7 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
   twattila::texture_lod_bias::Shutdown();
+  divinity::object_motion::Uninstall();
 }
 
 }  // namespace divinity2::dlaa
