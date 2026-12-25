@@ -718,7 +718,9 @@ class Backend {
       // Check only during reconfiguration, not on the per-frame evaluation path.
       const auto sizes = twattila::dlaa_helper::ReadRenderSizes(NGX_DLSS_GET_OPTIMAL_SETTINGS, parameters_, output_width, output_height);
       const auto choice = twattila::dlaa_helper::ChooseNgxMode(sizes, evaluation.width, evaluation.height, output_width, output_height);
-      if (!choice.known) {
+      static const long test_no_size_width = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_DLSS_NO_SIZE_WIDTH");
+      if (!choice.known
+          || (test_no_size_width != 0 && output_width == static_cast<uint32_t>(test_no_size_width) && evaluation.width != output_width)) {
         // No size for this mode at this output size: no other answer comes at the next frame.
         return Refuse("GetOptimalSettings", NVSDK_NGX_Result_FAIL_InvalidParameter, "NVIDIA's runtime gives no size for this mode");
       }

@@ -805,6 +805,49 @@ int RunCase(std::string_view name) {
     Check(DlssRefused({.preset = 12, .quality = 1.f}) && Lines("CreateDirectoryW NGX cache") == 1, "another choice does not ask again");
     return end();
   }
+  if (name == "no_size") {
+    // Bars of 12-25 14:3x, before any run: NVIDIA's runtime gives no size below 100 % at an output 3840 wide (the helper's test switch):
+    // behind frames at 100 % DLSS counts as refused, the player is told why, NVIDIA is not asked again and FSR has every frame; another
+    // output size has DLSS, and so has 100 % at the first one.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_NO_SIZE_WIDTH", L"3840");
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.preset = PRESET_K;
+    menus.input = {3840, 2160};
+    DlssChoice choice = {.preset = PRESET_K, .quality = 1.f};
+    Check(!DlssRefused(choice), "DLSS is asked for");
+    menus.EvaluateSoon(false, "100 % has DLSS");
+    menus.input = {};
+    choice.quality = 0.5f;
+    unsigned frames = 0;
+    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    std::printf("  %u frames until DLSS counts as refused; %s\n", frames, bridge.dlss_refusal.text.c_str());
+    Check(DlssRefused(choice) && bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("gives no size") != std::string::npos,
+          "a mode without a size ends DLSS here");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    menus.upscaler = UPSCALER_FSR;
+    menus.EvaluateSoon(false, "FSR in its place");
+    bool all = true;
+    for (unsigned frame = 0; frame < 40; ++frame) all = DlssRefused(choice) && menus.Evaluate(false) && all;
+    Check(all && Lines("GetOptimalSettings") == 1, "every frame behind it has FSR, NVIDIA is not asked again");
+    menus.width = 2560;
+    menus.height = 1440;
+    menus.EvaluateSoon(false, "FSR at another output size");
+    Check(!DlssRefused(choice), "another output size: DLSS is asked for again");
+    menus.upscaler = UPSCALER_DLSS;
+    menus.EvaluateSoon(false, "DLSS at 2560 x 1440");
+    for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && !DlssRefused(choice) && all;
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.input = {3840, 2160};
+    choice.quality = 1.f;
+    Check(!DlssRefused(choice), "100 %: not refused");
+    menus.EvaluateSoon(false, "100 % at 3840 x 2160");
+    for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && !DlssRefused(choice) && all;
+    Check(all && bridge.shared->dlss_refused == 0 && Lines("GetOptimalSettings") == 1, "DLSS is back");
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    return end();
+  }
   if (name == "evaluation_fails") {
     // Bars of 12-25 11:5x (DLSB's SHOULD 4), before any run: NVIDIA's 30th evaluation fails on a live device (the helper's test switch):
     // DLSS counts as refused at once, FSR has every frame, and another preset has DLSS again.
@@ -881,7 +924,8 @@ int RunCase(std::string_view name) {
     // display's: DLSS (preset K) and Ray Reconstruction (preset F), 2227 x 1253 to 3840 x 2160: at least 99.9 % of the pixels within 2 / 255
     // in every channel, no 16 x 16 block with more than 5 % outside; the same arm played twice inside the same bar. CONTROL: the picture one
     // pixel to the left in its texture is outside it. FSR and XeSS as DLSS (bars of 12-25 05:0x, before any run), a row each: FSR's exposure
-    // follows the real time between its frames, so its same arm twice may miss the bar, which then says nothing about the sizes.
+    // follows the time between its frames (its only use of it: ffx_fsr3upscaler_luma_pyramid.h:99), so the helper gives it the same one at
+    // each (its test switch; without it the same arm twice differed at 10.5 % of the pixels).
     constexpr UINT DRAWN_WIDTH = 2227;
     constexpr UINT DRAWN_HEIGHT = 1253;
     constexpr unsigned PHASES = 16;
@@ -890,6 +934,7 @@ int RunCase(std::string_view name) {
     menus.height = 2160;
     if (name != "exchange_pictures") {
       menus.upscaler = (name == "exchange_pictures_fsr" ? UPSCALER_FSR : UPSCALER_XESS);
+      SetEnvironmentVariableW(L"RENODX_TW_TEST_FSR_FIXED_TIME", L"1");
     }
     const bool nvidia = menus.upscaler == UPSCALER_DLSS;
     menus.guides = nvidia;

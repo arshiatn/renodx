@@ -362,6 +362,8 @@ class Upscaler12 {
       const auto& projection = request.view_to_clip;
       const float near_plane = (projection[10] != 0.f ? -projection[14] / projection[10] : 0.09997847f);
       const auto now = std::chrono::steady_clock::now();
+      // Its automatic exposure alone follows the time [AMD: super-resolution-upscaler.md, "Frame Time Delta Input"]; a test compares pictures.
+      static const bool test_fixed_time = TestCallAt(L"RENODX_TW_TEST_FSR_FIXED_TIME") != 0;
       const ffxDispatchDescUpscale dispatch = {
           .header = {.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE},
           .commandList = list,
@@ -382,7 +384,7 @@ class Upscaler12 {
           // stops, 0 the weakest of them).
           .enableSharpening = request.sharpness > 0.f,
           .sharpness = request.sharpness,
-          .frameTimeDelta = (first_frame_ ? 16.698658f : std::chrono::duration<float, std::milli>(now - last_time_).count()),
+          .frameTimeDelta = ((first_frame_ || test_fixed_time) ? 16.698658f : std::chrono::duration<float, std::milli>(now - last_time_).count()),
           .preExposure = 1.f,
           .reset = reset,
           .cameraNear = near_plane,
