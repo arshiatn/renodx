@@ -1144,7 +1144,7 @@ int main(int argc, char** argv) {
 
   // f. The row Off, then the upscaler Off: nothing recorded.
   const auto nothing_recorded = [&] {
-    return motion::internal::state.now.records.empty() && motion::internal::state.last.records.empty() && constants::internal::kept_buffers.empty();
+    return motion::internal::state.now.records.empty() && motion::internal::state.last.records.empty() && twattila::kept_constants::internal::state.buffers.empty();
   };
   row = 0.f;
   const Outcome off = Play(frames);

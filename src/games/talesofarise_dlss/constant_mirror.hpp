@@ -24,6 +24,7 @@
 #include <include/reshade.hpp>
 
 #include "../../utils/log.hpp"
+#include "../twattila/kept_constants.hpp"
 
 // CPU copy of the game's constant-buffer uploads (UpdateSubresource, Map/Unmap,
 // initial data), limited to the buffer sizes the temporal pass binds and to the
@@ -46,29 +47,10 @@ struct ViewMipBias {
   float bias = 0.f;
 };
 
-// A kept buffer's bytes from one upload to the next (Keep): never written again while somebody holds them.
-class Contents {
- public:
-  explicit Contents(uint32_t size) : blocks_((size + sizeof(Block) - 1) / sizeof(Block)), size_(size) {}
-  [[nodiscard]] std::span<std::byte> Bytes() { return {blocks_.front().bytes.data(), size_}; }
-  [[nodiscard]] std::span<const std::byte> Bytes() const { return {blocks_.front().bytes.data(), size_}; }
-
- private:
-  // As mapped memory lies: the game may write it with aligned or streaming stores.
-  struct alignas(64) Block {
-    std::array<std::byte, 64> bytes;
-  };
-  std::vector<Block> blocks_;
-  uint32_t size_;
-};
-
-// How the kept buffers were written, counted only while `counting` (SetCounting).
-struct KeptWrites {
-  uint32_t discard_maps = 0;
-  uint32_t other_maps = 0;
-  uint32_t updates = 0;
-  uint32_t partial_updates = 0;
-};
+// The buffers kept one by one: this mirror's events go there first (twattila/kept_constants.hpp).
+namespace kept_constants = twattila::kept_constants;
+using kept_constants::Contents;
+using kept_constants::Keep;
 
 namespace internal {
 
@@ -99,79 +81,6 @@ inline ViewMipBias view_mip_bias;  // under `mutex`
 inline std::atomic<uint64_t> biased_uploads = 0;
 // Watched buffers mapped on this thread; every other Unmap returns without locking.
 inline thread_local std::array<ID3D11Buffer*, 4> open_maps = {};
-
-// The buffers kept one by one, whatever their size (Keep), under `mutex`.
-struct KeptBuffer {
-  std::shared_ptr<Contents> contents;  // null: not known (no upload seen since Keep, a copy on the card, a map without discard)
-  std::byte* mapping = nullptr;        // the card's memory while the game writes `contents` in its place
-  uint32_t byte_width = 0;
-};
-inline std::unordered_map<ID3D11Buffer*, KeptBuffer> kept_buffers;
-inline KeptWrites kept_writes;
-inline std::atomic_bool keeping = false;  // any entry in `kept_buffers`
-
-// A kept buffer's bytes for a whole upload: the last ones' room where nobody holds them, else new.
-inline std::byte* NextContents(KeptBuffer* kept) {
-  if (kept->contents == nullptr || kept->contents.use_count() != 1) {
-    kept->contents = std::make_shared<Contents>(kept->byte_width);
-  }
-  return kept->contents->Bytes().data();
-}
-
-// The card's memory is written, never read [Microsoft: ID3D11DeviceContext::Map, "don't read from a subresource mapped for
-// writing"]: a discard map hands the game a room of ours, which its Unmap copies there. True: a kept buffer.
-inline bool OnMapKept(ID3D11Buffer* buffer, uint64_t offset, reshade::api::map_access access, void** data) {
-  const std::lock_guard lock(mutex);
-  const auto entry = kept_buffers.find(buffer);
-  if (entry == kept_buffers.end()) return false;
-  auto& kept = entry->second;
-  const bool whole = access == reshade::api::map_access::write_discard && offset == 0 && data != nullptr && *data != nullptr;
-  if (counting.load(std::memory_order_relaxed)) {
-    ++(whole ? kept_writes.discard_maps : kept_writes.other_maps);
-  }
-  if (whole) {
-    kept.mapping = static_cast<std::byte*>(*data);
-    *data = NextContents(&kept);
-  } else {
-    kept.contents.reset();
-  }
-  return true;
-}
-
-inline bool OnUnmapKept(ID3D11Buffer* buffer) {
-  const std::lock_guard lock(mutex);
-  const auto entry = kept_buffers.find(buffer);
-  if (entry == kept_buffers.end()) return false;
-  auto& kept = entry->second;
-  if (kept.mapping != nullptr) {
-    std::memcpy(std::exchange(kept.mapping, nullptr), kept.contents->Bytes().data(), kept.byte_width);
-  }
-  return true;
-}
-
-inline bool OnUpdateKept(ID3D11Buffer* buffer, const void* data, uint64_t offset, uint64_t size) {
-  const std::lock_guard lock(mutex);
-  const auto entry = kept_buffers.find(buffer);
-  if (entry == kept_buffers.end()) return false;
-  auto& kept = entry->second;
-  const uint64_t count = std::min<uint64_t>(size, kept.byte_width - std::min<uint64_t>(offset, kept.byte_width));
-  const bool whole = offset == 0 && count == kept.byte_width;
-  if (counting.load(std::memory_order_relaxed)) {
-    ++(whole ? kept_writes.updates : kept_writes.partial_updates);
-  }
-  if (data == nullptr) {
-    kept.contents.reset();
-  } else if (whole) {
-    std::memcpy(NextContents(&kept), data, kept.byte_width);
-  } else if (kept.contents != nullptr) {
-    // The rest stays as it was, in the same room or a new one.
-    if (kept.contents.use_count() != 1) {
-      kept.contents = std::make_shared<Contents>(*kept.contents);
-    }
-    std::memcpy(kept.contents->Bytes().data() + offset, data, static_cast<size_t>(count));
-  }
-  return true;
-}
 
 constexpr uint64_t Key(uint32_t byte_width, D3D11_USAGE usage) {
   return byte_width | (uint64_t{static_cast<uint8_t>(usage)} << 32);
@@ -217,10 +126,7 @@ inline void OnInitResource(reshade::api::device*, const reshade::api::resource_d
 
 inline void OnMapBufferRegion(reshade::api::device*, reshade::api::resource resource, uint64_t offset, uint64_t,
                               reshade::api::map_access access, void** data) {
-  if (keeping.load(std::memory_order_relaxed) && access != reshade::api::map_access::read_only
-      && OnMapKept(Buffer(resource), offset, access, data)) {
-    return;
-  }
+  if (kept_constants::OnMap(Buffer(resource), offset, access, data, counting.load(std::memory_order_relaxed)) != kept_constants::Kind::NONE) return;
   if (!watching.load(std::memory_order_relaxed) || access == reshade::api::map_access::read_only) return;
   auto* buffer = Buffer(resource);
   uint32_t byte_width = 0;
@@ -240,7 +146,7 @@ inline void OnMapBufferRegion(reshade::api::device*, reshade::api::resource reso
 }
 
 inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource resource) {
-  if (keeping.load(std::memory_order_relaxed) && OnUnmapKept(Buffer(resource))) return;
+  if (kept_constants::OnUnmap(Buffer(resource)) != kept_constants::Kind::NONE) return;
   const auto slot = std::ranges::find(open_maps, Buffer(resource));
   if (slot == open_maps.end()) return;
   *slot = nullptr;
@@ -271,7 +177,7 @@ inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource re
 // ReShade reports this for the immediate context only (deferred ones use update_buffer_region_command).
 inline bool OnUpdateBufferRegion(reshade::api::device*, const void* data, reshade::api::resource resource,
                                  uint64_t offset, uint64_t size) {
-  if (keeping.load(std::memory_order_relaxed) && OnUpdateKept(Buffer(resource), data, offset, size)) return false;
+  if (kept_constants::OnUpdate(Buffer(resource), data, offset, size, counting.load(std::memory_order_relaxed)) != kept_constants::Kind::NONE) return false;
   if (!watching.load(std::memory_order_relaxed)) return false;
   auto* buffer = Buffer(resource);
   const uint32_t needed = Needed(buffer);
@@ -303,12 +209,7 @@ inline bool OnUpdateBufferRegion(reshade::api::device*, const void* data, reshad
 
 // GPU-side copies into a watched buffer are not visible on the CPU.
 inline void Invalidate(reshade::api::resource resource) {
-  if (keeping.load(std::memory_order_relaxed)) {
-    const std::lock_guard lock(mutex);
-    if (const auto kept = kept_buffers.find(Buffer(resource)); kept != kept_buffers.end()) {
-      kept->second.contents.reset();
-    }
-  }
+  kept_constants::OnCopy(Buffer(resource));
   if (!watching.load(std::memory_order_relaxed)) return;
   const std::lock_guard lock(mutex);
   const auto entry = buffers.find(Buffer(resource));
@@ -329,17 +230,16 @@ inline bool OnCopyBufferRegion(reshade::api::command_list*, reshade::api::resour
 }
 
 inline void OnDestroyResource(reshade::api::device*, reshade::api::resource resource) {
-  if (!watching.load(std::memory_order_relaxed) && !keeping.load(std::memory_order_relaxed)) return;
+  kept_constants::OnDestroy(Buffer(resource));
+  if (!watching.load(std::memory_order_relaxed)) return;
   const std::lock_guard lock(mutex);
-  kept_buffers.erase(Buffer(resource));
   buffers.erase(Buffer(resource));
 }
 
 inline void OnDestroyDevice(reshade::api::device*) {
+  kept_constants::Clear();
   const std::lock_guard lock(mutex);
   buffers.clear();
-  kept_buffers.clear();
-  keeping.store(false, std::memory_order_relaxed);
 }
 
 }  // namespace internal
@@ -382,40 +282,6 @@ inline bool Read(ID3D11Buffer* buffer, uint64_t byte_offset, std::span<std::byte
       || byte_offset + destination.size() > snapshot.valid_end) return false;
   std::memcpy(destination.data(), snapshot.bytes.data() + byte_offset, destination.size());
   return true;
-}
-
-// `buffer`'s bytes as the card has them, every upload from the first call on kept whole; null: none seen yet, or written in a way
-// that isn't followed. By buffer, not by size as Watch: never for one whose mapped pointer another hook holds (what it writes at
-// Unmap would be lost).
-inline std::shared_ptr<const Contents> Keep(ID3D11Buffer* buffer) {
-  const std::lock_guard lock(internal::mutex);
-  const auto [entry, added] = internal::kept_buffers.try_emplace(buffer);
-  auto& kept = entry->second;
-  if (added) {
-    D3D11_BUFFER_DESC desc = {};
-    buffer->GetDesc(&desc);
-    kept.byte_width = desc.ByteWidth;
-    internal::keeping.store(true, std::memory_order_relaxed);
-  }
-  if (kept.mapping != nullptr) return nullptr;
-  return kept.contents;
-}
-
-// Every kept buffer let go (their holders keep the bytes). One the game has mapped stays until its Unmap has copied it.
-inline void DropKept() {
-  if (!internal::keeping.load(std::memory_order_relaxed)) return;
-  const std::lock_guard lock(internal::mutex);
-  std::erase_if(internal::kept_buffers, [](const auto& entry) {
-    const auto& [buffer, kept] = entry;
-    return kept.mapping == nullptr;
-  });
-  internal::keeping.store(!internal::kept_buffers.empty(), std::memory_order_relaxed);
-}
-
-// The kept buffers' writes counted since the last call.
-inline KeptWrites TakeKeptWrites() {
-  const std::lock_guard lock(internal::mutex);
-  return std::exchange(internal::kept_writes, {});
 }
 
 // The counts below grow only while counting is on: on at each draw of the panel that shows them (Upscaling Details), off at
@@ -466,9 +332,8 @@ inline void Use(DWORD reason) {
       {
         const std::lock_guard lock(internal::mutex);
         internal::buffers.clear();
-        internal::kept_buffers.clear();
       }
-      internal::keeping.store(false);
+      kept_constants::Clear();
       for (auto& entry : internal::watched) entry.store(0);
       internal::watching.store(false);
       break;

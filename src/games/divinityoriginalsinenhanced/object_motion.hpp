@@ -42,6 +42,7 @@
 #include "../twattila/draw_match.hpp"
 #include "../twattila/dxbc.hpp"
 #include "../twattila/feature_settings.hpp"
+#include "../twattila/kept_constants.hpp"
 
 // The own motion of characters, moving things, trees, grass and cloth for the helper's upscalers, in Divinity: Original Sin and
 // Divinity: Original Sin 2 (its dlaa.hpp includes this). The games have no motion vectors: the camera's come from the depth, and
@@ -53,12 +54,13 @@
 // constants, so the wind and a material's swelling are in it. Its constants are known by name, never by hash
 // (GlobalConstants_DX11.shdh): WorldMatrix (four rows), BoneMatrices (three rows a bone), PerView's global_ViewProjection (b12) and
 // PerFrame's global_Data (b13: x the clock; used where a program sways by it, while many declare PerFrame for the fog alone).
-// The game's constants are kept as it writes them (constant_mirror.hpp Keep). Who a draw was: draw_match.hpp.
+// The game's constants are kept as it writes them (kept_constants.hpp). Who a draw was: draw_match.hpp.
 // Everything here runs on the game's render thread, but the pipelines' events.
 namespace divinity::object_motion {
 
 using Microsoft::WRL::ComPtr;
 namespace constants = talesofarise::dlss::constants;
+namespace kept_constants = twattila::kept_constants;
 namespace draw_match = twattila::draw_match;
 
 // How far a thing may come in a frame [NV: rtx_options.h:527 uniqueObjectDistance 300, at :306's 1 cm a unit]: a unit is a metre in
@@ -128,7 +130,7 @@ struct Layout {
 
 // Constants of a draw: a slot's bytes from `first` on.
 struct Constants {
-  std::shared_ptr<const constants::Contents> contents;
+  std::shared_ptr<const kept_constants::Contents> contents;
   UINT first = 0;
 };
 
@@ -150,8 +152,8 @@ struct Record {
   UINT instances = 1;
   UINT first_instance = 0;
   std::vector<Constants> constants;  // as Program::buffers
-  std::shared_ptr<const constants::Contents> view;
-  std::shared_ptr<const constants::Contents> time;
+  std::shared_ptr<const kept_constants::Contents> view;
+  std::shared_ptr<const kept_constants::Contents> time;
   std::array<ComPtr<ID3D11ShaderResourceView>, VERTEX_TEXTURES> vertex_textures;
   std::array<ComPtr<ID3D11SamplerState>, VERTEX_TEXTURES> vertex_samplers;
   ComPtr<ID3D11PixelShader> pixel_shader;
@@ -179,8 +181,8 @@ struct Mesh {
 struct RecordedFrame {
   std::vector<Record> records;
   std::vector<draw_match::Draw> draws;  // as `records`, made by Draw
-  std::shared_ptr<const constants::Contents> view;
-  std::shared_ptr<const constants::Contents> time;
+  std::shared_ptr<const kept_constants::Contents> view;
+  std::shared_ptr<const kept_constants::Contents> time;
   std::array<float, 2> jitter = {};
   bool drawn = false;  // Draw ran: the next frame may take its things from it
 };
@@ -223,10 +225,10 @@ struct State {
   UINT bound_targets = 0;
   // The buffer whose last upload was the main view's (compared only) and its bytes as they went to the card.
   ID3D11Buffer* view_buffer = nullptr;
-  std::shared_ptr<const constants::Contents> view;
+  std::shared_ptr<const kept_constants::Contents> view;
   // PerFrame's buffer (compared only) and bytes: other hooks hold its mapped pointer, so it is read back at Unmap.
   std::atomic<ID3D11Buffer*> time_buffer = nullptr;
-  std::shared_ptr<const constants::Contents> time;
+  std::shared_ptr<const kept_constants::Contents> time;
   RecordedFrame now;
   RecordedFrame last;
   ComPtr<ID3D11Texture2D> scene_depth;  // the recorded draws'
@@ -239,8 +241,8 @@ static State state;
 static std::atomic_bool recording = false;
 static thread_local const std::byte* mapped_time = nullptr;
 
-inline std::shared_ptr<const constants::Contents> CopyOf(const void* data, uint32_t size) {
-  auto contents = std::make_shared<constants::Contents>(size);
+inline std::shared_ptr<const kept_constants::Contents> CopyOf(const void* data, uint32_t size) {
+  auto contents = std::make_shared<kept_constants::Contents>(size);
   std::memcpy(contents->Bytes().data(), data, size);
   return contents;
 }
@@ -431,7 +433,7 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
       known = false;
       continue;
     }
-    record.constants.push_back({.contents = constants::Keep(bound[buffer.slot]), .first = firsts[buffer.slot] * 16});
+    record.constants.push_back({.contents = kept_constants::Keep(bound[buffer.slot]), .first = firsts[buffer.slot] * 16});
     known = known && record.constants.back().contents != nullptr;
   }
   if (!known) {
@@ -703,7 +705,7 @@ inline void OnPresent(const Frame& frame) {
   state.scene_depth.Reset();
   if (!frame.recording && internal::recording.load(std::memory_order_relaxed)) {
     // Off: nothing of the game's is held.
-    constants::DropKept();
+    kept_constants::Drop();
     state.last = {};
     state.now = {};
     state.meshes.clear();
@@ -719,7 +721,7 @@ inline void OnPresent(const Frame& frame) {
     state.destroyed.clear();
   }
   if (frame.recording) {
-    constants::TakeKeptWrites();
+    kept_constants::TakeWrites();
     constants::SetCounting(frame.log);
   }
   state.frame = frame;
@@ -919,7 +921,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   std::vector<Window> windows;
   std::unordered_map<const std::byte*, size_t> window_of;
   UINT constants_size = 0;
-  const auto window = [&](const std::shared_ptr<const constants::Contents>& contents, UINT begin) {
+  const auto window = [&](const std::shared_ptr<const kept_constants::Contents>& contents, UINT begin) {
     const std::span<const std::byte> bytes = contents->Bytes().subspan(std::min<size_t>(begin, contents->Bytes().size()));
     const auto [entry, added] = window_of.try_emplace(bytes.data(), windows.size());
     if (added) {
@@ -1063,7 +1065,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   // Trace One Frame: this frame's draws, uploads and match.
   const auto milliseconds = [](auto time) { return std::chrono::duration<double, std::milli>(time).count(); };
   const internal::Counts& counts = state.counts;
-  const constants::KeptWrites writes = constants::TakeKeptWrites();
+  const kept_constants::Writes writes = kept_constants::TakeWrites();
   std::ranges::sort(report.beyond_reach);
   std::string beyond;
   for (size_t index = 0; index < std::min<size_t>(report.beyond_reach.size(), 3); ++index) beyond += std::format(" {:.2f}", report.beyond_reach[index]);
