@@ -21,7 +21,7 @@
 
 // A cell's owner, ~texel (0: none; rt_cache_resolve writes its base colour and clears it). Every texel that added to a
 // cell wrote its colour there before, the last one's stayed: another texel's colour each run, and two plays of one
-// recording differed in the bounce, the reflections, the cache and ReSTIR GI's reservoirs.
+// recording differed in the bounce, the reflections, the cache and ReSTIR GI's reservoirs. Behind them: CACHE_ROOM's.
 RWByteAddressBuffer cache_owners : register(u0, space1);
 
 // CacheAdd's (rt_path.hlsli), the lanes of a wave that claimed the same entry by one add of their sums: its last lane's, after
@@ -52,6 +52,18 @@ bool CacheAddInWave(float3 world, float3 normal, float3 light_there, out uint en
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  // This frame's life of the unseen cells (CACHE_ROOM), of the ages the last resolve counted, before any return.
+  if (all(id.xy == 0u)) {
+    uint life = CACHE_AGES;
+    uint kept = 0u;
+    [loop]
+    for (uint age = 0u; age < CACHE_AGES; ++age) {
+      kept += cache_owners.Load(CACHE_ROOM + 4u + age * 4u);
+      cache_owners.Store(CACHE_ROOM + 4u + age * 4u, 0u);
+      if (kept > CACHE_COUNTED_MOST) life = min(life, max(age, CACHE_AGES_LEAST));
+    }
+    cache_owners.Store(CACHE_ROOM, life * CACHE_AGE_STEP);
+  }
   const uint2 cell = id.xy * 2u + uint2(frame & 1u, (frame >> 1u) & 1u);
   uint entry;
   if ((path_flags & PATH_LIGHT) == 0u) {

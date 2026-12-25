@@ -6,13 +6,14 @@
 // The helper's radiance cache, resolved (rt_path.hlsli; after the fill, before the paths): each cell seen this frame
 // moves CACHE_BLEND of the way toward this frame's mean (a new one takes it), its sums cleared, with the guides its
 // owner's base colour written (rt_cache_fill: the lowest texel that added to it); cells whose light and
-// base colour went unseen for CACHE_LIFETIME frames are dropped. The first thread solves the learned lighting from this
-// frame's sums (the line through them), blends it into the kept one and clears the sums.
+// base colour went unseen and unasked for CACHE_LIFETIME frames, fewer in a full cache (CACHE_ROOM), are dropped. The first
+// thread solves the learned lighting from this frame's sums (the line through them), blends it into the kept one and clears
+// the sums.
 // [OURS: the cache and the learned lighting; why, and NVIDIA's form, at rt_path.hlsli CACHE_ENTRIES.]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_resolve.h -Vn RT_CACHE_RESOLVE.
 #include "./rt_path.hlsli"
 
-RWByteAddressBuffer cache_owners : register(u0, space1);  // rt_cache_fill's (~texel; a cell with one has sums), cleared here
+RWByteAddressBuffer cache_owners : register(u0, space1);  // rt_cache_fill's (~texel; a cell with one has sums), cleared here; CACHE_ROOM's
 
 void SolveLightFit() {
   const float count = (float)light_fit[0];
@@ -65,8 +66,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   if (entry >= CACHE_ENTRIES || cache_keys[entry] == 0u) return;
+  // A colour the last update carried over from another cell size stands from now on (rt_sharc_update.hlsli).
+  const uint2 carried = cache_albedo[entry];
+  if (carried.x != 0u && (carried.x >> 24) == 0u) cache_albedo[entry] = uint2(carried.x | (255u << 24), carried.y);
   const uint count = cache_sums[entry * 4u + 3u];
   float4 kept = cache_radiance[entry];
+  const float unseen = (count != 0u) ? 0.f : max((float)frame + 1.f - max(kept.w, (float)cache_albedo[entry].y), 0.f);
   if (count != 0u) {
     const float3 mean = float3(cache_sums[entry * 4u], cache_sums[entry * 4u + 1u], cache_sums[entry * 4u + 2u]) / (CACHE_SCALE * count);
     kept = float4((kept.w > 0.f) ? lerp(kept.rgb, mean, CACHE_BLEND) : mean, (float)frame + 1.f);
@@ -83,9 +88,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       cache_albedo[entry] = uint2(bytes.r | (bytes.g << 8) | (bytes.b << 16) | (255u << 24), frame + 1u);
       cache_owners.Store(entry * 4u, 0u);
     }
-  } else if ((float)frame + 1.f - max(kept.w, (float)cache_albedo[entry].y) > CACHE_LIFETIME) {
+  } else if (unseen > min(CACHE_LIFETIME, (float)cache_owners.Load(CACHE_ROOM))) {
     cache_keys[entry] = 0u;
     cache_radiance[entry] = 0.f;
     cache_albedo[entry] = 0u;
+    return;
+  }
+  if ((entry & 63u) == 0u) {
+    cache_owners.InterlockedAdd(CACHE_ROOM + 4u + min((uint)unseen / CACHE_AGE_STEP, CACHE_AGES - 1u) * 4u, 1u);
   }
 }

@@ -3560,6 +3560,7 @@ class RtScene12 {
         cache("cache_radiance", [](RtScene12* scene) { return std::addressof(scene->cache_radiance_); }),
         cache("cache_sums", [](RtScene12* scene) { return std::addressof(scene->cache_sums_); }),
         cache("cache_albedo", [](RtScene12* scene) { return std::addressof(scene->cache_albedo_); }),
+        cache("cache_owners", [](RtScene12* scene) { return std::addressof(scene->cache_owners_); }),
         cache("light_fit", [](RtScene12* scene) { return std::addressof(scene->light_fit_); }),
         cache("light_kept", [](RtScene12* scene) { return std::addressof(scene->light_kept_); }),
         sharc(SHARC_NAMES[0], [](RtScene12* scene) { return std::addressof(scene->sharc_buffers_[0]); }),
@@ -3721,7 +3722,6 @@ class RtScene12 {
         nvapi("sway_counts", [](RtScene12* scene) { return std::addressof(scene->sway_counts_); }),
         nvapi("ptlas_buffers", [](RtScene12* scene) { return scene->ptlas_buffers_.data(); }, 2),
         nvapi("ptlas_scratch", [](RtScene12* scene) { return std::addressof(scene->ptlas_scratch_); }),
-        buffer("cache_owners", [](RtScene12* scene) { return std::addressof(scene->cache_owners_); }),
         buffer("vertices_copy", [](RtScene12* scene) { return std::addressof(scene->vertices_); }),
         buffer("path_ser_table", [](RtScene12* scene) { return std::addressof(scene->path_ser_.table); }),
     };
@@ -15421,8 +15421,9 @@ class RtScene12 {
         && pool(DXGI_FORMAT_R32_UINT, 16, 4, &light_fit_, LIGHT_FIT)
         && pool(DXGI_FORMAT_R32G32B32A32_FLOAT, LIGHT_KEPT_TEXELS, 16, &light_kept_, LIGHT_KEPT)) {
       kept_readback_ = Buffer(uint64_t{LIGHT_KEPT_TEXELS} * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-      // The fill's cell owners (ROOT_SCRATCH; zeroed: none, and cleared by the resolve each frame: not recorded).
-      cache_owners_ = Buffer(uint64_t{CACHE_ENTRIES} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+      // The fill's cell owners (ROOT_SCRATCH; zeroed: none, and cleared by the resolve each frame), behind them the life and the
+      // ages the resolve counted for the next fill (rt_path.hlsli CACHE_ROOM: 114 words; recorded: they pass to the next frame).
+      cache_owners_ = Buffer((uint64_t{CACHE_ENTRIES} * 4) + 512, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                              D3D12_RESOURCE_STATE_COMMON);
       if (cache_owners_) return true;
     }

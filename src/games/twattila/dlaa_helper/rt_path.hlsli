@@ -39,7 +39,7 @@ RWTexture2D<float4> bounce : register(u9);
 RWBuffer<uint> cache_keys : register(u10);            // 0: empty
 RWBuffer<float4> cache_radiance : register(u11);      // rgb, the frame it was last seen + 1 (0: never)
 RWBuffer<uint> cache_sums : register(u12);            // this frame's r, g, b (CACHE_SCALE fixed point), count
-RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none), that frame + 1
+RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none, or carried over this frame), that frame + 1
 RWBuffer<uint> light_fit : register(u14);             // count, x, x^2, y rgb, x y rgb, base colour rgb
 RWBuffer<float4> light_kept : register(u15);          // [0] rgb in shade, [1] rgb the sun adds, [2] the ambient, [3] base colour, [4] the game's ambient
                                                       // cube's scale to them (w 1: solved)
@@ -442,9 +442,10 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
-// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli). That row is Experimental and off until its
-// pictures are judged in the game (R-2380), so this cache stays the default until then], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
-// does not pass for surfaces nobody saw].
+// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli), Attila 64's default. This cache then still gives
+// the hits off the screen their base colour (HitAlbedo), without that row their light too], and the learned lighting below
+// (LIGHT_FIT_*) [OURS OP-004: it stands in for a hit surface's own material and light, which the addon does not pass for
+// surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
 static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
@@ -460,6 +461,17 @@ static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
 #else
 static const float CACHE_LIFETIME = 1800.f;
 #endif
+// The cache's room: when it fills, the cells that neither the picture showed nor SHaRC's update paths asked for (rt_sharc_update.hlsli)
+// the longest go first [NV: Binder, Fricke, Keller, Massively Parallel Path Space Filtering 2019 (arXiv 1902.05942) 3.4.3: evicted
+// by last access time; SHARC docs\Integration.md:196: a shorter life where the table is too full]. Behind cache_owners' words
+// stand the life in use (frames) and the cells by age: rt_cache_resolve counts one entry in 64, the next frame's rt_cache_fill
+// makes the life of it. Without SHaRC only the picture (and the light the paths add) renews a cell.
+// [OURS OP-398: the 40 %. At 40 % taken a window of 8 is full for 0.1 to 0.4 % of new cells, at 92 to 99 % for 65 to 94 %.]
+static const uint CACHE_ROOM = CACHE_ENTRIES * 4u;  // bytes
+static const uint CACHE_AGE_STEP = 16u;             // frames
+static const uint CACHE_AGES = 113u;                // 113 x 16 frames: past CACHE_LIFETIME
+static const uint CACHE_AGES_LEAST = 4u;            // the shortest life, 64 frames [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:48]
+static const uint CACHE_COUNTED_MOST = CACHE_ENTRIES / 64u * 2u / 5u;
 #if defined(CONTROL_CACHE_NO_RELEARN)
 // R-963's control (lab only): no path leaves the cache out.
 static const float CACHE_RELEARN = 0.f;
@@ -506,21 +518,30 @@ float CacheCellSize(float3 world) {
   return CACHE_CELL * exp2(level);
 }
 
-// A cell's slot and key: its place and size, and the face its surface turns to (the normal's dominant axis and sign). Cells
-// are 0.5 to 2 m where Total War's camera looks: by place alone a step's face in shade, a wall's back, took the light of
-// the sunlit top or front beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
-void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
-  const float size = CacheCellSize(world);
+// The face a surface turns to: its normal's dominant axis and sign.
+uint CacheFace(float3 normal) {
   const float3 magnitude = abs(normal);
   const uint axis = (magnitude.x >= max(magnitude.y, magnitude.z)) ? 0u : ((magnitude.y >= magnitude.z) ? 1u : 2u);
   // The axis's component by selects: indexed by a variable (normal[axis]) the normal went to a local array, a stack store
   // and load in every cache lookup (DXIL alloca; NVIDIA's local memory).
   const float along = (axis == 0u) ? normal.x : ((axis == 1u) ? normal.y : normal.z);
-  const uint face = axis * 2u + ((along < 0.f) ? 1u : 0u);
+  return axis * 2u + ((along < 0.f) ? 1u : 0u);
+}
+
+// The slot and key of the cell `place` (whole steps of its `size` from the map's origin), of the surfaces that turn to `face`.
+// Cells are 0.5 to 2 m where Total War's camera looks: by place alone a step's face in shade, a wall's back, took the light of
+// the sunlit top or front beside it wherever the screen didn't see them (ATN: Path Tracing too bright out of sight).
+void CacheCellAt(int3 place, float size, uint face, out uint slot, out uint key) {
   // The size is a power of two: its low mantissa bits are free for the face.
-  const uint4 value = uint4(asuint(int3(floor(GlobalPlace(world) / size))), asuint(size) | face);
+  const uint4 value = uint4(asuint(place), asuint(size) | face);
   slot = CacheHash(value) & (CACHE_ENTRIES - 1u);
   key = CacheHash(value.yzwx + 0x9E3779B9u) | 1u;
+}
+
+// The slot and key of the cell a surface at `world` belongs to, at the size of this frame's distance.
+void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
+  const float size = CacheCellSize(world);
+  CacheCellAt(int3(floor(GlobalPlace(world) / size)), size, CacheFace(normal), slot, key);
 }
 
 #if !defined(CONTROL_CACHE_FIRST_EMPTY)
