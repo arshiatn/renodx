@@ -5939,6 +5939,9 @@ static void TestLightBuilds(const std::string& root, const std::string& game_nam
             && linear.size() == linear_count && std::ranges::count(builds, true, &Build::spot) == static_cast<ptrdiff_t>(spot_count),
         "%s: %zu light builds (%zu different), %zu with linear falloff", game_name.c_str(), builds.size(), different.size(), linear.size());
 
+  // The falloff is read from values between 1e-5 and 0.99: a dim light for Rome II (its low-detail builds end at 1) and Warhammer; the whole
+  // one for Warhammer II, whose lights give the surface 7.6e-5 of their colour (Warhammer's 3.2e-3): at most 0.85 in these runs.
+  const float falloff_light = (game_name == "twwarhammer2") ? 1.f : 4e-5f;
   size_t values = 0;
   size_t values_lit = 0;
   size_t values_judged = 0;  // of the falloff
@@ -5984,7 +5987,7 @@ static void TestLightBuilds(const std::string& root, const std::string& game_nam
       // The falloff by the light at three reaches: its value (or its square root) goes with 1 / reach on a straight line.
       std::array<std::vector<Float4>, 3> reaches;
       if (!build.spot) {
-        inputs = LightRunInputs(run, false, 4e-5f);
+        inputs = LightRunInputs(run, false, falloff_light);
         for (size_t reach = 0; reach < reaches.size(); ++reach) {
           for (auto& [semantic, value] : inputs) {
             if (semantic == "POSITION2") value[3] = 4.f * static_cast<float>(1u << reach);
