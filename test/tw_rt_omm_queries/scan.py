@@ -12,6 +12,7 @@ Rules:
   micromapped), the test builds' too (rt_probe, rt_reference_paths / _reflect: a build with RENODX_TW_REFERENCE_BUILD
   set holds them);
 - with rt_d3d12.hpp given: every DXR 1.2 header's array (its -Vn name) is read there (made into a pipeline);
+- WAITING: a build whose reader is on another branch (no program holds it until then); read there: out of the list with that merge;
 - a *_neeat header (build.ps1 DxcHits: a build's twin, read by kernels\\rt_neeat_twins.h) counts as the build it belongs to.
 
   python -I test\\tw_rt_omm_queries\\scan.py <out folder of build.ps1> src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp
@@ -23,6 +24,7 @@ import pathlib
 import re
 import sys
 
+WAITING = {'rt_di_shade_pair_omm'}  # R-2412: NVIDIA's NRD cleans the torches with the paths; unified_nrd_1225 makes its pipeline
 SM69 = 'rt_path_ser'  # the SER builds' names begin so
 PLAIN = re.compile(r'@dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
 FLAGGED = re.compile(r'@dx\.op\.allocateRayQuery2\(i32 258, i32 \d+, i32 (\d+)\)')
@@ -42,7 +44,10 @@ for name, (plain, with_omm, without_omm) in queries.items():
   if own.endswith('_omm') or own.startswith(SM69):
     if plain or without_omm or not with_omm:
       failures.append(f'{name}: DXR 1.2 build with {plain} plain and {without_omm} unflagged ray queries ({with_omm} flagged)')
-    if host is not None and not re.search(r'\b' + own.upper() + r'\b', host):
+    read = host is None or re.search(r'\b' + own.upper() + r'\b', host)
+    if read and host is not None and own in WAITING:
+      print(f'INFO {name} is read now: take it out of WAITING')
+    if not read and own not in WAITING:
       failures.append(f'{name}: {own.upper()} is read nowhere in rt_d3d12.hpp')
   elif own + '_omm' + name[len(own):] not in queries:
     failures.append(f'{name}: {plain} DXR 1.1 ray queries and no _omm twin (runs on the micromapped TLAS)')
