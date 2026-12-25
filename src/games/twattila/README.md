@@ -128,7 +128,8 @@
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
   waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
   How much a far river reflects is the mean over the same waves too (the game's own curve), so it is about as bright as before (in some
-  directions up to a fifth brighter), without the glitter. Nearer water looks clearly crisper: the game's blur does not lie over these reflections.
+  directions up to a fifth brighter), without the glitter. Near water, lakes and the sea look as
+  before: the game's blur stays there, and fades out on a river where a pixel holds many waves.
   The river's bed under it and the sun's glitter stay the game's.
   All ray-traced reflections then follow NVIDIA's form (RTXPT): they see the sky along their own rays and spread wider on rough things.
   Reflection Reuse rests meanwhile (greyed), and the path-traced Light Bounce shares no samples for it.

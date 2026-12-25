@@ -137,6 +137,7 @@ void main(
     r3.xzw = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
     r3.y = 1.f;
   }
+  if (rt_blur == RT_BLUR_LIT) r3.xzw = RtRiverLight(v0.xy, r3.xzw, g_min_normal_dot);
 #endif
   r0.xy = g_viewport_dimensions.zw * r0.xy;
   r4.xy = r0.xy * float2(2,-2) + float2(-1,1);
@@ -170,7 +171,7 @@ void main(
   r0.y = r0.z + -r2.w;
   r0.x = r0.x * r0.y + r2.w;
 #ifdef RENODX_ATTILA_REFLECT
-  if (rt_blur == RT_BLUR_NONE) r0.x = RtWaterAmount(v0.xy, to_eye, r2.w, 1.f - r1.w, r0.x);
+  if (rt_blur == RT_BLUR_NONE || rt_blur == RT_BLUR_LIT) r0.x = RtWaterAmount(v0.xy, to_eye, r2.w, 1.f - r1.w, r0.x);
   const float fresnel = r0.x;
 #endif
   r0.x = r3.y * r0.x;

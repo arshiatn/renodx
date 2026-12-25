@@ -364,8 +364,9 @@ inline bool BlursReady(ID3D11DeviceContext* native) {
 }
 
 // The game's reflection draw with the rays' whole reflections bound (rt_core.hpp BindReflections; BlursReady before them): this
-// frame's blurs leave them alone (rt_reflection_blur.hlsli). `water_lobe`: the rivers' waves (Far Water From Waves), whose amount of
-// reflection the draw and the half-size blur take together (rt_reflection.hlsli RtWaterAmount); null: none.
+// frame's blurs leave them alone but on water (rt_reflection_blur.hlsli). `water_lobe`: the rivers' waves (Far Water From Waves), whose amount of
+// reflection the draw and the half-size blur take together (rt_reflection.hlsli RtWaterAmount), and whose likeness says how much of the second
+// blur stays (RtRiverLight); null: none.
 inline void OnWholeReflections(reshade::api::command_list* cmd_list, ID3D11ShaderResourceView* water_lobe) {
   auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;

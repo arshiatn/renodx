@@ -16,16 +16,26 @@
 // B14 the amount of reflection, through the add-on's own hooks of the reflection pass and of its half-size blur, rays of light 1: at a river's pixel
 //    ssr01's (o1.y) and reflections_blur_y_half's are the sum over the 25 slopes in double within .002, and on the mean within .01 of the sum over all
 //    slopes (121 x 121); where no river stands (the sky, a rectangle without the lobe) the bits they have without the lobe.
+// B15 the game's two blurs over the rays' light on water, through the hook, full and half size, eye 30 and 6 m up, random light: a river whose waves in a pixel are
+//    unlike (|spread|^2 of .02 or more) the rays' light x the amount within 1 / 1024; the others the game's own two shaders' on the same light, by the likeness of
+//    the waves in double, within 1 / 500; water without a lobe (a sea, a lake) those shaders' within 1 / 500; every pixel without a lobe the bits it has when nothing
+//    has one. Eye 6 m up, a sky of 1 over a bank of .05: nearer than 30 m at most 3 closed dark rims more than under the game's own blur, and the bare rays at least
+//    20 more (else the count is blind).
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
 // (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
 // Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
 // (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone, P14 the hit distance by the waves' width (B8) | P9 Softer Water alone
 // asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P17 the lobe not handed to the pass and
-// its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14).
+// its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14) |
+// P20 the waves across the first axis left out of the likeness, P21 the lobe not handed to the blurs, P22 no blur on water (the add-on before), P23 the half-size
+// blur keeps all of the game's blur far away (B15).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
 #include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
 
+#include "../tw_ssr_shared.hpp"
 #include "../tw_water_light/scene.hpp"
+
+#include <DirectXPackedVector.h>
 
 #include <atomic>
 #include <thread>
@@ -49,6 +59,7 @@ using Vec = std::array<double, 3>;
 using Slopes = std::array<double, 2>;
 
 fs::path source_folder;
+fs::path game_folder;  // the game's .cso
 builds::Frame frame;
 ComPtr<ID3D11Texture2D> lobe_texture;
 ComPtr<ID3D11RenderTargetView> lobe_target;
@@ -741,7 +752,7 @@ double LobeAmount(const Vec& view, const Lobe& lobe, const std::vector<Pair>& pa
   return sum / seen_sum;
 }
 
-// B14, inside RequestTests: its helper answers.
+// B14 and B15, inside RequestTests: its helper answers.
 void AmountTests(ID3D11ShaderResourceView* sky) {
   struct BlurContext {
     reshade::api::command_list* cmd_list = nullptr;
@@ -760,11 +771,15 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   Bar(nv::BlursReady(context.Get()), "B14 the blurs' builds are made");
 
   scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
-  LookFrom({EYE[0], SURFACE + 30., EYE[2]}, {240., -30., 180.}, SURFACE - 1.5);
-  auto camera = scene.camera;
-  camera[(29 * 4) + 2] = 1.f / W;
-  camera[(29 * 4) + 3] = 1.f / H;
-  const auto camera_constants = Constants(camera.data(), sizeof(camera));
+  ComPtr<ID3D11Buffer> camera_constants;
+  const auto look = [&](double up, const Vec& way) {
+    LookFrom({EYE[0], SURFACE + up, EYE[2]}, way, SURFACE - 1.5);
+    auto camera = scene.camera;
+    camera[(29 * 4) + 2] = 1.f / W;
+    camera[(29 * 4) + 3] = 1.f / H;
+    camera_constants = Constants(camera.data(), sizeof(camera));
+  };
+  look(30., {240., -30., 180.});
   // The recorded frame's parameters (tw_ssr_nvidia's), full size; the second blur's.
   constexpr std::array<float, 24> PASS = {0.f, 1.f, 20.f, 0.f, 0.4f, 1.f, 0.9f, 1.f, 0.1f, 0.996f, 0.99f, 0.f, 2.f, 5.f, 0.06f, 0.f, 0.5f, 0.5f, 28672.f, -28672.f, 1.f};
   const auto pass_constants = Constants(PASS.data(), sizeof(PASS));
@@ -775,8 +790,8 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   const auto depth_stencil = Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, depth.data(), W * 4);
   const auto depth_view = ViewOf(depth_stencil.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
   const auto stencil_view = ViewOf(depth_stencil.Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
-  constexpr std::array<float, 4> WATER = {1.f, 1.f, 1.f, 4.f / 255.f};
-  const auto material = ViewOf(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, WATER.data(), 16).Get());
+  const std::vector<uint32_t> water_everywhere(size_t{W} * H, 0x04FFFFFF);  // the first blur loads it by the pixel
+  const auto material = ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, water_everywhere.data(), W * 4).Get());
   constexpr std::array<float, 4> ONES = {1.f, 1.f, 1.f, 1.f};
   context->ClearUnorderedAccessViewFloat(bridge_ns::bridge.rt_reflection.uav.Get(), ONES.data());
   const auto triangle_code = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }", "vs_5_0");
@@ -786,14 +801,19 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> point;
   Must(device->CreateSamplerState(&point_desc, point.GetAddressOf()), "a sampler");
-  const auto target = [](DXGI_FORMAT format) {
-    ComPtr<ID3D11RenderTargetView> view;
-    Must(device->CreateRenderTargetView(Texture(W, H, format, D3D11_BIND_RENDER_TARGET).Get(), nullptr, view.GetAddressOf()), "a target");
-    return view;
+  struct Target {
+    ComPtr<ID3D11RenderTargetView> writes;
+    ComPtr<ID3D11ShaderResourceView> reads;
   };
-  const auto light = target(DXGI_FORMAT_R16G16B16A16_FLOAT);
-  const auto parameters = target(DXGI_FORMAT_R32G32_FLOAT);
-  const auto blurred = target(DXGI_FORMAT_R32_FLOAT);
+  const auto shown = [](DXGI_FORMAT format) {
+    const auto texture = Texture(W, H, format, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    Target target = {.reads = ViewOf(texture.Get())};
+    Must(device->CreateRenderTargetView(texture.Get(), nullptr, target.writes.GetAddressOf()), "a target");
+    return target;
+  };
+  const Target light = shown(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  const Target parameters = shown(DXGI_FORMAT_R32G32_FLOAT);
+  const Target blurred = shown(DXGI_FORMAT_R32_FLOAT);
   ComPtr<ID3D11PixelShader> pass_shader;
   Must(device->CreatePixelShader(__0x47D75349.data(), __0x47D75349.size(), nullptr, pass_shader.GetAddressOf()), "ssr01");
   const auto bind = [&](std::initializer_list<ID3D11RenderTargetView*> targets, std::initializer_list<ID3D11ShaderResourceView*> views, std::initializer_list<ID3D11Buffer*> constants) {
@@ -817,7 +837,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     std::vector<float> blur;
     bool whole, unbound;
   };
-  const auto draw = [&] {
+  const auto pass = [&] {
     NextFrame();
     nv::Update(false, 1.f);
     ClearTargets();
@@ -827,18 +847,21 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     runtime.frame = runtime.traced_frame = frame.number;
     runtime.settings.far_water = true;
     runtime.settings.reflections_whole = true;
-    bind({light.Get(), parameters.Get()},
+    bind({light.writes.Get(), parameters.writes.Get()},
          {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), sky, scene.white.Get(), nullptr, scene.white.Get(), stencil_view.Get(), scene.white.Get()},
          {camera_constants.Get(), scene.shadow_constants.Get(), pass_constants.Get()});
     context->PSSetShader(pass_shader.Get(), nullptr, 0);
     rt::PrepareReflectionDraw(&commands, true);
     context->Draw(3, 0);
     rt::OnReflectionDrawn(&commands);
+  };
+  const auto draw = [&] {
+    pass();
     Amounts amounts = {.whole = rt::ReflectionsWhole()};
     ComPtr<ID3D11ShaderResourceView> left;
     context->PSGetShaderResources(nv::internal::WATER_LOBE_SLOT, 1, left.GetAddressOf());
     amounts.unbound = left == nullptr;
-    bind({blurred.Get()}, {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), scene.white.Get(), scene.white.Get()},
+    bind({blurred.writes.Get()}, {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), scene.white.Get(), scene.white.Get()},
          {camera_constants.Get(), blur_constants.Get()});
     BlurContext command = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[2]};
     const auto hooked = nv::internal::OnBlurDraw(command);
@@ -847,8 +870,8 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     context->PSGetShaderResources(nv::internal::WATER_LOBE_SLOT, 1, left.ReleaseAndGetAddressOf());
     amounts.unbound = amounts.unbound && left == nullptr;
     context->ClearState();
-    amounts.pass = Read<std::array<float, 2>>(parameters.Get());
-    amounts.blur = Read<float>(blurred.Get());
+    amounts.pass = Read<std::array<float, 2>>(parameters.writes.Get());
+    amounts.blur = Read<float>(blurred.writes.Get());
     return amounts;
   };
 
@@ -908,18 +931,32 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   Bar(right, "B14 " + text);
   const auto [one_wave, one_wave_text] = judge(without);
   Bar(!one_wave, "B14 planted fault P17 the lobe not handed over, must be red: " + one_wave_text);
-  // `old_text` of a shader of ours, once, as `new_text`.
+  // `old_text` of a shader of ours or of the blurs' include in it, once, as `new_text`.
   const auto planted = [](const char* name, const char* profile, const std::string& old_text, const std::string& new_text) {
     const fs::path path = source_folder / "shaders" / name;
     const auto file = Load<char>(path);
     std::string source = std::format("#define __SHADER_TARGET_MAJOR {}\n#define __SHADER_TARGET_MINOR 0\n", profile[3]) + std::string(file.begin(), file.end());
+    const std::string include_line = "#include \"../rt_reflection_blur.hlsli\"";
+    if (const size_t line = source.find(include_line); line != std::string::npos) {
+      const auto include = Load<char>(source_folder / "rt_reflection_blur.hlsli");
+      std::string text(include.begin(), include.end());
+      const std::string own = "\"./rt_reflection.hlsli\"";
+      text.replace(text.find(own), own.size(), "\"../rt_reflection.hlsli\"");
+      source.replace(line, include_line.size(), text);
+    }
     const size_t found = source.find(old_text);
-    if (found == std::string::npos) {
-      Bar(false, std::format("B14 {}: the planted fault's text is not there", name));
+    if (found == std::string::npos || source.find(old_text, found + 1) != std::string::npos) {
+      Bar(false, std::format("B14, B15 {}: the planted fault's text is not there once", name));
     } else {
       source.replace(found, old_text.size(), new_text);
     }
-    const auto code = Compile(source, profile, path.string().c_str());
+    tw_ssr_test::RelativeInclude includes(path.parent_path());  // the standard one looks for shared.h's own includes beside this file
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT made = D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, &includes, "main", profile, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY,
+                                    0, code.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(made) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    Must(made, "a planted fault's shader");
     ComPtr<ID3D11PixelShader> shader;
     Must(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()), "a planted fault");
     return shader;
@@ -935,6 +972,241 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   const auto [blur_gloss, blur_gloss_text] = judge(draw());
   Bar(!blur_gloss, "B14 planted fault P19 the blur's gloss as its roughness, must be red: " + blur_gloss_text);
   half_blur = kept_blur;
+
+  // B15: the game's blur over the rays' light on water, through the hook. The blurs' width is the game's own at each place, their factor 1.
+  std::array<ComPtr<ID3D11PixelShader>, nv::BLUR_SHADERS.size()> game_blurs;
+  for (size_t index = 0; index < game_blurs.size(); ++index) {
+    const auto code = GameCode(game_folder, nv::BLUR_SHADERS[index]);
+    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, game_blurs[index].GetAddressOf()), "a blur of the game's");
+  }
+  auto smooth_desc = point_desc;
+  smooth_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  ComPtr<ID3D11SamplerState> smooth;
+  Must(device->CreateSamplerState(&smooth_desc, smooth.GetAddressOf()), "a sampler");
+  constexpr std::array<float, 4> FULL_BLUR = {0.f, 0.98f, 0.5f, 1.f};
+  const auto full_blur_constants = Constants(FULL_BLUR.data(), sizeof(FULL_BLUR));
+  using Float4 = std::array<float, 4>;
+  const auto half = [](double value) { return DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(value)); };
+  const Target first = shown(DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Target second = shown(DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const std::vector<Half4> ones(size_t{W} * H, Half4{half(1.), half(1.), half(1.), half(1.)});
+  std::vector<Half4> noise(ones.size());
+  uint32_t seed = 1;
+  for (Half4& texel : noise) {
+    for (size_t channel = 0; channel < 3; ++channel) texel[channel] = half(std::exp2(((seed = (seed * 1664525u) + 1013904223u) >> 8) / 16777216. * 6. - 3.));
+    texel[3] = half(1.);
+  }
+  std::vector<double> distances;  // of the water, by pixel; above the horizon 1e9
+  ComPtr<ID3D11ShaderResourceView> widths;
+  const auto look_blurred = [&](double up, const Vec& way) {
+    look(up, way);
+    const WaterPlaces seen_places;
+    distances.assign(ones.size(), 1e9);
+    std::vector<std::array<float, 2>> texels(ones.size(), {0.f, 1.f});
+    for (size_t at = 0; at < texels.size(); ++at) {
+      const auto place = seen_places.At((at % W) + 0.5, static_cast<double>(at / W) + 0.5);
+      if (!place) continue;
+      distances[at] = std::sqrt(Dot(*place, *place));
+      const double rest = 1. - std::min(0.88 * (PASS[12] + PASS[13]) / distances[at], 1.);  // ssr01's o1.x, a river's roughness .88
+      texels[at][0] = static_cast<float>(1. - (rest * rest));
+    }
+    widths = ViewOf(Texture(W, H, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), W * 8).Get());
+  };
+  // The pass over these rays; `lobe`: its lobe handed on to the blurs.
+  const auto trace = [&](const std::vector<Half4>& rays, bool lobe) {
+    context->UpdateSubresource(bridge_ns::bridge.rt_reflection.texture.Get(), 0, nullptr, rays.data(), W * sizeof(Half4), 0);
+    pass();
+    if (!lobe) nv::internal::runtime.water_lobe_view = nullptr;
+  };
+  // Both blurs over the pass's light; `last`: the second one in BLUR_SHADERS (full or half size); `ours`: ours by the hook, else the game's.
+  const auto blur = [&](size_t last, bool ours) {
+    for (const size_t index : {size_t{0}, last}) {
+      auto* normal = gbuffer.views[0].Get();
+      if (index == 0) {
+        bind({first.writes.Get()}, {normal, light.reads.Get(), widths.Get()}, {camera_constants.Get(), full_blur_constants.Get()});
+      } else if (index == 1) {
+        bind({second.writes.Get()}, {normal, material.Get(), first.reads.Get(), widths.Get()}, {camera_constants.Get(), full_blur_constants.Get()});
+      } else {
+        bind({second.writes.Get()}, {normal, gbuffer.views[1].Get(), material.Get(), depth_view.Get(), first.reads.Get(), widths.Get()},
+             {camera_constants.Get(), blur_constants.Get()});
+      }
+      const std::array<ID3D11SamplerState*, 2> both = {smooth.Get(), smooth.Get()};  // the light's and the width's, behind the G-buffer's
+      context->PSSetSamplers((index == 0) ? 1u : static_cast<UINT>(index * 2), 2, both.data());
+      context->PSSetShader(game_blurs[index].Get(), nullptr, 0);
+      BlurContext command = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[index]};
+      auto hooked = decltype(nv::internal::OnBlurDraw(command)){};
+      if (ours) hooked = nv::internal::OnBlurDraw(command);
+      context->Draw(3, 0);
+      if (hooked.finalize_callback != nullptr) hooked.finalize_callback(command, nullptr);
+    }
+    context->ClearState();
+    return Read<Float4>(second.writes.Get());
+  };
+  struct Blurred {
+    std::array<size_t, 4> pixels = {};  // the rays' light alone, a part of the blur, all of it, water without a lobe
+    std::array<size_t, 4> off = {};
+    std::array<double, 4> worst = {};
+    size_t others = 0, changed = 0;
+  };
+  // Adds the view's pixels to `sum`.
+  const auto add_view = [&](size_t last, bool lobe, Blurred* sum) {
+    trace(ones, lobe);
+    const auto amount = blur(last, true);
+    const auto game_amount = blur(last, false);
+    trace(noise, lobe);
+    const auto words = Read<Words>(lobe_view.Get());
+    const auto card = blur(last, true);
+    const auto game = blur(last, false);
+    aa::internal::water_lobe = nullptr;
+    trace(noise, lobe);
+    aa::internal::water_lobe = kept_lobe;
+    const auto bare = blur(last, true);
+    std::vector<uint32_t> others((size_t{W} + 1) * (H + 1));  // the pixels without a lobe above and left of a place
+    for (size_t at = 0; at < words.size(); ++at) {
+      const size_t place = ((at / W) * (W + 1)) + (at % W);
+      others[place + W + 2] = others[place + W + 1] + others[place + 1] - others[place] + ((words[at][0] == 0) ? 1 : 0);
+    }
+    constexpr LONG REACH = 10;  // of the two blurs' taps: 4 x 2 texels, half a one, the filter's
+    for (size_t at = 0; at < words.size(); ++at) {
+      if (words[at][0] == 0) {
+        ++sum->others;
+        sum->changed += (std::memcmp(&card[at], &bare[at], 3 * sizeof(float)) != 0) ? 1 : 0;
+      }
+      const LONG x = static_cast<LONG>(at % W);
+      const LONG y = static_cast<LONG>(at / W);
+      const bool sea = x >= WITHOUT.left + REACH && x < WITHOUT.right - REACH && y >= WITHOUT.top + REACH && y < WITHOUT.bottom - REACH;
+      if (!sea) {
+        if (x < REACH || y < REACH || x >= static_cast<LONG>(W) - REACH || y >= static_cast<LONG>(H) - REACH) continue;
+        const size_t low = (size_t(y - REACH) * (W + 1)) + (x - REACH);
+        const size_t high = low + (((2 * REACH) + 1) * (W + 1));
+        constexpr size_t WIDE = (2 * REACH) + 1;
+        if (others[high + WIDE] + others[low] != others[high] + others[low + WIDE]) continue;
+      }
+      const Lobe waves = Unpack(words[at]);
+      const double unlike = Dot(waves.spread, waves.spread);
+      const double alike = std::clamp((1. - unlike - 0.98) / (1. - 0.98), 0., 1.);
+      const double kept = sea ? 1. : (alike * alike * (3. - (2. * alike)));
+      const size_t kind = sea ? 3 : ((unlike >= 0.02) ? 0 : ((kept < 0.999) ? 1 : 2));
+      ++sum->pixels[kind];
+      double most = 0.;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double ray = Half(noise[at][channel]);
+        const double blurred_light = static_cast<double>(game[at][channel]) / game_amount[at][channel];
+        const double expected = amount[at][channel] * (ray + ((blurred_light - ray) * kept));
+        const double off = std::abs(card[at][channel] - expected) / expected;
+        most = std::max(most, std::isfinite(off) ? off : 1e9);
+      }
+      sum->worst[kind] = std::max(sum->worst[kind], most);
+      sum->off[kind] += (most > ((kind == 0) ? 1. / 1024. : 1. / 500.)) ? 1 : 0;
+    }
+  };
+  const auto verdict = [](const Blurred& sum) {
+    return std::pair{std::ranges::min(sum.pixels) >= 10000 && sum.off == std::array<size_t, 4>{} && sum.others > 420000 && sum.changed == 0,
+                     std::format("the rays' light alone {} pixels, {} off (worst {:.5f}); a part of the game's blur {}, {} off ({:.5f}); all of it {}, {} off ({:.5f}); water without a lobe {}, {} "
+                                 "off ({:.5f}); {} of {} others changed",
+                                 sum.pixels[0], sum.off[0], sum.worst[0], sum.pixels[1], sum.off[1], sum.worst[1], sum.pixels[2], sum.off[2], sum.worst[2], sum.pixels[3], sum.off[3],
+                                 sum.worst[3], sum.changed, sum.others)};
+  };
+  // Closed dark rims: patches of lit river of 4 pixels or more, nearer than 30 m, that dark river closes in on every side.
+  const auto rims = [&](const std::vector<Words>& words, const auto& light_at) {
+    enum : uint8_t { OUTSIDE, DARK, LIT, SEEN };
+    std::vector<uint8_t> state(words.size(), OUTSIDE);
+    for (size_t at = 0; at < words.size(); ++at) {
+      if (words[at][0] != 0 && distances[at] < 30.) state[at] = (light_at(at) < 0.12 / 0.35) ? DARK : LIT;
+    }
+    size_t closed = 0;
+    std::vector<size_t> patch;
+    for (size_t start = 0; start < state.size(); ++start) {
+      if (state[start] != LIT) continue;
+      state[start] = SEEN;
+      patch.assign(1, start);
+      bool open = false;
+      for (size_t next = 0; next < patch.size(); ++next) {
+        const size_t at = patch[next];
+        const size_t x = at % W;
+        if (x == 0 || x == W - 1 || at < W || at + W >= state.size()) {
+          open = true;
+          continue;
+        }
+        for (const size_t beside : {at - 1, at + 1, at - W, at + W}) {
+          open = open || state[beside] == OUTSIDE;
+          if (state[beside] != LIT) continue;
+          state[beside] = SEEN;
+          patch.push_back(beside);
+        }
+      }
+      closed += (!open && patch.size() >= 4) ? 1 : 0;
+    }
+    return closed;
+  };
+  // A sky of 1 over a bank of .05 up to 4 degrees, along each pixel's own wave: what the rays bring where a pixel holds one.
+  const auto count_rims = [&](size_t last) {
+    trace(ones, true);
+    const auto amount = blur(last, true);
+    const auto game_amount = blur(last, false);
+    const auto words = Read<Words>(lobe_view.Get());
+    const auto normals = Read<Half4>(scene.targets[0].Get());
+    const WaterPlaces seen_places;
+    std::vector<Half4> bank = ones;
+    size_t beside_the_eye = 0;
+    for (size_t at = 0; at < bank.size(); ++at) {
+      if (words[at][0] == 0) continue;
+      beside_the_eye += (distances[at] < 30.) ? 1 : 0;
+      const auto place = *seen_places.At((at % W) + 0.5, static_cast<double>(at / W) + 0.5);
+      Vec normal = {};
+      for (size_t axis = 0; axis < 3; ++axis) normal[axis] = (Half(normals[at][axis]) * 2.) - 1.;
+      const double ray_up = ((-2. * Dot(place, normal) * normal[1] / Dot(normal, normal)) + place[1]) / distances[at];
+      if (ray_up < std::sin(4. * std::numbers::pi / 180.)) bank[at] = {half(0.05), half(0.05), half(0.05), half(1.)};
+    }
+    trace(bank, true);
+    const auto card = blur(last, true);
+    const auto game = blur(last, false);
+    const size_t before = rims(words, [&](size_t at) { return game[at][0] / game_amount[at][0]; });
+    const size_t now = rims(words, [&](size_t at) { return card[at][0] / amount[at][0]; });
+    const size_t bare = rims(words, [&](size_t at) { return Half(bank[at][0]); });
+    return std::pair{beside_the_eye > 100000 && bare >= before + 20 && now <= before + 3,
+                     std::format("closed dark rims nearer than 30 m ({} pixels): {} in the game's own blur, {} now, {} in the bare rays", beside_the_eye, before, now, bare)};
+  };
+  constexpr Vec FAR_WAY = {240., -30., 180.};
+  constexpr Vec NEAR_WAY = {96., -6., 72.};
+  for (const size_t last : {size_t{1}, size_t{2}}) {
+    const char* size = (last == 1) ? "full size" : "half size";
+    Blurred sum;
+    look_blurred(30., FAR_WAY);
+    add_view(last, true, &sum);
+    look_blurred(6., NEAR_WAY);
+    add_view(last, true, &sum);
+    const auto [as_formula, formula_text] = verdict(sum);
+    Bar(as_formula, std::format("B15 {}: {}", size, formula_text));
+    const auto [few, few_text] = count_rims(last);
+    Bar(few, std::format("B15 {}: {}", size, few_text));
+  }
+  // The river both ways with something wrong, each judged by the formula in both views.
+  const auto wrong = [&](size_t last, bool lobe, const std::string& text) {
+    Blurred sum;
+    look_blurred(30., FAR_WAY);
+    add_view(last, lobe, &sum);
+    look_blurred(6., NEAR_WAY);
+    add_view(last, lobe, &sum);
+    const auto [as_formula, formula_text] = verdict(sum);
+    Bar(!as_formula, std::format("B15 planted fault {}, must be red: {}", text, formula_text));
+  };
+  auto& our_blurs = nv::internal::runtime.objects.game_blurs;
+  constexpr std::array<const char*, 3> BLUR_FILES = {"reflections_blur_x_0xAEA114D4.ps_4_0.hlsl", "reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl", "reflections_blur_y_half_0x81D33CEF.ps_4_0.hlsl"};
+  const auto right_blurs = our_blurs;
+  our_blurs[1] = planted(BLUR_FILES[1], "ps_4_0", "dot(spread, spread)", "dot(spread.xy, spread.xy)");
+  wrong(1, true, "P20 the waves across the first axis left out");
+  our_blurs = right_blurs;
+  wrong(1, false, "P21 the lobe not handed to the blurs");
+  our_blurs[2] = planted(BLUR_FILES[2], "ps_4_0", "if (rt_blur == RT_BLUR_LIT) r3.xzw = RtRiverLight(v0.xy, r3.xzw, g_min_normal_dot);", "");
+  wrong(2, true, "P23 the half-size blur keeps all of the game's blur far away");
+  our_blurs = right_blurs;
+  for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "& 4u) != 0u) return RT_BLUR_LIT;", "& 4u) == 8u) return RT_BLUR_LIT;");
+  wrong(1, true, "P22 no blur on water (the add-on before)");
+  const auto [bare_few, bare_text] = count_rims(1);
+  Bar(!bare_few, "B15 planted fault P22 no blur on water (the add-on before), must be red: " + bare_text);
+  our_blurs = right_blurs;
+  context->ClearUnorderedAccessViewFloat(bridge_ns::bridge.rt_reflection.uav.Get(), ONES.data());
   rt::internal::active = false;
 }
 
@@ -1165,7 +1437,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   source_folder = argv[1];
-  const fs::path game_shaders = argv[2];
+  game_folder = argv[2];
   out = argv[4];
   fs::create_directories(out);
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
@@ -1175,9 +1447,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   water::water_shaders = WATERS;
-  MakeScene(game_shaders, argv[3]);
+  MakeScene(game_folder, argv[3]);
   MakeTargets();
-  for (const uint32_t hash : builds::SHADERS) builds::internal::codes[hash] = GameCode(game_shaders, hash);
+  for (const uint32_t hash : builds::SHADERS) builds::internal::codes[hash] = GameCode(game_folder, hash);
   scene.refraction = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   scene.SetSun(45., 40.);

@@ -132,6 +132,9 @@ void main(
     r2.w = weights[tap] * r4.w + r2.w;
   }
   r0.xyz = r4.xyz / r2.www;
+#ifdef RENODX_ATTILA_REFLECT
+  if (rt_blur == RT_BLUR_LIT) r0.xyz = RtRiverLight(v0.xy, r0.xyz, g_min_normal_dot);
+#endif
   r1.xyz = r3.yyy * r2.xyz;
   o0.xyz = r1.xyz * r0.xyz;
 #ifdef RENODX_ATTILA_REFLECT

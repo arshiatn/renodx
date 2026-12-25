@@ -1,8 +1,12 @@
 # Far rivers as the reflections see them, out of the test's drawings: pictures.py <river folder with sky.bin> <test's out> <pictures folder>
-# far_<view>.png, four panels: the game's one wave a pixel under its two blurs | the sky by the waves' spread, the amount of reflection by the one wave (Far Water From Waves
-# before 12-25) | the amount by the spread too (the row now, water_lobe.hlsli WaterAmount) | every wave in the pixel, the truth.
+# far_<view>.png, four panels: the game's one wave a pixel under its two blurs | the waves' rays with no blur, flattened as NVIDIA's Godot fork flattens them (the arm) | the row
+# now: sky and amount by the waves' spread (water_lobe.hlsli WaterAmount), the game's blur near by (rt_reflection_blur.hlsli RtRiverLight) | every wave in the pixel, the truth.
 # pair_<view>.png: the first over the third, the row off and on. The recorded day's sky, a made dark bank; no ground, sun or men: the reflection alone over a
-# dark water, before DLSS: the row off is one frame, the others the mean of many rays. The amount is the reflection pass's own (ssr01_0x47D75349), not the river shader's, which the game takes without its reflections.
+# dark water, before DLSS: the row off is one frame, the others the mean of many rays.
+# Bars, written before any count: closed dark rims (rims below) nearer than 100 m (30 m up) and 30 m (6 m up): the row on at most 3 more than the row off in each view; with no
+# blur on water (the cure off) at least 20 more over both views, else the count is blind. The arm takes the row's place if it holds the same 3 AND is far away at most .005
+# further from the truth than the row AND near by at most .01 further from the row off than the row.
+# The amount is the reflection pass's own (ssr01_0x47D75349), not the river shader's, which the game takes without its reflections.
 import json, sys
 from pathlib import Path
 import numpy as np
@@ -38,7 +42,18 @@ rng = np.random.default_rng(3)
 index = np.arange(64) + .5
 turn, reach = 2.399963 * index, np.sqrt(-2 * np.log(1 - index / 64))
 draws = np.stack([reach * np.cos(turn), reach * np.sin(turn)], 1)
+def rims(dark, on):  # patches of lit water of 4 pixels or more that dark water closes in on every side (4 neighbours); `on`: the water looked at
+    beside = lambda q, low: np.stack([np.pad(q, 1, constant_values=low)[1 + dy:1 + dy + q.shape[0], 1 + dx:1 + dx + q.shape[1]] for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1))])
+    lit = on & ~dark
+    label = np.where(lit, np.arange(1, lit.size + 1).reshape(lit.shape), 0)
+    label[lit & ~beside(on, False).all(0)] = lit.size + 1  # it reaches the edge: open
+    while True:  # every patch takes its largest number
+        grown = np.where(lit, np.maximum(label, beside(label, 0).max(0)), 0)
+        if (grown == label).all(): break
+        label = grown
+    return int((np.unique(label[lit & (label <= lit.size)], return_counts=True)[1] >= 4).sum())
 normal_map = np.fromfile(out / 'picture_map.bin', np.float32).reshape(512, 512, 2)
+blind, arm_wins = [0, 0], True
 for name, view in json.loads((out / 'pictures.json').read_text()).items():
     w, h = view['size']
     words = np.fromfile(out / f'picture_{name}_words.bin', np.uint32).reshape(h, w, 2)
@@ -92,13 +107,23 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
             fx, fz = [(p + e) for p, e in zip(place(X + (part % 4 + rng.random()) / 4, Y + (part + rng.random()) / 64)[::2], eye[::2])]
             sx, sy, sz = 0., 1., 0.
             for k, u, v in ((1, 1.5 * (fx * .01 + .4), 1.5 * (fz * .01 - .00375 * 270.5 + .4)), (1, 2 * (fx * .01 + .4), 2 * (fz * .01 + .0075 * 270.5 + .4)), (.3, 4 * (fx * .01 + .00375 * 270.5), 4 * fz * .01)):
-                t = normal_map[np.floor(v * 512).astype(np.int64) % 512, np.floor(u * 512).astype(np.int64) % 512]
+                x, y = u * 512 - .5, v * 512 - .5; i, j = np.floor(x).astype(np.int64), np.floor(y).astype(np.int64); right, down = np.float32(x - i)[..., None], np.float32(y - j)[..., None]
+                texel = lambda dy, dx: normal_map[(j + dy) % 512, (i + dx) % 512]  # read smoothly, as the game does: by the texel the truth's dark lines fell to pieces
+                t = (texel(0, 0) * (1 - right) + texel(0, 1) * right) * (1 - down) + (texel(1, 0) * (1 - right) + texel(1, 1) * right) * down
                 sx, sy, sz = sx + k * t[..., 0], sy + k * np.sqrt(np.maximum(1 - t[..., 0] ** 2 - t[..., 1] ** 2, 0)), sz + k * t[..., 1]
             yield np.float32(sx / sy), np.float32(sz / sy)
+    alike = np.clip((1 - (a * a + b * b + c * c) - .98) / .02, 0, 1); keep = (alike * alike * (3 - 2 * alike))[..., None]  # rt_reflection_blur.hlsli RtRiverLight
+    whole = gathered(lobe, fixed=np.ones((h, w), np.float32))
+    # NVIDIA's Godot fork, brdf_inc.glsl:1005 clampShadingNormal: below a view of .4 over the level water (:196) the normal goes to the water's; :1036, the mirror, is the fold.
+    t = np.clip(vy / .4, 0, 1)
+    flat = []
+    for tx, tz in lobe:
+        up = 1 / np.sqrt(1 + tx * tx + tz * tz); k = t * up / (1 - t + t * up); flat.append((tx * k, tz * k))
+    ARM = 'the arm: NVIDIA\'s flatter waves, no blur'
     panels = {'the row off: one wave a pixel, the game\'s blur': game_blur(game_blur(light(gx, np.abs(gy), gz), 0), 1) * game_share[..., None],
-              'the sky from all waves, the amount from one': gathered(lobe, fixed=game_share),
-              'the row on: sky and amount from all waves in the pixel': gathered(lobe, fixed=waves_share),
-              'the truth: every wave in the pixel': gathered(facets(), lambda seen: np.maximum(seen, 0))}
+              ARM: gathered(flat),
+              'the row on: all waves far away, the game\'s blur near by': (whole + (game_blur(game_blur(whole, 0), 1) - whole) * keep) * waves_share[..., None],
+              'the truth: every wave in the pixel': gathered(facets())}
     water = words[..., 0] != 0
     level = .35 / np.median(panels['the truth: every wave in the pixel'][water] @ np.float32((.2126, .7152, .0722)))
     sheet = Image.new('RGB', (2 * w + 10, 2 * (h + 40)), 'white')
@@ -115,4 +140,15 @@ for name, view in json.loads((out / 'pictures.json').read_text()).items():
         print(name, title, f'light {grey[title][water].mean():.3f}, off the truth {off[water].mean():.3f}; far away {grey[title][away].mean():.3f}, {off[away].mean():.3f}; near {grey[title][near].mean():.3f}, {off[near].mean():.3f};', 'mean', np.round(colour[water].mean(0) * level, 3), 'pixel to pixel', round(float(np.abs(np.diff(colour.mean(-1), axis=1))[water[:, 1:]].mean() * level), 4))
     one, true = (grey[title][near].mean() for title in ('the row off: one wave a pixel, the game\'s blur', 'the truth: every wave in the pixel'))
     assert abs(one - true) < .01, (name, one, true)  # near by a pixel holds one wave: the row off is the truth there
+    OFF, ON, TRUTH = 'the row off: one wave a pixel, the game\'s blur', 'the row on: all waves far away, the game\'s blur near by', 'the truth: every wave in the pixel'
+    grey['no blur on water'] = (whole * waves_share[..., None]) @ np.float32((.2126, .7152, .0722)) * level
+    count = {title: rims(grey[title] < .12, near) for title in (OFF, ON, 'no blur on water', TRUTH, ARM)}
+    blind[0] += count[OFF]; blind[1] += count['no blur on water']
+    apart = lambda title, against, part: float(np.abs(grey[title] - grey[against])[part].mean())
+    print(name, 'closed dark rims near by:', count, f'| near by, no blur against the truth {apart("no blur on water", TRUTH, near):.3f} | the arm against the row on: far off the truth {apart(ARM, TRUTH, away):.3f}, {apart(ON, TRUTH, away):.3f}; near off the row off {apart(ARM, OFF, near):.3f}, {apart(ON, OFF, near):.3f}')
+    arm_wins &= count[ARM] <= count[OFF] + 3 and apart(ARM, TRUTH, away) <= apart(ON, TRUTH, away) + .005 and apart(ARM, OFF, near) <= apart(ON, OFF, near) + .01
+    assert apart('no blur on water', TRUTH, near) < .03, name  # near by a pixel holds one wave: the truth shows the same rims (read by the texel it hid them: .054)
+    assert count[ON] <= count[OFF] + 3, (name, count)
     sheet.save(to / f'far_{name}.png'); pair.save(to / f'pair_{name}.png')
+assert blind[1] >= blind[0] + 20, blind  # the count sees them where they stand
+print('THE ARM', 'TAKES THE ROW\'S PLACE' if arm_wins else 'LOSES', '| rims, row off and no blur on water, both views:', blind)

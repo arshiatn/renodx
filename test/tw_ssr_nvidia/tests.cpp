@@ -26,8 +26,8 @@
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
-// P10 the rays' whole reflections with no chain (OnWholeReflections): the first blur gives the rays' own light, every bit, where their mark is 1 and the game's
-//    blur where it is 0; full and half size.
+// P10 the rays' whole reflections with no chain (OnWholeReflections): the first blur gives the rays' own light, every bit, where their mark is 1 and no water is,
+//    and the game's blur elsewhere (water keeps it: ruled 12-25); full and half size.
 // Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection;
 // P8 the start on the surface (over 20 %); P9 the specular colour left out; P10 the game's blur alone.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
@@ -1031,7 +1031,7 @@ void TestBlurs() {
             const size_t index = size_t{y} * W + x;
             const size_t from = half_size ? (size_t{std::min(y * 2 + (x & 1), view[1] - 1)} * W + std::min(x * 2 + (y & 1), view[0] - 1)) : index;
             const auto& ray = whole[from];
-            const size_t marked = (ray[3] != 0.f) ? 1 : 0;
+            const size_t marked = (ray[3] != 0.f && ((material[from] >> 24) & 4u) == 0u) ? 1 : 0;
             ++judged[marked];
             different[marked] += (marked != 0) ? ((shown[index][0] != ray[0] || shown[index][1] != ray[1] || shown[index][2] != ray[2]) ? 1 : 0)
                                                : ((rounded[index] != blurred[index]) ? 1 : 0);

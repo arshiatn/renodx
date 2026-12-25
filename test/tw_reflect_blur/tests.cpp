@@ -383,7 +383,7 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
       for (UINT x = 0; x < width; ++x) {
         const size_t pixel = size_t(y) * width + x;
         const Ground& ground = ground_at(x, y);
-        const bool taken = XMConvertHalfToFloat(ground.traced[3]) > 0.5f && (!ground.water || pass.water != 0);
+        const bool taken = XMConvertHalfToFloat(ground.traced[3]) > 0.5f && !ground.water;  // water stays the game's to blur (ruled 12-25)
         if (!taken) {
           verdict.others += SameBytes(picture[pixel], reference[pixel]) ? 0 : 1;
           ++(*counts)[2];
