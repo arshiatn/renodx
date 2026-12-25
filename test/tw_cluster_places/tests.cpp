@@ -1219,21 +1219,53 @@ void TestNumbers() {
               && none.known == none.needed && none.waiting == 50 * MOST_BYTES,
           "memory: none for plants whose room was refused");
   }
-  // A room of 32,768 for 100,000 wanted, no memory for more, asked by the worker until it stops. By the card's limit: once up to 12 GB, twice up
-  // to 16 GB; a limit of its own that starts above the card's asks the same question again.
+  // No memory for more than the room there is, asked until nothing is asked any more: each question must be a smaller one than the refused.
+  // Below the refused room: at most two. The two planted forms ask the same question again: the tier below the limit alone (above 16 GB), and
+  // below a limit of its own that starts above the card's.
   {
     constexpr std::array<uint32_t, 4> TIERS = {CLUSTER_LIMIT, CLUSTER_LIMIT / 4 * 3, CLUSTER_LIMIT / 4, CLUSTER_LIMIT / 8};
-    const auto questions = [&](uint32_t card, bool own_alone) {
+    enum class Lowered : uint8_t { BELOW_REFUSED,
+                                   BELOW_LIMIT,
+                                   BELOW_OWN_LIMIT };
+    // The worker's: a room of 32,768 for 100,000 wanted.
+    const auto questions = [&](uint32_t card, Lowered lowered) {
       uint32_t ahead = CLUSTER_LIMIT;
       uint32_t asked = 0;
-      while (asked < 10 && GrownRoom(32768, 100000, std::min(card, ahead)) > 32768) {
+      while (asked < 10) {
+        const uint32_t room = GrownRoom(32768, 100000, std::min(card, ahead));
+        if (room <= 32768) break;
         ++asked;
-        ahead = std::max(32768u, TierBelow(TIERS, own_alone ? ahead : std::min(ahead, card)));
+        const uint32_t own = ((lowered == Lowered::BELOW_OWN_LIMIT) ? ahead : std::min(ahead, card));
+        ahead = std::max(32768u, TierBelow(TIERS, ((lowered == Lowered::BELOW_REFUSED) ? std::min(own, room) : own)));
       }
       return asked;
     };
-    Check(questions(TIERS[3], false) == 1 && questions(TIERS[2], false) == 2, "room: a refused one is not asked for again");
-    Check(questions(TIERS[3], true) == 4, "room: a limit that starts above the card's isn't seen");
+    Check(questions(TIERS[3], Lowered::BELOW_REFUSED) == 1 && questions(TIERS[2], Lowered::BELOW_REFUSED) == 2 && questions(TIERS[1], Lowered::BELOW_REFUSED) == 2
+              && questions(TIERS[0], Lowered::BELOW_REFUSED) == 2,
+          "room: a refused one is not asked for again");
+    Check(questions(TIERS[1], Lowered::BELOW_LIMIT) == 3 && questions(TIERS[0], Lowered::BELOW_LIMIT) == 4, "room: a tier over the refused room isn't seen");
+    Check(questions(TIERS[3], Lowered::BELOW_OWN_LIMIT) == 4, "room: a limit that starts above the card's isn't seen");
+    // The soldiers' inside the frame: a room of 172,032 for 200,000 needed. With a third to spare, exactly, then never again.
+    const auto questions_in_frame = [&](uint32_t card, Lowered lowered) {
+      uint32_t limit = card;
+      uint32_t ahead = card;
+      uint32_t asked = 0;
+      while (asked < 10) {
+        const RoomQuestion question = AskForRoom(172032, 200000, 200000, limit, ahead);
+        if (question.asked <= 172032) break;
+        ++asked;
+        if (question.least > 172032 && question.asked > question.least) {
+          ahead = question.least;
+        } else {
+          limit = std::max(172032u, TierBelow(TIERS, ((lowered == Lowered::BELOW_REFUSED) ? std::min(limit, question.asked) : limit)));
+        }
+      }
+      return asked;
+    };
+    Check(questions_in_frame(TIERS[1], Lowered::BELOW_REFUSED) == 2 && questions_in_frame(TIERS[0], Lowered::BELOW_REFUSED) == 2,
+          "room: a refused one is not asked for again inside a frame");
+    Check(questions_in_frame(TIERS[1], Lowered::BELOW_LIMIT) == 3 && questions_in_frame(TIERS[0], Lowered::BELOW_LIMIT) == 4,
+          "room: a tier over the refused room isn't seen inside a frame");
   }
   {
     ClusterBudget inside = {.mapped = 512 * MB, .limit = 2048 * MB};
