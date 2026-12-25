@@ -74,6 +74,10 @@
 //     planes has the geometry's depths, with the sign under 0x11 and 0x51 alone; with Back-Face Rejection on, at least 4 of 10 texels
 //     of the farther part 4 to 12 texels from the nearer one, whose far side they see, get light under those two; under the others no texel
 //     of the farther part gets any. Off, the planes are the same and the trace asks nothing of the mark.
+//     Four slices (12-25): with one a texel looks along one line only, and the scene itself gives 0.27 and 0.34 of the texels light (their
+//     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
+//     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
+//     deviations over the random normals).
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1703,14 +1707,14 @@ ComPtr<ID3D11Buffer> ReachingCamera(const Scene& scene) {
 }
 
 // The game's first standard draw of a frame, the module's trace after it.
-std::vector<Half4> TraceFrame(const Scene& scene, const Texture& light, ID3D11Buffer* camera, float radius, bool backface) {
+std::vector<Half4> TraceFrame(const Scene& scene, const Texture& light, ID3D11Buffer* camera, float radius, float slices, bool backface) {
   auto& runtime = module::runtime;
   ++runtime.frame;
   runtime.settings.radius = radius;
   runtime.settings.units_per_metre = 1.f;
   runtime.settings.thickness = 0.1f;
   runtime.settings.steps = 16.f;
-  runtime.settings.slices = 1.f;
+  runtime.settings.slices = slices;
   runtime.settings.frame = 5.f;
   runtime.settings.backface = backface ? 1.f : 0.f;
   twattila::material_id::state = {};
@@ -1756,14 +1760,14 @@ void Faces() {
   };
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
-  const auto off = TraceFrame(scene, light, current.Get(), 1.f, false);
+  const auto off = TraceFrame(scene, light, current.Get(), 1.f, 1.f, false);
   Need(objects.prepared_planes.texture != nullptr, "the planes");
   const auto geometry_levels = LevelsFrom(LevelOf(objects.prepared_geometry, 0));
   const size_t off_apart = differ(off, drawn(objects.prepared_planes, objects.prepared_geometry));
   Bar(14, off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
       Text("off: %zu texels off the trace on the planes with the geometry's own normals, %zd of %zu lit", off_apart, static_cast<size_t>(lit(off)), off.size()));
 
-  const auto on = TraceFrame(scene, light, current.Get(), 1.f, true);
+  const auto on = TraceFrame(scene, light, current.Get(), 1.f, 1.f, true);
   size_t depths_apart = 0;
   size_t flat = 0;
   size_t right = 0;
@@ -1887,7 +1891,7 @@ void Plants() {
                                           : Make(scene->width, scene->height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS));
     for (const bool backface : {false, true}) {
       // 0.4 m: at most 17 texels here.
-      const auto traced = TraceFrame(*scene, light, camera.Get(), 0.4f, backface);
+      const auto traced = TraceFrame(*scene, light, camera.Get(), 0.4f, 4.f, backface);
       const UINT width = scene->width / 2;
       auto first = LevelOf(objects.prepared_geometry, 0);
       size_t made_apart = 0;
@@ -1925,14 +1929,15 @@ void Plants() {
         lit[column] += light_here;
         judged += column == 0 ? 1 : 0;
       }
-      bool right = judged > 100;
+      bool right = judged == 192;
       std::string told;
       for (size_t column = 0; column < MARKED_STENCILS.size(); ++column) {
         const bool plant = MARKED_STENCILS[column] == 0x11 || MARKED_STENCILS[column] == 0x51;
-        right = right && (plant ? lit[column] * 10 >= judged * 4 : lit_anywhere[column] == 0);
+        const size_t forecast = (MARKED_STENCILS[column] == 0x11 ? 138 : 150);
+        right = right && (plant ? (lit[column] * 10 >= judged * 4 && lit[column] + 28 >= forecast && lit[column] <= forecast + 28) : lit_anywhere[column] == 0);
         told += Text(" 0x%02X %zu", MARKED_STENCILS[column], plant ? lit[column] : lit_anywhere[column]);
       }
-      Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark, of all under another:%s", count, judged, told.c_str()));
+      Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark (138 and 150 +- 28), of all under another:%s", count, judged, told.c_str()));
     }
   }
   module::runtime.settings.backface = 0.f;
