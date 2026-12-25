@@ -4130,7 +4130,17 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   material_id::OnDestroyDevice(native);
 #endif
   const std::unique_lock lock(internal::runtime.mutex);
-  if (internal::runtime.objects.device.Get() != native) return;
+  if (auto* const own = internal::runtime.objects.device.Get(); own != native) {
+    if (own == nullptr) {
+      // Anti-aliasing made nothing yet, but the camera is watched: what it holds is found again with the next frame.
+      internal::runtime.scene_depth.Reset();
+      internal::runtime.guides_gbuffer = {};
+      internal::kept_depth.store(0, std::memory_order_relaxed);
+      internal::depth_copy.store(0, std::memory_order_relaxed);
+      internal::runtime.uploads.clear();
+    }
+    return;
+  }
   internal::runtime.objects = {};
   dlaa_bridge::Release();
   internal::runtime.scene_depth.Reset();
