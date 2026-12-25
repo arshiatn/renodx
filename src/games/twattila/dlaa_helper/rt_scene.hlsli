@@ -419,6 +419,25 @@ void SceneRayFlags() {
 #endif
 }
 
+// `texel` of a texture at `uv` (changed) as the game's own sampler addresses it (`address`: MASK_WRAP to MASK_BORDER, U and V), for masks and
+// materials. A mirror's coordinate is folded back, then clamped: the edge's texel is its own neighbour either way. A border on one axis
+// alone, which no sampler of the game's has, is clamped there. A macro, so that the builds without materials keep their bytes.
+#define SAMPLE_ADDRESSED(texel, view, address, uv, level)                                  \
+  if (all(address == MASK_WRAP)) {                                                         \
+    texel = view.SampleLevel(alpha_sampler, uv, level);                                    \
+  } else if (all(address == MASK_BORDER)) {                                                \
+    texel = view.SampleLevel(mask_border, uv, level);                                      \
+  } else {                                                                                 \
+    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);     \
+    if (address.y == MASK_WRAP) {                                                          \
+      texel = view.SampleLevel(mask_clamp_u, uv, level);                                   \
+    } else if (address.x == MASK_WRAP) {                                                   \
+      texel = view.SampleLevel(mask_clamp_v, uv, level);                                   \
+    } else {                                                                               \
+      texel = view.SampleLevel(mask_clamp, uv, level);                                     \
+    }                                                                                      \
+  }
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
@@ -437,21 +456,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint record_flags = record.z >> 16;
   const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
   float4 texel;
-  if (all(address == MASK_WRAP)) {
-    texel = view.SampleLevel(alpha_sampler, uv, 0.f);
-  } else if (all(address == MASK_BORDER)) {
-    texel = view.SampleLevel(mask_border, uv, 0.f);
-  } else {
-    // A mirror's coordinate folded back, then clamped: the edge's texel is its own neighbour either way.
-    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);
-    if (address.y == MASK_WRAP) {
-      texel = view.SampleLevel(mask_clamp_u, uv, 0.f);
-    } else if (address.x == MASK_WRAP) {
-      texel = view.SampleLevel(mask_clamp_v, uv, 0.f);
-    } else {
-      texel = view.SampleLevel(mask_clamp, uv, 0.f);
-    }
-  }
+  SAMPLE_ADDRESSED(texel, view, address, uv, 0.f)
   const float value = texel[(record_flags >> RECORD_CHANNEL_SHIFT) & 3u];
   return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
 }

@@ -81,7 +81,8 @@ struct HitFrame {
   uint weather;  // the game's g_weather_type is a whole number: 1 rain
   float rain_gloss;
   float rain_specular;
-  uint padding[5];
+  float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
+  uint padding[4];
 };
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
@@ -93,6 +94,13 @@ StructuredBuffer<HitCorners> hit_corners : register(t4, space5);  // at a still 
 StructuredBuffer<HitFrame> hit_frame : register(t8, space5);
 #endif
 StructuredBuffer<HitMaterialRecord> hit_materials : register(t3, space5);
+
+// Which kind's words the corners of a layout (rt_material_inputs.hpp Layout) hold; 0: none.
+static const uint HIT_LAYOUTS = 14u;
+static const uint HIT_LAYOUT_KINDS[HIT_LAYOUTS] = {
+    0u, MATERIAL_KIND_RIGID, MATERIAL_KIND_BLEND, MATERIAL_KIND_BRANCH, MATERIAL_KIND_LEAF, MATERIAL_KIND_UNIT, MATERIAL_KIND_GRASS, MATERIAL_KIND_CLOTH,
+    MATERIAL_KIND_SAIL, MATERIAL_KIND_ROPE, MATERIAL_KIND_IMPOSTER, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT, MATERIAL_KIND_CAMPAIGN_TREE,
+};
 
 #if defined(MATERIAL_INPUTS)
 // The draw's constants as rt_material.hlsli reads them.

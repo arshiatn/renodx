@@ -520,6 +520,24 @@ static uint ref_cap_far_leaks = 0u;
 static uint ref_met_instance = 0u;  // the instance RefNearest's last hit lies on
 #endif
 
+#if defined(RT_HIT_MATERIALS)
+// What READ_HIT_MATERIAL asks of RefNearest's last hit.
+struct RefMet {
+  uint instance_id;  // its record: the geometry's index is in it
+  uint instance_index;
+  uint primitive_index;
+  float2 barycentrics;
+  float3x4 object_to_world;
+  uint CommittedInstanceID() { return instance_id; }
+  uint CommittedInstanceIndex() { return instance_index; }
+  uint CommittedGeometryIndex() { return 0u; }
+  uint CommittedPrimitiveIndex() { return primitive_index; }
+  float2 CommittedTriangleBarycentrics() { return barycentrics; }
+  float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+};
+static RefMet ref_met = (RefMet)0;
+#endif
+
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   RayDesc ray;
@@ -562,6 +580,13 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
   hit_normal = surface_point.face_normal;
+#if defined(RT_HIT_MATERIALS)
+  ref_met.instance_id = record_index;
+  ref_met.instance_index = query.CommittedInstanceIndex();
+  ref_met.primitive_index = query.CommittedPrimitiveIndex();
+  ref_met.barycentrics = query.CommittedTriangleBarycentrics();
+  ref_met.object_to_world = query.CommittedObjectToWorld3x4();
+#endif
   inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
   return true;
 }
@@ -929,6 +954,9 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = origin_normal;
+#if defined(PATH_CONE)
+  PathCone cone = path_start;
+#endif
   [loop]
   for (uint vertex = 0u; vertex < REF_MAX_VERTICES; ++vertex) {
     const uint dimension = 8u + vertex * 8u;
@@ -975,9 +1003,15 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     const float3 hit = surface_point.position;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
+#if defined(RT_HIT_MATERIALS)
+    ConeReaches(hit_distance, cone);
+    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    const float3 albedo = furnace ? ref_parameters[0].xxx : material.surface.base_colour;
+#else
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
+#endif
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-    radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
+    radiance += throughput * RefEmitted(surface_point, SHADING_NORMAL(normal), record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
     if (vertex + 1u >= REF_ROULETTE_FROM) {
       // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
@@ -993,13 +1027,17 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     // Through a leaf or a sheet at its transmittance (the helper's model, 1.3): the path goes on from behind it.
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -normal : normal;
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
 #if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
 #else
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
+#if defined(PATH_CONE)
+    const float scatter_share = through ? transmittance : (1.f - transmittance);
+    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
   }
   return radiance;
 }
@@ -1024,6 +1062,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
   const float3 shade = KeptShade();
+#if defined(PATH_CONE)
+  PathCone cone = path_start;
+#endif
   const bool unseen_lights = (path_flags & PATH_LOCAL_LIGHTS) != 0u
                              && !(SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT && !TORCH_LIGHT_IN_PATHS);
   [loop]
@@ -1066,13 +1107,19 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #if defined(PATH_SEGMENT)
     if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
 #endif
+#if defined(RT_HIT_MATERIALS)
+    ConeReaches(hit_distance, cone);
+    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    const float3 albedo = material.surface.base_colour;
+#else
     const float3 albedo = HitAlbedo(hit, normal);
+#endif
     const float transmittance = RefTransmittance(record_index);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
-    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
+    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), SHADING_NORMAL(normal), albedo, transmittance, -1.f);
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
+      emitted += albedo * RefLights(front, SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
@@ -1088,9 +1135,13 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -normal : normal;
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
+#if defined(PATH_CONE)
+    const float scatter_share = through ? transmittance : (1.f - transmittance);
+    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
   }
   return radiance;
 }

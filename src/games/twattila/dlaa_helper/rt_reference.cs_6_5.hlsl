@@ -410,6 +410,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint sample_index = ref_c * ref_d + in_group;
       const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
+#if defined(PATH_CONE)
+      path_start = ScreenCone(position.w, max(dot(RefCosineDirection(normal, u), normal), 0.f) / 3.14159265f, 1.f);
+#endif
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
       } else if (variant == REF_LOUT || variant == REF_SUN || variant == REF_TORCHES) {
@@ -451,6 +454,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         direction = normalize(tangent * light_local.x + bitangent * light_local.y + normal * light_local.z);
         weight = (RefBreak() == REF_BREAK_NO_G2G1) ? ((light_local.z > 0.f) ? 1.f : 0.f) : RefVisibleNormalWeight(view_local.z, light_local.z, alpha);
       }
+#if defined(PATH_CONE)
+      path_start = ScreenCone(position.w, mirror ? 1e30f : GgxReflectionDensity(view_local.z, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
+#endif
       // [NV: RTXDI FullSample RAB_Surface.hlsli:310-317: no light between the shading normal's plane and the triangle's.]
       const bool above = dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f)
                          && dot(direction, plane) >= 0.f;
