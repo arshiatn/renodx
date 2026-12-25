@@ -1151,8 +1151,6 @@ void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v
 #define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
 #endif
 
-
-
 // RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices
 // (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,

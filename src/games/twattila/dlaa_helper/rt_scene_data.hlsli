@@ -24,7 +24,6 @@ RWByteAddressBuffer vertices_written : register(u6);
 RWByteAddressBuffer left_out : register(u7);
 RWBuffer<uint4> records_written : register(u3);
 RWBuffer<uint> uv_pool_written : register(u4);
-
 // rt_scene.hlsli's position_pool, written here (ROOT_SCRATCH, bound for these two passes alone): still meshes' corners, moving
 // records' places (rt_corner_places.h).
 RWByteAddressBuffer position_pool_written : register(u0, space1);
@@ -74,7 +73,6 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot,
       left_out.Store4(48u, asuint(c));
     }
   }
-
 #if defined(SCENE_POSITIONS)
   // Staged for every triangle: a left-out one's too, the loop below without a branch. What orders the vertices' loads here and
   // StoreEmpty's stores is the group's AllMemoryBarrier (D3D12: a UAV's order between threads needs one with device memory).

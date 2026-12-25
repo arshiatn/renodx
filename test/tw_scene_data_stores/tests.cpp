@@ -78,7 +78,6 @@ constexpr uint32_t EMPTY = 0x7FC00000u;       // a left-out vertex's coordinates
 constexpr uint32_t EMPTY_IN_RANGE = 0x7FC00001u;  // a unit's inside its range
 constexpr uint32_t ROW_GROUPS = 65535;        // D3D12's most along x
 constexpr double PUFF_OFF = 1e-3;             // metres, part 9: floats near 1 km
-
 constexpr uint32_t RECORD_MASKED = 1;         // rt_scene.hlsli
 constexpr uint32_t RECORD_SMOKE = 4;
 constexpr float RANGE = 500.f;                // the grass's, the units' and the sway's, along z (the views below)
@@ -106,7 +105,6 @@ struct Scene {
   size_t later_clusters = 0;            // those not their set's first
   std::vector<uint32_t> skipped;        // slots without positions
   std::vector<uint32_t> written;        // slots with
-
   std::vector<uint32_t> uvs;
   std::vector<Uint4> records;
   std::vector<uint32_t> arguments;
@@ -124,7 +122,6 @@ struct Scene {
 
 struct Output {
   std::vector<uint32_t> positions;
-
   std::vector<uint32_t> uvs;
   std::vector<uint32_t> records;
   std::vector<uint32_t> arguments;
@@ -178,7 +175,6 @@ void Reserve(Scene* scene, uint32_t slots, uint32_t uvs, uint32_t records, uint3
   scene->positions.assign(size_t{slots} * 9, UNWRITTEN);
   scene->positions_of_all = scene->positions;
   scene->places.assign(std::max(records, 1u), {UNWRITTEN, UNWRITTEN});
-
   scene->uvs.assign(std::max(uvs, 1u), UNWRITTEN);
   scene->records.assign(std::max(records, 1u), {UNWRITTEN, UNWRITTEN, UNWRITTEN, UNWRITTEN});
   scene->arguments.assign(std::max(argument_bytes / 4, 64u), UNWRITTEN);
@@ -212,7 +208,6 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
     }
     scene->left_out_triangles.push_back(example);
   }
-
   const auto placed = scene->positions_of_all.begin() + (size_t{slot} * 9);
   for (size_t corner = 0; corner < 3; ++corner) {
     if (garbage) {
@@ -593,8 +588,6 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   return scene;
 }
 
-
-
 // The triangles of the pool whose 36 bytes differ.
 std::vector<uint32_t> SlotsOff(const std::vector<uint32_t>& pool, const std::vector<uint32_t>& expected) {
   std::vector<uint32_t> off;
@@ -854,7 +847,6 @@ int main(int argc, char** argv) {
                })) {
       names += " positions";
     }
-
     if (output.uvs != reference.uvs) names += " uvs";
     if (output.records != reference.records) names += " records";
     if (output.arguments != reference.arguments) names += " arguments";
@@ -917,7 +909,6 @@ int main(int argc, char** argv) {
                              ? output.left_out[3] == NONE
                              : std::ranges::any_of(scene.left_out_triangles, [&](const auto& triangle) { return std::equal(triangle.begin(), triangle.end(), output.left_out.begin() + 3); });
     expect(example, "left-out example", "source " + std::to_string(static_cast<int32_t>(output.left_out[3])));
-
     expect(output.uvs == scene.uvs, "uvs", std::to_string(scene.uvs.size()) + " words");
     expect(std::memcmp(output.records.data(), scene.records.data(), scene.records.size() * 16) == 0, "records", std::to_string(scene.records.size()));
     expect(output.arguments == scene.arguments, "cluster arguments", std::to_string(scene.arguments.size()) + " words");
