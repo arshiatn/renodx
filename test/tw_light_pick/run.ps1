@@ -33,6 +33,21 @@ if (-not $NoBuild) {
     & $compile (Join-Path $baseSource "$form.cs_5_0.hlsl") (Join-Path $testBuild "base_$form.cso")
   }
   & $compile (Join-Path $repairRoot 'src\games\twattila\sss_lights_whole.cs_5_0.hlsl') (Join-Path $testBuild 'tree_sss_lights_whole.cso')
+  # Thread 0 writes the lights (u3), the others read them: a barrier with device memory between the two, in the compiled code.
+  $synced = {
+    param([string]$Shader)
+    $code = @(& $fxc /nologo /dumpbin (Join-Path $testBuild "$Shader.cso"))
+    if ($LASTEXITCODE -ne 0) { throw "fxc /dumpbin $Shader failed" }
+    $read = @($code | Select-String -Pattern '^\s*ld_structured.*\bu3\.')
+    $write = @($code | Select-String -Pattern '^\s*store_structured\S* u3\.' | Where-Object { $read.Count -ne 0 -and $_.LineNumber -lt $read[0].LineNumber })
+    if ($write.Count -eq 0) { throw "$Shader`: the lights' writes or reads are not in its code" }
+    @($code | Select-String -Pattern '^\s*sync_uglobal\S*_t\b' | Where-Object { $_.LineNumber -gt $write[-1].LineNumber -and $_.LineNumber -lt $read[0].LineNumber }).Count -ne 0
+  }
+  foreach ($form in @('sss_lights_reach', 'sss_lights', 'sss_lights_whole')) {
+    if (-not (& $synced "tree_$form")) { throw "FAIL $form`: no barrier with device memory between the lights' writes and their reads" }
+  }
+  if (& $synced 'base_sss_lights') { throw 'FAIL the control: the base has the barrier too' }
+  'The lights'' writes and reads: a barrier with device memory between them in all three forms, none in the base.'
   # This tree's sss_lights with one text changed (its forms by their defines).
   $twattila = Join-Path $repairRoot 'src\games\twattila'
   $whole = @('/I', $twattila, '/D', 'SSS_LIGHTS_WHOLE_LIST')

@@ -687,6 +687,19 @@ int main(int argc, char** argv) {
     stand_in.other_bind_in_cascade = false;
     CHECK(pass::kinds[5].mixed);
     for (int index = 0; index < 8; ++index) CHECK(frame(true, true) == every);
+    // The sun's map made again (12-25, OLD51 S3: the next battle's, or another shadow quality's): learned anew over 4 frames, then the skip
+    // again; the same map kept what it knew (the 8 frames above).
+    const auto map = scene::internal::shadow_map.load();
+    scene::internal::shadow_map.store(map + 0x40);
+    for (int index = 0; index < 4; ++index) CHECK(frame(true, true) == every);
+    CHECK(pass::kinds[5].sun_only == 16 && !pass::kinds[5].mixed);
+    CHECK(frame(true, true).size() == 3);
+    // A frame whose sun draw binds no map, and the same map again: still known.
+    scene::internal::shadow_map.store(0);
+    CHECK(frame(true, true).size() == 3);
+    scene::internal::shadow_map.store(map + 0x40);
+    CHECK(frame(true, true).size() == 3);
+    scene::internal::shadow_map.store(map);
     // Rome II (+0x14b84a0, one argument): its pattern not in this DLL, once in Rome II's (when installed); the same
     // learning and turns through its hook.
     CHECK(tw::engine_tweaks::FindPattern({file}, pass::RENDER_ROME2) == nullptr);

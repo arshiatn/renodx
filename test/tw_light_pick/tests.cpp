@@ -18,6 +18,8 @@
 // 6. The score (../tw_torch_score.hpp's pairs, each lamp drawn first and last, 2 % too weak and too strong), the camera turned and
 //    off the origin, in a battle, on campaign maps of 0.1 and 0.04 units a metre and with a view 100 times as long: the other
 //    games' form, Attila's whole list and its reach form right in 144 of 144. Planted faults, one term each, must miss some.
+// run.ps1 also reads the pick's compiled code: between thread 0's writes of the lights and the other threads' reads of them a
+// barrier with device memory (a card that keeps a group's writes in one cache shows no difference). CONTROL: the base's has none.
 // tests.exe <folder of the csos>
 
 #include <d3d11.h>

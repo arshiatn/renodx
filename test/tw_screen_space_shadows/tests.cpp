@@ -79,6 +79,10 @@
 // 19. No pixel of the picture without a ray (--rim: the hardware GPU at 3840 x 2160, amd64): the dispatch list with the sun
 //     or a torch just outside the picture (TestRim). The pinned comparisons of cases 1 and 9 take Bend's own list on this
 //     tree's side (run.ps1's list1_), those of cases 1, 8, 11 and 14 the march whose far plane casts, as in theirs.
+// 20. The depth copy below 100% render scale (--rendered-depth: that alone): it writes the 8 x 8 groups the rendered part covers,
+//     each of its pixels the scene's depth, and leaves the rest of the texture as it was; whatever the rest holds (three depths, a
+//     different one a run), the occlusion, Softer's and the torches' bits are the same, with rays that leave the picture on each
+//     side (TestRenderedDepth). At 278 x 157, and at 280 x 160: whole groups, so no written texel lies past the picture's edge.
 // --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
@@ -6488,6 +6492,97 @@ static void TimeOwner(const std::string& before_folder) {
   runtime.objects = {};
 }
 
+#ifndef SSS_ROW_BEFORE
+static void TestRenderedDepth(UINT render_width, UINT render_height) {
+  std::printf("20. the depth copy below 100%%, %u x %u\n", render_width, render_height);
+  MakeDevice();
+  constexpr UINT WIDTH = 480;
+  constexpr UINT HEIGHT = 270;
+  const UINT written_width = (render_width + 7) / 8 * 8;  // whole groups
+  const UINT written_height = (render_height + 7) / 8 * 8;
+  auto& objects = sss::internal::runtime.objects;
+  const std::vector<Box> boxes = SkipBoxScene();
+  const std::vector<LightInstance> torches = SkipTorches();
+  const Camera camera = MakeCamera(render_width, render_height);
+  sss::Settings softer = Defaults();
+  softer.sun_disk = 0.5f;
+  sss::Settings half = Defaults();
+  half.resolution = 0.5f;
+  sss::Settings blurred = Defaults();
+  blurred.softness = 2.f;
+  struct Case {
+    const char* name;
+    Vector sun;
+    sss::Settings settings = Defaults();
+    uint32_t lights = 0;
+    int least = 100;  // pixels in shadow
+  };
+  const std::array<Case, 7> cases = {{{.name = "box", .sun = BOX_SUN},
+                                      {.name = "rays off the right edge", .sun = SunAt(camera, 1.3f, 1.3f, false), .least = -1},
+                                      {.name = "rays off the bottom edge", .sun = SunAt(camera, 0.7f, 0.4f, true), .least = -1},
+                                      {.name = "Softer", .sun = BOX_SUN, .settings = softer},
+                                      {.name = "Softness", .sun = BOX_SUN, .settings = blurred},
+                                      {.name = "Resolution 1/2", .sun = BOX_SUN, .settings = half},
+                                      {.name = "torches 32", .sun = BOX_SUN, .lights = 32}}};
+  constexpr std::array<float, 3> LEFT_OVER = {1.f, 0.f, 0.995f};  // the sky, the near plane, a wall in the scene's range
+  REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+  twattila::frame_history::render_width = render_width;
+  twattila::frame_history::render_height = render_height;
+  for (const auto& test : cases) {
+    const Frame frame = ScaledFrame(WIDTH, HEIGHT, render_width, render_height, boxes, test.sun);
+    const std::vector<float> scene = ReadView<float>(frame.depth.srv.Get());
+    std::array<std::vector<std::vector<uint8_t>>, LEFT_OVER.size()> occlusions;
+    std::array<std::vector<std::vector<uint32_t>>, LEFT_OVER.size()> lit;
+    int wrong_rendered = 0;
+    int wrong_rest = 0;
+    const auto run_side = [&](size_t side) {
+      const std::array<float, 4> left_over = {LEFT_OVER[side], 0.f, 0.f, 0.f};
+      context->ClearUnorderedAccessViewFloat(objects.depth_uav.Get(), left_over.data());
+      if (test.lights == 0) {
+        occlusions[side].push_back(ReadView<uint8_t>(RunFrame(frame, test.settings)));
+      } else {
+        REQUIRE(LightFrames(frame, std::span<const LightInstance>(torches), test.lights));
+        lit[side].push_back(ReadView<uint32_t>(objects.lights.mask_uav.Get()));
+        occlusions[side].push_back(ReadView<uint8_t>(objects.occlusion_srv.Get()));
+      }
+      const std::vector<float> depth = ReadView<float>(objects.depth_srv.Get());
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+          if (x < render_width && y < render_height) {
+            wrong_rendered += (depth[pixel] == scene[pixel]) ? 0 : 1;
+          } else if (x >= written_width || y >= written_height) {
+            wrong_rest += (depth[pixel] == LEFT_OVER[side]) ? 0 : 1;
+          }
+        }
+      }
+    };
+    RunFrame(frame, test.settings);  // the rows' textures made
+    for (int run = 0; run < RACY_RUNS; ++run) {
+      for (size_t side = 0; side < LEFT_OVER.size(); ++side) run_side(side);
+    }
+    std::printf("  %s: %d rendered pixels not the scene's depth, %d pixels past them written\n", test.name, wrong_rendered, wrong_rest);
+    CHECK(wrong_rendered == 0);
+    CHECK(wrong_rest == 0);
+    for (size_t side = 1; side < LEFT_OVER.size(); ++side) {
+      const auto run_sides = [&] {
+        for (int run = 0; run < RACY_RUNS; ++run) {
+          run_side(side);
+          run_side(0);
+        }
+      };
+      CompareRacyRuns("the occlusion, whatever lies past the rendered part", occlusions[side], occlusions[0], run_sides, uint8_t{127}, test.least,
+                      1.0 / 250);
+    }
+    for (const auto& runs : lit) {
+      CHECK(std::ranges::all_of(runs, [&](const std::vector<uint32_t>& bits) { return bits == lit[0][0]; }));
+    }
+  }
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+}
+#endif
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("usage: tests.exe <fc24dbce's plain shaders> [--time]\n");
@@ -6572,6 +6667,12 @@ int main(int argc, char** argv) {
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
+  if (mode == "--rendered-depth") {
+    TestRenderedDepth(278, 157);
+    TestRenderedDepth(280, 160);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (mode == "--light-forms-time") {
     TimeLightForms(argv[1], argc > 3 && std::string(argv[3]) == "--shares");
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
@@ -6613,6 +6714,8 @@ int main(int argc, char** argv) {
     TestBlockSkip(argv[1], SkipForm::BEFORE_SMALL);
     TestBlockSkipShogun2(argv[1], SkipForm::BEFORE_SMALL);
     TestResolution(argv[1]);
+    TestRenderedDepth(278, 157);
+    TestRenderedDepth(280, 160);
   }
   if (mode == "--time" || mode == "--time-only") Time(argv[1]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);

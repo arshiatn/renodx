@@ -79,6 +79,7 @@ static const uint LATE_SEA = 2u;
 static const uint LATE_PASS_DEPTH = 4u;
 static const uint LATE_FILLED = 8u;
 static const uint LATE_BENT = 16u;
+static const uint LATE_RIVER = 64u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
 static const uint WATER_ALONE = 32u;  // anti_aliasing.hpp WATER_ALONE
@@ -97,13 +98,16 @@ Texture2D<float4> bed_specular_albedo : register(t8);
 Texture2D<float> bed_roughness : register(t9);
 Texture2D<float4> water_refraction : register(t10);  // the water draws' picture of the bed; alpha: how far they bend it
 SamplerState linear_clamp : register(s0);
-// The water draws' own, as bound there (Water Clarity's in it).
+// The water draws' own, as bound there (Water Clarity's in it: other numbers for the rivers than for the seas).
 cbuffer lighting_VS_PS : register(b1) {
   float3 g_sea_bed_light_scatter : packoffset(c10);
   float g_refraction_light_scatter : packoffset(c10.w);
 };
 cbuffer OceanSharedConstants : register(b2) {
   float g_transparency_exponential_scale : packoffset(c3);
+};
+cbuffer sea_lighting_VS_PS : register(b3) {
+  float4 g_sea_absorption : packoffset(c10);  // the seas' c10
 };
 #endif
 RWTexture2D<float4> diffuse_albedo : register(u0);
@@ -164,6 +168,7 @@ float3 BedShare(float2 pixel_uv, float depth, float under, float reflectance, fl
   const float3 scatter = max(g_sea_bed_light_scatter, 1e-6f);
   const float height = max(water.y / water.w - bed.y / bed.w, 0.f);
   if (reflectance > RIVER_REFLECTANCE && reflectance < 0.175f) {
+    if ((g_late_layers & LATE_RIVER) == 0u) return 0.f;
     const float through = max(1.f / bed.w - 1.f / water.w, 0.f);
     const float fresnel = 0.15f + 0.25f * pow(max(mirrored, 1e-4f), 5.f);
     const float shore = min(4.f * height, 1.f);
@@ -173,7 +178,7 @@ float3 BedShare(float2 pixel_uv, float depth, float under, float reflectance, fl
   if (reflectance > 0.05f || (g_late_layers & LATE_SEA) == 0u) return 0.f;
   bend = 0.02f * min(height, 3.f);
   const float way = length(bed.xyz / bed.w - water.xyz / water.w) * g_transparency_exponential_scale;
-  return exp(-2.f * way * (1.f - g_sea_bed_light_scatter * g_refraction_light_scatter))
+  return exp(-2.f * way * (1.f - g_sea_absorption.rgb * g_sea_absorption.w))
          * (1.f - (0.02f + 0.453839f * pow(max(mirrored, 1e-4f), 10.f)));
 }
 #endif

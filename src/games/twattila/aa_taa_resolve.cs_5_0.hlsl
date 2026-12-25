@@ -169,6 +169,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // max drops a NaN, or the history would keep it for ever and its filter spread it [NV: Donut taa_cs.hlsl:283].
   const float3 clipped = min(high, max(low, (largest > 1.f) ? centre + offset / largest : history));
 
-  const float3 result = lerp(ToYCoCg(centred / centred_weight), clipped, weight);
-  t_rw_result[pixel] = float4(FromYCoCg(result), current.a);
+  // Nothing non-finite into the history (the HDR tone mapper makes NaN of an infinite scene pixel): NaN passes every clip, stays at
+  // any weight and spreads through the history's filter. This frame's pixel then, or black [NV: NVIDIA-RTX/godot
+  // volumetric_fog_process.glsl:830-838, the finite one of the two alone, else 0; Falcor 2 accumulator_common.slang:8-11, 0].
+  const float3 result = FromYCoCg(lerp(ToYCoCg(centred / centred_weight), clipped, weight));
+  const float3 own = all(isfinite(current.rgb)) ? current.rgb : 0.f;
+  t_rw_result[pixel] = float4(all(isfinite(result)) ? result : own, current.a);
 }

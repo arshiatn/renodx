@@ -71,6 +71,7 @@ struct Kind {
 
 // The render thread's (Render, the binds and the present run there; other threads' calls pass through).
 static std::array<Kind, PASS_KINDS> kinds;
+static uint64_t learned_map = 0;  // the sun's map they are of (rt_scene::internal::shadow_map)
 static std::atomic<DWORD> render_thread = 0;
 static std::atomic<bool> active = false;  // the row on and the casters skipped (Update, at the present)
 static std::atomic<bool> other_thread_logged = false;
@@ -196,6 +197,12 @@ inline bool Update(bool row, bool casters_skipped, bool plugin_hooked = false) {
       ++kind.drawn_frames;
     }
     kind.calls = 0;
+  }
+  // The sun's map made again (a new battle, another shadow quality): what was learned of the last one goes. Its first frame's binds
+  // counted as another target's (the sun's draw tells the map, after the casters), which would keep every pass drawn for good. No map in a
+  // frame (0: a sun draw without shadows): what is known stays.
+  if (const uint64_t map = rt_scene::internal::shadow_map.load(std::memory_order_relaxed); map != 0 && std::exchange(internal::learned_map, map) != map) {
+    internal::kinds = {};
   }
   if (row && !plugin_hooked && !internal::searched && internal::binds_counted) {
     internal::searched = true;

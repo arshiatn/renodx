@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -69,8 +70,9 @@ inline void SetUsedSize(std::array<UINT, 2> size) {
 }
 
 // The levels of `depth` (the view the pass reads its depth from), built now on `context` (its compute shader, t0-t1 and
-// u0 put back after): the view of every level, or null (none: the pass reads the depth only).
-inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depth) {
+// u0 put back after): the view of every level, or null (none: the pass reads the depth only). `share`: the top-left part of the
+// depth the pass reads (SetUsedSize's, where it is told).
+inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depth, std::array<float, 2> share = {1.f, 1.f}) {
   ComPtr<ID3D11Resource> depth_resource;
   depth->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> depth_texture;
@@ -153,17 +155,21 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
 
   const ComputeBindings<2, 0> game_bindings(context);
   context->CSSetShader(objects.shader.Get(), nullptr, 0);
-  D3D11_TEXTURE2D_DESC levels_desc = {};
-  objects.texture->GetDesc(&levels_desc);
-  const std::array<UINT, 2> used_levels = {runtime.used_size[0] == 0 ? levels_desc.Width : std::min((runtime.used_size[0] + 1) / 2, levels_desc.Width),
-                                           runtime.used_size[1] == 0 ? levels_desc.Height : std::min((runtime.used_size[1] + 1) / 2, levels_desc.Height)};
+  // Up to whole texels of the last level: each one a level takes from the level above is this build's (the readers stay on the
+  // texels inside the picture: depth_levels.hlsli DepthLevelLoad).
+  constexpr UINT WHOLE = 1u << internal::LEVELS;
+  const auto built = [](UINT used, float share, UINT size) {
+    const UINT pixels = (used != 0 ? used : static_cast<UINT>(std::ceil(share * static_cast<float>(size))));
+    return std::min((pixels + WHOLE - 1) / WHOLE * WHOLE, size);
+  };
+  const std::array<UINT, 2> built_size = {built(runtime.used_size[0], share[0], depth_desc.Width), built(runtime.used_size[1], share[1], depth_desc.Height)};
   for (UINT level = 0; level < internal::LEVELS; ++level) {
     ID3D11UnorderedAccessView* write[] = {objects.level_writes[level].Get()};
     context->CSSetUnorderedAccessViews(0, 1, write, nullptr);
     ID3D11ShaderResourceView* inputs[] = {depth, (level == 0) ? nullptr : objects.level_views[level - 1].Get()};
     context->CSSetShaderResources(0, 2, inputs);
-    const UINT width = std::max(1u, used_levels[0] >> level);
-    const UINT height = std::max(1u, used_levels[1] >> level);
+    const UINT width = (built_size[0] + (2u << level) - 1) >> (level + 1);
+    const UINT height = (built_size[1] + (2u << level) - 1) >> (level + 1);
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   }
   return objects.view;

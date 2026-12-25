@@ -13,20 +13,24 @@
 Texture2D<uint2> t_depth_levels : register(t41);
 
 struct DepthLevels {
-  uint2 size;  // the first level's (half the depth's)
-  uint count;  // 0: none bound
+  uint2 picture;  // the depth texels the picture covers, from the top left (below 100% a part of the depth)
+  uint count;     // 0: none bound
 };
 
-DepthLevels DepthLevelsBound() {
+DepthLevels DepthLevelsBound(uint2 picture) {
   DepthLevels levels;
-  t_depth_levels.GetDimensions(0, levels.size.x, levels.size.y, levels.count);
+  levels.picture = picture;
+  uint2 size;
+  t_depth_levels.GetDimensions(0, size.x, size.y, levels.count);
   return levels;
 }
 
-// Level `level` (1 or more) at `texel` (in the depth's texels): the depth texel it kept there, and its depth.
+// Level `level` (1 or more) at `texel` (in the depth's texels): the depth texel it kept there, and its depth. Held on the
+// level's last whole texel in the picture, in the level's own texels [NV: RTXPT 303b408 GTAOPass.hlsl:101, 124; its level ends
+// there too: SSRPasses.hlsl:97-104]: a texel across the picture's edge may have kept an older picture's depth from past it.
 uint2 DepthLevelLoad(DepthLevels levels, uint level, float2 texel, out float depth) {
-  const uint2 size = max(levels.size >> (level - 1u), 1u);
-  const uint2 value = t_depth_levels.Load(int3(min(uint2(max(texel, 0.f)) >> level, size - 1u), level - 1u));
+  const uint2 last = max(levels.picture >> level, 1u) - 1u;
+  const uint2 value = t_depth_levels.Load(int3(min(uint2(max(texel, 0.f)) >> level, last), level - 1u));
   depth = asfloat(value.x);
   return uint2(value.y & 0xFFFFu, value.y >> 16);
 }

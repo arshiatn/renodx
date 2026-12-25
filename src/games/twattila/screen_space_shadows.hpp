@@ -35,6 +35,7 @@
 #include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "./ask_again.hpp"
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -1134,6 +1135,7 @@ struct LightObjects {
   ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights_whole below the forms' Length (`shader`: the reach one)
   std::array<bool, 2> complete = {};  // each copy: every light draw's instances in it (none dropped, cut or unreadable)
   bool msaa = false;                  // the sun draw's depth multisampled (Compute's)
+  AskAgain again;                     // the shaders and buffers
 };
 
 // A texture's views (MakeTexture's).
@@ -1890,9 +1892,10 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
   // The occlusion and the filter are written below: not bound for the pixel shaders meanwhile.
   constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
   native->PSSetShaderResources(MASK_SLOT, coloured ? 2 : 1, NO_VIEWS.data());
-  // The depth (8 x 8 groups; with Light Through Foliage its foliage marked), the dispatch list, the occlusion cleared,
-  // Bend's dispatches. The unordered access views go first (ComputeState::Bind): with a view of the last pass's output
-  // still bound for writing, Bend read null parameters and depth (ATN debug7: one corner fully shadowed).
+  // The depth (8 x 8 groups over the rendered part, the only one read; with Light Through Foliage its foliage marked), the
+  // dispatch list, the occlusion cleared, Bend's dispatches. The unordered access views go first (ComputeState::Bind):
+  // with a view of the last pass's output still bound for writing, Bend read null parameters and depth (ATN debug7: one
+  // corner fully shadowed).
   const ComPtr<ID3D11ComputeShader>& depth_copy = (msaa ? objects.depth_copy_ms : objects.depth_copy);
   const bool foliage_marked = runtime.before_foliage_frame == runtime.frame && runtime.after_foliage_frame == runtime.frame;
   // Time Each Pass: each pass its own line (its shader's name; the clears one).
@@ -1902,7 +1905,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                        {depth_view, foliage_marked ? objects.before_foliage_srv.Get() : nullptr, foliage_marked ? objects.after_foliage_srv.Get() : nullptr,
                         msaa ? nullptr : material},
                        {objects.depth_uav.Get()}, {nullptr, nullptr, objects.settings.Get()});
-    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
   }
   if (low) {
     const pass_timing::OwnPass mark(native, "sss_downsample", pass_timing::Stage::COMPUTE);

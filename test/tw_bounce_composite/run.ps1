@@ -103,6 +103,15 @@ $faults = @(
   @('M60', 19, 'light_bounce_levels.ps_5_0.hlsl', '  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));',
     "  o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));`n  o1.x &= 0x7FFFFFFFu;", 'light_bounce_levels_texel'),
   @('M61', 19, 'light_bounce_trace.hlsli', 'if (dot(front, source.normal) > 0.f) source.normal = -source.normal;', '', 'light_bounce_trace_screen_reach'),
+  # The planes and the Denoiser's target in every frame, or asked for in every one without memory; the sky in a block's light with the game's
+  # MSAA; the levels over the whole texture, or without the view's last, partly covered texel.
+  @('M70', 20, $bounce, 'wants_planes = internal::PLANES_BUILT && !rays;', 'wants_planes = internal::PLANES_BUILT;'),
+  @('M71', 20, $bounce, 'if (internal::DenoiserSmooths() && !objects.denoised.srv && !objects.denoised_again', 'if (!objects.denoised.srv && !objects.denoised_again'),
+  @('M72', 20, $bounce, ' && !objects.denoised_again.Waits(runtime.frame)', ''),
+  @('M73', 20, $bounce, ' && !objects.planes_again.Waits(runtime.frame)', ''),
+  @('M74', 21, 'light_bounce_prepare_ms_sky.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_ms_sky'),
+  @('M75', 22, $bounce, '.Width = part(trace_viewport.Width, prepared_desc.Width),', '.Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),'),
+  @('M76', 22, $bounce, '(static_cast<UINT>(view) + (1u << level) - 1u) >> level)', 'static_cast<UINT>(view) >> level)'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

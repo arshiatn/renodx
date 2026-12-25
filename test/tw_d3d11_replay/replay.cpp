@@ -2084,12 +2084,14 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   }
   runtime.settings = settings.data();
   runtime.settings_size = static_cast<UINT>(settings.size());
-  const auto width = static_cast<UINT>(std::ceil(target_desc.Width / runtime.scale));
-  const auto height = static_cast<UINT>(std::ceil(target_desc.Height / runtime.scale));
+  // BeginPass's (dumps from before 12-25 below 100 % have these textures at the target's size: their content does not fit).
+  const auto ao_size = twattila::frame_history::RenderSize(target_desc.Width, target_desc.Height);
+  const auto width = static_cast<UINT>(std::ceil(ao_size[0] / runtime.scale));
+  const auto height = static_cast<UINT>(std::ceil(ao_size[1] / runtime.scale));
   const auto history_index = static_cast<size_t>(Value(event, "ao.history_index"));
   auto& objects = runtime.objects;
   if (objects.device != device || objects.width != width || objects.height != height) {
-    runtime.objects = {.device = device, .width = width, .height = height};
+    runtime.objects = {.device = device, .width = width, .height = height, .main_size = {width, height}};
   }
   if (chain_run == 0) {
     objects.history_index = history_index;
@@ -2282,6 +2284,14 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     return {.why = "Prepare failed"};
   }
   auto& objects = runtime.objects;
+  if (!objects.denoised.texture) {
+    // As the frame's own pass makes it where the Denoiser draws: here for every event, to be restored and compared.
+    D3D11_TEXTURE2D_DESC traced = {};
+    objects.traced.texture->GetDesc(&traced);
+    if (!twattila::frame_history::MakeTarget(device.Get(), traced.Width, traced.Height, traced.Format, &objects.denoised)) {
+      return {.why = "no Denoiser's target"};
+    }
+  }
   if (chain_run == 0) {
     objects.uploaded = {};
     // The previous camera as ao.draw's (kept while its size is the before's).

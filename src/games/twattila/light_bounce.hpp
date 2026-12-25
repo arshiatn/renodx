@@ -45,6 +45,7 @@
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
 #endif
+#include "./ask_again.hpp"
 #include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
 #include "./device_end.hpp"
@@ -209,10 +210,11 @@ constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
 constexpr Passes PASSES = {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     .prepare = __light_bounce_prepare_models,
+    .prepare_msaa = __light_bounce_prepare_ms_sky,
 #else
     .prepare = __light_bounce_prepare,
-#endif
     .prepare_msaa = __light_bounce_prepare_ms,
+#endif
     .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
@@ -408,13 +410,15 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
-  PreparedTarget prepared_planes;
+  PreparedTarget prepared_planes;  // none until a frame draws them (OnSunDraw), as `denoised`
+  AskAgain planes_again;
   UINT prepared_levels = 0;
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
   std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel
   size_t history_index = 0;  // the one the last resolve wrote
   frame_history::Target denoised;
+  AskAgain denoised_again;
   // Directional Light Bounce's (none while it is off).
   bool directional = false;
   ShTargets traced_sh;
@@ -532,6 +536,40 @@ static std::atomic_bool takes_runs = false;
 static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 #endif
 
+// A prepared texture (PreparedTarget) of `levels` levels; false: none, nothing kept.
+inline bool MakePrepared(ID3D11Device* device, UINT width, UINT height, UINT levels, DXGI_FORMAT format, PreparedTarget* prepared) {
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = width,
+      .Height = height,
+      .MipLevels = levels,
+      .ArraySize = 1,
+      .Format = format,
+      .SampleDesc = {.Count = 1},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+  };
+  bool made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, prepared->texture.ReleaseAndGetAddressOf()))
+              && SUCCEEDED(device->CreateShaderResourceView(prepared->texture.Get(), nullptr, prepared->srv.ReleaseAndGetAddressOf()));
+  for (UINT level = 0; made && level < levels; ++level) {
+    const D3D11_RENDER_TARGET_VIEW_DESC target_view = {
+        .Format = format,
+        .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MipSlice = level},
+    };
+    const D3D11_SHADER_RESOURCE_VIEW_DESC level_view = {
+        .Format = format,
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+        .Texture2D = {.MostDetailedMip = level, .MipLevels = 1},
+    };
+    made = SUCCEEDED(device->CreateRenderTargetView(prepared->texture.Get(), &target_view, prepared->level_rtvs[level].ReleaseAndGetAddressOf()))
+           && SUCCEEDED(device->CreateShaderResourceView(prepared->texture.Get(), &level_view, prepared->level_srvs[level].ReleaseAndGetAddressOf()));
+  }
+  if (!made) {
+    *prepared = {};
+  }
+  return made;
+}
+
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
 // Directional Light Bounce's too; `nrd_view` above 0: NRD's for a view of so many render pixels in place of its and of the
 // histories, or, refused, those). Under the lock.
@@ -584,7 +622,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
-      && objects.directional == directional && objects.nrd_view == nrd_view && (!PLANES_BUILT || objects.prepared_planes.texture)) {
+      && objects.directional == directional && objects.nrd_view == nrd_view) {
     return true;
   }
   if (objects.nrd_view[0] != 0) {
@@ -602,10 +640,12 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.prepared_light = {};
   objects.prepared_geometry = {};
   objects.prepared_planes = {};
+  objects.planes_again = {};
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
   objects.denoised = {};
+  objects.denoised_again = {};
   objects.traced_sh = {};
   objects.history_sh = {};
   objects.denoised_sh = {};
@@ -666,41 +706,6 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   // plain room got 0.94 of its light, at Quarter 0.98): one level more there, at every render size (measured at 4K alone; at 1920 x 1080 it is
   // one past NVIDIA's end, for samples 512 pixels away and more).
   objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS + ((PLANES_BUILT && scale == 1u) ? 1u : 0u), std::bit_width(std::max(width, height)));
-  const auto make_prepared = [&](DXGI_FORMAT format, PreparedTarget* prepared) {
-    const D3D11_TEXTURE2D_DESC desc = {
-        .Width = width,
-        .Height = height,
-        .MipLevels = objects.prepared_levels,
-        .ArraySize = 1,
-        .Format = format,
-        .SampleDesc = {.Count = 1},
-        .Usage = D3D11_USAGE_DEFAULT,
-        .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-    };
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, prepared->texture.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(prepared->texture.Get(), nullptr, prepared->srv.GetAddressOf()))) {
-      return false;
-    }
-    for (UINT level = 0; level < objects.prepared_levels; ++level) {
-      const D3D11_RENDER_TARGET_VIEW_DESC target_view = {
-          .Format = format,
-          .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
-          .Texture2D = {.MipSlice = level},
-      };
-      const D3D11_SHADER_RESOURCE_VIEW_DESC level_view = {
-          .Format = format,
-          .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-          .Texture2D = {.MostDetailedMip = level, .MipLevels = 1},
-      };
-      if (FAILED(device->CreateRenderTargetView(prepared->texture.Get(), &target_view,
-                                                prepared->level_rtvs[level].GetAddressOf()))
-          || FAILED(device->CreateShaderResourceView(prepared->texture.Get(), &level_view,
-                                                     prepared->level_srvs[level].GetAddressOf()))) {
-        return false;
-      }
-    }
-    return true;
-  };
 #if defined(RENODX_NRD_D3D11)
   if (nrd_view[0] != 0) {
     std::string error;
@@ -721,16 +726,14 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   };
   if (FAILED(device->CreateTexture2D(&copy, nullptr, objects.light_copy.GetAddressOf()))
       || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
-      || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
-      || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
-      || (PLANES_BUILT && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
+      || !MakePrepared(device, width, height, objects.prepared_levels, DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
+      || !MakePrepared(device, width, height, objects.prepared_levels, DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
       || (!nrd
           && !(frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)))
+               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])))
       || (directional
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
                && make_sh(&objects.denoised_sh)))) {
@@ -742,7 +745,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   // No bounce and no history until the first trace (alpha 0: nothing there; Directional Light Bounce's: only with it).
   constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
   for (const frame_history::Target* target :
-       {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1], &objects.denoised,
+       {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1],
         &objects.history_sh[0].direction, &objects.history_sh[0].zonal, &objects.history_sh[1].direction,
         &objects.history_sh[1].zonal, &objects.denoised_sh.direction, &objects.denoised_sh.zonal}) {
     if (target->rtv) {
@@ -771,7 +774,7 @@ struct ShownBounce {
 inline ShownBounce Shown() {
   const auto& objects = runtime.objects;
   const bool held = (objects.held_frame == runtime.frame);
-  const bool smoothed = DenoiserSmooths() && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
+  const bool smoothed = DenoiserSmooths() && objects.denoised.srv && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
   const size_t index = (held ? (objects.history_index ^ 1) : objects.history_index);
   const ShTargets& sh = (smoothed ? objects.denoised_sh : objects.history_sh[index]);
   const auto& bridge = dlaa_bridge::bridge;
@@ -1687,7 +1690,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
       // the planes' in the geometry's place, drawn first (its samples' patches lie on them, light_bounce_trace.hlsli).
-      const bool by_planes = internal::PLANES_BUILT && !rays;
+      const bool wants_planes = internal::PLANES_BUILT && !rays;
+      // Their texture from the first frame that draws them (84 MB at 3840 x 2160: none while the rays trace the bounce); without memory
+      // for it the G-buffer's own geometry.
+      if (wants_planes && !objects.prepared_planes.texture && !objects.planes_again.Waits(runtime.frame)
+          && !internal::MakePrepared(device.Get(), prepared_desc.Width, prepared_desc.Height, objects.prepared_levels, DXGI_FORMAT_R32G32_UINT,
+                                     &objects.prepared_planes)
+          && objects.planes_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Light Bounce: could not create its samples' planes: the G-buffer's normals until it can.");
+      }
+      const bool by_planes = wants_planes && objects.prepared_planes.texture;
       const internal::PreparedTarget& sampled_geometry = (by_planes ? objects.prepared_planes : objects.prepared_geometry);
       if (by_planes) {
         const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
@@ -1712,9 +1724,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           ID3D11ShaderResourceView* above[] = {objects.prepared_light.level_srvs[level - 1].Get(),
                                                sampled_geometry.level_srvs[level - 1].Get()};
           native->PSSetShaderResources(internal::VIEWS_SLOT + internal::PREPARED_VIEW, 2, above);
+          // The view's part alone, what the trace reads of the level (light_bounce.h BounceRegionLast): all of it at 100%.
+          const auto part = [level](FLOAT view, UINT size) {
+            return static_cast<FLOAT>(std::min(std::max(1u, size >> level), (static_cast<UINT>(view) + (1u << level) - 1u) >> level));
+          };
           const D3D11_VIEWPORT level_viewport = {
-              .Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),
-              .Height = static_cast<FLOAT>(std::max(1u, prepared_desc.Height >> level)),
+              .Width = part(trace_viewport.Width, prepared_desc.Width),
+              .Height = part(trace_viewport.Height, prepared_desc.Height),
               .MaxDepth = 1.f,
           };
           native->RSSetViewports(1, &level_viewport);
@@ -1824,7 +1840,19 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
           upload("bounce.constants_held");
         }
-        if (internal::DenoiserSmooths()) {
+        // The Denoiser's target from the first frame that draws it (63 MB at 3840 x 2160): Ray Reconstruction and NRD never do.
+        if (internal::DenoiserSmooths() && !objects.denoised.srv && !objects.denoised_again.Waits(runtime.frame)) {
+          if (frame_history::MakeTarget(device.Get(), prepared_desc.Width, prepared_desc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised)) {
+            constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+            native->ClearRenderTargetView(objects.denoised.rtv.Get(), NOTHING);
+          } else {
+            objects.denoised = {};
+            if (objects.denoised_again.Failed(runtime.frame)) {
+              renodx::utils::log::w("[Total War] Light Bounce: could not create the Denoiser's target: off until it can.");
+            }
+          }
+        }
+        if (internal::DenoiserSmooths() && objects.denoised.srv) {
           inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
           inputs[internal::HISTORY_VIEW] = nullptr;
           const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
@@ -1887,7 +1915,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // The denoised bounce, but not while the last trace was a held frame's and not this frame's (the frame after it
     // before its trace, or later ones with no standard draw since): `denoised` holds the held bounce smoothed again,
     // the resolve's output is the last trace's own.
-    const bool smoothed = internal::DenoiserSmooths()
+    const bool smoothed = internal::DenoiserSmooths() && objects.denoised.srv
                           && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
     inputs[internal::HISTORY_VIEW] = objects.resolved_bounce ? objects.resolved_bounce.Get()

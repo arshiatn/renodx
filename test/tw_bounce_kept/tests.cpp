@@ -1164,7 +1164,13 @@ int main() {
         context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
         sun_draw(&SUN);
         context->OMSetRenderTargets(0, nullptr, nullptr);
-        CHECK("setup", light_bounce.objects.denoised.rtv != nullptr);
+        // Made by the first frame that draws it: never under NRD's bounce of the rays, where the test's own stands in.
+        CHECK("P5", (light_bounce.objects.denoised.rtv != nullptr) == !(nrd && rays) || draw != 0);
+        if (!light_bounce.objects.denoised.rtv) {
+          D3D11_TEXTURE2D_DESC traced = {};
+          light_bounce.objects.traced.texture->GetDesc(&traced);
+          CHECK("setup", twattila::frame_history::MakeTarget(device.Get(), traced.Width, traced.Height, traced.Format, &light_bounce.objects.denoised));
+        }
         if (draw == 0 && light_bounce.objects.denoised.rtv) {
           context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), UNTOUCHED.data());
           untouched = light_hash(light_bounce.objects.denoised.texture.Get());

@@ -1,5 +1,5 @@
 # GT-VBAO's per-sample math variants (tests.cpp): Attila's AO pass at BITMASK_VARIANT 0-3 on the GPU at 3840 x 2160,
-# V0's bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli (git), PNGs and the variants' .cso into -Png.
+# V0's bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli / depth_levels.hlsli (git), PNGs and the variants' .cso into -Png.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
@@ -17,7 +17,7 @@ if ($Png -eq '') { $Png = Join-Path $testBuild 'png' }
 $baseCopies = Join-Path $testBuild 'base'
 New-Item -ItemType Directory -Force -Path $baseCopies | Out-Null
 Set-Location -LiteralPath $repairRoot
-foreach ($file in @('bitmask.hlsli', 'bitmask_ssao.hlsli')) {
+foreach ($file in @('bitmask.hlsli', 'bitmask_ssao.hlsli', 'depth_levels.hlsli')) {
   $text = (& git show "${Base}:src/games/twattila/$file") -join "`n"
   if ($LASTEXITCODE -ne 0) { throw "git show $Base $file failed" }
   [IO.File]::WriteAllText((Join-Path $baseCopies $file), $text + "`n")

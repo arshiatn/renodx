@@ -320,11 +320,12 @@ struct GuidesCamera {
   uint32_t shine_marks = SHINE_MARKS_NONE;  // aa_rr_guides_models: Settings::shine_marks
   std::array<uint32_t, 3> padding_end = {};
 };
-constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (WaterBed)
-constexpr uint32_t LATE_SEA = 2;         // b2 too
+constexpr uint32_t LATE_BED = 1;         // t6-t10 are this frame's (WaterBed)
+constexpr uint32_t LATE_SEA = 2;         // b2 and b3 are
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
 constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
 constexpr uint32_t LATE_BENT = 16;       // the helper wrote its lobes' normals into the guides: they stay
+constexpr uint32_t LATE_RIVER = 64;      // b1 is this frame's (WaterBed)
 constexpr uint32_t WATER_ALONE = 32;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 128 && offsetof(GuidesCamera, shine_marks) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
@@ -428,12 +429,15 @@ struct DeviceObjects {
   // Reconstruction and the paths through the sun light draws' write.
   uint64_t sun_guides_frame = UINT64_MAX;
   // KeepWaterBed: at `frame`'s first water draw the depth before it, the sun light draws' diffuse albedo, specular albedo
-  // and roughness guides, and its lighting constants; the constants of `sea_frame`'s first sea or lake draw.
+  // and roughness guides; the lighting constants of `river_frame`'s first river or plane draw and of `sea_frame`'s first sea or
+  // lake draw (Water Clarity makes them different), and that one's own constants.
   struct WaterBed {
     uint64_t frame = UINT64_MAX;
+    uint64_t river_frame = UINT64_MAX;
     uint64_t sea_frame = UINT64_MAX;
     std::array<dlaa_bridge::Texture, 4> textures;
     ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> sea_lighting;
     ComPtr<ID3D11Buffer> sea;
   } water_bed;
   // Settings::color_before_transparency: `source` (the lit scene) as it was after `frame`'s fog, in its own format, with
@@ -1041,7 +1045,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
                         ID3D11ShaderResourceView* drawn_depth = nullptr) {
   constexpr UINT VIEWS = 11;
   constexpr UINT STORAGE = 7;
-  constexpr UINT CONSTANTS = 3;
+  constexpr UINT CONSTANTS = 4;
   const bool single_sample = std::ranges::all_of(gbuffer, [](ID3D11ShaderResourceView* view) {
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
     if (view != nullptr) view->GetDesc(&view_desc);
@@ -1089,6 +1093,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     late_layers = (runtime.pass_depth ? LATE_PASS_DEPTH : 0u)
                   | ((water_bed.frame == runtime.frame && runtime.settings.water_guide != WATER_GUIDE_WATER_ONLY) ? LATE_BED : 0u)
                   | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u)
+                  | (water_bed.river_frame == runtime.frame ? LATE_RIVER : 0u)
                   | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u)
                   | (bridge.normals_bent ? LATE_BENT : 0u);
   } else if (targets == nullptr && runtime.objects.sun_guides_frame == runtime.frame
@@ -1138,6 +1143,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     native->CSSetSamplers(0, 1, runtime.objects.linear_clamp.GetAddressOf());
     constants[1] = water_bed.lighting.Get();
     constants[2] = water_bed.sea.Get();
+    constants[3] = water_bed.sea_lighting.Get();
   }
   constexpr std::array<UINT, STORAGE> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   native->CSSetShader((drawn_depth != nullptr ? runtime.objects.rr_late_guides : runtime.objects.rr_guides).Get(), nullptr, 0);
@@ -4228,8 +4234,9 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
   runtime.late_draw_frame = runtime.frame;
   auto& bed = runtime.objects.water_bed;
   const bool first = bed.frame != runtime.frame;
+  const bool first_river = sea_slot == 0 && bed.river_frame != runtime.frame;
   const bool first_sea = sea_slot != 0 && bed.sea_frame != runtime.frame;
-  if ((!first && !first_sea) || !runtime.settings.late_guides || !runtime.settings.ray_reconstruction
+  if ((!first && !first_river && !first_sea) || !runtime.settings.late_guides || !runtime.settings.ray_reconstruction
       || runtime.settings.water_guide == WATER_GUIDE_WATER_ONLY || runtime.objects.sun_guides_frame != runtime.frame) {
     return;
   }
@@ -4290,11 +4297,13 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
         native->CopySubresourceRegion(kept.texture.Get(), 0, 0, 0, 0, source.Get(), 0, &rendered);
       }
     }
-    if (!keep_constants(lighting_slot, std::addressof(bed.lighting))) return;
     native->PSGetShaderResources(refraction_slot, 1, runtime.water_refraction.ReleaseAndGetAddressOf());
     bed.frame = runtime.frame;
   }
-  if (first_sea && keep_constants(sea_slot, std::addressof(bed.sea))) {
+  if (first_river && keep_constants(lighting_slot, std::addressof(bed.lighting))) {
+    bed.river_frame = runtime.frame;
+  }
+  if (first_sea && keep_constants(sea_slot, std::addressof(bed.sea)) && keep_constants(lighting_slot, std::addressof(bed.sea_lighting))) {
     bed.sea_frame = runtime.frame;
   }
 }

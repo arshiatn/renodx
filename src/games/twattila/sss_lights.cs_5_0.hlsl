@@ -301,6 +301,9 @@ void main(uint thread : SV_GroupThreadID)
 
   // Each light's dispatches over the rectangle its reach covers (the screen where any corner of its box is behind the
   // camera).
+  // Thread 0 wrote the lights, others read them: a UAV's order between threads needs a barrier with device memory, the
+  // loop's order group memory alone.
+  DeviceMemoryBarrierWithGroupSync();
   const uint count = picked;
   const int2 viewport_size = int2(g_sss_render_size);
   if (thread < count)

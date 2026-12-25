@@ -58,6 +58,13 @@
 //    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
 // B25 (R-2757) the late guides behind whole reflections traced from the water's own surface (dlaa_bridge.hpp normals_bent): the
 //    normals the helper wrote stay, at every pixel, while the water's other guides are written; without it B9's rows have the water's.
+// B27 (12-25, OLD37 S1; B27 to B29 written before their data) Water Clarity's constants at 2, 4, 16 and 0.25, through water_effects.hpp's own
+//    callback: a sea's absorption (1 - rgb x w of c10) is the game's over the clarity within 1e-6; a river's in the same frame each number to
+//    1 / clarity within 1e-5; every other number the game's bits.
+// B28 B9's bar for the battle sea with Water Clarity at 4 and at 0.5, alone and after a river's draw in the same frame: the bed's share is what
+//    the sea's own shader shows under those constants.
+// B29 (OLD37 S2) Water Clarity's buffer, the caustics' tile and the torches' records refused by the device: one question at the first of
+//    five draws, the game's constants bound meanwhile, another after 60 frames (0.96 s) and none before, all three there once it gives them.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -68,7 +75,8 @@
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
 // texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the late pass without
-// LATE_BENT (B25).
+// LATE_BENT (B25), M29 the river's form for a sea (B27),
+// M28 the sea's share from the river's constants (B28).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -101,6 +109,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -1450,6 +1459,57 @@ FrameScene MakeFrameScene(const Scene& scene) {
   return made;
 }
 
+// B29: the device's CreateBuffer and CreateTexture2D with some of the add-on's refused.
+struct Refusing {
+  using Buffer = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
+  using Texture = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+  static constexpr size_t CREATE_BUFFER = 3;
+  static constexpr size_t CREATE_TEXTURE_2D = 5;
+  static inline Buffer buffer = nullptr;
+  static inline Texture texture = nullptr;
+  static inline UINT lighting_bytes = 0;
+  static inline std::array<size_t, 3> asked = {};  // Water Clarity's copy, the caustics' tile, the torches' records
+
+  static HRESULT __stdcall CreateBuffer(ID3D11Device* self, const D3D11_BUFFER_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Buffer** made) {
+    const bool clarity = desc->ByteWidth == lighting_bytes && desc->BindFlags == D3D11_BIND_SHADER_RESOURCE;
+    const bool torches = desc->ByteWidth == twattila::screen_space_lights::internal::MAX_DRAWS * 16 && desc->BindFlags == D3D11_BIND_SHADER_RESOURCE;
+    if (!clarity && !torches) return buffer(self, desc, data, made);
+    ++asked[clarity ? 0 : 2];
+    return E_OUTOFMEMORY;
+  }
+  static HRESULT __stdcall CreateTexture2D(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** made) {
+    if (desc->Width != water::WATER_CAUSTICS_SIZE || desc->Format != DXGI_FORMAT_R16_FLOAT) return texture(self, desc, data, made);
+    ++asked[1];
+    return E_OUTOFMEMORY;
+  }
+  static void Patch(size_t slot, void* body) {
+    void** const entry = &(*reinterpret_cast<void***>(device.Get()))[slot];
+    DWORD protection = 0;
+    if (VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &protection) == FALSE) {
+      std::printf("FAIL setup: the device's table\n");
+      std::exit(1);
+    }
+    *entry = body;
+    VirtualProtect(entry, sizeof(void*), protection, &protection);
+  }
+
+  explicit Refusing(UINT bytes) {
+    void** const table = *reinterpret_cast<void***>(device.Get());
+    buffer = reinterpret_cast<Buffer>(table[CREATE_BUFFER]);
+    texture = reinterpret_cast<Texture>(table[CREATE_TEXTURE_2D]);
+    lighting_bytes = bytes;
+    asked = {};
+    Patch(CREATE_BUFFER, reinterpret_cast<void*>(&CreateBuffer));
+    Patch(CREATE_TEXTURE_2D, reinterpret_cast<void*>(&CreateTexture2D));
+  }
+  ~Refusing() {
+    Patch(CREATE_BUFFER, reinterpret_cast<void*>(buffer));
+    Patch(CREATE_TEXTURE_2D, reinterpret_cast<void*>(texture));
+  }
+  Refusing(const Refusing&) = delete;
+  Refusing& operator=(const Refusing&) = delete;
+};
+
 void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   ssr::hit_distance_shader = __ssr_rr_hits;
   aa::late_guides_shader = __aa_rr_late_guides;
@@ -2088,6 +2148,164 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       report("M9 Water Only, no bed (B9)", judge(given, by_game), true, "", true);
       report("B9 Water Only gives the water alone", judge(given, {.scene = &scene, .shares = &shares, .bed = false}), true, "black diffuse albedo", false);
     }
+  }
+
+  // B27 to B29: Water Clarity.
+  {
+    const GameWater sea = LoadWater(game_shaders, SEA);
+    const GameWater river = LoadWater(game_shaders, RIVER);
+    const float caustics = std::exchange(water::water_caustics, 0.f);
+    const auto set_clarity = [](float clarity) {
+      water::water_clarity = clarity;
+      Sleep(20);  // past the draws of "the same frame" (4 ms)
+    };
+    // One of the game's water draws as the add-on's callbacks see it; `shown` false: its hooks alone. The lighting constants it had.
+    const auto clear_draw = [&](const GameWater& shader, ID3D11ShaderResourceView* bed_colour, bool keep_bed, bool shown) {
+      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+          .cmd_list = &commands, .arguments = {.vertex_count = 6, .instance_count = 1}, .matched_shader_hash = shader.hash};
+      decltype(water::OnWaterDraw(command)) result = {};
+      std::vector<float> constants(lighting_values.size());
+      draw_water(shader, bed_colour, [&] {
+        result = water::OnWaterDraw(command);
+        ComPtr<ID3D11Buffer> bound;
+        context->PSGetConstantBuffers(std::ranges::find(water::water_shaders, shader.hash, &water::WaterShader::hash)->lighting_slot, 1, bound.GetAddressOf());
+        D3D11_BUFFER_DESC desc = {};
+        bound->GetDesc(&desc);
+        desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+        ComPtr<ID3D11Buffer> staging;
+        Must(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()), "a staging buffer");
+        context->CopyResource(staging.Get(), bound.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the constants");
+        std::memcpy(constants.data(), mapped.pData, std::min<size_t>(desc.ByteWidth, constants.size() * 4));
+        context->Unmap(staging.Get(), 0);
+        if (keep_bed) on_water_bed(shader.hash);
+        if (!shown) {
+          const D3D11_VIEWPORT nothing = {.TopLeftX = -8.f, .TopLeftY = -8.f, .Width = 1.f, .Height = 1.f, .MaxDepth = 1.f};
+          context->RSSetViewports(1, &nothing);
+        }
+      });
+      if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+      return constants;
+    };
+
+    const auto constants_row = [&](const std::string& name, float clarity, bool must_fail) {
+      set_clarity(clarity);
+      const std::vector<float> of_sea = clear_draw(sea, black_view.Get(), false, false);
+      const std::vector<float> of_river = clear_draw(river, black_view.Get(), false, false);
+      double absorption = 0.;
+      double power = 0.;
+      size_t others = 0;
+      for (size_t index = 0; index < lighting_values.size(); ++index) {
+        if (index < 40 || index > 43) {
+          others += std::memcmp(&of_sea[index], &lighting_values[index], 4) != 0 || std::memcmp(&of_river[index], &lighting_values[index], 4) != 0;
+          continue;
+        }
+        power = std::max(power, std::abs(of_river[index] - std::pow(double{lighting_values[index]}, 1. / clarity)));
+        if (index == 43) continue;
+        absorption = std::max(absorption, std::abs((1. - double{of_sea[index]} * of_sea[43]) - (1. - double{lighting_values[index]} * lighting_values[43]) / clarity));
+      }
+      Bar(absorption <= 1e-6 && power <= 1e-5 && others == 0, must_fail,
+          std::format("{} at {}: the sea's absorption off the game's / clarity by {:.2e}, the river's numbers off theirs by {:.2e}, {} others changed", name, clarity, absorption, power,
+                      others));
+    };
+    for (const float clarity : {2.f, 4.f, 16.f, 0.25f}) constants_row("B27 Water Clarity", clarity, false);
+    {
+      const auto code = Mutant("water_clarity.cs_5_0.hlsl", "cs_5_0", "water_clarity.z == 0u", "true");
+      const auto shipped = water::water_objects[1].shader;
+      Must(device->CreateComputeShader(code.data(), code.size(), nullptr, water::water_objects[1].shader.ReleaseAndGetAddressOf()), "a mutant");
+      constants_row("M29 the river's form for a sea (B27)", 4.f, true);
+      water::water_objects[1].shader = shipped;
+    }
+
+    for (const float clarity : {4.f, 0.5f}) {
+      set_clarity(clarity);
+      std::array<std::vector<std::array<float, 4>>, 2> lights;
+      for (const bool lit : {false, true}) {
+        fill(full.bed);
+        context->CopyResource(depth_copy.Get(), gbuffer[3].Get());
+        constexpr std::array<float, 4> ZERO = {};
+        context->ClearRenderTargetView(water_targets[3].Get(), ZERO.data());
+        clear_draw(sea, (lit ? white_view : black_view).Get(), false, true);
+        lights[lit ? 1 : 0] = Read<std::array<float, 4>>(light.Get());
+      }
+      std::vector<float> shares(size_t{W} * H, 0.f);
+      size_t broken = 0;
+      for (size_t at = 0; at < shares.size(); ++at) {
+        for (int k = 0; k < 3; ++k) shares[at] += (lights[1][at][k] - lights[0][at][k]) / 3.f;
+        broken += std::isfinite(shares[at]) ? 0 : 1;
+      }
+      const auto guides_row = [&](const std::string& name, bool after_river, bool must_fail) {
+        frame({.settings = settings, .water = [&] {
+                 if (after_river) clear_draw(river, white_view.Get(), true, false);
+                 clear_draw(sea, white_view.Get(), true, true);
+               }});
+        const Judgement j = judge(read_guides(), {.scene = &scene, .shares = &shares});
+        const size_t allowed = j.water / 1000;
+        Bar(j.water > 100000 && broken == 0 && std::ranges::all_of(std::span(j.wrong).first(4), [&](size_t wrong) { return wrong <= allowed; }) && j.wrong[4] == 0, must_fail,
+            std::format("{} at {}{}: water {} (allowed off {}), off: normals {}, roughness {}, diffuse {}, specular {}; other pixels {}; the bed's share {:.3f} to {:.3f}, not finite {}",
+                        name, clarity, after_river ? " after a river" : "", j.water, allowed, j.wrong[0], j.wrong[1], j.wrong[2], j.wrong[3], j.wrong[4], j.least, j.most, broken));
+      };
+      guides_row("B28 the battle sea's bed under Water Clarity", false, false);
+      guides_row("B28 the battle sea's bed under Water Clarity", true, false);
+      if (clarity == 4.f) {
+        late_mutant("g_sea_absorption.rgb * g_sea_absorption.w", "g_sea_bed_light_scatter * g_refraction_light_scatter");
+        guides_row("M28 the river's constants for the sea (B28)", true, true);
+        runtime.objects.rr_late_guides = late_shader;
+      }
+    }
+
+    // B29
+    {
+      water::water_objects = {};
+      water::caustics_objects = {};
+      water::water_caustics = 0.5f;
+      set_clarity(4.f);
+      auto& shadows = twattila::screen_space_shadows::internal::runtime;
+      shadows.settings.enabled = true;
+      shadows.settings.lights = 1;
+      shadows.objects.device = device;
+      shadows.objects.bend_extended[0] = runtime.objects.rr_guides;  // any: the sun's own are there
+      const auto torches = [&](uint64_t frames) {
+        shadows.frame += frames;
+        twattila::screen_space_lights::OnLightDraw(context.Get(), {.count = 1, .stride = 64});
+        context->ClearState();
+      };
+      size_t others_bound = 0;
+      const auto draws = [&](int count) {
+        for (int draw = 0; draw < count; ++draw) others_bound += std::memcmp(clear_draw(sea, black_view.Get(), false, false).data(), lighting_values.data(), sizeof(lighting_values)) != 0;
+      };
+      std::array<std::array<size_t, 3>, 3> asked = {};
+      {
+        const Refusing refusing(sizeof(lighting_values));
+        draws(5);
+        torches(1);
+        asked[0] = refusing.asked;
+        draws(1);
+        torches(59);
+        asked[1] = refusing.asked;
+        Sleep(1100);
+        draws(2);
+        torches(1);
+        asked[2] = refusing.asked;
+      }
+      Sleep(2100);
+      clear_draw(sea, black_view.Get(), false, false);
+      torches(120);
+      const std::array<std::array<size_t, 3>, 3> wanted = {{{1, 1, 1}, {1, 1, 1}, {2, 2, 2}}};
+      Bar(asked == wanted && others_bound == 0, false,
+          std::format("B29 refused: Water Clarity's copy asked for {} {} {} times, the caustics' tile {} {} {}, the torches' records {} {} {} (1 1 2 each) after the first draws, before "
+                      "and after the wait; {} draws without the game's constants",
+                      asked[0][0], asked[1][0], asked[2][0], asked[0][1], asked[1][1], asked[2][1], asked[0][2], asked[1][2], asked[2][2], others_bound));
+      Bar(water::water_objects[1].bytes == sizeof(lighting_values) && water::caustics_objects.srv != nullptr && shadows.objects.lights.shader != nullptr, false,
+          std::format("B29 given again: Water Clarity {}, the caustics {}, the torches {}", water::water_objects[1].bytes == sizeof(lighting_values),
+                      water::caustics_objects.srv != nullptr, shadows.objects.lights.shader != nullptr));
+      shadows.objects = {};
+      shadows.settings = {};
+    }
+    set_clarity(1.f);
+    water::water_caustics = caustics;
+    context->ClearState();
   }
 
   // B16: the place of the bed, under the game's shaders as the add-on has them write their wave's normal.

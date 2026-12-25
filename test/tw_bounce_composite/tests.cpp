@@ -81,6 +81,13 @@
 //     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
+// 20. (12-25, OLD36 S1; the bars of 20 to 22 written before their data) The samples' planes and the Denoiser's target are made by the first
+//     frame that draws them: none while the rays trace the bounce with NRD behind it; both in the next frame with the screen-space trace and
+//     the Denoiser. With no memory for them that trace lights most texels all the same; each is asked for once, again 60 frames later and
+//     then 120, and is said once; both are there in the first asking frame that has memory.
+// 21. (12-25, OLD52 S1) Bar 16 with the game's MSAA: the module's prepare for it, over the same depths with four samples.
+// 22. (12-25, OLD36 S2) Below 100 % (a view of 58 %) the levels hold the view's part, its last, partly covered texel too, and nothing past
+//     it is written.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -258,6 +265,8 @@ float4 DepthPs(float4 position : SV_Position) : SV_Target0 { return float4(0.25f
 Texture2D<float4> t_light1 : register(t1);
 Texture2D<float4> t_light6 : register(t6);
 Texture2D<float4> t_light3 : register(t3);
+Texture2D<float> t_depth2 : register(t2);
+void CopyDepthPs(float4 position : SV_Position, out float depth : SV_Depth) { depth = t_depth2.Load(int3(position.xy, 0)); }
 RWTexture2D<float4> u_read : register(u2);
 float4 Read1Ps(float4 position : SV_Position) : SV_Target0 { return t_light1.Load(int3(position.xy, 0)); }
 float4 Read6Ps(float4 position : SV_Position) : SV_Target0 { return t_light6.Load(int3(position.xy, 0)); }
@@ -342,6 +351,7 @@ struct Shaders {
   ComPtr<ID3D11PixelShader> colour;
   ComPtr<ID3D11PixelShader> read1;
   ComPtr<ID3D11PixelShader> read6;
+  ComPtr<ID3D11PixelShader> copy_depth;
   ComPtr<ID3D11ComputeShader> read3;
   std::array<ComPtr<ID3D11PixelShader>, 2> references;  // REFERENCE on the standard model, on the skin model
 } shaders;
@@ -498,6 +508,7 @@ Scene MakeScene(const SceneOptions& options) {
     context->UpdateSubresource(texture, 0, nullptr, texels, width * texel_bytes, 0);
   };
   fill(objects.history[objects.history_index].texture.Get(), kept.data(), 8);
+  Need(twattila::frame_history::MakeTarget(device.Get(), width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.denoised), "the denoised target");
   fill(objects.denoised.texture.Get(), smoothed.data(), 8);
   fill(objects.prepared_geometry.texture.Get(), geometry.data(), 8);
   if (options.directional) {
@@ -2030,47 +2041,84 @@ void SurfacesAlone() {
     const Texture wide = Make(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
     ComPtr<ID3D11ShaderResourceView> prepared;
     Need(SUCCEEDED(device->CreateShaderResourceView(objects.prepared_light.texture.Get(), nullptr, &prepared)), "the prepared light");
-    SetFrame(scene, wide);
-    context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
-    context->PSSetShader(shaders.read1.Get(), nullptr, 0);
-    context->PSSetShaderResources(1, 1, prepared.GetAddressOf());
-    context->Draw(3, 0);
-    const auto got = Read<Float4>(wide.texture.Get());
     const auto drawn = Read<Float4>(scene.pattern.texture.Get());
     const auto depths = Read<uint32_t>(scene.depth.texture.Get());
-    size_t mixed = 0;
-    size_t right = 0;
-    size_t with_sky = 0;  // the whole block's mean fits
-    for (size_t index = 0; index < got.size(); ++index) {
-      const size_t corner = ((index / width) * scene.width + index % width) * scale;
-      const auto is_sky = [&](size_t pixel) { return (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu; };
-      std::array<double, 3> surfaces = {};
-      std::array<double, 3> all = {};
-      size_t counted = 0;
-      for (UINT y = 0; y < scale; ++y) {
-        for (UINT x = 0; x < scale; ++x) {
-          const size_t pixel = corner + size_t{y} * scene.width + x;
-          counted += is_sky(pixel) ? 0 : 1;
-          for (size_t channel = 0; channel < 3; ++channel) {
-            all[channel] += drawn[pixel][channel];
-            surfaces[channel] += is_sky(pixel) ? 0.f : drawn[pixel][channel];
+    for (const bool msaa : {false, true}) {
+      if (msaa) {
+        // The same depths with four samples, then the module's own prepare for them over the light copy and the constants of that draw.
+        const D3D11_TEXTURE2D_DESC desc = {scene.width, scene.height, 1, 1, DXGI_FORMAT_R24G8_TYPELESS, {4, 0}, D3D11_USAGE_DEFAULT,
+                                           D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        ComPtr<ID3D11Texture2D> samples;
+        ComPtr<ID3D11DepthStencilView> samples_dsv;
+        ComPtr<ID3D11ShaderResourceView> samples_view;
+        ComPtr<ID3D11DepthStencilState> writes;
+        const D3D11_DEPTH_STENCIL_VIEW_DESC dsv = {DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_DSV_DIMENSION_TEXTURE2DMS, 0, {{0}}};
+        const D3D11_SHADER_RESOURCE_VIEW_DESC srv = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
+        const D3D11_DEPTH_STENCIL_DESC always = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
+        Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &samples)) && SUCCEEDED(device->CreateDepthStencilView(samples.Get(), &dsv, &samples_dsv))
+                 && SUCCEEDED(device->CreateShaderResourceView(samples.Get(), &srv, &samples_view)) && SUCCEEDED(device->CreateDepthStencilState(&always, &writes)),
+             "the depth with four samples");
+        SetFrame(scene, wide);
+        context->OMSetRenderTargets(0, nullptr, samples_dsv.Get());
+        context->OMSetDepthStencilState(writes.Get(), 0);
+        context->PSSetShader(shaders.copy_depth.Get(), nullptr, 0);
+        context->PSSetShaderResources(2, 1, scene.depth_view.GetAddressOf());
+        context->Draw(3, 0);
+        SetFrame(scene, wide);
+        const std::array<ID3D11RenderTargetView*, 2> targets = {objects.prepared_light.level_rtvs[0].Get(), objects.prepared_geometry.level_rtvs[0].Get()};
+        constexpr Float4 POISON = {9.f, 9.f, 9.f, 9.f};
+        context->ClearRenderTargetView(targets[0], POISON.data());
+        context->OMSetRenderTargets(2, targets.data(), nullptr);
+        const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f};
+        context->RSSetViewports(1, &viewport);
+        context->PSSetShaderResources(module::VIEWS_SLOT + module::LIGHT_VIEW, 1, objects.light_copy_srv.GetAddressOf());
+        context->PSSetShaderResources(module::VIEWS_SLOT + module::PREPARED_VIEW - 1, 1, samples_view.GetAddressOf());  // the G-buffer's last
+        const std::array<ID3D11Buffer*, 2> constants = {current.Get(), objects.constants.Get()};
+        context->PSSetConstantBuffers(module::CONSTANTS_SLOT + module::CAMERA_CONSTANTS, 2, constants.data());
+        context->PSSetShader(objects.prepare_msaa.Get(), nullptr, 0);
+        context->Draw(3, 0);
+      }
+      SetFrame(scene, wide);
+      context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
+      context->PSSetShader(shaders.read1.Get(), nullptr, 0);
+      context->PSSetShaderResources(1, 1, prepared.GetAddressOf());
+      context->Draw(3, 0);
+      const auto got = Read<Float4>(wide.texture.Get());
+      size_t mixed = 0;
+      size_t right = 0;
+      size_t with_sky = 0;  // the whole block's mean fits
+      for (size_t index = 0; index < got.size(); ++index) {
+        const size_t corner = ((index / width) * scene.width + index % width) * scale;
+        const auto is_sky = [&](size_t pixel) { return (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu; };
+        std::array<double, 3> surfaces = {};
+        std::array<double, 3> all = {};
+        size_t counted = 0;
+        for (UINT y = 0; y < scale; ++y) {
+          for (UINT x = 0; x < scale; ++x) {
+            const size_t pixel = corner + size_t{y} * scene.width + x;
+            counted += is_sky(pixel) ? 0 : 1;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              all[channel] += drawn[pixel][channel];
+              surfaces[channel] += is_sky(pixel) ? 0.f : drawn[pixel][channel];
+            }
           }
         }
+        if (counted == 0 || counted == size_t{scale} * scale) continue;
+        ++mixed;
+        std::array<bool, 2> fits = {true, true};
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double own = surfaces[channel] / static_cast<double>(counted);
+          const double whole = all[channel] / (scale * scale);
+          fits[0] = fits[0] && std::abs(got[index][channel] - own) <= 0.032 * own;
+          fits[1] = fits[1] && std::abs(got[index][channel] - whole) <= 0.032 * whole;
+        }
+        right += fits[0] ? 1 : 0;
+        with_sky += fits[1] ? 1 : 0;
       }
-      if (counted == 0 || counted == size_t{scale} * scale) continue;
-      ++mixed;
-      std::array<bool, 2> fits = {true, true};
-      for (size_t channel = 0; channel < 3; ++channel) {
-        const double own = surfaces[channel] / static_cast<double>(counted);
-        const double whole = all[channel] / (scale * scale);
-        fits[0] = fits[0] && std::abs(got[index][channel] - own) <= 0.032 * own;
-        fits[1] = fits[1] && std::abs(got[index][channel] - whole) <= 0.032 * whole;
-      }
-      right += fits[0] ? 1 : 0;
-      with_sky += fits[1] ? 1 : 0;
+      Bar(msaa ? 21 : 16, mixed > 10000 && right == mixed,
+          Text("scale %u%s: %zu of %zu texels with sky in their block hold their surfaces' mean light (%zu the whole block's)", scale,
+               msaa ? ", 4 samples" : "", right, mixed, with_sky));
     }
-    Bar(16, mixed > 10000 && right == mixed,
-        Text("scale %u: %zu of %zu texels with sky in their block hold their surfaces' mean light (%zu the whole block's)", scale, right, mixed, with_sky));
   }
 }
 
@@ -2084,10 +2132,162 @@ void Levels() {
     const auto& objects = module::runtime.objects;
     D3D11_TEXTURE2D_DESC desc;
     objects.prepared_light.texture->GetDesc(&desc);
-    Bar(17, objects.prepared_levels == wanted && desc.MipLevels == wanted && objects.prepared_planes.level_rtvs[wanted - 1] != nullptr,
+    Bar(17, objects.prepared_levels == wanted && desc.MipLevels == wanted && objects.prepared_geometry.level_rtvs[wanted - 1] != nullptr,
         Text("scale %u: %u levels, texels up to %u pixels", scale, objects.prepared_levels, scale << (objects.prepared_levels - 1)));
   }
   module::runtime.objects = {};
+}
+
+// ---- 20. The planes and the Denoiser's target when something draws them ----
+using CreateTexture2DBody = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+struct Refusing {
+  static constexpr size_t CREATE_TEXTURE_2D = 5;
+  CreateTexture2DBody body = nullptr;
+  UINT width = 0;  // the targets of this width are refused
+  std::map<DXGI_FORMAT, size_t> asked;
+} refusing;
+HRESULT __stdcall RefusingCreate(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
+  if (desc->Width == refusing.width && (desc->BindFlags & D3D11_BIND_RENDER_TARGET) != 0) {
+    ++refusing.asked[desc->Format];
+    return E_OUTOFMEMORY;
+  }
+  return refusing.body(self, desc, data, texture);
+}
+void PatchCreate(void* body) {
+  void** const entry = &(*reinterpret_cast<void***>(device.Get()))[Refusing::CREATE_TEXTURE_2D];
+  DWORD protection = 0;
+  Need(VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &protection) != FALSE, "the device's table");
+  *entry = body;
+  VirtualProtect(entry, sizeof(void*), protection, &protection);
+}
+
+void OnDemand() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = 2});
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  objects.denoised = {};  // MakeScene's own
+  std::vector<float> camera = ProjectingCamera(scene);
+  camera[6 * 4 + 1] = 1.f;  // the reach on screen
+  objects.previous_camera = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  runtime.settings.radius = 1.f;
+  runtime.settings.units_per_metre = 1.f;
+  runtime.settings.thickness = 0.1f;
+  runtime.settings.steps = 16.f;
+  runtime.settings.slices = 1.f;
+  runtime.settings.backface = 0.f;
+  const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  SetForm(&light, module::FORM_PER_DRAW);
+  // One frame's trace, `frames` after the last; the share of its texels with light.
+  const auto traced = [&](uint64_t frames) {
+    runtime.frame += frames;
+    runtime.denoise = true;
+    twattila::material_id::state = {};
+    SetFrame(scene, light);
+    Sun sun = ALL;
+    sun.standard = true;
+    sun.black = false;
+    sun.camera = current.Get();
+    DrawSun(scene, light, sun);
+    const auto texels = Read<Half4>(objects.traced.texture.Get());
+    return static_cast<double>(std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; })) / static_cast<double>(texels.size());
+  };
+  const auto there = [&] { return std::pair{objects.prepared_planes.texture != nullptr, objects.denoised.srv != nullptr}; };
+
+  rays_bounce.assign(size_t{512} * 384, Half4{0x3800, 0x3800, 0x3800, 0x4500});
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* target, bool, bool* held) {
+    native->UpdateSubresource(target, 0, nullptr, rays_bounce.data(), 512 * 8, 0);
+    *held = false;
+    return true;
+  });
+  bridge.nrd_bounce = true;
+  traced(1);
+  Bar(20, objects.traced_rays && !there().first && !there().second,
+      Text("the rays' bounce with NRD: planes %d, the Denoiser's target %d (none wanted)", there().first, there().second));
+  module::ray_traced_trace.store(nullptr);
+  bridge.nrd_bounce = false;
+  const double lit = traced(1);
+  Bar(20, !objects.traced_rays && there().first && there().second && lit > 0.5,
+      Text("the next frame's own trace: planes %d, the Denoiser's target %d, %.0f %% of the texels lit", there().first, there().second, lit * 100));
+
+  objects.prepared_planes = {};
+  objects.denoised = {};
+  log_lines.clear();
+  refusing = {.body = reinterpret_cast<CreateTexture2DBody>((*reinterpret_cast<void***>(device.Get()))[Refusing::CREATE_TEXTURE_2D]), .width = 512};
+  PatchCreate(reinterpret_cast<void*>(&RefusingCreate));
+  // Asked for in the first frame, not 59 later, 60 later again, not 119 after that.
+  std::array<double, 4> dark = {};
+  std::array<std::array<size_t, 2>, 4> asked = {};
+  const std::array<uint64_t, 4> steps = {1, 59, 1, 119};
+  for (size_t step = 0; step < steps.size(); ++step) {
+    dark[step] = traced(steps[step]);
+    asked[step] = {refusing.asked[DXGI_FORMAT_R32G32_UINT], refusing.asked[DXGI_FORMAT_R16G16B16A16_FLOAT]};
+  }
+  PatchCreate(reinterpret_cast<void*>(refusing.body));
+  const std::array<std::array<size_t, 2>, 4> wanted = {{{1, 1}, {1, 1}, {2, 2}, {2, 2}}};
+  Bar(20, asked == wanted && !there().first && !there().second && *std::ranges::min_element(dark) > 0.5,
+      Text("no memory: the planes asked for %zu, %zu, %zu, %zu times and the target %zu, %zu, %zu, %zu after 0, 59, 60 and 179 frames (1, 1, 2, 2 wanted); at least %.0f %% lit",
+           asked[0][0], asked[1][0], asked[2][0], asked[3][0], asked[0][1], asked[1][1], asked[2][1], asked[3][1], *std::ranges::min_element(dark) * 100));
+  const auto said = std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("could not create") != std::string::npos; });
+  Bar(20, said == 2, Text("no memory: %d lines (one for each of the two wanted)", static_cast<int>(said)));
+  traced(1);
+  Bar(20, there().first && there().second, Text("memory again: planes %d, the Denoiser's target %d", there().first, there().second));
+  runtime.denoise = false;
+}
+
+// ---- 22. The levels' part of a view below 100 % ----
+void LevelsOfTheView() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768, .render_share = 0.58f, .scale = 1});
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  const std::vector<float> camera = ProjectingCamera(scene);
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  runtime.settings.radius = 1.f;
+  runtime.settings.units_per_metre = 1.f;
+  runtime.settings.steps = 2.f;
+  runtime.settings.slices = 1.f;
+  const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  SetForm(&light, module::FORM_PER_DRAW);
+  const auto traced = [&] {
+    ++runtime.frame;
+    twattila::material_id::state = {};
+    SetFrame(scene, light);
+    Sun sun = ALL;
+    sun.standard = true;
+    sun.black = false;
+    sun.camera = current.Get();
+    DrawSun(scene, light, sun);
+  };
+  traced();  // makes the planes
+  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  // Brighter than any drawn light (the pattern's most is 4).
+  constexpr Float4 POISON = {64.f, 64.f, 64.f, 64.f};
+  const auto words_of = [&](UINT level) {
+    const Texture one = Make(std::max(1u, scene.width >> level), std::max(1u, scene.height >> level), DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+    context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, objects.prepared_light.texture.Get(), level, nullptr);
+    return Read<uint32_t>(one.texture.Get());
+  };
+  for (UINT level = 0; level < objects.prepared_levels; ++level) context->ClearRenderTargetView(objects.prepared_light.level_rtvs[level].Get(), POISON.data());
+  const uint32_t poison = words_of(0).front();
+  traced();
+  size_t missing = 0;
+  size_t past = 0;
+  size_t inside = 0;
+  for (UINT level = 0; level < objects.prepared_levels; ++level) {
+    const auto words = words_of(level);
+    const UINT width = std::max(1u, scene.width >> level);
+    const UINT texel = 1u << level;
+    for (size_t index = 0; index < words.size(); ++index) {
+      const bool in_view = (index % width) * texel < scene.view_width && (index / width) * texel < scene.view_height;
+      inside += in_view ? 1 : 0;
+      missing += (in_view && words[index] == poison) ? 1 : 0;
+      past += (!in_view && words[index] != poison) ? 1 : 0;
+    }
+  }
+  Bar(22, objects.prepared_levels == 7 && inside > 200000 && missing == 0 && past == 0,
+      Text("%u levels of a %u x %u view in %u x %u: %zu of %zu texels with a pixel of it not written, %zu past it written", objects.prepared_levels, scene.view_width,
+           scene.view_height, scene.width, scene.height, missing, inside, past));
 }
 
 #if defined(RENODX_NRD_D3D11)
@@ -2680,6 +2880,7 @@ int main(int argc, char** argv) {
   shaders.colour = Pixel(SHADERS, "DepthPs");
   shaders.read1 = Pixel(SHADERS, "Read1Ps");
   shaders.read6 = Pixel(SHADERS, "Read6Ps");
+  shaders.copy_depth = Pixel(SHADERS, "CopyDepthPs");
   const auto read3 = Compile(SHADERS, "Read3Cs", "cs_5_0");
   Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
   shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
@@ -2695,6 +2896,8 @@ int main(int argc, char** argv) {
   Finished();
   SurfacesAlone();
   Levels();
+  OnDemand();
+  LevelsOfTheView();
 
 #if defined(RENODX_NRD_D3D11)
   Nrd();

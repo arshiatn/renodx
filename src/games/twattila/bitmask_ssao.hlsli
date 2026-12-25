@@ -217,7 +217,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     const uint steps = min(8u << (uint)clamp(SI.ssao_quality, 0.f, 5.f), max(4u, (uint)radius_pixels));
     uint2 depth_size;
     gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
-    const DepthLevels levels = DepthLevelsBound();
+    const DepthLevels levels = DepthLevelsBound(uint2(round(depth_size / AoViewScale())));
 
     // The slices drawn in proportion to the projected normal: each counts the same.
     float visibility = 0.f;
@@ -278,7 +278,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
             if (SI.ssao_exact_depth != 0.f) {
               const float2 place = sample_uv * depth_size - 0.5f;
               const int2 base = int2(floor(place));
-              const int2 last = int2(depth_size) - 1;
+              // The picture's last texel: below 100% an older picture's depth lies past it.
+              const int2 last = int2(levels.picture) - 1;
               const float4 depths = float4(gbuffer_channel_4_sampler.Load(int3(clamp(base, 0, last), 0)).x,
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + int2(1, 0), 0, last), 0)).x,
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + int2(0, 1), 0, last), 0)).x,

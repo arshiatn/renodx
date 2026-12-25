@@ -196,8 +196,8 @@ $mutantList = @(
      Old = 'const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M28'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = "        runtime.settings.texel_centre = objects.held_texel_centre;`n"; New = '' },
   @{ Name = 'M29'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = "const bool smoothed = internal::DenoiserSmooths()`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
-     New = 'const bool smoothed = internal::DenoiserSmooths();' },
+     Old = "const bool smoothed = internal::DenoiserSmooths() && objects.denoised.srv`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
+     New = 'const bool smoothed = internal::DenoiserSmooths() && objects.denoised.srv;' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
   @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
