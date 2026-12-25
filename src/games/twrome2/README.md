@@ -197,7 +197,7 @@ shipped DLL); test/tw_vanilla_exact (57 replaced shaders, before 21; the rest an
 part 8 (the toe: PsychoV35 the game's from 5% grey up, darker below 1%, where the SDR curve's log toe lifts the shadows).
 
 Not done: unit cut-outs in the rays (Rome II's captures have no cut-out versions yet); Batched Unit Capture (its row
-shows but does nothing here: no Rome II bone pack hook).
+does not show here: no Rome II bone pack hook).
 
 In game: a battle and the campaign with Torch and Fire Shadows, Water Clarity / Caustics and Smoke Shadows at Shader Model
 3.0 and 4.1 and Water Quality Low; Motion Debug View on a campaign city with a still camera; Modded Auto Exposure on at 1.3

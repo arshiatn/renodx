@@ -129,7 +129,7 @@ int main() {
 
   Check("own profile, Off", {.profiles = {{GAME, off}, helper}, .global_settings = on}, GAME, Line(OWN, "Off", 1, 117));
   Check("own profile, On", {.profiles = {{GAME, on}, helper}, .global_settings = off}, GAME, Line(OWN, "On", 0, 60));
-  Check("own profile, held nowhere = the driver's defaults", {.profiles = {{GAME, {}}, helper}, .global_settings = off}, GAME, Line(OWN, "Auto", 5, 0));
+  Check("own profile, held nowhere = the driver's defaults", {.profiles = {{GAME, {}}, helper}}, GAME, Line(OWN, "Auto", 5, 0));
   Check("no profile, the global one Off", {.profiles = {helper}, .global_settings = off}, GAME, Line(GLOBAL, "Off", 1, 117));
   Check("no profile, held nowhere = the driver's defaults", {.profiles = {helper}}, GAME, Line(GLOBAL, "Auto", 5, 0));
 
