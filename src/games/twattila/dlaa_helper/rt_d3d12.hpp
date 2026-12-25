@@ -1678,6 +1678,8 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = SMOKE_LIGHT_WRITTEN},
         // ReSTIR PT's neighbour offsets: t27.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 27, .OffsetInDescriptorsFromTableStart = PT_NEIGHBOUR_PAIRS},
+        // The fog's cube (R-2417): t34.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = FOG_SKY},
         // The cluster sets, by whose bytes a moving triangle's corners are found: t52.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 52, .OffsetInDescriptorsFromTableStart = CLUSTER_SETS},
         // The torches' powers (R-2379): t23 as read, u114-u118 and u165-u168 as written; u113 kept free. Their whole list and its
@@ -3662,6 +3664,7 @@ class RtScene12 {
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
+        UseName{"environment_cube", FOG_SKY, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
         UseName{"lobe_weight", LOBE_WEIGHT, [](RtScene12* scene) { return std::addressof(scene->lobe_weight_); }},
         buffer("kept_boxes", [](RtScene12* scene) { return std::addressof(scene->kept_boxes_); }),
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
@@ -11531,6 +11534,8 @@ class RtScene12 {
     PT_NEIGHBOUR_PAIRS = SMOKE_AGE_WRITTEN + 2,
     // t52, an SRV range of its own: the cluster sets' bytes (rt_scene.hlsli cluster_sets; null without Mega Geometry).
     CLUSTER_SETS,
+    // t34, an SRV range of its own: the cube the game's fog reads (rt_path.hlsli fog_sky; null from an add-on without it).
+    FOG_SKY,
     // t23, an SRV range of its own (t21, t22 and t24 are the sky map's, u104-u112 other passes'): the local lights' powers (R-2379,
     // rt_light_pdf.hlsl light_pdf; null without a request with Torch Light in Path-Traced GI).
     LIGHT_PDF,
@@ -11633,9 +11638,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 35;
+  static constexpr size_t TABLE_RANGES = 36;
 #else
-  static constexpr size_t TABLE_RANGES = 33;
+  static constexpr size_t TABLE_RANGES = 34;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14302,6 +14307,15 @@ class RtScene12 {
                                                                        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                        .TextureCube = {.MipLevels = 1}};
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC FOG_SKY_VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                                                   .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
+                                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                   .TextureCubeArray = {.MipLevels = 1, .First2DArrayFace = 6, .NumCubes = 1}};
+  // The environment's cube where it holds the fog's too (slices 6 to 11). Never without the test: that view over six slices
+  // removes the device.
+  ID3D12Resource* FogSky() const {
+    return (environment_cube_ && environment_cube_->GetDesc().DepthOrArraySize >= 12) ? environment_cube_.Get() : nullptr;
+  }
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC LOBE_WEIGHT_VIEW = {.Format = DXGI_FORMAT_R16_UNORM,
                                                                        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -14419,6 +14433,7 @@ class RtScene12 {
     rrg_white_noise_ = false;
 #endif
     device_->CreateShaderResourceView(nullptr, &ENVIRONMENT_VIEW, Descriptor(ENVIRONMENT));
+    device_->CreateShaderResourceView(nullptr, &FOG_SKY_VIEW, Descriptor(FOG_SKY));
     device_->CreateShaderResourceView(nullptr, &LOBE_WEIGHT_VIEW, Descriptor(LOBE_WEIGHT));
     device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
@@ -15164,6 +15179,7 @@ class RtScene12 {
       device_->CreateShaderResourceView(sun_blue_noise_.Get(), &SUN_BLUE_NOISE_VIEW, Descriptor(DESCRIPTOR_COUNT + SUN_BLUE_NOISE));
       // The environment and its table too: a run's scene keeps its cube (EnsureEnvironment writes both tables).
       device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, Descriptor(DESCRIPTOR_COUNT + ENVIRONMENT));
+      device_->CreateShaderResourceView(FogSky(), &FOG_SKY_VIEW, Descriptor(DESCRIPTOR_COUNT + FOG_SKY));
       device_->CreateShaderResourceView(lobe_weight_.Get(), &LOBE_WEIGHT_VIEW, Descriptor(DESCRIPTOR_COUNT + LOBE_WEIGHT));
       const auto buffer_view = [](DXGI_FORMAT format, UINT elements) {
         return D3D12_SHADER_RESOURCE_VIEW_DESC{.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
@@ -15670,7 +15686,7 @@ class RtScene12 {
 #endif
 
   // The game's environment a reflections request sent (bridge v37): the `size` x `size` corner of each of the add-on's six
-  // slices into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
+  // slices (twelve with the cube its fog reads: t34) into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
   // changed]. False (said once, until the next textures): the split.
   bool EnsureEnvironment(ID3D12GraphicsCommandList* list, uint32_t size, uint32_t count) {
     if (environment_refused_) return false;
@@ -15680,7 +15696,8 @@ class RtScene12 {
       return false;
     };
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const bool new_cube = !environment_cube_ || environment_cube_->GetDesc().Width != size;
+    const UINT16 slices = ((environment_ && environment_->GetDesc().DepthOrArraySize >= 12) ? 12 : 6);
+    const bool new_cube = !environment_cube_ || environment_cube_->GetDesc().Width != size || environment_cube_->GetDesc().DepthOrArraySize != slices;
     if (new_cube) {
       const D3D12_RESOURCE_DESC sent = (environment_ ? environment_->GetDesc() : D3D12_RESOURCE_DESC{});
       if (sent.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || sent.DepthOrArraySize < 6 || size == 0 || size > sent.Width || size > sent.Height
@@ -15692,7 +15709,7 @@ class RtScene12 {
     // Its views are written into every table: no list on the GPU may still read the last ones (A F6, B N5).
     if (new_cube && !WaitFor(own_value_)) return false;
     if (new_cube) {
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = size, .Height = size, .DepthOrArraySize = 6, .MipLevels = 1,
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = size, .Height = size, .DepthOrArraySize = slices, .MipLevels = 1,
                                         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                                   IID_PPV_ARGS(environment_cube_.ReleaseAndGetAddressOf())))) {
@@ -15701,6 +15718,7 @@ class RtScene12 {
       environment_count_ = 0;
       for (UINT table = 0; table < TABLES; ++table) {
         device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENVIRONMENT));
+        device_->CreateShaderResourceView(FogSky(), &FOG_SKY_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + FOG_SKY));
       }
     }
     if (count != environment_count_) {
@@ -15710,7 +15728,7 @@ class RtScene12 {
       };
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       const D3D12_BOX corner = {.right = size, .bottom = size, .back = 1};
-      for (UINT face = 0; face < 6; ++face) {
+      for (UINT face = 0; face < slices; ++face) {
         const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = environment_cube_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
         const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = environment_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
         list->CopyTextureRegion(&to, 0, 0, 0, &from, &corner);
@@ -23634,23 +23652,26 @@ class RtScene12 {
     return true;
   }
 
-  // Tests: `file` (six N x N faces of RGBA16F texels, nothing else) in place of the add-on's environment for a take recorded
+  // Tests: `file` (six N x N faces of RGBA16F texels, or twelve: the last six the fog's cube) in place of the add-on's environment for a take recorded
   // without one, and the specular occlusion in the format that comes with it (its R8 one let go); RT_REFLECTION_WHOLE is the
   // play's to set. A take that holds its own cube is refused. False: `report` says why.
   bool PlantEnvironment(const std::filesystem::path& file, std::string* report) {
     std::ifstream stream(file, std::ios::binary);
     const std::vector<char> texels((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-    const auto side = static_cast<UINT>(std::lround(std::sqrt(static_cast<double>(texels.size()) / 48.0)));
+    // No side has six faces' bytes and another one twelve faces' (their sides' ratio is the root of 2).
+    const auto side_of = [&](UINT count) { return static_cast<UINT>(std::lround(std::sqrt(static_cast<double>(texels.size()) / (count * 8.0)))); };
+    const UINT faces = ((uint64_t{side_of(12)} * side_of(12) * 96 == texels.size()) ? 12u : 6u);
+    const UINT side = side_of(faces);
     const UINT pitch = (side * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-    if (side == 0 || uint64_t{side} * side * 48 != texels.size() || uint64_t{pitch} * side % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT != 0 || environment_
+    if (side == 0 || uint64_t{side} * side * 8 * faces != texels.size() || uint64_t{pitch} * side % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT != 0 || environment_
         || !specular_) {
-      *report = std::format("RENODX_TW_PLAY_ENVIRONMENT: not six faces of RGBA16F texels ({} bytes), or the take has a cube or no reflections", texels.size());
+      *report = std::format("RENODX_TW_PLAY_ENVIRONMENT: not six or twelve faces of RGBA16F texels ({} bytes), or the take has a cube or no reflections", texels.size());
       return false;
     }
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = side, .Height = side, .DepthOrArraySize = 6, .MipLevels = 1,
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = side, .Height = side, .DepthOrArraySize = static_cast<UINT16>(faces), .MipLevels = 1,
                                       .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}};
-    const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * side * 6, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * side * faces, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     char* bytes = nullptr;
     ID3D12GraphicsCommandList4* list = RecorderList();
     specular_.Reset();
@@ -23660,7 +23681,7 @@ class RtScene12 {
       *report = "RENODX_TW_PLAY_ENVIRONMENT: no memory";
       return false;
     }
-    for (UINT face = 0; face < 6; ++face) {
+    for (UINT face = 0; face < faces; ++face) {
       for (UINT row = 0; row < side; ++row) {
         std::memcpy(bytes + (uint64_t{pitch} * ((face * side) + row)), texels.data() + (size_t{side} * 8 * ((face * side) + row)), size_t{side} * 8);
       }
@@ -23682,7 +23703,7 @@ class RtScene12 {
     Written(specular_.Get(), DXGI_FORMAT_R16_FLOAT, SPECULAR_OPEN);
     Written(nullptr, DXGI_FORMAT_R8_UNORM, SPECULAR_OCCLUSION);
     planted_environment_ = side;
-    *report += std::format("; the game's environment planted: {} x {} x 6 of {}", side, side, file.string());
+    *report += std::format("; the game's environment planted: {} x {} x {} of {}", side, side, faces, file.string());
     return true;
   }
 

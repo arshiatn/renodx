@@ -398,6 +398,9 @@ class Gpu {
     } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
       desc.TextureCube = {.MipLevels = 1};
+    } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
+      desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+      desc.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
     }
     device_->CreateShaderResourceView(resource, &desc, handle);
   }

@@ -545,6 +545,9 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
             view.TextureCube = {.MipLevels = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            view.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
           }
           device->CreateShaderResourceView(resource, &view, handle);
         }

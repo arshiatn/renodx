@@ -61,6 +61,7 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
 TextureCube<float3> environment : register(t19);
+TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog reads (Attila; null: none sent)
 #if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
 Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
 #endif
@@ -1589,6 +1590,44 @@ float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
+}
+
+// The game's fog on the way of light from `hit` to `start` (PATH_REFLECT_FOG): what it leaves of the light beyond, by colour, and its own
+// light. `seen`: the camera sees `start` and the game draws its fog up to there, so this is the rest of the whole way's [NV: dxvk-remix
+// composite.comp.slang:660-690, :765-769: the engine's fog over the eye's way and the reflection's]. Else, on a later part of a path, the
+// way alone: that light may be kept (cache, reservoir), and what is kept must not know the camera [NV: a part's medium is the part's own,
+// dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1199; dxvk-remix resolve.slangh:375].
+struct FogOnWay {
+  float3 left;
+  float3 light;
+};
+FogOnWay FogBetween(float3 start, float3 hit, bool seen) {
+  FogOnWay fog = {(float3)1.f, (float3)0.f};
+  if ((path_flags & PATH_REFLECT_FOG) == 0u) return fog;
+  // Warhammer III's mark first: in its form texel 12's w is the dust's density (rt_battle_fog.hlsli).
+  const float4 battle = sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
+  if (sun[uint2(LEG_FOG_TEXEL, 0)].w == 0.f && battle.w == BATTLE_FOG_MARK) {
+    const float3 from = GlobalPlace(start);  // the curve reads heights: places from the map's origin
+    const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], battle, seen ? GlobalPlace(Camera()) : from, from,
+                                      GlobalPlace(hit), fog_sky, alpha_sampler);
+    fog.left = way.www;
+    fog.light = way.rgb;
+    return fog;
+  }
+  if (!seen) return fog;  // Warhammer III's fog on later parts: with its port
+  // The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
+  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
+                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
+  const LegFog leg = LegFogOf(texels);
+  if (leg.set == 0.f) return fog;
+  fog.left = LegFogLeft(leg, GlobalPlace(start), GlobalPlace(hit), distance(start, Camera()));
+  fog.light = leg.source * (1.f - fog.left);
+  return fog;
+}
+// The first part of a path, from a point the camera sees. Never on a light that is stored: its share depends on the camera.
+float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
+  const FogOnWay fog = FogBetween(start, hit, true);
+  return light_there * fog.left + fog.light;
 }
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
@@ -4335,19 +4374,6 @@ void ReuseTexel(uint2 id) {
 #if defined(NRD_HIT_TRACE)
   bounce[id].w = nrd_hit_distance[id];
 #endif
-}
-
-// Fog in Reflections (PATH_REFLECT_FOG): the light a reflection's ray brings from `hit` to the pixel's `origin` through the
-// game's fog on that leg (rt_leg_fog.hlsli; the fog from the pixel to the camera is the game's own, drawn over the pixel
-// after). The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
-float3 ThroughFog(float3 light_there, float3 origin, float3 hit) {
-  if ((path_flags & PATH_REFLECT_FOG) == 0u) return light_there;
-  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
-                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
-  const LegFog fog = LegFogOf(texels);
-  if (fog.set == 0.f) return light_there;
-  const float3 left = LegFogLeft(fog, GlobalPlace(origin), GlobalPlace(hit), distance(origin, Camera()));
-  return light_there * left + fog.source * (1.f - left);
 }
 
 // Tangent, bitangent and `normal`.

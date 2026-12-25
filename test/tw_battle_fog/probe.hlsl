@@ -37,8 +37,9 @@ float3 ThroughLegFog(uint set, float3 light_there, float3 camera, float3 origin,
 float3 ThroughFog(uint set, float3 light_there, float3 camera, float3 origin, float3 hit) {
   const float4 battle = sun_rows[uint2(BATTLE_FOG_TEXEL + 2u, set)];
   if (battle.w == BATTLE_FOG_MARK) {
-    return ThroughBattleFog(sun_rows[uint2(BATTLE_FOG_TEXEL, set)], sun_rows[uint2(BATTLE_FOG_TEXEL + 1u, set)], battle, light_there,
-                            camera, origin, hit, fog_sky, alpha_sampler);
+    const float4 way = BattleFogOnWay(sun_rows[uint2(BATTLE_FOG_TEXEL, set)], sun_rows[uint2(BATTLE_FOG_TEXEL + 1u, set)], battle,
+                                      camera, origin, hit, fog_sky, alpha_sampler);
+    return light_there * way.w + way.rgb;
   }
   return ThroughLegFog(set, light_there, camera, origin, hit);
 }
