@@ -1618,10 +1618,11 @@ int main(int argc, char** argv) {
     const auto white_sky = draw_sky(plane, white_cube.Get(), white_cube.Get(), exposure_one.Get(), true);
     const auto lighting_target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
     const auto lighting_rtv = Rtv(lighting_target.Get());
-    const auto lighting = [&] {
+    const auto lighting = [&](ID3D11ShaderResourceView* glow = nullptr, ID3D11ShaderResourceView* its_exposure = nullptr) {
       context->OMSetRenderTargets(1, lighting_rtv.GetAddressOf(), nullptr);
-      const std::array<ID3D11ShaderResourceView*, 7> lighting_views = {exposure_one.Get(), nullptr, plane.normals.Get(), plane.base.Get(),
-                                                                       plane.surface.Get(), nullptr, plane.depth.Get()};
+      const std::array<ID3D11ShaderResourceView*, 7> lighting_views = {(its_exposure != nullptr ? its_exposure : exposure_one.Get()), glow,
+                                                                       plane.normals.Get(), plane.base.Get(), plane.surface.Get(), nullptr,
+                                                                       plane.depth.Get()};
       context->PSSetShaderResources(0, static_cast<UINT>(lighting_views.size()), lighting_views.data());
       context->PSSetConstantBuffers(13, 1, frame_constants.GetAddressOf());
       rays::OnLighting(&mock_list);
@@ -1706,6 +1707,67 @@ int main(int argc, char** argv) {
     // Read as 8 bits: within 0.6 of a step.
     CHECK(guide_diffuse_worst <= .6 / 255. + 1e-4 && guide_specular_worst <= 1. / 255. && guide_normal_worst < 2e-3 && guide_roughness_worst <= .5 / 255. + 1e-6);
     CHECK(f0_worst > .05 && turned_nearest > .1);
+
+    // What glows (R-3078; bars before their data): Ray Reconstruction's own diffuse guide is RTXPT's mix of the pixel's diffuse colour and
+    // GBuffer0's light as the game adds it (x the exposure, here 2; with the flags' bit 0 x 1, or none with global_Data.y), within 2e-3;
+    // light below 0 or not a number is none, light without end 65504; without light it is the rays' guide bit for bit, which never
+    // changes; the sky 0.5. CONTROL: the light without its exposure.
+    {
+      using Halves = std::array<uint16_t, 4>;
+      bridge.rr_diffuse_albedo = make_guide(DXGI_FORMAT_R16G16B16A16_FLOAT);
+      std::vector<Texel> lights(pixels);
+      for (size_t at = 0; at < pixels; ++at) lights[at] = tw_test::GLOW_LIGHTS[at % tw_test::GLOW_LIGHTS.size()];
+      const auto glow = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, lights.data(), WIDTH * 16).Get());
+      const auto write = [&](ID3D11ShaderResourceView* light, float no_unexposed) {
+        per_frame[29] = no_unexposed;  // global_Data.y
+        context->UpdateSubresource(frame_constants.Get(), 0, nullptr, per_frame.data(), 0, 0);
+        rays::internal::guides_written = false;
+        lighting(light, exposure.Get());
+        return std::pair{ReadBack<Halves>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT),
+                         ReadBack<Halves>(bridge.rr_diffuse_albedo.texture.Get(), WIDTH, HEIGHT)};
+      };
+      const auto [plain_rays, plain_own] = write(nullptr, 0.f);
+      const auto speculars = ReadBack<Halves>(bridge.specular_albedo.texture.Get(), WIDTH, HEIGHT);
+      const auto colour = [](const Halves& texel) { return std::array<double, 3>{Half(texel[0]), Half(texel[1]), Half(texel[2])}; };
+      bool same_without_light = plain_own == plain_rays;
+      bool rays_guide_kept = true;
+      double glow_worst = 0.;
+      double without_exposure = 0.;
+      std::array<size_t, 2> glowing = {};  // pixels with light, by the flags' bit 0
+      for (const float no_unexposed : {0.f, 1.f}) {
+        const auto [rays_guide, own] = write(glow.Get(), no_unexposed);
+        rays_guide_kept = rays_guide_kept && rays_guide == plain_rays;
+        for (size_t at = 0; at < pixels; ++at) {
+          const bool unexposed = ((surface[at] >> 24) & 1u) != 0u;
+          const double scale = unexposed ? (no_unexposed == 0.f ? 1. : 0.) : 2.;
+          const auto& light = lights[at];
+          if (depth[at] == 1.f || scale == 0. || at % tw_test::GLOW_LIGHTS.size() == 1) {
+            // Not a number and light without end x 0 stay not a number: none, as here.
+            same_without_light = same_without_light && own[at] == plain_rays[at];
+            continue;
+          }
+          ++glowing[unexposed ? 1 : 0];
+          const auto wanted = tw_test::GlowAlbedo(colour(plain_rays[at]), {light[0] * scale, light[1] * scale, light[2] * scale}, colour(speculars[at]));
+          const auto control = tw_test::GlowAlbedo(colour(plain_rays[at]), {light[0], light[1], light[2]}, colour(speculars[at]));
+          for (int channel = 0; channel < 3; ++channel) {
+            const double difference = std::abs(Half(own[at][channel]) - wanted[channel]);
+            glow_worst = (difference <= glow_worst) ? glow_worst : difference;  // not a number is taken too
+            without_exposure = std::max(without_exposure, std::abs(control[channel] - wanted[channel]));
+          }
+        }
+      }
+      std::printf("what glows: %zu + %zu pixels, Ray Reconstruction's own diffuse guide within %.2e of RTXPT's mix; without light the rays' guide %d, "
+                  "which is kept %d; CONTROL without the exposure %.3f off\n",
+                  glowing[0], glowing[1], glow_worst, same_without_light, rays_guide_kept, without_exposure);
+      CHECK(glowing[0] > pixels / 8 && glowing[1] > pixels / 8);
+      CHECK(glow_worst <= 2e-3);
+      CHECK(same_without_light);
+      CHECK(rays_guide_kept);
+      CHECK(without_exposure > .05);
+      per_frame[29] = 0.f;
+      context->UpdateSubresource(frame_constants.Get(), 0, nullptr, per_frame.data(), 0, 0);
+      bridge.rr_diffuse_albedo = {};
+    }
     bridge.guides = false;
     dlaa::guides = false;
 

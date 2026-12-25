@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, S1, S2, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, E1, N1, S1, S2, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -121,7 +121,11 @@ static ComPtr<ID3D11Texture2D> first;
   # The mark left bound after its draw: the next solid is a plant.
   @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
   # A mark in the four bits the game's reflections ask for 1.
-  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
+  # What glows: Ray Reconstruction's own guide not bound; bound for G-1's scratch textures too.
+  @{ Name = 'M20'; File = 'anti_aliasing.hpp'; Kills = 'E1'; Old = '    guides[6] = bridge.rr_diffuse_albedo.uav.Get();'; New = '' },
+  @{ Name = 'M21'; File = 'anti_aliasing.hpp'; Kills = 'E1'
+     Old = "  } else if (drawn_depth == nullptr) {`n    guides[6] ="; New = "  }`n  if (drawn_depth == nullptr) {`n    guides[6] =" }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

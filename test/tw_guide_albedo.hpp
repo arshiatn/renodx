@@ -13,8 +13,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -40,5 +42,34 @@ std::vector<Out> AlbedoBytes(const std::vector<In>& texels) {
   std::memcpy(packed.data(), bytes.data(), bytes.size());
   return packed;
 }
+
+// Ray Reconstruction's own diffuse albedo guide where a surface gives off `light` (rr_specular.hlsli RrGlowAlbedo, then
+// RrDiffuseAlbedo), in doubles: RTXPT's lines one by one [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:381; DenoisingGuidesBaker.hlsl
+// :355-357, :475-479, :489-495; Utils.hlsli:97-102].
+inline std::array<double, 3> GlowAlbedo(const std::array<double, 3>& diffuse, const std::array<double, 3>& light, const std::array<double, 3>& specular) {
+  const auto average = [](const std::array<double, 3>& colour) { return (colour[0] + colour[1] + colour[2]) / 3.; };
+  std::array<double, 3> stable = {};
+  for (size_t channel = 0; channel < 3; ++channel) stable[channel] = std::isnan(light[channel]) ? 0. : std::clamp(light[channel], 0., 65504.);
+  const double brightest = std::max({1e-7, stable[0], stable[1], stable[2]});
+  for (double& value : stable) value = std::sqrt(value * (brightest / (brightest + 1.)) / brightest);
+  const double stable_average = average(stable);
+  const double weight = stable_average / (average(diffuse) + std::sqrt(stable_average) + 1e-7);
+  std::array<double, 3> guide = {};
+  for (size_t channel = 0; channel < 3; ++channel) {
+    const double grey_mixed = (0.8 * stable[channel]) + (0.2 * 0.5);
+    guide[channel] = std::max(diffuse[channel] + ((grey_mixed - diffuse[channel]) * weight), 0.);
+  }
+  if (average(guide) + average(specular) < 0.0001) {
+    for (double& value : guide) value += 0.0001;
+  }
+  return guide;
+}
+
+// Lights for it: ordinary, none, a channel below 0 (a glow shader's own subtraction), not a number, without end.
+constexpr std::array<std::array<float, 4>, 5> GLOW_LIGHTS = {{{0.5f, 0.25f, 0.125f, 0.f},
+                                                              {},
+                                                              {-0.1f, 0.5f, 0.f, 0.f},
+                                                              {std::numeric_limits<float>::quiet_NaN(), 0.5f, 0.f, 0.f},
+                                                              {std::numeric_limits<float>::infinity(), 0.5f, 0.f, 0.f}}};
 
 }  // namespace tw_test

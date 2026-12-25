@@ -10,6 +10,8 @@
 // 5. Shadows off with Ray-Traced Shadows off, and SSAO off with Ray-Traced AO off: the game's light.
 // 6. Every case: the game's b0, t5 and t6 are bound again after the draw.
 // 7. The settings file: a changed one is read again; PointLightShadowsEnabled is another switch; no file is not off.
+// 8. What glows (R-3078): OnSunLight's guides take the light from the pass's own t0 (GBuffer0) into the bridge's rr_diffuse_albedo,
+//    RTXPT's mix within 2e-3, and the rays' diffuse guide stays the game's diffuse colour (t3).
 // d1_switch.exe <the census's cso folder>.
 #include <windows.h>
 #include <d3d11_4.h>
@@ -29,9 +31,11 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #include "src/games/divinityoriginalsinenhanced/ray_tracing.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -381,6 +385,65 @@ int main(int argc, char** argv) {
     std::printf("7. the settings file: read %d, without one off %d\n", read ? 1 : 0, missing ? 1 : 0);
     CHECK(read);
     CHECK(!missing);
+  }
+
+  // 8.
+  {
+    const auto guide = [](DXGI_FORMAT format) {
+      twattila::dlaa_bridge::Texture made;
+      made.texture = Texture(format, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav)));
+      return made;
+    };
+    bridge.diffuse_albedo = guide(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.rr_diffuse_albedo = guide(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.specular_albedo = guide(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    bridge.normals = guide(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.roughness = guide(DXGI_FORMAT_R8_UNORM);
+    bridge.guides = true;
+    talesofarise::upscaling::SetUse({.guides = true});
+    // The game's G-buffer with nothing of the sky (t1, the linear depth), known light (t0) and known colours (t3).
+    std::vector<Float4> lights(PIXELS);
+    std::vector<Float4> colours(PIXELS);
+    for (size_t i = 0; i < PIXELS; ++i) {
+      lights[i] = {2.f * Random(), Random(), (i % 3 == 0) ? 0.f : Random(), 0.f};
+      colours[i] = {Random(), Random(), Random(), 1.f};
+    }
+    const std::vector<Float4> depths(PIXELS, Float4{0.5f, 0.f, 0.f, 0.f});
+    const auto game_gbuffer = gbuffer;
+    const std::array<std::pair<size_t, const std::vector<Float4>*>, 3> known = {{{0, &lights}, {1, &depths}, {3, &colours}}};
+    for (const auto& [slot, texels] : known) {
+      gbuffer[slot] = View(Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, texels->data(), WIDTH * sizeof(Float4)).Get());
+    }
+    next_frame(false, false);
+    {
+      auto& camera = divinity::upscaling::internal::state;
+      const std::unique_lock lock(camera.mutex);
+      camera.display = {WIDTH, HEIGHT};
+      camera.camera_frame = camera.frame;
+      camera.camera.view = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+      camera.camera.projection = camera.camera.view;
+    }
+    draw({1.f, 1.f, 1.f, 1.f}, bridge.rt_ambient.srv.Get(), whole_mask.Get(), true);
+    const auto rays_guide = Read(bridge.diffuse_albedo.texture.Get());
+    const auto own = Read(bridge.rr_diffuse_albedo.texture.Get());
+    double glow_worst = 0.;
+    for (size_t i = 0; i < PIXELS; ++i) {
+      const auto wanted = tw_test::GlowAlbedo({colours[i][0], colours[i][1], colours[i][2]}, {lights[i][0], lights[i][1], lights[i][2]}, {1., 1., 1.});
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double difference = std::abs(own[i][channel] - wanted[channel]);
+        glow_worst = (difference <= glow_worst) ? glow_worst : difference;  // not a number is taken too
+      }
+    }
+    // Black without a reflectance gets RrDiffuseAlbedo's 0.0001.
+    const float rays_guide_gap = Largest(rays_guide, colours);
+    std::printf("8. what glows: Ray Reconstruction's own diffuse guide within %.2e of RTXPT's mix, the rays' within %.2e of the game's diffuse colour\n",
+                glow_worst, rays_guide_gap);
+    CHECK(glow_worst <= 2e-3);
+    CHECK(rays_guide_gap <= 1.1e-4f);
+    gbuffer = game_gbuffer;
+    talesofarise::upscaling::SetUse({});
+    bridge.guides = false;
   }
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAILED");

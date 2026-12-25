@@ -40,6 +40,10 @@
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
 // L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
+// E1 what glows (12-25, R-3078; bars before their data), Pharaoh's guides' shader and Settings::glow_guide, columns of a unit banner
+//    (flags 2 + 8) and of an ordinary surface: the sun light draw writes the bridge's rr_diffuse_albedo at every pixel, RTXPT's mix on
+//    the banner (within 2e-3; the rays' guide 0.0001 there) and the rays' guide bit for bit elsewhere; the reflection pass's write
+//    (RewriteGuides) again, with water drawn over the left half since; G-1's scratch textures leave it alone.
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
 //    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
@@ -62,9 +66,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <utility>
@@ -654,6 +660,88 @@ int main(int argc, char** argv) {
     aa::RewriteGuides(context.Get());
     report("L3", missed(true));
     context->ClearState();
+  }
+
+  // E1: what glows.
+  {
+    const auto shader_file = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "src/games/twpharaohdynasties/aa_rr_guides.cs_5_0.hlsl";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11ComputeShader> pharaoh;
+    CHECK("setup", SUCCEEDED(D3DCompileFromFile(shader_file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr))
+                       && SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, pharaoh.GetAddressOf())));
+    const auto own_shader = std::exchange(runtime.objects.rr_guides, pharaoh);
+    bridge.rr_diffuse_albedo.texture = Texture(W, H, GUIDE_FORMATS[0], D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
+    device->CreateUnorderedAccessView(bridge.rr_diffuse_albedo.texture.Get(), nullptr, bridge.rr_diffuse_albedo.uav.GetAddressOf());
+    const auto clear = [&] {
+      constexpr std::array<UINT, 4> ZERO = {};
+      ClearBridge();
+      context->ClearUnorderedAccessViewUint(bridge.rr_diffuse_albedo.uav.Get(), ZERO.data());
+    };
+    const auto is_banner = [](size_t index) { return index % W / 8 % 2 == 0; };
+    const auto is_left = [](size_t index) { return index % W < W / 2; };
+    std::array<std::vector<uint32_t>, 3> channels;  // blue lowest
+    for (auto& channel : channels) channel.resize(size_t{W} * H);
+    for (size_t index = 0; index < channels[0].size(); ++index) {
+      channels[0][index] = 0x80804060u;
+      channels[1][index] = is_banner(index) ? 0xFF804000u : 0xFF305070u;
+      channels[2][index] = is_banner(index) ? 0x0A000000u : 0x000A0A0Au;
+    }
+    const auto upload = [&] {
+      for (size_t channel = 0; channel < 3; ++channel) context->UpdateSubresource(gbuffer.colour[channel].Get(), 0, nullptr, channels[channel].data(), W * 4, 0);
+    };
+    constexpr double RED = 128. / 255.;
+    constexpr double GREEN = 64. / 255.;
+    const auto mixed = tw_test::GlowAlbedo({}, {4. * RED, 4. * GREEN, 0.}, {});
+    // The pixels that miss: a banner, any other.
+    const auto missed = [&](bool water) {
+      using Halves = std::array<uint16_t, 4>;
+      const std::vector<uint8_t> rays = Texels(bridge.diffuse_albedo.texture.Get(), 8);
+      const std::vector<uint8_t> own = Texels(bridge.rr_diffuse_albedo.texture.Get(), 8);
+      std::array<size_t, 2> misses = {};
+      for (size_t index = 0; index < channels[0].size(); ++index) {
+        Halves rays_texel = {};
+        Halves own_texel = {};
+        std::memcpy(rays_texel.data(), &rays[index * 8], 8);
+        std::memcpy(own_texel.data(), &own[index * 8], 8);
+        const auto value = [](uint16_t half) { return DirectX::PackedVector::XMConvertHalfToFloat(half); };
+        if (is_banner(index) && !(water && is_left(index))) {
+          bool holds = true;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            holds = holds && std::abs(value(own_texel[channel]) - mixed[channel]) <= 2e-3 && std::abs(value(rays_texel[channel]) - 0.0001f) <= 1e-6f;
+          }
+          misses[0] += holds ? 0 : 1;
+        } else {
+          misses[1] += (own_texel == rays_texel && value(own_texel[3]) == 1.f) ? 0 : 1;
+        }
+      }
+      return misses;
+    };
+    const auto report = [&](const char* when, const std::array<size_t, 2>& misses) {
+      std::printf("  E1 %s: %zu banner and %zu other pixels miss\n", when, misses[0], misses[1]);
+      CHECK("E1", misses[0] == 0 && misses[1] == 0);
+    };
+    present({.method = aa::Method::DLAA, .ray_reconstruction = true, .glow_guide = true});
+    upload();
+    clear();
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    report("the sun light draw", missed(false));
+    for (size_t index = 0; index < channels[0].size(); ++index) {
+      if (!is_left(index)) continue;
+      channels[1][index] = 0xFFFFFFFFu;
+      channels[2][index] = 0x40000000u;
+    }
+    upload();
+    clear();
+    context->PSSetShaderResources(0, 4, gbuffer.Bound().data());
+    aa::RewriteGuides(context.Get());
+    report("after the water", missed(true));
+    clear();
+    const uint64_t cleared = Digest(bridge.rr_diffuse_albedo.texture.Get(), 8);
+    reference();
+    CHECK("E1", Digest(bridge.rr_diffuse_albedo.texture.Get(), 8) == cleared);
+    context->ClearState();
+    bridge.rr_diffuse_albedo = {};
+    runtime.objects.rr_guides = own_shader;
   }
 
   // S1, S2: the marks.
