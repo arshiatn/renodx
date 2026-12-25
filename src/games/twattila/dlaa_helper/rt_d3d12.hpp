@@ -5337,7 +5337,8 @@ class RtScene12 {
     const bool offset_set = offset_switch.has_value();
     const uint32_t offset = offset_switch.value_or(0u);
     // RENODX_TW_PLAY_HOLD_OUTPUTS=1 (with RENODX_TW_PLAY_OUTPUTS=1): the held frames dumped too, named by the frame after the
-    // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter).
+    // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter). 2: the
+    // reflections request's too.
     std::array<wchar_t, 16> hold_outputs_value = {};
     const bool hold_outputs =
         GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
@@ -5409,6 +5410,7 @@ class RtScene12 {
     }
     recording_.outputs = form;
     recording_.bounce_only = hold_outputs;
+    recording_.reflections_kept = hold_outputs && _wtoi(hold_outputs_value.data()) == 2;
     recording_.ambient_only = hold_ambient;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
@@ -5557,7 +5559,7 @@ class RtScene12 {
     const std::string held_report =
         ((hold != 0 || hold_outputs)
              ? std::format(", the last frame held {} times{}", hold,
-                           hold_outputs ? " (bounce outputs kept)" : (hold_last ? " (the last held one dumped)" : ""))
+                           hold_outputs ? (recording_.reflections_kept ? " (bounce and reflection outputs kept)" : " (bounce outputs kept)") : (hold_last ? " (the last held one dumped)" : ""))
              : std::string())
         + (hold_ambient ? " (the trace's ambient alone kept)" : "");
     std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
@@ -21828,6 +21830,7 @@ class RtScene12 {
     std::vector<std::pair<std::string, uint64_t>> hashes;
     uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
+    bool reflections_kept = false;  // with bounce_only: the reflections requests' too (RENODX_TW_PLAY_HOLD_OUTPUTS=2)
     bool skipped = false;      // this frame's outputs left out (RENODX_TW_PLAY_STEPS: not a step's last)
     bool ambient_only = false;  // only the trace requests' `ambient` written (RENODX_TW_PLAY_HOLD_AMBIENT)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
@@ -23490,7 +23493,9 @@ class RtScene12 {
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
     // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
     // RENODX_TW_PLAY_HOLD_AMBIENT's: the trace's file, its `ambient` alone.
-    const bool outputs_kept = !recording_.skipped && (recording_.ambient_only ? (request == 1) : (!recording_.bounce_only || request == 2));
+    const bool outputs_kept = !recording_.skipped
+                              && (recording_.ambient_only ? (request == 1)
+                                                          : (!recording_.bounce_only || request == 2 || (recording_.reflections_kept && request == 3)));
     for (const RecordedResource& resource : RecordedResources()) {
       if (outputs_kept && (!recording_.ambient_only || std::string_view(resource.name) == "ambient")
           && (resource.written_by & (1u << request)) != 0 && *resource.member
