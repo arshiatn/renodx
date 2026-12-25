@@ -1,7 +1,8 @@
 // Rarer Objects in the Rays (on in the 64-bit Attila since revision 9) through the real page (graphics_page.hpp Apply), ClearSavedRows as addon.cpp
 // calls it and the settings' own load, over a fake ReShade.ini in this process. 64-bit: a new player has it on; a saved Off or On of an older revision
 // (or of none) is cleared once from all three presets, so it is on; an Off chosen after that stays; Reset and both preset buttons turn it on. 32-bit: off,
-// a saved value stays, no revision is written, the buttons turn it off as before. FAULT_NO_CLEAR (run.ps1's control): the clear left out, must fail.
+// a saved value stays, no revision is written, the buttons turn it off as before. run.ps1's controls, must fail: FAULT_NO_CLEAR (the clear left out),
+// FAULT_LATE_DEFAULT (the row's default raised after the page took its defaults, as Troy, Pharaoh and Warhammer did: the buttons write 0).
 // The exit code is the failures' count.
 #define ImTextureID ImU64
 
@@ -79,8 +80,17 @@ static void Start(bool attila64) {
   bindings.ssr_hierarchical = &others[2];
   bindings.every_row = false;
   bindings.rays_untraced_casters = &row;
-  bindings.untraced_casters_on = attila64;
+#ifdef FAULT_LATE_DEFAULT
+  row = 0.f;
+#endif
   page::Apply(rows, bindings);
+#ifdef FAULT_LATE_DEFAULT
+  for (auto* setting : *rows) {
+    if (attila64 && setting->key == ROW) {
+      setting->default_value = 1.f;
+    }
+  }
+#endif
   if (attila64) {
     page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, REVISION);
     page::ClearSavedRows(6, {"FatigueMemo"}, REVISION);

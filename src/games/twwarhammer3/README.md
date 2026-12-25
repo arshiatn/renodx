@@ -1,5 +1,33 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Fix round (2026-12-24; built only, not run in game)
+
+- Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved
+  for the rays no longer coarsens the game's own sun shadows (also with the game's anti-aliasing not on TAA, where no ray runs), and
+  8192 no longer takes 1.5 GB under the rays.
+- Fixed: **Reset, Recommended and SDR** on HDR & Effects also put Video Dithering back, and leave Reflection Quality, a row of the
+  Graphics page, alone. Reset puts the four particle rows back too.
+- Fixed: **below 100 % with DLSS Input after the tone mapper** the picture is no longer stretched while the helper warms up or opens:
+  the game's own upscale stays until it answers.
+- Fixed: **Particles at Half Resolution** no longer loses smoke where the game draws no half-size layer.
+- Fixed: another display size with the same render size takes the right texture sharpness; Ray Reconstruction's colour copies (66 MB
+  at 4K) go when the upscaler is turned off.
+
+### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
+
+- Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;
+  now it writes its own (also while the unit is marked or fades), from last frame's place and pose, which the game keeps beside
+  this frame's. NVIDIA's way (Donut's G-buffer pass). Part of Object Motion Vectors (on by default). To see it: a unit with its banner marching past a still
+  camera. `test/tw_warhammer3_shaders -Part motion` holds it against the game's own draw of last frame.
+- Fixed: **the High Elf sea elemental's body, the liquid in the Cauldron of Blood and the skulls on the Khorne ram no longer smear.**
+  Their waves and shaking counted as movement whole, every frame, even on a figure that stands still; now only what changed since
+  the last frame does.
+- Fixed: **the liquid in Isabella von Carstein's chalice** moves with her hand for DLSS, FSR and XeSS; it had only the camera's motion.
+- Fixed: **weapons and props of a marked unit** keep their motion; it was lost while the outline was on.
+- Fixed: **whatever was behind the camera one frame earlier** (a fast turn, a jump of the camera) gets no motion for that frame; the
+  game gave DLSS, FSR and XeSS a mirrored one, for the ground and buildings and for everything that moves (NVIDIA's rule, Donut).
+  Part of Object Motion Vectors.
+
 ### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
 
 - Fixed: **the guide holds the blur alone.** The game's first depth of field pass also moves the picture by the heat haze over fires;
@@ -68,6 +96,12 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, the
+  game could freeze there. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: **Reset** also resets the four rows for half-size particles and particle trails. SDR, Recommended and preset Off leave
+  them as you set them.
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
@@ -121,7 +155,7 @@
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
-- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+- New: Torch Shadow Sampling: NVIDIA (default) or Gradient (the older pattern). The row is gone since 2026-12-18: NVIDIA's alone.
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
@@ -696,7 +730,7 @@ Graphics 1 of 2, Upscaling's More Options, with Ray Reconstruction on. All off, 
 - **Ambient occlusion below 100%, fixed, run in game** (replay and campaign, started at 50%, against 100%, one view each): GT-VBAO's depth now comes from the game's sweep, as the downsample it read stops below about 2/3 scale (a frozen depth); its settings reach it at b10 (it had them by luck at 100%, and read radius 0 at 50%: flat white). The AO filter and Ray-Traced AO read the game's AO where its sun draws read it, and the sun reads their textures one to one: the filter darkened the right and bottom third (cells 0.76, now 1.0 to 1.1), RTAO lay 1.5x off. Game's SSAO was right at 50% already: Debug View 8 correlates 0.986 with 100%.
 - **Debug View's Screen-Space AO** works in WH3: what the sun draws read, the game's under RTAO. Troy, Pharaoh, Warhammer I and II: still magenta, nothing changed there.
 - **Object Motion Vectors, default On, run in game** (replay paused and live, siege, Morathi's, skaven benchmarks, campaign): what the game leaves out of its velocity now tells the upscaler how it moves: glowing, dissolving and iridescent weapons and props on moving units, and whatever sways by time on a zero previous position (capture flags, wind planes, tentacles, baked animation, VFX meshes). The draw itself writes it, as the game's own moving meshes do: no redraw, no table. Row Off: the game's bytes. Paused against Off: 0.004 of an 8-bit step over the view. Cost: 21.55 to 21.64 ms (0.4%).
-  - Unit banners here don't sway (a test with time pushed far gave them no motion, a small flag beside them did), and they keep no last position: a marching unit's banner still has only the camera's motion. Not done: bones or rows with sway (banners by wind, liquid): drawn in no trace.
+  - Unit banners here don't sway (a test with time pushed far gave them no motion, a small flag beside them did), and they keep no last position: a marching unit's banner still has only the camera's motion (cured 2026-12-24, above). Not done: bones or rows with sway (banners by wind, liquid): drawn in no trace.
   - **Water Motion (Experimental, off):** the fill's camera motion at the water's depth, not the riverbed's: traces show the water writing the depth after the fill's copy of it. No pan reached water on screen in 3 tries: not seen, only that nothing breaks with it on in 7 runs.
 - **Upscaling Mode, live, run in game** (replay, by the test hook; FSR, XeSS too): Game's (default), DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Performance, Custom. The row writes the one float the menu's slider sets, found by the code that uses it, no exe patch; found nothing, the row hides. Sizes are whole in both of the game's roundings (2960x1665, 2560x1440, 2224x1251, 1920x1080, 1280x720 at 4K; Custom in steps of the display's aspect). One new size: one frame of the game's TAA, its first in a session; a size used before: none, and frame generation stays up either way. Custom 1 to 100%: whole picture down to 1% (32x18), no refusal. The game's slider loses while a mode is on.
   - **Quit at a mode:** the game copies the scale to its preference before its device goes and writes the file a second after. The addon puts the old value (`UpscalingGameScale` in ReShade.ini) in that preference at `destroy_device`, by the method the game's load path calls, only if it agreed with the live float before any write. Run: quit at Performance, file `gfx_resolution_scale 1`.

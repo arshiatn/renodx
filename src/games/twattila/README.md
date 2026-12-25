@@ -7,6 +7,14 @@
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
   with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more (the
+  helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as

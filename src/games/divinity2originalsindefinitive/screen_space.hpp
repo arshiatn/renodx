@@ -362,6 +362,16 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   ++state.frame;
   state.normals.Reset();
   state.per_view.Reset();
+  // GT-VBGI's and Bend's textures let go while they are off (made again when turned on).
+  if (!state.device) return;
+  if (!internal::BounceWanted()) {
+    talesofarise::ue_light_bounce::Release(state.device.Get());
+    state.scene.Reset();
+    state.scene_view.Reset();
+  }
+  if (!internal::ShadowsWanted()) {
+    talesofarise::ue_screen_space_shadows::Release(state.device.Get());
+  }
 }
 
 // The game's `device` is going away: the objects on it with it.

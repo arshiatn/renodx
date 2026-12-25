@@ -75,7 +75,8 @@
 //    and forced fog all partial): Fog Strength 1 equals the game's bytes (colour and opacity); 0.5 halves the opacity and
 //    keeps the colour. CONTROL: Fog Strength 0.5 differs from the game's opacity. Fog Shadows (rt_fog.hlsli): t43 1 the
 //    unbound picture bit for bit; t43 0 the game's bytes with the sun colour x 0.35 (the shade the fog keeps); t44 adds the
-//    torches' light to the colour alone. CONTROL: t43 0 differs from unbound.
+//    torches' light to the colour alone. CONTROL: t43 0 differs from unbound. battlefog01 (the game's MSAA, 722FC32C) the same
+//    way on every sample of a 4x target and depth, Fog & Sky Smoothing too. CONTROL: the first sample's depth for all differs.
 // 17. The battle markers (shaders/markersbattle00-02, the build's embed/*.cso; the game's indicator BE4DA4FD and fire arc
 //    BC6922CE drawn in ATN's traces, deployment E986765E in none) over 8 x 8 pixels, their constants by name (g_hdr_on 1),
 //    a varied indicator texture (some texels below the alpha test), depth and distance: Unit/Building Indicator Brightness
@@ -3579,18 +3580,74 @@ static void TestAoAlone(const std::string& games, const std::string& dump) {
               alone, texels, control, in_place, texels, kept, texels, multiplied_control, red_only, follows);
 }
 
+// An 8 x 8 4x multisampled texture's samples (its view as `format`: R32G32B32A32 float or uint, or R32 float for a depth
+// buffer), sample by sample: pixel (x, y)'s sample s at (4x + s, y) of a 32 x 8 copy, the bits kept.
+static std::vector<Float4> ReadSamples(ID3D11Texture2D* texture, DXGI_FORMAT format) {
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (FAILED(device->CreateShaderResourceView(texture, &view_desc, view.GetAddressOf()))) return {};
+  const char* type = (format == DXGI_FORMAT_R32_FLOAT) ? "float" : (format == DXGI_FORMAT_R32G32B32A32_FLOAT) ? "float4" : "uint4";
+  const std::string source = std::format("Texture2DMS<{}> t : register(t0); float4 main(float4 p : SV_Position) : SV_Target {{"
+                                         " const uint2 q = uint2(p.xy); return asfloat(asuint(float4(0, 0, 0, 0)) | asuint(t.Load(int2(q.x / 4, q.y), q.x % 4))); }}",
+                                         type);
+  const auto code = CompileText(source, "samples", "main", "ps_5_0");
+  ComPtr<ID3D11PixelShader> shader;
+  if (!code || FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()))) return {};
+  const auto copy = Texture(32, 8, nullptr, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  device->CreateRenderTargetView(copy.Get(), nullptr, rtv.GetAddressOf());
+  context->VSSetShader(full_screen.Get(), nullptr, 0);
+  context->PSSetShader(shader.Get(), nullptr, 0);
+  context->PSSetShaderResources(0, 1, view.GetAddressOf());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  const D3D11_VIEWPORT viewport = {.Width = 32.f, .Height = 8.f, .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+  context->Draw(3, 0);
+  context->ClearState();
+  return Read(copy.Get());
+}
+
+// An 8 x 8 4x multisampled 32-bit float texture drawn at sample frequency by `source` (null: not drawn).
+static ComPtr<ID3D11Texture2D> SampledTarget(const char* source, ID3D11RenderTargetView** target_view) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 8, .Height = 8, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11RenderTargetView> view;
+  device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
+  device->CreateRenderTargetView(texture.Get(), nullptr, view.GetAddressOf());
+  if (source != nullptr) {
+    const auto code = CompileText(source, "sampled target", "main", "ps_5_0");
+    ComPtr<ID3D11PixelShader> shader;
+    device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf());
+    context->VSSetShader(full_screen.Get(), nullptr, 0);
+    context->PSSetShader(shader.Get(), nullptr, 0);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D11_VIEWPORT viewport = {.Width = 8.f, .Height = 8.f, .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, view.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+  }
+  if (target_view != nullptr) *target_view = view.Detach();
+  return texture;
+}
+
 // What the battle fog's draw binds besides the game's constants (part 16).
 struct FogScene {
   float strength = 1.f;     // SI.fog_strength
   float sun_scale = 1.f;    // sun_colour x this
   float sun_shadow = -1.f;  // t43, the sun's visibility in the fog (< 0: unbound)
   float lights = -1.f;      // t44, the torches' light in the fog, every channel (< 0: unbound); b9's glow 1 with it
+  float smooth = 0.f;       // SI.sky_smooth (its strength 1)
 };
 
 // A battle fog pixel shader's bytes (`code`) drawn over 8 x 8 pixels, its constants by name as the game's bytes (`game`)
 // name them: world = (4 x ndc x, 2 x ndc y, 16 x depth) (inv_view_projection's registers), depth 0.1 - 0.9 by pixel, the
 // camera at (0, 1, -12); the fog 0 - 3 m high, its distance, clear distance (40 m) and forced fog (20 - 200 m) partial there;
-// sun (0.3, -0.8, 0.5), colour (300, 280, 250), g_hdr_on 1; the sky cube's faces each their own colour.
+// sun (0.3, -0.8, 0.5), colour (300, 280, 250), g_hdr_on 1; the sky cube's faces each their own colour. Where `game` reads a
+// multisampled depth: every sample's its own, the target 4x too, its samples as ReadSamples (4 a pixel).
 static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<const uint8_t> game, const FogScene& scene) {
   ComPtr<ID3D11PixelShader> shader;
   if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return {};
@@ -3620,6 +3677,17 @@ static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<cons
   std::vector<ComPtr<ID3D11Buffer>> buffers;
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
+  // Drawn before the fog's own bindings (its draw ends with the state cleared).
+  ComPtr<ID3D11Texture2D> sampled_depth;
+  for (UINT index = 0; index < desc.BoundResources; ++index) {
+    D3D11_SHADER_INPUT_BIND_DESC bind = {};
+    reflection->GetResourceBindingDesc(index, &bind);
+    if (bind.Type == D3D_SIT_TEXTURE && bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) {
+      sampled_depth = SampledTarget("float4 main(float4 p : SV_Position, uint s : SV_SampleIndex) : SV_Target {"
+                                    " return 0.1 + 0.8 * (((uint(p.x) + 8 * uint(p.y)) * 37 + s * 19) % 64) / 63.0; }",
+                                    nullptr);
+    }
+  }
   for (UINT index = 0; index < desc.ConstantBuffers; ++index) {
     auto* buffer = reflection->GetConstantBufferByIndex(index);
     D3D11_SHADER_BUFFER_DESC buffer_desc = {};
@@ -3641,6 +3709,8 @@ static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<cons
   }
   ShaderInjectData injection = {};
   injection.fog_strength = scene.strength;
+  injection.sky_smooth = scene.smooth;
+  injection.sky_smooth_strength = 1.f;
   std::vector<uint8_t> injection_bytes((sizeof(injection) + 15) & ~size_t{15});
   std::memcpy(injection_bytes.data(), &injection, sizeof(injection));
   buffers.push_back(Constants(injection_bytes.data(), static_cast<UINT>(injection_bytes.size())));
@@ -3677,6 +3747,9 @@ static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<cons
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
   device->CreateShaderResourceView(cube.Get(), nullptr, views[0].GetAddressOf());
   views[1] = View(8, 8, depths);
+  if (sampled_depth) {
+    device->CreateShaderResourceView(sampled_depth.Get(), nullptr, views[1].ReleaseAndGetAddressOf());
+  }
   ComPtr<ID3D11SamplerState> sampler;
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -3689,9 +3762,14 @@ static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<cons
       context->PSSetShaderResources(bind.BindPoint, 1, views[(bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) ? 0 : 1].GetAddressOf());
     }
   }
-  const auto target = Texture(8, 8, nullptr, D3D11_BIND_RENDER_TARGET);
   ComPtr<ID3D11RenderTargetView> rtv;
-  device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf());
+  ComPtr<ID3D11Texture2D> target;
+  if (sampled_depth) {
+    target = SampledTarget(nullptr, rtv.GetAddressOf());
+  } else {
+    target = Texture(8, 8, nullptr, D3D11_BIND_RENDER_TARGET);
+    device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf());
+  }
   context->VSSetShader(full_screen.Get(), nullptr, 0);
   context->PSSetShader(shader.Get(), nullptr, 0);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3700,6 +3778,7 @@ static std::vector<Float4> DrawFog(std::span<const uint8_t> code, std::span<cons
   context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
   context->Draw(3, 0);
   context->ClearState();
+  if (sampled_depth) return ReadSamples(target.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT);
   return Read(target.Get());
 }
 
@@ -3763,6 +3842,53 @@ static void TestFog(const std::string& root, const std::string& dump) {
               lit_same, shade_misses, light_misses, shade_control);
 }
 
+// Part 16's last: battlefog01 (722FC32C) on every sample of an 8 x 8 4x multisampled target and depth.
+static void TestSampledFog(const std::string& root, const std::string& dump) {
+  const auto game = GameBytes(dump, 0x722FC32C);
+  const auto ours = Bytes(root + "/build/twwarhammer.include/embed/0x722FC32C.cso");
+  const std::string name = root + "/src/games/twwarhammer/shaders/battlefog00_0xE684D54E.ps_4_0.hlsl";
+  const D3D_SHADER_MACRO per_sample[] = {{"FOG_PER_SAMPLE", "1"}, {nullptr, nullptr}};
+  const auto first_code = CompileText(Without(ReadText(name), "sample_index).x", "0).x"), name, "main", "ps_4_1", per_sample);
+  const auto* first_bytes = static_cast<const uint8_t*>(first_code->GetBufferPointer());
+  const auto expected = DrawFog(game, game, {});
+  const auto got = DrawFog(ours, game, {});
+  const auto half = DrawFog(ours, game, {.strength = 0.5f});
+  const auto smoothed = DrawFog(ours, game, {.smooth = 2.f});
+  const auto first_sample = DrawFog({first_bytes, first_code->GetBufferSize()}, game, {});
+  const bool drawn = expected.size() == 256 && got.size() == 256 && half.size() == 256 && smoothed.size() == 256 && first_sample.size() == 256;
+  CHECK(drawn, "fog with MSAA: the draws");
+  if (!drawn) return;
+  int misses = 0;
+  int partial = 0;
+  int apart = 0;
+  int halved = 0;
+  int smooth = 0;
+  int control = 0;
+  float largest = 0.f;
+  for (size_t sample = 0; sample < 256; ++sample) {
+    bool first_differs = false;
+    for (size_t channel = 0; channel < 4; ++channel) {
+      largest = std::max(largest, std::fabs(expected[sample][channel] - got[sample][channel]));
+      misses += Near(expected[sample][channel], got[sample][channel], 2e-6f) ? 0 : 1;
+      first_differs |= !Near(first_sample[sample][channel], expected[sample][channel], 1e-3f);
+    }
+    partial += (expected[sample][3] > 0.05f && expected[sample][3] < 0.95f) ? 1 : 0;
+    apart += (sample % 4 != 0 && !Near(expected[sample][3], expected[sample - (sample % 4)][3], 1e-3f)) ? 1 : 0;
+    halved += (Near(half[sample][3], got[sample][3] * 0.5f, 1e-6f) && half[sample][0] == got[sample][0] && half[sample][1] == got[sample][1] &&
+               half[sample][2] == got[sample][2])
+                  ? 1
+                  : 0;
+    smooth += (smoothed[sample][3] == got[sample][3] && !Near(smoothed[sample][0], got[sample][0], 1e-4f)) ? 1 : 0;
+    control += first_differs ? 1 : 0;
+  }
+  CHECK(misses == 0 && partial >= 64 && apart >= 64 && halved == 256 && smooth > 0 && control >= 64,
+        "fog with MSAA: %d misses, %d partial, %d apart, %d halved, %d smoothed, CONTROL %d", misses, partial, apart, halved, smooth, control);
+  std::printf("fog with MSAA: battlefog01 against 722FC32C, 256 samples x 4, %d misses (largest %.3g), %d partly fogged, %d unlike their pixel's "
+              "first sample; Fog Strength 0.5: %d of 256 halved, colour kept; Fog & Sky Smoothing: %d colours change, opacity kept; CONTROL the "
+              "first sample's depth for all: %d differ\n",
+              misses, largest, partial, apart, halved, smooth, control);
+}
+
 // Every constant of `game`'s buffers (by its reflection) at slots by name: 0.25 + 0.01 x (its float's index mod 50), then the
 // camera 30 m below the grass (the pixel shaders' facing term: their surface's normal points down), 4 samples, `grass_lod` for
 // g_inv_lod_distance. One buffer per slot (slot 8: `scale`).
@@ -3797,34 +3923,6 @@ static std::vector<ComPtr<ID3D11Buffer>> GrassConstants(std::span<const uint8_t>
   const std::array<float, 4> cb8 = {scale, 0.f, 0.f, 0.f};
   slots[8] = Constants(cb8.data(), 16);
   return slots;
-}
-
-// An 8 x 8 4x multisampled texture's samples (its view as `format`: R32G32B32A32 float or uint, or R32 float for a depth
-// buffer), sample by sample: pixel (x, y)'s sample s at (4x + s, y) of a 32 x 8 copy, the bits kept.
-static std::vector<Float4> ReadSamples(ID3D11Texture2D* texture, DXGI_FORMAT format) {
-  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS};
-  ComPtr<ID3D11ShaderResourceView> view;
-  if (FAILED(device->CreateShaderResourceView(texture, &view_desc, view.GetAddressOf()))) return {};
-  const char* type = (format == DXGI_FORMAT_R32_FLOAT) ? "float" : (format == DXGI_FORMAT_R32G32B32A32_FLOAT) ? "float4" : "uint4";
-  const std::string source = std::format("Texture2DMS<{}> t : register(t0); float4 main(float4 p : SV_Position) : SV_Target {{"
-                                         " const uint2 q = uint2(p.xy); return asfloat(asuint(float4(0, 0, 0, 0)) | asuint(t.Load(int2(q.x / 4, q.y), q.x % 4))); }}",
-                                         type);
-  const auto code = CompileText(source, "samples", "main", "ps_5_0");
-  ComPtr<ID3D11PixelShader> shader;
-  if (!code || FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf()))) return {};
-  const auto copy = Texture(32, 8, nullptr, D3D11_BIND_RENDER_TARGET);
-  ComPtr<ID3D11RenderTargetView> rtv;
-  device->CreateRenderTargetView(copy.Get(), nullptr, rtv.GetAddressOf());
-  context->VSSetShader(full_screen.Get(), nullptr, 0);
-  context->PSSetShader(shader.Get(), nullptr, 0);
-  context->PSSetShaderResources(0, 1, view.GetAddressOf());
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  const D3D11_VIEWPORT viewport = {.Width = 32.f, .Height = 8.f, .MaxDepth = 1.f};
-  context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-  context->Draw(3, 0);
-  context->ClearState();
-  return Read(copy.Get());
 }
 
 // A grass pixel shader's bytes (`code`) over 8 x 8 pixels: its inputs from a vertex shader made to `game`'s input signature
@@ -6018,7 +6116,7 @@ int main(int argc, char** argv) {
       {13, [&] { TestCutOuts(argv[1], argv[2], "twwarhammer", 8), TestCutOuts(argv[1], argv[3], "twwarhammer2", 12); }},
       {14, [&] { TestReflectionInputs(games, argv[2]); }},
       {15, [&] { TestAoAlone(games, argv[2]); }},
-      {16, [&] { TestFog(argv[1], argv[2]); }},
+      {16, [&] { TestFog(argv[1], argv[2]), TestSampledFog(argv[1], argv[2]); }},
       {17, [&] { TestMarkers(argv[1], argv[2]); }},
       {18, [&] { TestGrassHeight(argv[1], argv[2]); }},
       {19, [&] { TestWaterPass(games, argv[2]); }},

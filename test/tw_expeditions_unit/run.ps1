@@ -29,7 +29,7 @@ $detours = Join-Path $external 'Detours\lib.X64\detours.lib'
 if (-not (Test-Path -LiteralPath $detours)) { throw "No ${detours}: build the $Game target first" }
 $libraries = @('d3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib', 'advapi32.lib', 'ole32.lib', 'shell32.lib', $detours)
 $names = Get-ChildItem -LiteralPath (Join-Path $source 'tests') -Filter '*.cpp' | ForEach-Object { $_.BaseName }
-if ($Tests) { $names = Get-PartNames $Tests $names } else { $names = $names | Where-Object { $_ -ne 'nrd_runs' } }  # needs the helper beside its exe: by hand (its header)
+if ($Tests) { $names = Get-PartNames $Tests $names } else { $names = $names | Where-Object { $_ -notin 'nrd_runs', 'asked_sizes' } }  # they need the helper beside its exe: by hand (its header)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $lockLoaded = -not $NoLock -and -not $CompileOnly -and (Test-Path -LiteralPath $lockModule)
 if ($lockLoaded) { Import-Module $lockModule -Force }
@@ -38,7 +38,7 @@ foreach ($name in $names) {
   $exe = Join-Path $testBuild "$name.exe"
   if (-not $RunOnly) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /MTd /DWIN32=1 /D_WINDOWS /D_DEBUG /D_ITERATOR_DEBUG_LEVEL=0 `
-        /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
+        /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link /STACK:8388608 @libraries  # without optimisation dlaa_bridge.hpp's Start keeps a whole Shared (1.1 MB) on the stack
     if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
   }
   if ($CompileOnly) { "Compiled $name"; continue }

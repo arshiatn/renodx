@@ -968,7 +968,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Target highlight peak in nits. The final HDR composite is limited to this value.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = []() { return HasHDRScene() && IsHdrOutput(); },
       },
@@ -1336,7 +1336,7 @@ void ConfigureAddon() {
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = []() { ApplyDefaultLook(0.f); },
         .first_start_key = "rendering_mode",
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = []() { ApplyDefaultLook(4.f); },
         .log_name = "[R.U.S.E.]",
     });
     settings.push_back(setting);

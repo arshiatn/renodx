@@ -189,6 +189,7 @@ void ApplyResetPreset() {
       {"v31_highlight_hue_shift", 0.13f},
       {"v31_highlight_saturation_shift", 0.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
 }
@@ -1309,6 +1310,10 @@ float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float shadow_map_size = 0.f;  // the game's sizes x 2^this (graphics_hooks.hpp shadow_map)
 float shadow_cascades_row = 0.f;  // Two Shadow Cascades Under Rays (graphics_hooks.hpp shadow_map)
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), two cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 float shadow_pass_row = 0.f;  // Skip the Game's Shadow Map Work (twattila/shadow_pass.hpp)
 tw::engine_tweaks::Option dead_units;
 tw::engine_tweaks::Option unit_animation;  // shared pose
@@ -1781,7 +1786,8 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 void OnInitDevice(reshade::api::device*) {
   twattila::graphics_hooks::shadow_map::Install(
       std::exp2(shadow_map_size),
-      shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).shadows_only);
+      shadow_cascades_row != 0.f && rays_shadow_the_sun
+          && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).shadows_only);
 }
 
 void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain, const reshade::api::rect*,
@@ -1820,11 +1826,17 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  aa_settings.camera_cut = true;  // the AO, reflection, Light Bounce and particle histories start again on a camera cut under every method
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  aa_settings.linear_frame = IsHDRMode();  // as Attila's: t00 writes linear in the HDR modes (aaf_ 11-26); SDR as before
+  // As Attila's: t00 writes linear in every mode; SDR as before for the temporal methods (aaf_ 11-26), not for SMAA and CMAA2.
+  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
@@ -1840,7 +1852,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
                                 object_detail.scale);
   tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, twattila::engine_code::ModelDetailStatus(object_detail.scale), &graphics_found,
                             graphics_status);
-  twattila::graphics_hooks::shadow_map::Set(std::exp2(shadow_map_size), shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  twattila::graphics_hooks::shadow_map::Set(std::exp2(shadow_map_size), shadow_cascades_row != 0.f && rays_shadow_the_sun && rt_settings.shadows_only);
   twattila::graphics_hooks::Update(
       {
           .unit_detail = {unit_detail[0].scale, unit_detail[1].scale, unit_detail[2].scale, unit_detail[3].scale},
@@ -2033,7 +2045,7 @@ void ConfigureAddon() {
           .label = "MAX",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting at its maximum. Heavy.",
+          .tooltip = "Distances, animation, reflections and Shadow Map Size at their maximum; grass and tests stay. Heavy.",
           .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },
       },
       new renodx::utils::settings::Setting{
@@ -2097,7 +2109,7 @@ void ConfigureAddon() {
       },
       unit_distance(0, "GraphicsUnitDetailSmall", "Unit Detail: Foot Soldiers", "foot soldiers"),
       unit_distance(1, "GraphicsUnitDetailMedium", "Unit Detail: Cavalry", "cavalry"),
-      unit_distance(2, "GraphicsUnitDetailLarge", "Unit Detail: Elephants", "elephants and other large units"),
+      unit_distance(2, "GraphicsUnitDetailLarge", "Unit Detail: Large Units", "large units"),
       unit_distance(3, "GraphicsUnitDetailHuge", "Unit Detail: Artillery", "artillery and other huge units"),
       tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
                                 "Where dead soldiers turn into flat sprites, x the living ones' distance.\n"
@@ -2277,7 +2289,7 @@ void ConfigureAddon() {
       .default_value = 1.f,
       .label = "Water Clarity",
       .section = twattila::feature_settings::AA_SECTION,
-      .tooltip = "How far you see into rivers and lakes in battles. 1: the game's; higher: clearer water.",
+      .tooltip = "How far you see into rivers, lakes and the sea. 1: the game's; higher: clearer water.",
       .min = 0.25f,
       .max = 16.f,
       .format = "%.2f",
@@ -2490,6 +2502,8 @@ bool AttachAddon() {
     }
     reshade::set_config_value(nullptr, "renodx", "SettingsRevision", SETTINGS_REVISION);
   }
+
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
 
   // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);

@@ -1,8 +1,7 @@
-// Divinity: Original Sin EE's replaced passes besides the tone map (bloom, god rays, UI, FXAA, SMAA, vignette, fog of
-// war, outlines, fire, candles, lights, the exe's colour shader) on the GPU, Vanilla exact: in Rendering Mode SDR (Native)
-// each add-on shader gives the game's own bytes' picture, and a deliberately wrong copy of it (o0.x * 0.99 + 0.004 at its end,
-// written by run.ps1) must not. The light passes (point and spot, plain and shadowed): their Player / Local Light
-// Intensity row at 2 in HDR gives twice the game's light. The tone map has its own test (test/tw_divinity1).
+// Divinity: Original Sin EE's replaced passes besides the tone map (bloom, depth of field, vignette, UI, SMAA's edges, the sun
+// shadows' filter) on the GPU, Vanilla exact: in Rendering Mode SDR each add-on shader gives the game's own bytes' picture, and
+// a deliberately wrong copy of it (its output * 0.99 + 0.004, written by run.ps1) must not. The tone map has its own test
+// (test/tw_divinity1).
 // Inputs as the game's shader declares them (its reflection, the game's shaders ship it): every 2D texture a 3840 x 2160
 // screen buffer, but game data at the game's size (a line's t<slot>=<width>x<height>: SMAA's area / search textures,
 // the PCSS cascade atlas; cube and array shadow maps 64 x 64), all of fixed noise (0 - 1 for passes after the tone map,
@@ -15,8 +14,11 @@
 // (refactoringAllowed set in the game's and ours, as they ship): a gap there is a real one in our shader (godsrays
 // 0x940951FA's 0.00262 at 4K was our DXBC's float tap counter and multiply position, R-661). Printed only, a
 // diagnostic: both with the flag cleared ("as written", R-649a).
-// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]
-// [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. A line's cb<slot> files (floats, whitespace
+// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [soft] [cut] [camera] [cb<slot>=<file> ...]
+// [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. cut: the game's pass read an 8-bit picture, the add-on's
+// reads the same one uncut: the game's bytes get the inputs cut at 1, and on the uncut ones they must differ. camera: in the
+// fourth set TEXCOORD1 is the ray to the far plane and TEXCOORD2 the camera of that set's PerView (cb12), as the game draws a
+// full-screen pass that finds the place behind a pixel. A line's cb<slot> files (floats, whitespace
 // apart, zeros after them) are a fourth input set's constant buffers at those slots: values that reach a pass's branch
 // the noise does not.
 // Built with DIVINITY2 (test/tw_d2_passes/run.ps1): Divinity: Original Sin 2 DE's passes, its shader data (Rendering Mode
@@ -92,40 +94,35 @@ static divinity::ShaderInjectData VanillaInjection() {
           .sun_shadow_softness = 1.f};
 }
 
+#else
+// Rendering Mode SDR, every row at its default (addon.cpp).
+static divinity::ShaderInjectData VanillaInjection() {
+  return {
+      .peak_white_nits = 1000.f, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .swap_chain_encoding = 1.f,
+      .rendering_mode = RENDERING_MODE_SDR, .gamma_correction = 1.f, .hue_clip = 0.9f, .highlight_saturation_shift = 0.5f,
+      .bloom = 1.f, .vignette = 1.f, .depth_of_field = 1.f, .sun_shadow_softness = 1.f,
+  };
+}
+#endif
+
 // "soft" passes: twice the sun's light size.
 static divinity::ShaderInjectData ChangedInjection() {
   auto changed = VanillaInjection();
   changed.sun_shadow_softness = 2.f;
   return changed;
 }
-#else
-// Rendering Mode SDR (Native), every row at its default (addon.cpp).
-static divinity::ShaderInjectData VanillaInjection() {
-  return {
-      .peak_white_nits = 1000.f, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .swap_chain_encoding = 1.f,
-      .tonemap_type = 0.f, .vignette = 1.f, .bloom = 1.f, .godrays = 1.f, .ui = 1.f, .firehighlightmultiplier = 1.f,
-      .candlehighlightmultiplier = 1.f, .candlehighlightmultiplierpsycho = 1.f, .player_light_intensity = 1.f,
-      .local_light_intensity = 1.f, .exposure = 1.f, .highlights = 1.f, .shadows = 1.f, .cone_response_exponent = 1.f,
-      .contrast = 1.f, .purity_scale = 1.f, .brazier_boost_enabled = 0.f, .hue_clip = 0.7f, .v35_exposure = 1.f,
-      .v35_highlights = 1.f, .v35_shadows = 1.f, .v35_contrast = 1.f, .v35_highlight_contrast = 1.f,
-      .v35_shadow_contrast = 1.f, .v35_flare = 0.f, .v35_saturation = 1.f, .v35_dechroma = 0.f,
-      .v35_highlight_saturation = 1.f, .v35_roll_off = 1.f, .v35_gamut_compression = 1.f, .ext_hue_clip = 0.7f,
-      .sun_shadow_softness = 1.f,
-  };
-}
-
-// "row" passes: the light rows at 2 in HDR (Extended), the light passes' output doubles.
-static divinity::ShaderInjectData ChangedInjection() {
-  auto changed = VanillaInjection();
-  changed.tonemap_type = 3.f;
-  changed.player_light_intensity = 2.f;
-  changed.local_light_intensity = 2.f;
-  return changed;
-}
-#endif
 
 // A game-data texture's own size by slot (the manifest's t<slot>=<width>x<height>).
 using TextureSizes = std::map<UINT, std::pair<UINT, UINT>>;
+
+// What a manifest line says about its pass's inputs.
+struct Line {
+  std::map<UINT, std::vector<float>> fixed;  // the fourth set's constant buffers by slot
+  TextureSizes sizes;
+  bool soft = false;
+  bool cut = false;
+  bool camera = false;
+};
 
 // What one pass reads, made from the game's shader's reflection.
 struct Inputs {
@@ -146,9 +143,9 @@ static ComPtr<ID3D11Buffer> MakeConstants(const void* data, UINT bytes) {
   return buffer;
 }
 
-// `fixed`: constant buffers by slot from the manifest (null: noise in every one).
-static Inputs MakeInputs(const std::vector<char>& game_code, float range, float constant_scale, uint32_t seed,
-                         const std::map<UINT, std::vector<float>>* fixed, const TextureSizes& sizes) {
+// `fixed`: the line's own constant buffers (else noise in every one). `limit`: no texel above it.
+static Inputs MakeInputs(const std::vector<char>& game_code, const Line& line, float range, float limit, float constant_scale, uint32_t seed,
+                         bool fixed) {
   Inputs inputs;
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(game_code.data(), game_code.size(), IID_PPV_ARGS(&reflection)))) {
@@ -174,6 +171,20 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
     const std::string type = std::format("{}{}", (integer ? "nointerpolation uint" : "float"), (components > 1 ? std::to_string(components) : ""));
     outputs += std::format("{} v{} : {}{};\n", type, member, parameter.SemanticName, parameter.SemanticIndex);
     const std::string swizzle = std::string("xyzw").substr(0, components);
+    if (fixed && line.camera && parameter.SemanticIndex != 0) {
+      // global_View's rows are the camera's axes, global_ViewPos its place, global_ViewInfo.x its far plane.
+      const auto& view = line.fixed.at(12);
+      std::array<std::string, 3> axes;
+      for (size_t axis = 0; axis < 3; ++axis) axes[axis] = std::format("float3({}, {}, {})", view[axis * 4], view[axis * 4 + 1], view[axis * 4 + 2]);
+      if (parameter.SemanticIndex == 1) {
+        writes += std::format("o.v{} = {} * ({} * ((uv.x * 2.0 - 1.0) / {}) + {} * ((1.0 - uv.y * 2.0) / {}) + {});\n", member, view[13 * 4], axes[0],
+                              view[4 * 4], axes[1], view[5 * 4 + 1], axes[2]);
+      } else {
+        writes += std::format("o.v{} = float3({}, {}, {});\n", member, view[12 * 4], view[12 * 4 + 1], view[12 * 4 + 2]);
+      }
+      ++member;
+      continue;
+    }
     writes += std::format("o.v{} = ({})(float4(uv.x, uv.y, 1.0 - uv.x, uv.y * 0.5 + 0.25) * {:.3f} + {:.3f}).{};\n", member, type.substr(integer ? 16 : 0),
                           1.f + 0.37f * member, 0.05f * member, swizzle);
     ++member;
@@ -204,9 +215,9 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
         }
         const UINT slices = cube ? 6u : (array ? 4u : 1u);
         auto [width, height] = (cube || array) ? std::pair{SHADOW_MAP_SIZE, SHADOW_MAP_SIZE} : std::pair{SCREEN_WIDTH, SCREEN_HEIGHT};
-        if (const auto size = sizes.find(bind.BindPoint); size != sizes.end()) std::tie(width, height) = size->second;
+        if (const auto size = line.sizes.find(bind.BindPoint); size != line.sizes.end()) std::tie(width, height) = size->second;
         std::vector<float> texels(size_t{width} * height * 4 * slices);
-        for (float& texel : texels) texel = Noise(&state) * range;
+        for (float& texel : texels) texel = std::min(Noise(&state) * range, limit);
         std::vector<D3D11_SUBRESOURCE_DATA> init(slices);
         for (UINT slice = 0; slice < slices; ++slice) {
           init[slice] = {&texels[size_t{slice} * width * height * 4], static_cast<UINT>(width * 4 * sizeof(float)), 0};
@@ -232,7 +243,8 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
         break;
       }
       case D3D_SIT_SAMPLER: {
-        const bool point = name.find("Point") != std::string::npos;
+        // cut: between two texels the cut before and after the filter differ; the game's pass reads at their centres.
+        const bool point = line.cut || name.find("Point") != std::string::npos;
         const bool wrap = name.find("Wrap") != std::string::npos;
         const bool comparison = (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0;
         const auto address = wrap ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -251,8 +263,8 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
         reflection->GetConstantBufferByName(bind.Name)->GetDesc(&buffer_desc);
         std::vector<float> values(buffer_desc.Size / 4);
         for (float& value : values) value = Noise(&state) * constant_scale;
-        if (fixed != nullptr && fixed->contains(bind.BindPoint)) {
-          const auto& file_values = fixed->at(bind.BindPoint);
+        if (fixed && line.fixed.contains(bind.BindPoint)) {
+          const auto& file_values = line.fixed.at(bind.BindPoint);
           std::ranges::fill(values, 0.f);
           std::copy_n(file_values.begin(), std::min(file_values.size(), values.size()), values.begin());
         }
@@ -354,23 +366,24 @@ int main(int argc, char** argv) {
   };
   std::ifstream manifest(argv[1]);
   int passes = 0;
-  for (std::string line; std::getline(manifest, line);) {
-    std::istringstream fields(line);
-    std::string hash, stage, game_path, addon_path, mutant_path, row;
+  for (std::string text; std::getline(manifest, text);) {
+    std::istringstream fields(text);
+    std::string hash, stage, game_path, addon_path, mutant_path;
     if (!(fields >> hash >> stage >> game_path >> addon_path >> mutant_path)) continue;
-    std::map<UINT, std::vector<float>> fixed;
-    TextureSizes sizes;
+    Line line;
     for (std::string token; fields >> token;) {
       if (const size_t equals = token.find('='); token.starts_with("cb") && equals != std::string::npos) {
         std::ifstream values_file(token.substr(equals + 1));
-        auto& values = fixed[static_cast<UINT>(std::stoul(token.substr(2, equals - 2)))];
+        auto& values = line.fixed[static_cast<UINT>(std::stoul(token.substr(2, equals - 2)))];
         for (float value = 0.f; values_file >> value;) values.push_back(value);
         CHECK(!values.empty());
       } else if (const size_t by = token.find('x', equals); token.starts_with("t") && equals != std::string::npos && by != std::string::npos) {
-        sizes[static_cast<UINT>(std::stoul(token.substr(1, equals - 1)))] = {static_cast<UINT>(std::stoul(token.substr(equals + 1, by - equals - 1))),
+        line.sizes[static_cast<UINT>(std::stoul(token.substr(1, equals - 1)))] = {static_cast<UINT>(std::stoul(token.substr(equals + 1, by - equals - 1))),
                                                                               static_cast<UINT>(std::stoul(token.substr(by + 1)))};
       } else {
-        row = token;
+        line.soft |= token == "soft";
+        line.cut |= token == "cut";
+        line.camera |= token == "camera";
       }
     }
     const bool post = stage == "post";
@@ -383,7 +396,7 @@ int main(int argc, char** argv) {
     float worst = 0.f;
     float as_written_worst = 0.f;  // printed only: both programs with refactoringAllowed cleared
     float mutant_worst = 0.f;  // caught when any input set shows it (saturate hides it where a set's output is past 1)
-    float row_worst = 0.f;     // a light pass at its row's 2 against twice the game's light
+    float cut_change = 0.f;    // a cut pass: the game's bytes on the uncut inputs against the cut ones
     float soft_change = 0.f;   // a soft pass at Sun Shadow Softness 2 against the game's shadow
     bool flat = true;  // the game's output one value everywhere: these inputs reach one branch only
     std::string skipped;
@@ -392,33 +405,31 @@ int main(int argc, char** argv) {
     struct InputSet {
       uint32_t seed;
       float constant_scale;
-      const std::map<UINT, std::vector<float>>* fixed;
+      bool fixed;
     };
-    std::vector<InputSet> sets = {{0x1234567u, 1.f, nullptr}, {0x89ABCDEu, 1.f, nullptr}, {0x2468ACEu, 16.f, nullptr}};
-    if (!fixed.empty()) sets.push_back({0x13579BDu, 1.f, &fixed});
+    std::vector<InputSet> sets = {{0x1234567u, 1.f, false}, {0x89ABCDEu, 1.f, false}, {0x2468ACEu, 16.f, false}};
+    if (!line.fixed.empty()) sets.push_back({0x13579BDu, 1.f, true});
     for (const auto& set : sets) {
-      const Inputs inputs = MakeInputs(game_code, (post ? 1.f : 4.f), set.constant_scale,
-                                       set.seed ^ static_cast<uint32_t>(std::hash<std::string>{}(hash)), set.fixed, sizes);
+      const auto make_inputs = [&](float limit) {
+        return MakeInputs(game_code, line, (post ? 1.f : 4.f), limit, set.constant_scale,
+                          set.seed ^ static_cast<uint32_t>(std::hash<std::string>{}(hash)), set.fixed);
+      };
+      const Inputs inputs = make_inputs(INFINITY);
       if (!inputs.skipped.empty()) {
         skipped = inputs.skipped;
         break;
       }
-      const auto game = Draw(game_code, inputs, injection.Get());
+      const Inputs game_inputs = (line.cut ? make_inputs(1.f) : inputs);
+      const auto game = Draw(game_code, game_inputs, injection.Get());
       for (const auto& texel : game) {
         if (!game.empty() && texel != game[0]) flat = false;
       }
       worst = std::max(worst, Difference(game, Draw(addon_code, inputs, injection.Get()), post));
-      as_written_worst = std::max(as_written_worst, Difference(Draw(game_as_written, inputs, injection.Get()),
+      as_written_worst = std::max(as_written_worst, Difference(Draw(game_as_written, game_inputs, injection.Get()),
                                                                Draw(addon_as_written, inputs, injection.Get()), post));
       mutant_worst = std::max(mutant_worst, Difference(game, Draw(mutant_code, inputs, injection.Get()), post));
-      if (row == "row") {
-        auto twice = game;
-        for (auto& texel : twice) {
-          for (int channel = 0; channel < 3; ++channel) texel[channel] *= 2.f;
-        }
-        row_worst = std::max(row_worst, Difference(twice, Draw(addon_code, inputs, changed_injection.Get()), post));
-      }
-      if (row == "soft") soft_change = std::max(soft_change, Difference(game, Draw(addon_code, inputs, changed_injection.Get()), post));
+      if (line.cut) cut_change = std::max(cut_change, Difference(game, Draw(game_code, inputs, injection.Get()), post));
+      if (line.soft) soft_change = std::max(soft_change, Difference(game, Draw(addon_code, inputs, changed_injection.Get()), post));
     }
     if (!skipped.empty()) {
       std::printf("0x%s: NOT CHECKED (%s)\n", hash.c_str(), skipped.c_str());
@@ -428,13 +439,13 @@ int main(int argc, char** argv) {
     std::printf("0x%s (%s): add-on against the game's bytes %.3g (as written %.3g, printed only), the wrong copy "
                 "%.3g%s", hash.c_str(), stage.c_str(), worst, as_written_worst, mutant_worst,
                 (flat ? " (the game's output one value: one branch only)" : ""));
-    if (row == "row") std::printf("; its light row at 2 against twice the game's light %.3g", row_worst);
-    if (row == "soft") std::printf("; Sun Shadow Softness 2 against the game's shadow %.3g", soft_change);
+    if (line.cut) std::printf("; the game's bytes on the uncut picture %.3g", cut_change);
+    if (line.soft) std::printf("; Sun Shadow Softness 2 against the game's shadow %.3g", soft_change);
     std::printf("\n");
     CHECK(worst <= TOLERANCE);
     CHECK(mutant_worst > TOLERANCE);
-    CHECK(row != "row" || row_worst <= TOLERANCE);
-    CHECK(row != "soft" || soft_change > TOLERANCE);
+    CHECK(!line.cut || cut_change > TOLERANCE);
+    CHECK(!line.soft || soft_change > TOLERANCE);
     ++passes;
   }
 #ifdef DIVINITY2

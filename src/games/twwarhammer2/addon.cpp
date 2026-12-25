@@ -39,6 +39,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../talesofarise_dlss/pixel_trace.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/device_loss.hpp"
@@ -348,6 +349,7 @@ struct RaysShader {
   }
 
   static constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr) return {};
@@ -769,7 +771,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
@@ -1738,6 +1740,10 @@ tw::engine_tweaks::Option shadow_map;
 // Two Shadow Cascades Under Rays (Experimental): the highest Shadows setting's cascades as the lowest's; its tile follows
 // Shadow Map Size (shadow_cascades.hpp).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 twwarhammer2::shadow_cascades::Options shadow_cascades;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
@@ -1787,11 +1793,13 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
 
-// The shadow map size and cascades, before the game builds its shadows; Ray-Traced Shadows Only as OnPresent's.
-void OnInitDevice(reshade::api::device*) {
-  const bool sun_shadows = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
+// The shadow map size and cascades, before the game builds its shadows; Ray-Traced Shadows Only as OnPresent's. No rays in
+// the game's DirectX 12 mode: its own cascades.
+void OnInitDevice(reshade::api::device* device) {
+  const bool sun_shadows = device->get_api() == reshade::api::device_api::d3d11
+                           && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
-                                     shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
+                                     shadow_cascades_row != 0.f && rays_shadow_the_sun && sun_shadows && rays_skip_cascades_row != 0.f,
                                      shadow_map.scale);
   // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
   auto options = graphics_options;
@@ -2263,16 +2271,24 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_game_ao = reflections_occluded ? (1.f - path_reflection_occlusion) : 0.f;
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  // t00 writes light in every mode, SDR too: every hdr_to_screen (t01-t08) encodes after it (log, x g_inv_gamma_output, exp in
+  // the shipped bytes).
+  aa_settings.linear_frame = true;
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
-  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rt_settings.shadows_only, shadow_map.scale);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
+  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.shadows_only, shadow_map.scale);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER_2, dead_units.scale, graphics_status);
 }
@@ -2359,6 +2375,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -2808,7 +2825,8 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -2997,6 +3015,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
   // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
   twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

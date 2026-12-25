@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -23,6 +24,7 @@
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
@@ -30,6 +32,7 @@
 #include "../../utils/swapchain.hpp"
 #include "../talesofarise_dlss/post_filters.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -133,7 +136,7 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"video_highlights", 0.2f}, {"motion_blur", 0.f}, {"film_grain", 0.f}});
@@ -367,7 +370,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Maximum brightness output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -886,8 +889,10 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Tales]",
+        // Smooth Sun Shadows and Thin Sun Shadow Edges stay on: they only act where our Sun shadow distance is above the game's.
+        .preset_off_rows = {{"volumetric_light_smoothing", 0.f}, {"shadow_edge_color", 1.f}},
     });
     settings.push_back(setting);
   }
@@ -978,6 +983,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
+  // The upscaler is off (the rays need one too) and frame generation's window hidden: the shared textures and the helper's
+  // DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when it comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; talesofarise::upscaling::Use().upscaler == 0 && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // The game's device is going away: frame generation's and Reflex's objects on it with it.
@@ -991,6 +1002,14 @@ void OnDestroyHelperDevice(reshade::api::device* device) {
 
 bool AttachAddon(HMODULE addon_module) {
   if (attached) return true;
+  // Unreal's launch options for its other renderers: every shader and hook here is for Direct3D 11.
+  std::string command_line = GetCommandLineA();
+  std::ranges::transform(command_line, command_line.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+  for (const char* option : {"-d3d12", "-dx12", "-vulkan", "-opengl"}) {
+    if (command_line.find(option) == std::string::npos) continue;
+    renodx::utils::log::w("[Tales] Off: the game was started with ", option, ", this add-on is for Direct3D 11. Remove it from the launch options.");
+    return true;
+  }
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("talesofarise");
 

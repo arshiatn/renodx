@@ -2503,6 +2503,13 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   return evaluated;
 }
 
+// The helper is up and answers requests (Request's test; its first minute on a cold driver it does not).
+inline bool HelperAnswers() {
+  if (bridge.failed || bridge.watchdog.failed.load() || bridge.shared == nullptr) return false;
+  const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
+  return ready != 0 && ready != READY_WARMING;
+}
+
 // A request for NGX's render sizes at the set's output size, for `features` (bits 1 << RENDER_SIZES_*): they are known
 // before the first evaluation, so no DLSS feature is made at a size that changes with them, and Ray Reconstruction's
 // before it ever ran. False: no answer yet (asked again next frame).

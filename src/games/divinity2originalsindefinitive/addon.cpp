@@ -33,6 +33,7 @@
 #include "../talesofarise_dlss/frame_trace.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/display_peak.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
@@ -168,11 +169,10 @@ renodx::utils::settings::Settings settings = {
         .is_global = true,
     },
     // The modded modes' LUT ignores the game's Brightness / Contrast / HDR Max Nits / Paper White (frozen shaper domain,
-    // shared.h); its Gamma Correction is open past 1 (PPGammaCorrection not drawn at 1, divinity2.tsv).
+    // shared.h); its Gamma Correction does nothing in HDR (at 1.2 PPGammaCorrection is not drawn, the LUT's gamma stays 1).
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "The modded modes ignore the game's Brightness, Contrast and HDR sliders.\n"
-                 "Keep the game's Gamma Correction at 1.",
+        .label = "The modded modes ignore the game's Brightness, Contrast, Gamma and HDR sliders.",
         .section = "General",
     },
     new renodx::utils::settings::Setting{
@@ -182,8 +182,10 @@ renodx::utils::settings::Settings settings = {
         .can_reset = false,
         .label = "Peak",
         .section = "General",
+        .tooltip = "Maximum brightness output in nits. Starts at your display's own peak.",
         .min = 100.f,
         .max = 10000.f,
+        .on_change_value = &twattila::display_peak::OnChange,
         .is_enabled = IsModded,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -704,8 +706,6 @@ renodx::utils::settings::Settings settings = {
 
 
 bool initialized = false;
-// No Peak saved at the add-on's start (the game's first preset): a first start.
-bool peak_never_saved = false;
 
 constexpr uint32_t LUT_BUILDER_HASH = 0x7016F292;  // t00, PPComputeLUT (HDR and SDR LUTs)
 constexpr uint32_t APPLY_LUT_HASH = 0xC5E7DE4B;    // t01, PPApplyLUT: DLAA on its input (dlaa.hpp)
@@ -716,6 +716,7 @@ constexpr uint32_t BLOOM_ADD_HASH = 0xB2119AB1;    // bloom00, PPBloomUpsampleAn
 constexpr std::array<uint32_t, 2> DEFERRED_FOG_HASHES = {0xBEB56048, 0xB857D5B4};
 constexpr uint32_t SIGHT_HASH = 0xA3A4EC44;        // outlines00, EoCSight_HDR: binds PerView b12
 constexpr uint32_t ORTHO_SIGHT_HASH = 0x5C4137E2;  // outlines02, the orthographic camera's EoCSight_HDR
+constexpr uint32_t OUTLINE_MASK_HASH = 0xA26714D6;  // outlines03, the mask of a hovered object's outline (dlaa.hpp)
 // The game's own bytes (no code), level A in R1 / R1b (EngineShaders.pak names): LinearizeDepth reads the scene's depth at
 // t0 (dlaa.hpp keeps it), SMAABlendingWeightCalculation (the scene's; its light volumes' is A2CA49F6) and PPFXAA (level B:
 // not in a trace, AntiAliasing 2 in both runs) give way to DLAA.
@@ -838,19 +839,8 @@ inline void StartProfile() {
 
 // DllMain //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Peak's Reset value: the display's. A player's first start with HDR on takes it too.
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
-  const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  for (auto* setting : settings) {
-    if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value_or(1000.f);
-    setting->max = std::max(setting->default_value, setting->max);
-    setting->can_reset = true;
-    break;
-  }
-  if (peak.has_value() && std::exchange(peak_never_saved, false)) {
-    renodx::utils::settings::UpdateSetting("peak_white_nits", peak.value());
-  }
+  twattila::display_peak::Follow(renodx::utils::swapchain::GetPeakNits(swapchain));
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -1026,6 +1016,11 @@ void ConfigureAddon() {
         divinity2::dlaa::KeepPicture(cmd_list);
       } else if (hash == BLOOM_ADD_HASH) {
         shader_injection.bloom_onto_scene = (divinity2::bloom::OntoScene(cmd_list) ? 1.f : 0.f);
+      } else if (hash == OUTLINE_MASK_HASH) {
+        const auto mask = divinity2::dlaa::OnOutlineMask(cmd_list);
+        shader_injection.outline_jitter_x = mask.jitter[0];
+        shader_injection.outline_jitter_y = mask.jitter[1];
+        shader_injection.outline_visible_only = (mask.visible_only ? 1.f : 0.f);
       } else if (std::ranges::find(divinity2::ray_tracing::internal::SUN_MASK_SHADERS, hash)
                      != divinity2::ray_tracing::internal::SUN_MASK_SHADERS.end()
                  && divinity2::ray_tracing::ReplaceSunMask(cmd_list)) {
@@ -1074,6 +1069,7 @@ void ConfigureAddon() {
     divinity2::dlaa::OnApplyLutDrawn(cmd_list);
     if (divinity2::dlaa::rays) twattila::rt_scene::OnTonemapDrawn(cmd_list);
   };
+  custom_shaders[OUTLINE_MASK_HASH].on_drawn = divinity2::dlaa::OnOutlineMaskDrawn;
   custom_shaders[LINEARIZE_DEPTH_HASH] = {
       .crc32 = LINEARIZE_DEPTH_HASH,
       .on_draw = [](reshade::api::command_list* cmd_list) {
@@ -1356,9 +1352,13 @@ bool AttachAddon() {
 
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
-  float saved_peak = 0.f;
-  peak_never_saved = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "peak_white_nits", saved_peak);
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::display_peak::LoadOwner();
+  // Preset Off: the game's own HDR picture (Rendering Mode Off).
+  renodx::utils::settings::preset_off_tooltip = "Off: the game's own HDR picture. The graphics rows stay as you set them.";
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, [] {
+    ApplyResetPreset();
+    renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
+  }, &twattila::display_peak::OnPresetChanged);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).

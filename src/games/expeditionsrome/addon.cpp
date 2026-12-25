@@ -27,6 +27,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../talesofarise/hdr_only.hpp"
@@ -120,7 +121,7 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"volumetric_fog", 0.5f}, {"sharpening", 0.0f}});
@@ -193,6 +194,15 @@ renodx::utils::settings::Settings settings;
 void BuildRuntimeData() {
   custom_shaders = {
       UpgradeRTVShader(0x8533AF0C),         // fxaa00
+      UpgradeRTVShader(0xEB9439E9),         // fxaa, its qualities 4-6
+      UpgradeRTVShader(0x93D6EB9C),
+      UpgradeRTVShader(0xB8015D48),
+      UpgradeRTVShader(0x5B73FB8E),         // Unreal's spatial upscale below 100% without Temporal Upscaling, r.Upscale.Quality 0-5
+      UpgradeRTVShader(0xA4C19553),
+      UpgradeRTVShader(0x84DA2764),
+      UpgradeRTVShader(0x57192B01),         // the game's (3)
+      UpgradeRTVShader(0xD717153C),
+      UpgradeRTVShader(0xA9F442C3),
       UpgradeRTVShader(0x75751BBD),         // copy01 (viewport-clamped copy / upscale)
       UpgradeRTVShader(0xE6551133),         // copy00
       UpgradeRTVReplaceShader(0x4DF6E0CF),  // outline00 (post process material)
@@ -279,7 +289,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Maximum brightness output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -402,7 +412,7 @@ void BuildRuntimeData() {
       slider("volumetric_fog", &shader_injection.volumetric_fog, "Volumetric Fog (Experimental)", "Extra",
              "Volumetric fog multiplier, 0 = off. Fog on translucent objects (particles, glass) stays\n"
              "unchanged, and the fog's cost remains: Graphics 2 of 2's Volumetric fog 0 is the cheaper off.\n"
-             "Only shadows High/Ultra should have volumetric fog on.",
+             "The game has volumetric fog only with Shadows at High or Ultra.",
              IsHDRMode),
       slider("sharpening", &shader_injection.sharpening, "Sharpening", "Extra",
              "Multiplier on the game's sharpening (CAS pass and tonemapper). Default is 1.0. Recommendation: 0",
@@ -447,6 +457,7 @@ bool addon_registered = false;
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
+  talesofarise::hdr_only::ReadDisplayScaling(static_cast<HWND>(swapchain->get_hwnd()));
   auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
   if (!peak.has_value()) {
     peak = 1000.f;
@@ -483,6 +494,7 @@ void ConfigureAddon() {
                                             .label = "Keep the game's own HDR setting off: this add-on's Output makes it HDR.",
                                             .section = "General",
                                         });
+  settings.insert(settings.begin() + 2, talesofarise::hdr_only::DisplayScalingNote("ExpeditionsRome-Win64-Shipping.exe"));
   // Section titles: one colour, Graphics 2 of 2's pink, the page's its own; then the page (Graphics 1 and 2 of 2).
   const std::vector<std::string> engine_sections = expeditionsrome::dlss_graphics::EngineSections();
   twattila::feature_settings::SetTints({"General", "Presets", "UE Extended", "PsychoV35", "PsychoV31", "Extra", "Extra (Probably not used)",
@@ -564,7 +576,7 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Rome]",
     });
     settings.push_back(setting);
@@ -615,6 +627,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
+  // The upscaler is off (the rays need one too) and frame generation's window hidden: the shared textures and the helper's
+  // DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when it comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; talesofarise::upscaling::Use().upscaler == 0 && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // The game's device is going away: frame generation's and Reflex's objects on it with it.

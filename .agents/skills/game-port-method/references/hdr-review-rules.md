@@ -120,7 +120,9 @@ The maintainer's rules (2026-11-16, from Attila's page); every HDR add-on follow
   tooltips say so. Only the SDR button writes Output (SDR). Check: every button in a page dump.
 - **Output Auto's preset switch** (`twattila/output_encoding.hpp`; every HDR add-on, Ryse, Tales and Expeditions too,
   since [89d250f1]): with Output Auto, a first start without Windows HDR gets the SDR preset; Windows HDR coming on
-  then applies Recommended, going off the SDR preset again, once per change, until the player changes any row (a hash
+  then applies Reset's look where the game has an Extended mode (the same as a first start with HDR: the maintainer,
+  12-18; PsychoV35 only by the Recommended button), else Recommended; going off the SDR preset again,
+  once per change, until the player changes any row (a hash
   of every non-global row after Auto's preset, `OutputAutoPreset` in the ini; "off" for good after a change). A first
   start with Windows HDR on never gets a preset. Check: the page dump's `== first start without hdr`, the log's
   "Output Auto:" lines.

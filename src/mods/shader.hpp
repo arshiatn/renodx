@@ -29,6 +29,7 @@
 #include <span>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -198,6 +199,9 @@ static thread_local std::unordered_map<uint64_t, std::vector<std::vector<reshade
 
 static float* shader_injection = nullptr;
 static size_t shader_injection_size = 0;
+// A device of these keeps its pipeline layouts, and its draws run no custom shader's callback or push (as
+// mods::swapchain::ignored_device_apis). Its shaders' code goes by CustomShader::code_by_device.
+static std::unordered_set<reshade::api::device_api> ignored_device_apis = {};
 [[deprecated]] static bool use_pipeline_layout_cloning = false; // Not working
 static bool manual_shader_scheduling = false;
 static bool force_pipeline_cloning = false;
@@ -299,6 +303,14 @@ struct __declspec(uuid("2766d895-47f9-46fa-b956-fd306399f90a")) DeviceData {
 };
 
 static void OnInitDevice(reshade::api::device* device) {
+  if (ignored_device_apis.contains(device->get_api())) {
+    std::stringstream s;
+    s << "mods::shader::OnInitDevice(Abort from ignored device api: ";
+    s << static_cast<uint32_t>(device->get_api());
+    s << ")";
+    reshade::log::message(reshade::log::level::info, s.str().c_str());
+    return;
+  }
   std::stringstream s;
   s << "mods::shader::OnInitDevice(";
   s << reinterpret_cast<uintptr_t>(device);
@@ -837,6 +849,7 @@ static bool OnCreatePipelineLayout(
     reshade::api::device* device,
     uint32_t& param_count,
     reshade::api::pipeline_layout_param*& params) {
+  if (ignored_device_apis.contains(device->get_api())) return false;
   uint32_t cbv_index = 0;
   uint32_t pc_count = 0;
   uint32_t pdss_index = -1;
@@ -1334,6 +1347,7 @@ static void OnInitPipelineLayout(
     const reshade::api::pipeline_layout_param* params,
     reshade::api::pipeline_layout layout) {
   assert(layout.handle != 0u);
+  if (ignored_device_apis.contains(device->get_api())) return;
   const auto original_layout = layout;
   if (on_init_pipeline_layout != nullptr) {
     if (!on_init_pipeline_layout(device, layout, {params, param_count})) return;
@@ -2181,6 +2195,7 @@ inline constexpr auto OnCommandAction = []<typename T, typename Context>(
     std::vector<ConstantBufferRestore> constant_buffer_bindings;
   };
 
+  if (!ignored_device_apis.empty() && ignored_device_apis.contains(context.cmd_list->get_device()->get_api())) return {};
   assert(context.matched_shader_stage.has_value() && context.matched_shader_hash != 0u && context.matched_stage_state.has_value());
   if (!context.matched_shader_stage.has_value() || context.matched_shader_hash == 0u || !context.matched_stage_state.has_value()) return {};
 

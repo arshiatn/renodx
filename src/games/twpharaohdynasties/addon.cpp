@@ -34,6 +34,7 @@
 #include "../../utils/settings.hpp"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/contact_shadows_off.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/light_count.hpp"
@@ -104,6 +105,11 @@ bool IsPsychoV31Mode() {
   return shader_injection.hdr == 3.f;
 }
 
+// Output SDR: Peak, Paper White and UI are the display's white (shared.h OutputShaderInjection).
+bool IsHdrOutput() {
+  return shader_injection.swap_chain_encoding != 2.f;
+}
+
 bool IsPsychoV35Mode() {
   return shader_injection.hdr == 4.f;
 }
@@ -133,6 +139,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -631,8 +638,9 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -658,6 +666,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of the scene/game.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -671,6 +680,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of UI and HUD in nits.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -717,6 +727,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 1.f}, {"VfxParticleSmoothing", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{
@@ -1270,7 +1282,8 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Exposure Meter Fix",
         .section = "Extra",
-        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off", "On"},
     },
     // EXTRA EXPERIMENTAL//////////
@@ -1282,7 +1295,8 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Reduces the exposure influence of isolated highlights such as the sun, fire, and sparks without reducing their rendered brightness. Off is stock.",
+        .tooltip = "The sun, fires and sparks darken the rest of the picture less; they stay as bright themselves.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off (Stock)", "On (Protected)"},
         .is_enabled = IsHDRMode,
     },
@@ -1333,7 +1347,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra (Experimental)",
-        .tooltip = "Dithering to reduce sky's bandings.\n"
+        .tooltip = "Dithering to reduce banding in the battle sky (not the campaign map's).\n"
                    "Higher levels destroy more sky details while fixing banding.",
         .labels = {"Off", "Low", "Medium", "High"},
         .is_enabled = IsHDRMode,
@@ -1652,6 +1666,10 @@ tw::engine_tweaks::Option contact_shadow_quality;
 float shadow_map_size = 0.f;
 constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  // 0: the game's (6144)
 float shadow_cascades_row = 0.f;  // Three Shadow Cascades Under Rays (shadow_map.hpp), with the rays' sun shadows
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
@@ -2534,14 +2552,16 @@ constexpr std::array<twattila::ao_readers::AoReader, 4> AO_READERS = {{
 }};
 
 // The shadow map size and cascades, before the game builds its shadows.
-void OnInitDevice(reshade::api::device*) {
+void OnInitDevice(reshade::api::device* device) {
   // After the at-start tests' thread (one writer at a time), as at present.
   if (at_start_done.load()) {
     tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   }
+  // No rays in the game's DirectX 12 mode: its own cascades.
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-      shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
+      shadow_cascades_row != 0.f && rays_shadow_the_sun && device->get_api() == reshade::api::device_api::d3d11
+          && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
 // What only the campaign map draws: its ground (rigidterrain's; both in all 14 of ATN's campaign traces, in no battle's)
@@ -2606,12 +2626,18 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
                                           .edge_fix = shader_injection.ssao_edge_fix != 0.f,
                                           .denoise = bitmask_ao && shader_injection.ssao_denoise != 0.f});
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                                      shadow_cascades_row != 0.f && rt_settings.sun_shadows);
+                                      shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.sun_shadows);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -2664,7 +2690,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reflections_tooltip = "Reflections on water. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden (turn Water Reflections\n"
                            "on below). Needs an upscaler.",
-    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.\n"
+                                "Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -2685,6 +2712,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -3062,9 +3090,9 @@ void ConfigureAddon() {
           .default_value = 0.f,
           .label = "Shadow Map Size",
           .section = "Graphics (Experimental)",
-          .tooltip = "Sharper sun shadows that flicker less, at the highest Shadows settings. More video memory\n"
-                     "(16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
-          .labels = {"6144 (Game's)", "8192", "12288", "16384"},
+          .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (game: 6144 and 8192).\n"
+                     "More video memory (16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
+          .labels = {"Game's", "8192", "12288", "16384"},
       },
       // Taken into the rays' Shadows rows by graphics_page (as Attila's Two Shadow Cascades; Pharaoh's Medium has three).
       new renodx::utils::settings::Setting{
@@ -3133,7 +3161,8 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = [] { ApplyRecommended(1.f, 1.f); },
+        .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -3328,10 +3357,9 @@ bool AttachAddon() {
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 
-  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  // Rarer Objects in the Rays: on (its row's start value), as the rays always replace the game's shadow maps here.
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
   }
@@ -3348,7 +3376,10 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
   twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(7, {"RayTracedUntracedCasters"});
 
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

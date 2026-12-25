@@ -1,5 +1,17 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Second look at every setting (2026-12-24; built only, not run in game)
+
+- Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
+  ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+- Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
+  one side, at in-game SSAO 1 or 2.
+- Fixed: after a camera cut our AO and Light Bounce start fresh with Anti-Aliasing Off, SMAA and CMAA2 too; they kept the old picture.
+- Fixed: **Peak** goes down to 100 nits (was 400): a display under 400 nits can be matched, and its value stays after a restart.
+- Changed: **Reset** also resets Particle Resolution, Full-Resolution Particle Edges, Smooth Half-Size Particles and Video Dithering.
+- Changed: **Shadow Map Size** rests under ray-traced shadows, where its row is hidden: up to about 1 GB of video memory less. The
+  shadows on water and in lit smoke then have the game's own size.
+
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
 - Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or
@@ -49,6 +61,13 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

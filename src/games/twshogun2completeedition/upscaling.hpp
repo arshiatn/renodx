@@ -151,8 +151,8 @@ inline bool AsksRayReconstruction(const BridgeUse& use) {
 // Each present: what the bridge serves this frame. FSR in DLSS's place when DLSS could not start on this GPU (the
 // helper's answer, latched until the game restarts; not saved, so DLSS comes back once it can: Attila's AaSettings). A
 // use without Ray Reconstruction takes the bridge's flag down: the game's DLSS reaches no evaluation to do it, and the
-// set stays there (no dlaa_bridge Release), so the Light Bounce and the AO filter would keep it until a restart (their
-// Updates run before this one: from the next present).
+// set stays there while a ray-traced effect is on (addon.cpp OnPresent), so the Light Bounce and the AO filter would keep
+// it (their Updates run before this one: from the next present).
 inline void SetUse(BridgeUse use) {
   if (use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && twattila::dlaa_bridge::DlssRefused()) {
     use.upscaler = twattila::dlaa_bridge::UPSCALER_FSR + 1;

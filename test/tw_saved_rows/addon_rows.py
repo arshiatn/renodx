@@ -1,0 +1,109 @@
+# Copyright (C) 2026 ArshiaTN
+# SPDX-License-Identifier: MIT
+"""Rows of the HDR page and one present-time switch, read from the add-ons' source (Troy, Pharaoh; Warhammer, II and III: the rows
+"Peak" and "graphics" alone; the games of PEAK_ONLY: "Peak" alone):
+  Reset       every row of the picture's sections stands in ApplyResetPreset or the Reset button at its own default (it "resets active
+              image controls")
+  graphics    the rows for the size particles are drawn at stand in the button alone: SDR and preset Off run ApplyResetPreset
+  Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
+  camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
+  CONTROL     each one planted in a copy of the text: must be found
+
+  python -I addon_rows.py"""
+import re
+import sys
+from pathlib import Path
+
+GAMES = Path(__file__).resolve().parents[2] / "src/games"
+ADDONS = ("twtroy", "twpharaohdynasties")
+PEAK_ADDONS = ("twwarhammer", "twwarhammer2", "twwarhammer3")
+PEAK_ONLY = ("twattila", "twshogun2completeedition", "ruse", "rysesonofrome", "talesofarise", "expeditionsrome")
+SECTIONS = ("Psycho", "User Grading", "Extra", "VFX")  # General holds the display's own values, Output the screen's
+PARTICLE_SIZE = ("VfxHalfResolution", "VfxFullResolutionEdges", "VfxParticleSmoothing", "VfxParticleSmear")
+
+
+def number(text):
+    text = text.strip()
+    return float(text.rstrip("f")) if re.fullmatch(r"-?[\d.]+f?", text) else text
+
+
+def least_faults(source):
+    least = re.search(r'\.key = "peak_white_nits",.*?\n\s*\.min = ([\d.]+)f', re.sub(r"(?m)^\s*//.*$", "", source), flags=re.S)
+    return [] if least and float(least[1]) == 100.0 else ["Peak's minimum is not 100"]
+
+
+def peak_faults(source):
+    """Warhammer's and II's smoothing is of the game's own half-size particles, a row of the picture: only their size counts here."""
+    code = re.sub(r"(?m)^\s*//.*$", "", source)
+    start = code.index("void ApplyResetPreset()")
+    found = least_faults(source)
+    if '"VfxHalfResolution"' in code[start:code.index("\n}\n", start)]:
+        found.append("VfxHalfResolution is in ApplyResetPreset, so preset Off changes it")
+    return found
+
+
+def faults(source):
+    code = re.sub(r"(?m)^\s*//.*$", "", source)
+    start = code.index("void ApplyResetPreset()")
+    button = code.index('.label = "Reset",\n        .section = "Presets"')
+    look, more = ({key: number(value) for key, value in re.findall(r'\{"(\w+)", ([^}]+)\}', text)}
+                  for text in (code[start:code.index("\n}\n", start)], code[button:code.index("\n    },\n", button)]))
+    reset = look | more
+    found = [f"{key} is in ApplyResetPreset, so preset Off changes it" for key in PARTICLE_SIZE if key in look]
+    rows = 0
+    for key, body in re.findall(r'\.key = "(\w+)",(.*?)\n\s*\}', code, flags=re.S):
+        section = re.search(r'\.section = "([^"]+)"', body)
+        default = re.search(r"\.default_value = ([^,\n]+)", body)
+        if key == "peak_white_nits" and number(re.search(r"\.min = ([^,\n]+)", body)[1]) != 100.0:
+            found.append("Peak's minimum is not 100")
+        if section is None or default is None or not section[1].startswith(SECTIONS):
+            continue
+        rows += 1
+        if key not in reset:
+            found.append(f"{key} is not in Reset")
+        elif reset[key] != number(default[1]):
+            found.append(f"{key}: Reset {reset[key]}, default {default[1]}")
+    if rows < 25:
+        found.append(f"only {rows} rows read")
+    if "aa_settings.camera_cut = true;" not in code:
+        found.append("no camera_cut")
+    return rows, found
+
+
+def main():
+    failed = 0
+    for addon in ADDONS:
+        source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
+        rows, found = faults(source)
+        failed += len(found)
+        print(f"{'FAIL' if found else 'PASS'} {addon}: {rows} picture rows, {'; '.join(found) or 'all in Reset at their default, Peak from 100, camera cuts told'}")
+        for old, new in (('{"video_dithering", 1.f},', ""), ('{"video_dithering", 1.f},', '{"video_dithering", 1.f}, {"VfxHalfResolution", 0.f},'),
+                         ('{"VfxFullResolutionEdges", 1.f}', '{"VfxFullResolutionEdges", 0.f}'), ('{"VfxParticleSmoothing", 0.f}', ""),
+                         ("aa_settings.camera_cut = true;", ""), (".min = 100.f,", ".min = 400.f,")):
+            planted = source.replace(old, new, 1)
+            caught = planted != source and len(faults(planted)[1]) > len(found)
+            failed += not caught
+            print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL {old} -> {new or 'nothing'}: {'caught' if caught else 'not caught'}")
+    for addon in PEAK_ADDONS:
+        source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
+        found = peak_faults(source)
+        failed += len(found)
+        print(f"{'FAIL' if found else 'PASS'} {addon}: {'; '.join(found) or 'Peak from 100, the particles size left alone by preset Off'}")
+        for old, new in ((".min = 100.f,", ".min = 400.f,"), ("void ApplyResetPreset() {\n", 'void ApplyResetPreset() {\n  {"VfxHalfResolution", 0.f}\n')):
+            planted = source.replace(old, new, 1)
+            caught = planted != source and len(peak_faults(planted)) > len(found)
+            failed += not caught
+            print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL {old.strip()} -> {' '.join(new.split())}: {'caught' if caught else 'not caught'}")
+    for addon in PEAK_ONLY:
+        source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
+        found = least_faults(source)
+        caught = source.count(".min = 100.f,") == 1 and len(least_faults(source.replace(".min = 100.f,", ".min = 400.f,"))) > len(found)
+        failed += len(found) + (not caught)
+        print(f"{'FAIL' if found else 'PASS'} {addon}: {'; '.join(found) or 'Peak from 100'}")
+        print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL .min = 100.f, -> .min = 400.f,: {'caught' if caught else 'not caught'}")
+    print("ADDON ROWS: " + (f"{failed} FAILED" if failed else "ALL PASSED"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

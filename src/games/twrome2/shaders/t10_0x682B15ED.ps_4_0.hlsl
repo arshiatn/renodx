@@ -48,6 +48,7 @@ Texture2D<float4> g_scurve_texture_sampler : register(t1);
 // 3Dmigoto declarations
 #define cmp -
 #include "../tone_mapper.hlsli"
+#include "../../twattila/render_scale.hlsli"
 
 
 void main(
@@ -59,16 +60,19 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
+  // Below 100% render scale the view is its corner of the scene's texture: the vignette takes the display's place.
+  const float2 share = CameraRenderShare(g_screen_size, g_viewport_dimensions);
+
   // HDR: tone_mapper.hlsli, with the constant points.
   if (HDR >= 1.f) {
     const float2 texcoord = g_screen_size.zw * (g_vpos_texel_offset + v0.xy);
     o0 = ToneMapperHdr(g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0),
                        0.f.xxxx,
-                       float4(g_log_Y_black_point, g_black_point, g_log_Y_white_point, g_white_point), v0.xy);
+                       float4(g_log_Y_black_point, g_black_point, g_log_Y_white_point, g_white_point), v0.xy / share);
     return;
   }
 
-  r0.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy;
+  r0.xy = -g_screen_size.xy * float2(0.5,0.5) + v0.xy / share;
   r0.x = dot(r0.xy, r0.xy);
   r0.x = sqrt(r0.x);
   r0.x = g_recip_half_screen_diag * r0.x;
@@ -76,7 +80,8 @@ void main(
   r0.z = r0.w * r0.w;
   r0.xy = r0.zz * r0.zw;
   r0.x = dot(r0.xyzw, float4(1.60193861,-3.24679637,1.24311411,-0.219172657));
-  r0.x = 1 + r0.x;
+  // Vignette slider: scales the darkening (1: the game's).
+  r0.x = max(0, 1 + r0.x * SI.vignette);
   r0.yz = g_vpos_texel_offset + v0.xy;
   r0.yz = g_screen_size.zw * r0.yz;
   r1.xyzw = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, r0.yz, 0).xyzw;
@@ -112,7 +117,6 @@ void main(
   r0.y = dot(float3(-0.969299972,1.87600005,0.0416000001), r1.xyz);
   r0.z = dot(float3(0.0555999987,-0.203999996,1.05719995), r1.xyz);
   o0.xyz = max(float3(0,0,0), r0.xyz);
-  // The original 8-bit target's clip, on the upgraded 16-bit one.
-  o0.xyzw = saturate(o0.xyzw);
+  // No clamp at 1, as t00: the game's target is R11G11B10F here too.
   return;
 }

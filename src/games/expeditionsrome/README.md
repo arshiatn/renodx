@@ -2,6 +2,10 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Fixed: with the upscaler off and frame generation off, the video memory of the add-on's DLSS, FSR or XeSS is given back. Before,
+  it stayed taken until the game was restarted. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -13,7 +17,7 @@
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m, Resolution Full and Path Tracing Bounces 1.
 
-The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy.
+RenoDX outputs HDR10/scRGB through a swap chain proxy. Keep the game's own HDR setting off.
 
 **One add-on** (UE4 merge round, 2026-11-15): the former DLSS add-on (`renodx-expeditionsrome_dlss.addon64`: DLAA /
 DLSS, the live render scale, frame generation, the live graphics settings and ray tracing) is part of this add-on
@@ -48,22 +52,18 @@ read Experimental (no game run has shown them here yet).
 Windows display scaling above 100%: "ExpeditionsRome-Win64-Shipping.exe" (`ExpeditionsRome\Binaries\Win64`) ->
 Properties -> Compatibility -> Change high DPI settings -> Override high DPI scaling behavior, scaled by Application.
 Without it the game renders at the scaled size (4K at 175%: 2194x1234). HDR works there since 2026-12-22 (Unreal rounds
-its buffers up to 4 pixels, 2196x1236, which the add-on now takes for the picture's shape: 1366x768 too); DLSS may still say
-"Stock TAA: unsupported source/output texture layout".
+its buffers up to 4 pixels, 2196x1236, which the add-on now takes for the picture's shape: 1366x768 too); DLSS, FSR and XeSS
+start there too (built only, not run in game), at the smaller size.
 
 Launch options: Direct3D 11 only. With `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in
 ReShade.log.
-
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
-(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
-A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
 
 ## Rendering modes
 
 | Mode | What it does |
 |---|---|
 | SDR | The game's native SDR tonemapper (UE4 Filmic) and LUT headroom. The original UNORM clipping stages are emulated, then the scene is scaled by Paper White. FP16 and original 10-bit LUT quantization are not identical. |
-| HDR (UE Extended) | Default (v16). marat569's UE Filmic Extended from RenoDX UE Extended (`src/games/ue-extended`), ported at its defaults in `ue_extended.hlsli` (Tales of Arise's copy, shared since 2026-11-15): Pumbo's blue correction (0.6, exact inverse), film black clip 0, the film curve below mid gray and its mid-gray tangent above (no shoulder), blended 37.5% back to the curve (Blend Factor 50), the game's post grade (incl. fades), then a per-channel C-infinity shoulder in blue-corrected AP1 from the tone mapped mid gray to Peak. Brighter than SDR above mid gray (UE defaults: scene 1 -> 1.08 vs SDR 0.72). Kept: the game's gamma (cb0[27].y), which UE Extended leaves out. Optional grading sliders (v17, Advanced: Exposure, Highlights, Shadows, Contrast, Saturation, Highlight Saturation) run PsychoV31 grading before the curve, on the mid gray anchor too; all at 1 they are skipped. Like RenoDX's UE Extended addon, always UE's film curve (also if a scene used UE's legacy tonemapper; v23, before: fell back to PsychoV31). Replaced the Pharaoh-style Extended (SDR-matched colors, v15 and older). |
+| HDR (UE Extended) | Default (v16). marat569's UE Filmic Extended from RenoDX UE Extended (`src/games/ue-extended`), ported at its defaults in `ue_extended.hlsli` (Tales of Arise's copy, shared since 2026-11-15): Pumbo's blue correction (0.6, exact inverse), film black clip 0, the film curve below mid gray and its mid-gray tangent above (no shoulder), blended 37.5% back to the curve (Blend Factor 50), the game's post grade (incl. fades), then a per-channel C-infinity shoulder in blue-corrected AP1 from the tone mapped mid gray to Peak. Brighter than SDR above mid gray (UE defaults: scene 1 -> 1.08 vs SDR 0.72). Kept: the game's gamma (cb0[27].y), which UE Extended leaves out. Optional grading sliders (v17: Exposure, Highlights, Shadows, Contrast, Saturation, Highlight Saturation) run PsychoV31 grading before the curve, on the mid gray anchor too; all at 1 they are skipped. Like RenoDX's UE Extended addon, always UE's film curve (also if a scene used UE's legacy tonemapper; v23, before: fell back to PsychoV31). Replaced the Pharaoh-style Extended (SDR-matched colors, v15 and older). |
 | HDR (PsychoV31) | Replaces the game's tonemapper with PsychoV31, like Pharaoh: Dynasties' Psycho mode: only the artist's grading (white balance, color grading, fades) is kept, with PsychoV31's own contrast (1), shadows and colors, anchored on the game's mid gray. No film curve or ACES parts. |
 | HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored on the game curve's mid gray; Hue Clip Emulation (default 70) toward the hue of the game's SDR picture (its Expand Gamut included, for the hue alone): one strength for every colour before the curve, then the sky alone turned to the game's displayed hue after it (all the way from 50 on; fire follows the slider). Recommended (Deeper shadows): V35 Shadows 0. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
@@ -85,6 +85,9 @@ Like SDR on a 2.2 display, the sRGB output is decoded with gamma 2.2.
 | `sharpen00_0x57737062` | FidelityFX CAS. Its float bit tricks are restored. In HDR there is no clip; sharpening fades out above paper white. |
 | `godrays01_0x1E796BD3` | Light shaft bloom setup. Godrays slider. |
 | `fog07_0xCDCA640F`, `fog08_0xBCD37CAF` | Height fog + volumetric fog composite (`fog08`: directional in-scattering variant). **Volumetric Fog (experimental)** slider, HDR only: scales the volumetric fog's density, transmittance^x and its in-scatter by the matching Beer-Lambert ratio; 0 removes it, height fog stays. Fog on translucent materials (particles, glass) is in their own shaders and stays; the fog's cost stays too (Engine.ini `r.VolumetricFog=0` is the cheaper off). |
+| `fog09_0x6F6AF864` | `fog07` with the fog's colour from a cube map. |
+| `ao00_0x31A1C68C`, `ao01_0xBD381E21` | The game's ambient occlusion, last level: GT-VBAO in its place. |
+| `skylight00_0x6C9A1DD0`, `skylight01_0x62008428`, `skylight02_0x5E77BB26` | Sky light: its diffuse part left out while Path-Traced Ambient brings the sky. |
 | `cutscene00_0xEDD3DA15` | Slate material for cutscene images. Stays SDR (no inverse tonemap), shown at Paper White instead of UI brightness. |
 | `outline00_0x4DF6E0CF`, `outline01_0x84B3F0E5` | Stock outline/depth/stencil math; signed HDR color is preserved instead of clipped at zero. `outline01` is the same material with scene-texture UVs clamped to the view rect (render size differing from the buffer, e.g. below 100% render scale); found in the 2026-10-02 dump. |
 | FXAA `0x8533AF0C`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |

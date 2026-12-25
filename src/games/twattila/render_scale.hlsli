@@ -27,6 +27,13 @@ float2 CameraRenderShare(float4 screen_size, float4 viewport_dimensions) {
   return all(abs(camera - frame) < 0.0020006893f) ? frame : float2(1.f, 1.f);
 }
 
+// The part of the lit scene a camera's viewport covers (`camera_share`: g_viewport_dimensions over the target's size): the whole
+// one where the upscaler's result is bound in its place. Only ReplaceScene binds 1 in all four; unbound (0) and at the place after
+// the tone mapper it is the camera's.
+float2 SceneReaderShare(float2 camera_share) {
+  return all(g_render_scale == 1.f) ? float2(1.f, 1.f) : camera_share;
+}
+
 // A texture the 3D drew (`size`: its own) sampled after DLSS at a display uv: uv x the frame's share, held on the share's
 // last texel as a clamp sampler holds it on the texture's at 100% (then `uv` itself).
 float2 RenderShareUv(float2 uv, float2 size) {

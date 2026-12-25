@@ -430,7 +430,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -1499,6 +1499,8 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 //   D9123DE1, 83192B6F (MSAA: 7104ADE8, 94EE9A57, 787D82F2): constant tone mappers with their points in cb2 that write the
 //     gamma themselves and keep an alpha: only the UI's 3D models are drawn with them, into a target of their own. No
 //     upscaler, no HDR row.
+//   9C0FC283: the constant tone mappers' bright pass, on the lit scene too. In every trace it is drawn for portraits alone, behind
+//     the tone mapper.
 //   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
@@ -2528,7 +2530,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.warm_ahead = ATTILA64;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
-  aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
+  // t00 writes linear in every mode (rrbi_ G0). SDR stays as before for the temporal methods (aaf_ 11-26); SMAA and CMAA2 have
+  // no second run on hdr_to_screen's encoded picture any more, so theirs on t00's light has to be right there too.
+  aa_settings.linear_frame = IsHDRMode() || !twattila::anti_aliasing::Temporal(aa_settings.method);
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
@@ -3951,7 +3955,7 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical, .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
-                                             .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
+                                             .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
@@ -5075,10 +5079,11 @@ bool AttachAddon() {
       renodx::utils::log::w("[Total War] 64-bit Attila: not the port's exe or product name (", exe_name,
                             "): the add-on runs as on the port");
     }
-    // The port's other renderers: swapchain_v2 leaves their swap chains alone. Before swapchain::Use reads it.
+    // The port's other renderers: their swap chains and shaders are left alone. Before swapchain::Use and shader::Use read it.
     renodx::mods::swapchain::ignored_device_apis = {reshade::api::device_api::d3d9, reshade::api::device_api::d3d10,
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
+    renodx::mods::shader::ignored_device_apis = renodx::mods::swapchain::ignored_device_apis;
     // Ropes and nets are Ray Reconstruction's surface where they are drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
   }

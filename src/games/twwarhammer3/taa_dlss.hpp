@@ -683,8 +683,9 @@ inline bool Resolve(ID3D11DeviceContext* native) {
       state.scale_choice = ScaleChoice::WHOLE;
       return state.scale_choice;
     }
-    if (const std::array<UINT, 2> size = {static_cast<UINT>(viewport[0]), static_cast<UINT>(viewport[1])}; size != state.learned_size) {
-      const float share = viewport[0] / screen[0];
+    const float share = viewport[0] / screen[0];
+    if (const std::array<UINT, 2> size = {static_cast<UINT>(viewport[0]), static_cast<UINT>(viewport[1])};
+        size != state.learned_size || share != state.learned_share) {
       const bool expected = screen[0] == static_cast<float>(output_desc.Width) && screen[1] == static_cast<float>(output_desc.Height)
                             && origin[0] == 0.f && origin[1] == 0.f
                             && viewport[0] > 0.f && viewport[1] > 0.f && viewport[0] <= screen[0] && viewport[1] <= screen[1]
@@ -760,8 +761,9 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     return false;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
-  // Until the helper is up the game's TAA and upscale stay whole. The finish's texture first: nothing may leave the picture half done.
-  if (after && (bridge.shared == nullptr || bridge.shared->ready == 0
+  // Until the helper is up and answers (not while it warms ahead or opens what a request asked for) the game's TAA and upscale stay
+  // whole. The finish's texture first: nothing may leave the picture half done.
+  if (after && (!twattila::anti_aliasing::internal::HelperAnswers() || twattila::dlaa_bridge::Opening()
                  || !MakeDisplayCopy({.Width = output_desc.Width, .Height = output_desc.Height, .MipLevels = 1, .ArraySize = 1,
                                       .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT}))) {
     release();
@@ -1329,6 +1331,7 @@ namespace internal {
 // mask (FSR Reactive Particles).
 constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (rr_particle_layer_row == 0.f && rr_color_before_row == 0.f && fsr_reactive_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
@@ -1409,6 +1412,7 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
 // haze as the result has it; its input t3 has not [NV: DLSS-RR Integration Guide 310.9.16 3.4.13: both pictures aligned, 0 without blur].
 constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (rr_dof_guide_row == 0.f) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
@@ -1442,6 +1446,7 @@ constexpr auto OnDepthOfField = []<typename Context>(Context& command) -> renodx
 };
 
 constexpr auto OnTaa = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   if (twattila::frame_trace::Tracing()) {
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -1778,6 +1783,12 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
     internal::state.objects.display_copy_uav.Reset();
     internal::state.objects.display_copy.Reset();
   }
+  // Resolve lets them go with their rows; without an upscaler it never runs.
+  if (!twattila::anti_aliasing::Upscales(settings.method)) {
+    internal::state.objects.rr_particles = {};
+    internal::state.objects.rr_before_particles = {};
+    internal::state.objects.rr_before_dof = {};
+  }
   // Off, frame generation's window hidden: the shared set and the helper's upscaler back (their VRAM).
   if (auto& bridge = twattila::dlaa_bridge::bridge; !twattila::anti_aliasing::Upscales(settings.method) && bridge.width != 0
       && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
@@ -1896,6 +1907,7 @@ inline void Install() {
   // copies, and a tree's and a unit's first draw into the maps (b0's rows 10 to 13: that map's matrix).
   twattila::frame_trace::Install({
       .camera_screen_register = internal::SCREEN_SIZE / 4,
+      .camera_offset_register = 38,
       .camera_viewport_register = internal::VIEWPORT / 4,
       .value_hashes = {0xD409F9B5, 0xA5FC3927, 0x379B000C, 0x1405BFB4, 0xE6BCBA8A, 0xC883E3FA, 0x800F7F7F, 0xD5DCC85F, 0xD75E6E2B, 0xBADA4FE3},
       .on_demand = true,
