@@ -6,7 +6,8 @@
  * Unreal's padded buffer, on the graphics card: the game's chain in small (motion blur, tonemapper, upscale: full-screen draws
  * with the buffer's UVs over the view, no game shader) through the add-on's own callbacks. Each pixel of the upscaler's picture
  * holds its own place, so a value's error is an offset in pixels. Bars:
- *  - each pixel of the screen reads its own pixel of the upscaler's picture, to 1/128 of a pixel, after all three draws;
+ *  - each pixel of the screen reads its own pixel of the upscaler's picture, to one step of the sampler a draw (1/256 of a pixel:
+ *    D3D11.3 7.18.16.1; an RTX 5090 is one off at some sizes with UVs right to 0.0005 of a pixel), after all three draws;
  *  - it reads the game's motion within half a render pixel of its place;
  *  - the game's viewport, targets, textures and constants are back after each draw;
  *  - a view that fills its buffer: copies of the output's size, as before;
@@ -331,7 +332,7 @@ int main() {
         }
       }
       context->Unmap(readback.Get(), 0);
-      const bool passed = worst_picture <= 1.f / 128.f && worst_motion <= 0.5f;
+      const bool passed = worst_picture <= 3.f / 256.f && worst_motion <= 0.5f;
       std::cout << (passed ? "PASS: " : "FAIL: ") << label << "the picture is at most " << worst_picture << " pixels off, the motion " << worst_motion << " render pixels\n";
       expect(passed, label + "off its place");
       const float hudless_off = worst(hudless.texture.Get(), test.output, own_place);
