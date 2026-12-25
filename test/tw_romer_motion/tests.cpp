@@ -1,8 +1,8 @@
 // Rome Remastered's object motion (src/games/twromeremastered/unit_motion.hpp and its shaders) on the GPU: the game's own soldier,
 // banner and grass shaders (argv[1]: their folder, not in the repository) draw into a depth prepass through the callbacks in the
 // add-on's order (dlaa.hpp OnMovingDraw between the shader mod's on_draw and on_drawn), and the motion target is compared with a
-// reference: the same game shaders streamed out twice, with this frame's inputs and with last frame's put in this frame's order,
-// rasterised on the processor in doubles.
+// reference: the same game shaders streamed out twice, with this frame's inputs and with last frame's put in this frame's order; the
+// card says which triangle and which place in it a pixel shows (CardPlaces), the processor reckons its motion in doubles.
 // 1 the game's pixels all have our texel, and the soldiers' depth, which our shaders lay down, is the game's in every bit; 2 / 3
 // every soldier's own last place, among shuffled, gone, new, changed and doubled ones; 4 all still: 0; 5 still soldiers:
 // aa_dlaa_prepare's camera motion; 6 a wall in front; 7 grass; 8 banners; 9 bindings, the debug layer; 10 tables that shrink, grow
@@ -65,9 +65,6 @@ static std::string fault;
 static bool Fault(const char* name) { return fault == name; }
 
 using Rows = std::array<float, 16>;
-struct Double4 {
-  double x = 0, y = 0, z = 0, w = 0;
-};
 
 static mock::Device mock_device;
 static ComPtr<ID3D11Device> device;
@@ -322,7 +319,18 @@ static void Command(uint32_t shader, const Arguments& arguments, const std::func
   const auto start = std::chrono::steady_clock::now();
   const auto result = dlaa::internal::OnMovingDraw(command);
   dlaa::internal::game_viewport = moved;
+  // A draw left to the game's own pixel shader, which writes a colour where the game's prepass binds no target: the debug layer says
+  // so at each. It stays watched for in ours.
+  const bool own_pixel_shader = result.finalize_callback == nullptr && messages;
+  if (own_pixel_shader) {
+    D3D11_MESSAGE_ID no_target = D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET;
+    D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumIDs = 1, .pIDList = &no_target}};
+    REQUIRE(SUCCEEDED(messages->PushStorageFilter(&filter)));
+  }
   draw();
+  if (own_pixel_shader) {
+    messages->PopStorageFilter();
+  }
   if (own_camera) dlaa::RestoreViewport(&list);
   if (result.finalize_callback != nullptr) {
     const auto kept = dlaa::internal::state.camera.jitter;
@@ -373,163 +381,202 @@ static std::vector<std::array<float, 4>> StreamOut(const GameShader& game, size_
   return ReadBuffer<std::array<float, 4>>(buffer.Get(), vertices);
 }
 
-// A drawn triangle by its corners' clip positions now (with the jitter) and before (without).
+// A drawn triangle by its corners' clip positions now (with the jitter, but a banner's: its viewport has it) and before (without).
 struct Triangle {
-  std::array<Double4, 3> now;
-  std::array<Double4, 3> before;
+  std::array<std::array<float, 4>, 3> now;
+  std::array<std::array<float, 4>, 3> before;
   uint8_t kind = 0;
 };
 static std::vector<Triangle> triangles;
-static void KeepTriangles(const std::vector<std::array<float, 4>>& now, const std::vector<std::array<float, 4>>& before, const std::function<uint8_t(size_t)>& kind, bool viewport_jitter) {
+static bool viewport_jitter = false;
+static void KeepTriangles(const std::vector<std::array<float, 4>>& now, const std::vector<std::array<float, 4>>& before, const std::function<uint8_t(size_t)>& kind, bool jittered_viewport) {
+  viewport_jitter = jittered_viewport;
   for (size_t first = 0; first + 2 < now.size(); first += 3) {
-    Triangle triangle = {.kind = kind(first / 3)};
-    bool behind = false;
-    for (size_t corner = 0; corner < 3; ++corner) {
-      const auto& p = now[first + corner];
-      const auto& q = before[first + corner];
-      triangle.now[corner] = {p[0], p[1], p[2], p[3]};
-      triangle.before[corner] = {q[0], q[1], q[2], q[3]};
-      if (viewport_jitter) {
-        triangle.now[corner].x += 2. * jitter[0] / width * p[3];
-        triangle.now[corner].y += 2. * jitter[1] / height * p[3];
-      }
-      behind = behind || p[3] <= .5;
-    }
-    if (!behind) triangles.push_back(triangle);
+    triangles.push_back({.now = {now[first], now[first + 1], now[first + 2]}, .before = {before[first], before[first + 1], before[first + 2]}, .kind = kind(first / 3)});
   }
 }
 
-// What the reference says of a pixel: of the triangles there the one at the card's depth; another one that can have that depth too
-// and has another motion: nobody can say which one the card drew (Clear false). A corner is known to 1/256 of a pixel, so a
-// triangle's depth to its slope over that (`least`: what it is off by at least).
-struct ReferencePixel {
-  double apart = 1;
-  double least = 1;
-  double x = 0;
-  double y = 0;
-  uint8_t kind = 0;
-  double next_least = 1;  // of the nearest one with another motion
-  double error = 1e9;     // of our texel, in bars, against the triangle there that fits it best
-  bool Clear() const { return next_least > apart + 3e-7; }
+// The triangles that have exactly the depth buffer's depth in a pixel, and where in them the pixel lies (each corner's share), by the
+// card. The processor can't say it: the card puts a corner on 1/256 of a pixel in floats of its own [D3D11.3 functional spec 3.4.1],
+// and in a triangle seen from its edge that much changes the motion by more than the bar.
+struct CardPlace {
+  uint32_t pixel = 0;  // x, y << 16
+  uint32_t number = 0;
+  std::array<float, 3> share = {};
 };
-static double Error(const std::array<uint32_t, 2>& texel, double x, double y, double fixed, double relative) {
-  return std::hypot(Half(texel[0] & 0xFFFFu) - x, Half(texel[0] >> 16) - y) / (fixed + (std::hypot(x, y) * relative));
+static std::vector<CardPlace> CardPlaces() {
+  static ComPtr<ID3D11VertexShader> corner_shader;
+  static ComPtr<ID3D11PixelShader> place_shader;
+  static ComPtr<ID3D11DepthStencilState> depth_equal;
+  static ComPtr<ID3DDeviceContextState> own_state;
+  if (!own_state) {
+    const std::string text = R"(
+struct Corner {
+  float4 position : SV_Position;
+  float3 share : TEXCOORD0;
+};
+struct Place {
+  uint pixel;
+  uint number;
+  float3 share;
+};
+StructuredBuffer<float4> t_corners : register(t0);
+AppendStructuredBuffer<Place> u_places : register(u0);
+Corner corner_main(uint id : SV_VertexID) {
+  Corner corner;
+  corner.position = t_corners[id];
+  corner.share = float3(id % 3u == 0u, id % 3u == 1u, id % 3u == 2u);
+  return corner;
 }
-static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_depth, const std::vector<std::array<uint32_t, 2>>& texels, double fixed, double relative) {
-  std::vector<ReferencePixel> pixels(card_depth.size());
-  for (const auto& triangle : triangles) {
-    std::array<std::array<double, 2>, 3> screen;
-    for (size_t corner = 0; corner < 3; ++corner) {
-      const auto& p = triangle.now[corner];
-      // The card puts every corner on 1/256 of a pixel [D3D11.3 functional spec 3.4.1].
-      screen[corner] = {std::round(((p.x / p.w * .5) + .5) * width * 256.) / 256., std::round((.5 - (p.y / p.w * .5)) * height * 256.) / 256.};
-    }
-    const auto edge = [](const auto& p, const auto& q, double x, double y) { return ((q[0] - p[0]) * (y - p[1])) - ((q[1] - p[1]) * (x - p[0])); };
-    const double area = edge(screen[0], screen[1], screen[2][0], screen[2][1]);
-    if (area == 0) continue;
-    const auto rise = [&](size_t axis) {
-      const double first = (triangle.now[1].z / triangle.now[1].w) - (triangle.now[0].z / triangle.now[0].w);
-      const double second = (triangle.now[2].z / triangle.now[2].w) - (triangle.now[0].z / triangle.now[0].w);
-      return std::abs(((first * (screen[2][axis] - screen[0][axis])) - (second * (screen[1][axis] - screen[0][axis]))) / area);
+[earlydepthstencil] void place_main(Corner corner, uint number : SV_PrimitiveID) {
+  Place place;
+  place.pixel = uint(corner.position.x) | (uint(corner.position.y) << 16u);
+  place.number = number;
+  place.share = corner.share;
+  u_places.Append(place);
+})";
+    const auto compile = [&](const char* entry, const char* target) {
+      ComPtr<ID3DBlob> code;
+      REQUIRE(SUCCEEDED(D3DCompile(text.data(), text.size(), nullptr, nullptr, nullptr, entry, target, 0, 0, code.GetAddressOf(), nullptr)));
+      return code;
     };
-    const double slope = (rise(0) + rise(1)) / 256.;
-    const auto [left, right] = std::minmax({screen[0][0], screen[1][0], screen[2][0]});
-    const auto [top, bottom] = std::minmax({screen[0][1], screen[1][1], screen[2][1]});
-    for (int y = std::max(0, static_cast<int>(top) - 1); y <= std::min<int>(height - 1, static_cast<int>(bottom) + 1); ++y) {
-      for (int x = std::max(0, static_cast<int>(left) - 1); x <= std::min<int>(width - 1, static_cast<int>(right) + 1); ++x) {
-        const std::array<double, 3> share = {edge(screen[1], screen[2], x + .5, y + .5) / area, edge(screen[2], screen[0], x + .5, y + .5) / area, edge(screen[0], screen[1], x + .5, y + .5) / area};
-        if (share[0] < 0 || share[1] < 0 || share[2] < 0) continue;
-        const size_t index = (size_t{static_cast<UINT>(y)} * width) + static_cast<UINT>(x);
-        double depth = 0;
-        Double4 last;
-        double over_w = 0;
-        for (size_t corner = 0; corner < 3; ++corner) {
-          const auto& p = triangle.now[corner];
-          depth += share[corner] * p.z / p.w;
-          over_w += share[corner] / p.w;
-        }
-        const double apart = std::abs(depth - card_depth[index]);
-        if (card_depth[index] == 1.f || apart > std::max(3e-6, slope)) continue;
-        const double least = apart - slope;
-        for (size_t corner = 0; corner < 3; ++corner) {
-          const double part = share[corner] / triangle.now[corner].w / over_w;
-          last.x += part * triangle.before[corner].x;
-          last.y += part * triangle.before[corner].y;
-          last.w += part * triangle.before[corner].w;
-        }
-        // This place without the jitter is the pixel's middle less the jitter.
-        const double motion_x = (last.w > 0) ? (((last.x / last.w * .5) + .5) * width) - (x + .5 - jitter[0]) : 0;
-        const double motion_y = (last.w > 0) ? ((.5 - (last.y / last.w * .5)) * height) - (y + .5 + jitter[1]) : 0;
-        auto& pixel = pixels[index];
-        pixel.error = std::min(pixel.error, Error(texels[index], motion_x, motion_y, fixed, relative));
-        const bool other = std::hypot(motion_x - pixel.x, motion_y - pixel.y) > .01;
-        if (apart < pixel.apart) {
-          if (other) pixel.next_least = std::min(pixel.next_least, pixel.least);
-          pixel.apart = apart;
-          pixel.least = least;
-          pixel.x = motion_x;
-          pixel.y = motion_y;
-          pixel.kind = triangle.kind;
-        } else if (other) {
-          pixel.next_least = std::min(pixel.next_least, least);
-        }
-      }
-    }
+    const auto corner_code = compile("corner_main", "vs_5_0");
+    const auto place_code = compile("place_main", "ps_5_0");
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(corner_code->GetBufferPointer(), corner_code->GetBufferSize(), nullptr, corner_shader.GetAddressOf())));
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(place_code->GetBufferPointer(), place_code->GetBufferSize(), nullptr, place_shader.GetAddressOf())));
+    const D3D11_DEPTH_STENCIL_DESC equal = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
+    REQUIRE(SUCCEEDED(device->CreateDepthStencilState(&equal, depth_equal.GetAddressOf())));
+    ComPtr<ID3D11Device1> device1;
+    REQUIRE(SUCCEEDED(device.As(&device1)));
+    const D3D_FEATURE_LEVEL level = device->GetFeatureLevel();
+    REQUIRE(SUCCEEDED(device1->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, own_state.GetAddressOf())));
   }
-  return pixels;
+  std::vector<std::array<float, 4>> corners;
+  corners.reserve(triangles.size() * 3);
+  for (const auto& triangle : triangles) corners.insert(corners.end(), triangle.now.begin(), triangle.now.end());
+  const auto corner_table = MakeStructured(corners);
+  const UINT capacity = width * height;
+  const auto places = MakeBuffer(nullptr, size_t{capacity} * sizeof(CardPlace), D3D11_BIND_UNORDERED_ACCESS, sizeof(CardPlace));
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = capacity, .Flags = D3D11_BUFFER_UAV_FLAG_APPEND}};
+  ComPtr<ID3D11UnorderedAccessView> places_view;
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(places.Get(), &desc, places_view.GetAddressOf())));
+  const auto count = MakeBuffer(nullptr, 16, D3D11_BIND_VERTEX_BUFFER);
+
+  ComPtr<ID3DDeviceContextState> frame_state;
+  context1->SwapDeviceContextState(own_state.Get(), frame_state.GetAddressOf());
+  const UINT none = 0;
+  context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, depth_target.Get(), 0, 1, places_view.GetAddressOf(), &none);
+  context->OMSetDepthStencilState(depth_equal.Get(), 0);
+  context->RSSetState(no_cull.Get());
+  const D3D11_VIEWPORT viewport = {.TopLeftX = (viewport_jitter ? jitter[0] : 0.f), .TopLeftY = (viewport_jitter ? -jitter[1] : 0.f), .Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShaderResources(0, 1, corner_table.view.GetAddressOf());
+  context->VSSetShader(corner_shader.Get(), nullptr, 0);
+  context->PSSetShader(place_shader.Get(), nullptr, 0);
+  context->Draw(static_cast<UINT>(corners.size()), 0);
+  context->ClearState();
+  context->CopyStructureCount(count.Get(), 0, places_view.Get());
+  context1->SwapDeviceContextState(frame_state.Get(), nullptr);
+  const uint32_t found = ReadBuffer<uint32_t>(count.Get(), 1).at(0);
+  REQUIRE(found != 0 && found <= capacity);
+  return ReadBuffer<CardPlace>(places.Get(), found);
 }
 
-// T1 and T2: the motion target against the depth and the reference. `kinds`: pixels compared of each kind.
+// What the reference says of a pixel: the motion of the triangle there, of several at the same depth of the one our texel fits best.
+struct ReferencePixel {
+  size_t triangles = 0;
+  double error = 1e9;  // of our texel, in bars
+  std::array<double, 2> motion = {};
+  CardPlace place;
+};
+
+// T1 and T2: the motion target against the depth and the reference. Returned: the pixels compared of each kind.
 static std::array<size_t, 8> Compare(const std::string& name, double fixed, double relative, bool motion = true) {
   const auto depth = ReadTexture<float>(depth_texture.Get());
   auto* target = unit::Target(dlaa::internal::state.frame);
   std::vector<std::array<uint32_t, 2>> texels(depth.size());
   if (target != nullptr) texels = ReadTexture<std::array<uint32_t, 2>>(unit::internal::state.target.Get());
-  const auto reference = Rasterise(depth, texels, fixed, relative);
   size_t drawn = 0;
   size_t missing = 0;
   size_t foreign = 0;
+  for (size_t index = 0; index < depth.size(); ++index) {
+    if (depth[index] == 1.f) {
+      foreign += texels[index][1] != 0 ? 1 : 0;
+    } else {
+      ++drawn;
+      missing += texels[index][1] != std::bit_cast<uint32_t>(depth[index]) ? 1 : 0;
+    }
+  }
+  Check(drawn > 5000 && missing == 0 && foreign == 0, std::format("{} T1: {} pixels drawn, {} without our texel, {} foreign", name, drawn, missing, foreign));
+  std::array<size_t, 8> kinds = {};
+  if (!motion) return kinds;
+
+  std::vector<ReferencePixel> reference(depth.size());
+  double off = 0;
+  for (const auto& place : CardPlaces()) {
+    const uint32_t x = place.pixel & 0xFFFFu;
+    const uint32_t y = place.pixel >> 16;
+    const auto& triangle = triangles.at(place.number);
+    // The place's pixel, and its w.
+    const auto on_screen = [&](const std::array<std::array<float, 4>, 3>& corners) {
+      std::array<double, 4> clip = {};
+      for (size_t corner = 0; corner < 3; ++corner) {
+        for (size_t axis = 0; axis < 4; ++axis) clip[axis] += static_cast<double>(place.share[corner]) * corners[corner][axis];
+      }
+      return std::array<double, 3>{((clip[0] / clip[3] * .5) + .5) * width, (.5 - (clip[1] / clip[3] * .5)) * height, clip[3]};
+    };
+    // The pixel's middle in the picture without the jitter.
+    const std::array<double, 2> middle = {x + .5 - jitter[0], y + .5 + jitter[1]};
+    const auto now = on_screen(triangle.now);
+    const auto before = on_screen(triangle.before);
+    const std::array<double, 2> drawn_at = {now[0] - (viewport_jitter ? 0. : jitter[0]), now[1] + (viewport_jitter ? 0. : jitter[1])};
+    off = std::max({off, std::abs(drawn_at[0] - middle[0]), std::abs(drawn_at[1] - middle[1])});
+    std::array<double, 2> moved = {};
+    if (before[2] > 0) moved = {before[0] - middle[0], before[1] - middle[1]};
+    auto& pixel = reference[(size_t{y} * width) + x];
+    const auto& texel = texels[(size_t{y} * width) + x];
+    const double error = std::hypot(Half(texel[0] & 0xFFFFu) - moved[0], Half(texel[0] >> 16) - moved[1]) / (fixed + (std::hypot(moved[0], moved[1]) * relative));
+    ++pixel.triangles;
+    if (error < pixel.error) {
+      pixel.error = error;
+      pixel.motion = moved;
+      pixel.place = place;
+    }
+  }
+  Check(off <= 1. / 256., std::format("{} T2's reference: the card's places lie at most {:.5f} px from their pixels' middles", name, off));
+
   size_t compared = 0;
   size_t unknown = 0;
   size_t unclear = 0;
   size_t wrong = 0;
   double worst = 0;
-  std::array<size_t, 8> kinds = {};
   std::array<size_t, 8> wrong_kinds = {};
   for (size_t index = 0; index < depth.size(); ++index) {
-    const bool written = texels[index][1] != 0;
-    if (depth[index] == 1.f) {
-      foreign += written ? 1 : 0;
-      continue;
-    }
-    ++drawn;
-    if (texels[index][1] != std::bit_cast<uint32_t>(depth[index])) {
-      ++missing;
-      continue;
-    }
+    if (depth[index] == 1.f || texels[index][1] != std::bit_cast<uint32_t>(depth[index])) continue;
     const auto& expected = reference[index];
-    if (expected.apart == 1) {
+    if (expected.triangles == 0) {
       ++unknown;
       continue;
     }
-    // Between two: ours must be one of them.
-    double error = expected.error;
-    if (expected.Clear()) {
+    const uint8_t kind = triangles[expected.place.number].kind;
+    // Several at one depth: ours must be one of them.
+    if (expected.triangles == 1) {
       ++compared;
-      ++kinds[expected.kind];
-      error = Error(texels[index], expected.x, expected.y, fixed, relative);
+      ++kinds[kind];
     } else {
       ++unclear;
     }
-    worst = std::max(worst, error);
-    if (error > 1) {
-      ++wrong;
-      ++wrong_kinds[expected.kind];
+    worst = std::max(worst, expected.error);
+    if (expected.error > 1) {
+      ++wrong_kinds[kind];
+      if (++wrong <= 8) {
+        std::printf("     pixel %zu, %zu: triangle %u of kind %u at %.6f %.6f %.6f, its motion %.4f %.4f px, ours %.4f %.4f\n", index % width, index / width, expected.place.number, kind, expected.place.share[0],
+                    expected.place.share[1], expected.place.share[2], expected.motion[0], expected.motion[1], Half(texels[index][0] & 0xFFFFu), Half(texels[index][0] >> 16));
+      }
     }
   }
-  Check(drawn > 5000 && missing == 0 && foreign == 0, std::format("{} T1: {} pixels drawn, {} without our texel, {} foreign", name, drawn, missing, foreign));
-  if (!motion) return kinds;
-  Check(wrong == 0 && compared * 10 >= drawn * 9, std::format("{} T2: {} compared ({} without a triangle at that depth, {} between two), {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, unknown, unclear, wrong, wrong_kinds[0], wrong_kinds[1],
+  Check(wrong == 0 && compared * 10 >= drawn * 9, std::format("{} T2: {} compared ({} without a triangle at that depth, {} with several), {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, unknown, unclear, wrong, wrong_kinds[0], wrong_kinds[1],
                                                               wrong_kinds[2], wrong_kinds[3], worst));
   return kinds;
 }
