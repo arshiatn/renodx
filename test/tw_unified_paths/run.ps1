@@ -165,7 +165,15 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !whole && '
+     Edit = '.reflection_reuse = (!whole || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
+  @{ N = 82; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask their own ReSTIR'; Anchor = '.reflection_own = !whole && ('
+     Edit = '.reflection_own = (!whole || tw_unified_mutant == 82) && (' },
+  @{ N = 83; Gate = 9; File = 'rt_scene.hpp'; What = 'the Reuse row clickable while the reflections are whole'; Anchor = '!SettingsOf(*sliders, *aa, 1.f).reflections_whole'
+     Edit = '(tw_unified_mutant == 83 || !SettingsOf(*sliders, *aa, 1.f).reflections_whole)' },
+  # 84's edit is mutant 81's line.
+  @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.reflections_whole = whole,'; Edit = '.reflections_whole = whole,' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {
