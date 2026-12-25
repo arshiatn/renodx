@@ -6202,9 +6202,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     const bool cards = objects.smoke_cards_shader && runtime.particle_stream.cards.ready;
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
     const UINT smoke_quads = std::min(runtime.particles, smoke_room);
-    if ((runtime.settings.smoke_shadows || (runtime.settings.smoke_cards && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
+    // For the torches alone only while they shade by rays: the last trace asked it (Ray Reconstruction on, a torch in the view).
+    const bool cards_for_torches = runtime.settings.smoke_cards && runtime.di_frame + 1 == runtime.frame;
+    uint32_t picture = HIT_TEXTURE_NONE;
+    if ((runtime.settings.smoke_shadows || (cards_for_torches && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
-      uint32_t picture = HIT_TEXTURE_NONE;
       if (cards) {
         picture = hit_textures::pages.Use(runtime.particle_stream.cards.pictures.Get(), hit_textures::DEFINE_KEEP_TOP);
         if (!hit_textures::pages.Keep(picture)) {
@@ -6257,17 +6259,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
       runtime.capture_corners += smoke_quads * 6;
-      if (runtime.settings.smoke_cards) {
-        const uint32_t state = (!cards ? 0u : (picture == HIT_TEXTURE_NONE ? 1u : 2u));
-        if ((objects.smoke_cards_said & (1u << state)) == 0u) {
-          objects.smoke_cards_said |= 1u << state;
-          constexpr std::array<std::string_view, 3> STATES = {"no cards from this stream", "on, no picture yet: round puffs", "on"};
-          renodx::utils::log::i(std::format("[Total War] Smoke on torch light: {}.", STATES[state]));
-        }
-      }
       // The smoke's maps (its own, the fog's) read the particles after the trace.
       if (runtime.settings.smoke_shadows) {
         runtime.particles = 0;
+      }
+    }
+    if (cards_for_torches && smoke_quads != 0) {
+      const uint32_t state = (!cards ? 0u : (picture == HIT_TEXTURE_NONE ? 1u : 2u));
+      if ((objects.smoke_cards_said & (1u << state)) == 0u) {
+        objects.smoke_cards_said |= 1u << state;
+        constexpr std::array<std::string_view, 3> STATES = {"no cards from this stream", "on, no picture yet: round puffs", "on"};
+        renodx::utils::log::i(std::format("[Total War] Smoke on torch light: {}.", STATES[state]));
       }
     }
     if (host.object_engine != nullptr) {

@@ -4,9 +4,9 @@
  */
 
 // The smoke's boxes for the rays that do not go toward the sun (rt_smoke_rays.hlsli SmokeAlong): one a quad
-// of rt_smoke's round the particle's place, half a side the card's longer half [NV: RTX Remix a437ee8
-// rtx_accel_manager.cpp:1845-1925] and the way from that place to its middle (0 for all but a few flames), so that the card
-// stays inside however it turns.
+// of rt_smoke's round the particle's place, half a side the way to the card's farthest corner, so that the card stays inside however
+// it turns [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:1900-1902: "to be fully conservative" the diagonal; her longer half cuts
+// corners, which her round pictures leave empty: the game also draws whole cards (SMOKE_WHOLE)].
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_smoke_boxes.h -Vn RT_SMOKE_BOXES
 #define SMOKE_READ
 #include "./rt_scene.hlsli"
@@ -24,8 +24,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const SmokeWords smoke = SmokeWordsOf(records[smoke_record], id.x);
   const SmokeQuad card = SmokeQuadAt(smoke_record, id.x, smoke, normalize(sun[uint2(0, 0)].xyz));
   const float3 to_middle = SmokeToMiddle(card, smoke.pivot);
-  // An empty quad's corners are NaN: so is its box's MinX, which DXR takes for none.
-  const float half_side = sqrt(max(dot(card.side, card.side), dot(card.up, card.up))) + length(to_middle);
+  const float2 far_corner = 1.f + abs(1.f - 2.f * smoke.pivot);  // from the place, in halves of the card
+  // An empty quad's corners are NaN: so is its box's MinX, which DXR takes for none. The last term: a card that leans.
+  const float half_side = sqrt(dot(card.side, card.side) * far_corner.x * far_corner.x + dot(card.up, card.up) * far_corner.y * far_corner.y
+                               + 2.f * abs(dot(card.side, card.up)) * far_corner.x * far_corner.y);
   boxes_written.Store3(id.x * 24u, asuint(card.middle - to_middle - half_side));
   boxes_written.Store3(id.x * 24u + 12u, asuint(card.middle - to_middle + half_side));
 }

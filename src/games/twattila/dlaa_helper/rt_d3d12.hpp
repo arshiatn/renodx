@@ -18351,20 +18351,25 @@ class RtScene12 {
       sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
       // The add-on's one smoke capture (RT_SMOKE), after them.
       const uint32_t smoke_flags = (smoke_count != 0 ? unit_sources[unit_sources.size() - smoke_count].capture_flags : 0u);
+      // RENODX_TW_TEST_SMOKE_BOXES (tests): boxes of discs too, a take's; 2: for the torches alone, as beside the smoke's map.
+      static const uint32_t boxes_test = [] {
+        std::array<wchar_t, 8> value = {};
+        return (GetEnvironmentVariableW(L"RENODX_TW_TEST_SMOKE_BOXES", value.data(), static_cast<DWORD>(value.size())) != 0)
+                   ? static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 0))
+                   : 0u;
+      }();
       // Not for a sun that has the smoke's map (RT_SMOKE_NOT_SUN).
-      if ((smoke_flags & dlaa_bridge::RT_SMOKE_NOT_SUN) == 0) {
+      if ((smoke_flags & dlaa_bridge::RT_SMOKE_NOT_SUN) == 0 && boxes_test != 2u) {
         smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
       }
       // The same cards as boxes for the torches' final rays, which meet each turned to its torch [NV: RTX Remix a437ee8
       // rtx_accel_manager.cpp:1845-1925, a box a sprite].
-      // RENODX_TW_TEST_SMOKE_BOXES (tests): discs too, a take's.
-      static const bool discs_too = GetEnvironmentVariableW(L"RENODX_TW_TEST_SMOKE_BOXES", nullptr, 0) != 0;
       D3D12_RAYTRACING_GEOMETRY_DESC smoke_boxes_geometry = {
           .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS,
           .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
       };
       if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0
-          && smoke_count != 0 && ((smoke_flags & dlaa_bridge::RT_SMOKE_CARDS) != 0 || discs_too)) {
+          && smoke_count != 0 && ((smoke_flags & dlaa_bridge::RT_SMOKE_CARDS) != 0 || boxes_test != 0u)) {
         const uint32_t quads = unit_sources[unit_sources.size() - smoke_count].triangles / 2;
         const uint64_t box_bytes = uint64_t{quads} * sizeof(D3D12_RAYTRACING_AABB);
         if (!smoke_boxes_ || smoke_boxes_->GetDesc().Width < box_bytes) {

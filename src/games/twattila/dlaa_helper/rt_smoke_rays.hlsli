@@ -152,7 +152,10 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     const float along = dot(card.middle - start, normal) / slope;
     const float3 offset = start + direction * along - card.middle;
     const float2 squares = float2(dot(card.side, card.side), dot(card.up, card.up));
-    const float2 at = float2(dot(offset, card.side), dot(offset, card.up)) / squares;
+    // Both at once: a card along its velocity that is turned as well leans in the game (its sides are not square to each other).
+    const float leaning = dot(card.side, card.up);
+    const float2 shares = float2(dot(offset, card.side), dot(offset, card.up));
+    const float2 at = (shares * squares.yx - shares.yx * leaning) / (squares.x * squares.y - leaning * leaning);
     // Not a number (a card right on its viewer) is a miss too.
     if (!(along < range && all(abs(at) < 1.f)) || along <= -smoke.radius) continue;
     // Its last twentieth of the way a card fades out, so that none cuts the ray's end [NV: Remix resolve.slangh:1183,
