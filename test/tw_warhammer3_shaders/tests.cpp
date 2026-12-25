@@ -1880,7 +1880,7 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
     CHECK(control > pixels / 10, "cut-outs: %s: CONTROL another slot cuts the same", hash);
   }
   std::printf("cut-outs: %d of %zu right\n", right, hashes.size());
-  CHECK(hashes.size() == 84, "cut-outs: %zu masks judged, not 84", hashes.size());
+  CHECK(hashes.size() == 89, "cut-outs: %zu masks judged, not 89", hashes.size());
 }
 
 // 10. The upscaler's optional inputs (rr_extra_inputs, taa_dlss.hpp) in the colour input's space, from random light, particles (their

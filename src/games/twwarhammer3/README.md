@@ -88,7 +88,7 @@
 - Fixed: 15 more materials with holes (common units and dissolving characters among them) cast them in ray-traced shadows, not a solid
   shape (part 9).
 - Changed: **Cut-outs on Units Out of View**, **Cut-outs on More Models** and **Tree Trunk Cut-outs** are on by default and no longer
-  Experimental: units behind the camera, 76 more materials (dissolving characters, silk, faction colours, ghosts), and tree trunks and
+  Experimental: units behind the camera, 80 more materials (dissolving characters, silk, faction colours, ghosts), and tree trunks and
   branches meet the rays with the holes the game cuts in them. Off: solid shapes. Still solid: unit banners, every such model with
   **Opacity Micromaps (Leaves)** off, and in the largest battles some units behind the camera on cards with 20 GB or less.
   Saved values go back to the standard once. The cost of the first two is not measured; the trunks' trace time on the replay was the same.
@@ -126,6 +126,8 @@
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: the Great Longma, the Celestial Guard's heads and the Thundertusk have their holes in the rays; before, their hair and fringes
+  were solid boards there. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

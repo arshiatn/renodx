@@ -16,16 +16,17 @@
 
 namespace twwarhammer3 {
 
-// The row for 76 masks (batch 6 P2's 66 by a script, tools' wh3_batch6/p2/alpha_strict.py; ten by hand, 2026-12-22), all judged on the game's
+// The row for 80 masks (batch 6 P2's 66 by a script, tools' wh3_batch6/p2/alpha_strict.py; 14 by hand: ten on 2026-12-22, then the Great Longma's
+// and the Celestial Guard's 2F45DC56 + 7798389D and the Thundertusk's 12D20DAF + 69003019, whose alpha is t0's while it lives), all judged on the game's
 // bytes by test/tw_warhammer3_shaders part 9. No frame trace draws one with a vertex shader that asks this table: 6C2E1057 and D7A17105 (campaign
 // trees and grass) are drawn by D025F795, which cuts them by its own mask slot, row or not.
 inline float unseen_cut_outs_row = 1.f;
 
 // The row for units drawn into the shadow maps alone: fx_weighted's shadow pixel shader 9CE15A36, and those of the dissolving characters
-// (B2358145, 3AE47CFD, AEB649C7), test t0's alpha at 0.5 at TEXCOORD1, by their bytes; drawn with BADA4FE3 and 46E626D5 in the traces.
+// (B2358145, 3AE47CFD, AEB649C7) and of the Thundertusk (6476E5E2), test t0's alpha at 0.5 at TEXCOORD1, by their bytes; drawn with BADA4FE3 and 46E626D5 in the traces.
 inline float cascade_unit_cut_outs_row = 1.f;
 
-inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = {{
+inline constexpr std::array<twattila::rt_scene::PixelMask, 638> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0041E79C, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x007C7E41, .slot = 7, .uv_semantic_index = 1},
     {.pixel_shader = 0x030A74E4, .slot = 9, .uv_semantic_index = 1},
@@ -65,6 +66,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x114670D6, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x11F1B4EC, .slot = 12, .uv_semantic_index = 1},
     {.pixel_shader = 0x12407D2A, .slot = 10, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
+    {.pixel_shader = 0x12D20DAF, .slot = 0, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x12D5F6E7, .slot = 13, .uv_semantic_index = 1},
     {.pixel_shader = 0x12F8AAA6, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x1301620F, .slot = 0, .uv_semantic_index = 1},
@@ -140,6 +142,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x2D97A5FC, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x2EBC66AE, .slot = 10, .uv_semantic_index = 2},
     {.pixel_shader = 0x2F1EE944, .slot = 6, .uv_semantic_index = 1},
+    {.pixel_shader = 0x2F45DC56, .slot = 4, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x2FB44E61, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x2FC0A01D, .slot = 12, .uv_semantic_index = 2},
     {.pixel_shader = 0x2FE05C22, .slot = 0, .uv_semantic_index = 2},
@@ -272,6 +275,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x631D47A1, .slot = 10, .uv_semantic_index = 1},
     {.pixel_shader = 0x637E69EE, .slot = 0, .uv_semantic_index = 1},
     {.pixel_shader = 0x643669D7, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x6476E5E2, .slot = 0, .uv_semantic_index = 1, .row = &cascade_unit_cut_outs_row},
     {.pixel_shader = 0x6480FE77, .slot = 12, .uv_semantic_index = 2},
     {.pixel_shader = 0x64DCE6E5, .slot = 10, .uv_semantic_index = 1},
     {.pixel_shader = 0x64FB019A, .slot = 12, .uv_semantic_index = 1},
@@ -284,6 +288,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x6761EE26, .slot = 10, .uv_semantic_index = 1},
     {.pixel_shader = 0x681FDD65, .slot = 10, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x684E41AE, .slot = 10, .uv_semantic_index = 1},
+    {.pixel_shader = 0x69003019, .slot = 0, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x6A2BB8DA, .slot = 7, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x6A5EEE23, .slot = 0, .uv_semantic_index = 2},
     {.pixel_shader = 0x6A6143B2, .slot = 7, .uv_semantic_index = 1},
@@ -324,6 +329,7 @@ inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = 
     {.pixel_shader = 0x7594D63F, .slot = 12, .uv_semantic_index = 1},
     {.pixel_shader = 0x76FB90B4, .slot = 1, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x77968839, .slot = 1, .uv_semantic_index = 2},
+    {.pixel_shader = 0x7798389D, .slot = 4, .uv_semantic_index = 1, .row = &unseen_cut_outs_row},
     {.pixel_shader = 0x79403151, .slot = 10, .uv_semantic_index = 1},
     {.pixel_shader = 0x795103E3, .slot = 1, .uv_semantic_index = 2},
     {.pixel_shader = 0x79A57205, .slot = 12, .uv_semantic_index = 2},
