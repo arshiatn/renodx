@@ -117,6 +117,7 @@ struct Include : ID3DInclude {
     if (!file) file.open(source_folder + "\\src\\games\\twattila\\" + name);
     REQUIRE(static_cast<bool>(file));
     std::string text((std::istreambuf_iterator<char>(file)), {});
+    std::erase(text, '\r');
     for (const auto& edit : EDITS) {
       if (!Fault(edit.fault) || name != edit.file) continue;
       const size_t at = text.find(edit.from);
