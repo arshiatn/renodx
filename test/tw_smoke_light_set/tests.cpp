@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Smoke Light's four arrays (dlaa_bridge.h rt_volume_light, rt_volume_age) and when the add-on makes them, by its own code: the page's
+// Smoke Light's six arrays and two tables (dlaa_bridge.h rt_volume_light, _age, _all, _torches) and when the add-on makes them, by its own code: the page's
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
@@ -185,20 +185,28 @@ void Switches() {
     bool all = true;
     for (size_t set = 0; set < 2; ++set) {
       for (const auto& [texture, handle] : {std::pair{&bridge.rt_volume_light[set], bridge.shared->rt_volume_light[set]},
-                                            std::pair{&bridge.rt_volume_age[set], bridge.shared->rt_volume_age[set]}}) {
+                                            std::pair{&bridge.rt_volume_age[set], bridge.shared->rt_volume_age[set]},
+                                            std::pair{&bridge.rt_volume_all[set], bridge.shared->rt_volume_all[set]},
+                                            std::pair{&bridge.rt_volume_torches[set], bridge.shared->rt_volume_torches[set]}}) {
         if (!texture->texture || handle == 0) return false;
         D3D11_TEXTURE2D_DESC desc = {};
         texture->texture->GetDesc(&desc);
         ComPtr<ID3D11Device> owner;
         texture->texture->GetDevice(owner.GetAddressOf());
-        all = all && desc.Width == 960 && desc.Height == 540 && desc.ArraySize == bridge_api::RT_VOLUME_SLICES && owner == device.device;
+        const std::array<UINT, 3> wanted = (texture == &bridge.rt_volume_torches[set]) ? std::array<UINT, 3>{bridge_api::RT_SMOKE_TABLE_WIDTH, bridge_api::RT_SMOKE_TABLE_HEIGHT, 1}
+                                                                                       : std::array<UINT, 3>{960, 540, bridge_api::RT_VOLUME_SLICES};
+        all = all && std::array<UINT, 3>{desc.Width, desc.Height, desc.ArraySize} == wanted && owner == device.device;
       }
     }
     return all;
   };
   const auto none = [&] {
-    return !bridge.rt_volume_light[0].texture && !bridge.rt_volume_light[1].texture && !bridge.rt_volume_age[0].texture && !bridge.rt_volume_age[1].texture
-           && bridge.shared->rt_volume_light[0] == 0 && bridge.shared->rt_volume_light[1] == 0 && bridge.shared->rt_volume_age[0] == 0 && bridge.shared->rt_volume_age[1] == 0;
+    bool all = true;
+    for (size_t set = 0; set < 2; ++set) {
+      all = all && !bridge.rt_volume_light[set].texture && !bridge.rt_volume_age[set].texture && !bridge.rt_volume_all[set].texture && !bridge.rt_volume_torches[set].texture
+            && bridge.shared->rt_volume_light[set] == 0 && bridge.shared->rt_volume_age[set] == 0 && bridge.shared->rt_volume_all[set] == 0 && bridge.shared->rt_volume_torches[set] == 0;
+    }
+    return all;
   };
   const Page looks = Page::Paths(1.f);
   const Page real = Page::Paths(REAL);
@@ -207,14 +215,14 @@ void Switches() {
 
   Check(frame(game, real) && none(), "2 a start at Real: none");
   const uint64_t without = game.Memory();
-  Check(frame(game, looks) && made(game), std::format("2 Game's Look: four arrays, 960 x 540 x {}", bridge_api::RT_VOLUME_SLICES));
+  Check(frame(game, looks) && made(game), std::format("2 Game's Look: six arrays, 960 x 540 x {}, and two tables", bridge_api::RT_VOLUME_SLICES));
   const uint64_t with = game.Memory();
   const uint32_t generation = bridge.shared->generation;
   ID3D11Texture2D* const kept = bridge.rt_volume_light[0].texture.Get();
   Check(frame(game, looks) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 the next frame keeps them");
   Check(frame(game, real) && none() && bridge.shared->generation != generation, "2 switched to Real: given back");
   const uint64_t given_back = game.Memory();
-  constexpr uint64_t TEXELS_MB = (uint64_t{960} * 540 * bridge_api::RT_VOLUME_SLICES * (8 + 1) * 2) >> 20;
+  constexpr uint64_t TEXELS_MB = ((uint64_t{960} * 540 * bridge_api::RT_VOLUME_SLICES * (8 + 1 + 2)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2 >> 20;
   Check(with >= without + TEXELS_MB && given_back <= without + 8,
         std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, TEXELS_MB, given_back));
   Check(frame(game, looks) && made(game), "2 back at Game's Look: made again");

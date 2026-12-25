@@ -1,4 +1,4 @@
-# Smoke Light's four arrays: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
+# Smoke Light's six arrays and two tables: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
 # -Step build (inside build_lock): the test, four mutants of the rule (rt_core.hpp StoresSmokeLight), one of the new arrays' clear
 # (dlaa_bridge.hpp Prepare) and one of the row's greying (rt_scene.hpp) in a copy of the headers.
@@ -46,9 +46,9 @@ if ($Step -ne 'run') {
   [IO.File]::WriteAllText($core, $text)
   $bridge = Join-Path $mutantRoot 'src\games\twattila\dlaa_bridge.hpp'
   $text = [IO.File]::ReadAllText($bridge)
-  $clear = 'context->ClearUnorderedAccessViewFloat(bridge.rt_volume_'
-  if (([regex]::Matches($text, [regex]::Escape($clear))).Count -ne 2) { throw 'The clear is not in dlaa_bridge.hpp exactly twice' }
-  [IO.File]::WriteAllText($bridge, $text.Replace($clear, "// $clear"))
+  $clear = 'context->ClearUnorderedAccessView(Float|Uint)\(bridge\.rt_volume_'
+  if (([regex]::Matches($text, $clear)).Count -ne 4) { throw 'The clears are not in dlaa_bridge.hpp exactly four times' }
+  [IO.File]::WriteAllText($bridge, [regex]::Replace($text, $clear, '// $0'))
   Build-Test $mutantRoot 'mutant_not_cleared.exe'
   [IO.File]::WriteAllText($bridge, $text)
   $page = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'

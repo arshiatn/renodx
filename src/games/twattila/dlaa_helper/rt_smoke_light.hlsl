@@ -9,7 +9,8 @@
 // piece of ground is added up, none is left to chance [NV: dx12_forest_ray_tracing 86e32b7 froxel_sampling.h:141-191: a pick there
 // reads as salt and pepper]; the ray goes to one of them, picked by its share of the sum, whose answer stands for all [Lin, Wyman,
 // Yuksel 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling": the visibility alone is sampled].
-// The game's smoke reads the set written here at a puff's own place (../rt_smoke_light.hlsli).
+// Beside it the same average without the shadows: the game's smoke takes the share that arrives out of the two and lays it on its own torches'
+// light, added up at the puff's own place (../rt_smoke_light.hlsli) [Heitz, Hill, McGuire 2018, eq. 25].
 // Build (build.ps1, with its RTXDI copy: the torches' list is its builds'): dxc -T cs_6_5 -D PATH_REGIR -Fh rt_smoke_light.h
 // -Vn RT_SMOKE_LIGHT; with -T cs_6_9 -D OPACITY_MICROMAPS RT_SMOKE_LIGHT_OMM. A plain .hlsl: the add-on's CMake glob builds every
 // *.cs_6_5.hlsl here, without RTXDI's include path.
@@ -33,6 +34,7 @@ cbuffer SmokeLightLast : register(b2) {
 
 RWTexture2DArray<float4> smoke_light[2] : register(u0, space4);
 RWTexture2DArray<unorm float> smoke_age[2] : register(u2, space4);
+RWTexture2DArray<float> smoke_all[2] : register(u4, space4);
 // The torches by the ground they reach (rt_light_list.hpp TorchGrid): cell n's are entries starts[n] to starts[n + 1] of the
 // other buffer, each a torch's number in the frame's list, in the list's order.
 Buffer<uint> torch_grid_starts : register(t4, space4);
@@ -63,6 +65,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 at = SmokeCellPlace((float3(id) + (float3)point_random * exp2(-24.f)) / cells, camera, view_projection[0], view_projection[1],
                                    view_projection[3], smoke_near, smoke_range);
   float3 light = 0.f;
+  float whole = 0.f;  // the brightness of the point's torches without their shadows
   const float2 ground = floor((at.xz + torch_grid_eye) / TORCH_GRID_CELL);
   if (all(ground >= 0.f) && all(ground < (float)TORCH_GRID_CELLS)) {
     const uint ground_cell = (uint)ground.y * TORCH_GRID_CELLS + (uint)ground.x;
@@ -92,12 +95,29 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     if (picked_weight > 0.f) {
       const float light_distance = length(picked_way);
-      // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): nothing of grass or smoke stops it.
-      if (light_distance > 1e-3f && !OCCLUDED_KIND_A(at, picked_way / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)) {
-        light = picked_light * (total / picked_weight);
-        const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
-        const float brightness = total * ((wall_scale > 0.f) ? wall_scale : 1.f);
-        light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);
+      const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+      const float brightness = total * ((wall_scale > 0.f) ? wall_scale : 1.f);
+      const float held = min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);
+      if (light_distance > 1e-3f) {
+        // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): nothing of grass or smoke stops it. To its nearest hit.
+        RayDesc ray;
+        ray.Origin = at;
+        ray.Direction = picked_way / light_distance;
+        ray.TMin = 0.f;
+        ray.TMax = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
+        TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
+        bool in_air = true;
+        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+          light = picked_light * (total / picked_weight);
+          light *= held;
+        } else {
+          // Under the ground is no place for smoke: no sample, neither lit nor dark [NV: dx12_forest_ray_tracing 86e32b7 fog_common.h:99-100,
+          // :322-323, the terrain alone]. The way out meets the ground's FRONT: the game winds it front down (8,068 of 8,068 places in five
+          // recorded frames); its houses are open, one-sided shells, so nothing else may be told by its side.
+          const uint kind = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16u;
+          in_air = (kind & (RECORD_MASKED | RECORD_GROUND)) != RECORD_GROUND || !query.CommittedTriangleFrontFace();
+        }
+        if (in_air) whole = total * held;  // a blocked ray keeps it: that is the shadow
       }
     }
   }
@@ -109,11 +129,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
                                     smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
     if (all(last > 0.f) && all(last < 1.f)) {
-      const float3 kept = SmokeLightOf(1u - set, last, cells.z, age).rgb;
+      float kept_whole;
+      const float3 kept = SmokeLightOf(1u - set, last, cells.z, age, kept_whole).rgb;
       age = min(age + 1.f, (float)SMOKE_HISTORY_FRAMES);
-      if (age > 1.f) light = lerp(kept, light, 1.f / (age + SMOKE_HISTORY_OFFSET));
+      if (age > 1.f) {
+        light = lerp(kept, light, 1.f / (age + SMOKE_HISTORY_OFFSET));
+        whole = lerp(kept_whole, whole, 1.f / (age + SMOKE_HISTORY_OFFSET));
+      }
     }
   }
   smoke_light[set][id] = StoredHalf(float4(light, 1.f));
   smoke_age[set][id] = age / (float)SMOKE_HISTORY_FRAMES;
+  smoke_all[set][id] = StoredHalf(whole.xxxx).x;
 }

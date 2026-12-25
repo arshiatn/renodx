@@ -14,6 +14,7 @@
 // SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
 Texture2DArray<float4> smoke_light_read[2] : register(t0, space4);
 Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
+Texture2DArray<float> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows
 SamplerState smoke_light_linear : register(s1);  // linear, clamp
 
 static const uint SMOKE_HISTORY_FRAMES = 128u;  // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
@@ -34,14 +35,15 @@ float3 SmokeCellOf(float3 place, float4 row_x, float4 row_y, float4 row_w, float
   return float3(float2(dot(at, row_x), dot(at, row_y)) / max(depth, 1.0001e-6f) * float2(0.5f, -0.5f) + 0.5f, sqrt(max(depth - near, 0.f) / range));
 }
 
-// The light and the age (in frames) of set `set` at `uvz`: smooth across by the sampler, between the two nearest slices by hand
+// The light, the age (in frames) and the brightness without shadows of set `set` at `uvz`: smooth across by the sampler, between the two nearest slices by hand
 // (Direct3D 11 shares no texture of three dimensions, so the store is an array).
-float4 SmokeLightOf(uint set, float3 uvz, float slices, out float age) {
+float4 SmokeLightOf(uint set, float3 uvz, float slices, out float age, out float whole) {
   const float slice = clamp(uvz.z * slices - 0.5f, 0.f, slices - 1.f);
   const float3 lower = float3(uvz.xy, floor(slice));
   const float3 upper = float3(uvz.xy, min(lower.z + 1.f, slices - 1.f));
   const float share = slice - lower.z;
   age = (float)SMOKE_HISTORY_FRAMES * lerp(smoke_age_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_age_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
+  whole = lerp(smoke_all_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_all_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
   return lerp(smoke_light_read[set].SampleLevel(smoke_light_linear, lower, 0.f), smoke_light_read[set].SampleLevel(smoke_light_linear, upper, 0.f), share);
 }
 
