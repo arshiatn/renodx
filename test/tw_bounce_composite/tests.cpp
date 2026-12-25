@@ -2621,6 +2621,8 @@ void Guides() {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
   Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
+  // False where the embed folder is older than the history that follows what moves: every bar would judge the build before.
+  Need(twattila::light_bounce::internal::OWN_MOTION_BUILT, "OWN_MOTION_BUILT: light_bounce_resolve_motion among the embedded shaders");
   const std::string root(argv[1]);
   attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
   const auto adapter = tw_test::Adapter();
