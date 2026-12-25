@@ -76,7 +76,7 @@ The census says what a shader is; the second map asks per shader whether it cuts
 
 1. The census first, with listings and facts.
 2. One trace each of a battle or play, the menu and the campaign, at 100% and at 50%, with today's trace writer (formats, blend, depth write, cull).
-3. `scan3.py` and `flow3.py` (the listings), `vlight.py`, `trace2.py`, `addon2.py`, `mvtab.py <newest commit>`; Total War also `tone2.py`. The game's scene-end pass (its last full-size draw, read by hand) goes into `kinds2.py`.
+3. `scan3.py` and `flow3.py` (the listings), `vlight.py`, `trace2.py`, `addon2.py` (every add-on's setting rows, those made by `slider(..)`, `percent(..)` and `vfx(..)` too, comments left out), `mvtab.py <newest commit>`; Total War also `tone2.py`. The game's scene-end pass (its last full-size draw, read by hand) goes into `kinds2.py`.
 4. Before the map runs, at least three known shaders per question that must be found and two that must not, read by hand, go into `truth.tsv`. A wrong case = no table.
 5. In this order: `scan3.py`, `truthfile.py`, `map3.py -dev`, `truth3.py -pilots`, `mkexc.py`, `map3.py`, `chk_slices.py`, `truefinds.py`. Readers take the drawn slice first, one reader per 200 groups.
 6. The bench for cuts, broken numbers and our files against the game's bytes.
@@ -88,6 +88,7 @@ The census says what a shader is; the second map asks per shader whether it cuts
 - After readers have answered, read only what a trace shows drawn; undrawn lines wait for a trace. Ask "which setting draws it" before anybody fixes a build nobody draws.
 - A second reader's verdict goes into `second_read.tsv` and stands above the first answer; a first "open" is a claim until then. Two readers can share one mistake: the listing decides.
 - Every find a reader called real goes into `truth.tsv`; `truefinds.py` stops the map when an open one falls silent.
+- A lane names its shaders, and is not done while one has an empty cell, an untreated sibling build, an old hash, or an edited decompile without its bench line. No script checks this yet: go through the list by hand.
 
 **Measuring a rule set**
 - Three steps: tune on some games; read the other games' wrong list once; judge 80 unopened lines at the listing BEFORE looking at the script's word. A share on lines the rules were made from is no result.

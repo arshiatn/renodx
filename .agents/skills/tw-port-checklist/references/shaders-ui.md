@@ -38,6 +38,9 @@ Tone-map and LUT math belongs to `handle-sdr-tonemap-lut`; these are the TW-spec
 | Mistake | Rule | Check |
 |---|---|---|
 | The hand-off from WH2 and WH3's per-map Reinhard broke at mid grey | Match its value and its log-log slope at mid grey | Curve plot |
+| A PsychoV35 fit made on one map's tone numbers | First `tone2.py`'s `tone_<game>.tsv` (the numbers of every weather and lighting file): group the maps by equal numbers, compared as numbers, not as text | One curve check per group |
+| Portraits and 3D UI have a tone mapper of their own (`ps_constant_tone_mapper_with_bloom_and_gamma*`, Rome II `*_3dui_*`), forgotten when the scene's is replaced. Cut in Attila and Thrones (D9123DE1, 83192B6F), WH1 (77B6E6A2), WH2 (1C42B26B), Rome II (151B66CB, 8B2DA6D2); Troy's 596EAF51 is not (two readers said it was), no cut seen in Pharaoh | Decide per game, at the listing's last lines | The ramp test (`handle-sdr-tonemap-lut`'s validation checklist) |
+| `*_gamma_correct_ldr*` builds taken for gaps: they are the game's HDR switch turned off, drawn in none of 678 traces | Not fixed; WH3's builds carry no names, so there a trace decides | `names.tsv` |
 | Per-channel input to the game's SDR curve made white bloom spots | Keep the game's curve as a grade on a max-channel (Neutwo) compressed copy, then undo the scalar (`twattila/tone_mapper.hlsli`) | WARP ramps |
 | Attila's bloom high pass caps luminance at 25: a flat halo in HDR | Extend it logarithmically; WH3 has no cap | Read the bloom PS |
 | Extended's fire came out flat salmon | Its shoulder rolls off per channel above paper white | Fire in a ramp test |
