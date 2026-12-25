@@ -1618,8 +1618,8 @@ struct Runtime {
     // let go of (KeepMasks): its next draw is captured again, over this one in the helper; `captured_again`: it was, for the next trace (Trace knows it anew then).
     bool gone = false;
     bool captured_again = false;
-    // Gone by a write into its vertices or its mask alone: the same mesh in another shape, which all its things take, the undrawn ones too [NV:
-    // dxvk-remix rtx_draw_call_cache.cpp:105-122, rtx_scene_manager.cpp:573-588: one bottom level by its indices, refitted].
+    // Gone by a write into its vertices or its mask alone, or for a texture of its materials: the same mesh in another shape, which all its
+    // things take, the undrawn ones too [NV: dxvk-remix rtx_draw_call_cache.cpp:105-122, rtx_scene_manager.cpp:573-588: one bottom level by its indices, refitted].
     bool reshaped = false;
     uint32_t corners = 0;  // alpha-tested ones
     Mask mask;
@@ -1658,6 +1658,7 @@ struct Runtime {
   uint32_t room_refused_frame = 0;  // the trace of the newest entry
   uint64_t room_drawn_before = 0;   // what was last drawn before this frame goes with the next trace (0: nothing)
   uint32_t room_cut_frame = 0;      // the last trace that let something go for room
+  uint32_t room_cut = 0;            // TraceRequest::room_cut
   // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
@@ -2177,9 +2178,10 @@ inline void AddDrawn(uint64_t key) {
 }
 
 // The frame's captures come to no trace (refused, or none was asked): no answer comes for those that waited for room.
-// Host::object_engine: one over a gone mesh leaves the old shape in the helper, and its things are the new one's: not known any more. A reshaped one is still theirs [NV: dxvk-remix rtx_scene_manager.cpp:589-601,
-// a rejected draw leaves the entry there is; rtx_accel_manager.cpp:1291-1294, the change is built later], but for one the helper never had
-// [NV: rtx_scene_manager.cpp:1968-1984, a new entry goes]. runtime.mutex held.
+// Host::object_engine: one over a gone mesh leaves the old shape in the helper, and its things are the new one's: not known any more. A
+// reshaped one is still theirs [NV: dxvk-remix rtx_scene_manager.cpp:589-601, a rejected draw leaves the entry there is;
+// rtx_accel_manager.cpp:1291-1294, the change is built later], but for one the helper never had [NV: rtx_scene_manager.cpp:1968-1984, a new
+// entry goes]. runtime.mutex held.
 inline void ForgetLostCaptures() {
   if (!runtime.waiting.empty()) {
     for (const uint64_t key : runtime.captured_keys) {
@@ -2205,6 +2207,7 @@ inline void ForgetWaiting() {
   runtime.room_refused_frame = 0;
   runtime.room_drawn_before = 0;
   runtime.room_cut_frame = 0;
+  runtime.room_cut = 0;
 }
 
 // A still mesh that would be captured now: does it wait? As long as one waits for room in the helper, each new one takes its place in the
@@ -2251,6 +2254,7 @@ inline void ForgetGoneBuffers() {
     for (const uint64_t key : buffer->second) {
       runtime.plants.erase(key);
       runtime.waiting.erase(key);
+      runtime.granted.erase(key);  // never another mesh's [NV: dxvk-remix rtx_blas_build_budget.h:110, :124]
       if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
         known->second.gone = true;
         known->second.captured_again = false;
@@ -2871,6 +2875,7 @@ inline void KeepMasks() {
     for (const uint32_t material : seen.held.materials) materials_kept = rt_material::surfaces.KeepAll(material) && materials_kept;
     if (!materials_kept && !std::exchange(seen.gone, true)) {
       seen.captured_again = false;
+      seen.reshaped = true;  // still this mesh: it stands until it is captured again
     }
 #endif
     if (seen.mask.word == 0) continue;
@@ -4349,7 +4354,8 @@ void Capture(Context& command, const SceneShader& shader) {
     leave_out();
     return;
   }
-  // Behind every other reason to leave the draw out [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned].
+  // Behind the tests that leave a draw out for good [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned]; what the frame has
+  // no room for comes later and lets the grant lapse.
   if (new_still && WaitsForRoom(key, triangles, foliage ? vertex_count : 0u)) {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
@@ -5313,8 +5319,9 @@ void Capture(Context& command, const SceneShader& shader) {
       known->second.Drawn(runtime.frame);
       known->second.placed += instances;
 #ifdef TWATTILA_HIT_MATERIALS
-      // A gone one was captured again this frame: Trace holds the material in its new record.
-      if (surface.number != 0 && !known->second.gone && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
+      // One captured this frame: Trace holds the material in its new record. A gone one that waits for room is drawn with this draw's.
+      if (surface.number != 0 && !runtime.captured_keys.contains(key) && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
+        known->second.reshaped = !known->second.gone || known->second.reshaped;
         known->second.gone = true;
         known->second.captured_again = false;
       }
@@ -6630,6 +6637,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                          << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT)
                       : 0u),
       .kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),
+      .room_cut = runtime.room_cut,
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
       // request carries the bounce's, or a hidden AO Range would cut the bounce and let the sky in behind it.
@@ -6823,6 +6831,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {
+          seen.reshaped = !seen.gone || seen.reshaped;  // the same mesh, unless its buffers went, too
           seen.gone = true;
           seen.captured_again = false;
         }
@@ -6838,6 +6847,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;
       if (const auto known = runtime.known.find(placement.key);
           known != runtime.known.end() && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))) {
+        known->second.reshaped = !known->second.gone || known->second.reshaped;
         known->second.gone = true;
         known->second.captured_again = false;
       }
@@ -8084,7 +8094,8 @@ inline void Update(const Settings& settings) {
         if (may_cut && passed_over != nullptr) {
           less(free);
           less(coming);
-          // All of it is free, but in pieces.
+          // All of it is free, but in pieces [REF: memcached items.c do_item_alloc_pull: the oldest goes, then the allocation is tried again;
+          // with nothing left to evict, or after ten tries, it gives up].
           if (missing.meshes == 0 && missing.triangles == 0 && missing.corners == 0 && coming == std::array<uint64_t, 3>{}) {
             missing = {.meshes = 1, .triangles = passed_over->triangles, .corners = passed_over->corners};
           }
@@ -8696,19 +8707,22 @@ inline void Update(const Settings& settings) {
     }
     runtime.kept_frames = (runtime.keep_seen ? runtime.scene_return.Frames(runtime.kept.frames, runtime.frame) : runtime.kept.frames);
     // What goes for the meshes that wait for room: for one trace, no limit stays lower.
+    runtime.room_cut = 0;
     if (runtime.room_drawn_before != 0) {
       runtime.room_cut_frame = static_cast<uint32_t>(runtime.frame);
-      runtime.kept_frames = std::min(runtime.kept_frames, static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before));
+      runtime.room_cut = static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before);
       // As behind Fit (OP-342): each thing of the list counts as drawn, else nothing of theirs could go.
-      if (runtime.kept_frames <= kept_casters::UNSEEN_FRAMES) {
+      if (runtime.room_cut <= kept_casters::UNSEEN_FRAMES) {
         runtime.things.ForgetUndrawn(runtime.frame - 1);
       }
     }
   } else {
     runtime.kept_frames = 0;
+    runtime.room_cut = 0;
     runtime.kept = {};
   }
-  const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
+  const uint64_t kept_release = std::min<uint64_t>(runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES,
+                                                   runtime.room_cut != 0 ? runtime.room_cut : UINT64_MAX);
   // Nothing ages out while the oldest of the last walk are within their time (a mesh's frame only grows, a new one's is later): no
   // walk over every known mesh in between. Their frames, not the frame they go in: kept_release grows by one a frame after an alt-tab.
   if (runtime.oldest_placed + kept_release < runtime.frame || runtime.oldest_other + internal::RELEASE_FRAMES < runtime.frame) {

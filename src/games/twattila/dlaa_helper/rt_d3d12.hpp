@@ -7247,7 +7247,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     if (still_room_.door != 0) {
       slow_report_ += std::format("{}[TW ray tracing] Test: still room, door {}, frame {}: {} refused, {} told, {} wrong; {} taken out, {} stayed.",
-                                  (slow_report_.empty() ? "" : "\n"), still_room_.door, shared.rt_frame, still_room_.refused, room_answer_.refused.size(),
+                                  (slow_report_.empty() ? "" : "\n"), still_room_.door, shared.rt_frame, still_room_.refused, room_answer_.refused.size() - still_room_.told_before,
                                   still_room_.wrong, still_room_.taken_out, still_room_.stayed);
     }
 #endif
@@ -21237,7 +21237,12 @@ class RtScene12 {
     // held records for RELEASE_FRAMES).
     std::erase_if(meshes_, [&](auto& entry) {
       const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
-      const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
+      uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
+      // Room for the meshes that wait: whole meshes go, the kept instances of the others stay [NV: dxvk-remix
+      // rtx_opacity_micromap_manager.cpp:2574-2603].
+      if (version >= dlaa_bridge::ROOM_VERSION && entry.second.placed && shared.rt_room_cut != 0) {
+        release_frames = std::min<uint64_t>(release_frames, shared.rt_room_cut);
+      }
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second, frame);
       return true;
@@ -21515,7 +21520,7 @@ class RtScene12 {
     }();
     if (asked[0] == 0) return nullptr;
     const uint32_t trace = ++still_room_.traces;
-    still_room_ = {.asked = asked, .traces = trace, .door = ((trace >= asked[1] && trace <= asked[2]) ? asked[0] : 0u)};
+    still_room_ = {.asked = asked, .traces = trace, .door = ((trace >= asked[1] && trace <= asked[2]) ? asked[0] : 0u), .told_before = room_answer_.refused.size()};
     if (still_room_.door == 0) return nullptr;
     auto sent = std::make_unique<dlaa_bridge::Shared>();
     std::memcpy(sent.get(), &shared, dlaa_bridge::SharedBytes(version));
@@ -26231,6 +26236,7 @@ class RtScene12 {
     uint32_t wrong = 0;
     uint32_t taken_out = 0;
     uint32_t stayed = 0;
+    size_t told_before = 0;  // entries of the traces before, not taken yet (a play takes none)
   };
   StillRoom still_room_;
 #endif

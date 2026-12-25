@@ -36,7 +36,7 @@ FAULTS = [
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v77's without a version", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v81's without a version", "  RtRefused rt_refused[RT_REFUSED] = {};\n", "  RtRefused rt_refused[RT_REFUSED] = {};\n  uint64_t rt_new = 0;\n"),
-  ("padding before v81's entries", "  uint32_t rt_room_unused = 0;\n", ""),
+  ("padding before v81's entries", "  uint32_t rt_room_cut = 0;         // the addon's: a placed mesh not drawn for more frames than this goes with this trace (0: none); the others' kept instances stay\n", ""),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 

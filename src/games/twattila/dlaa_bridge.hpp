@@ -89,6 +89,7 @@ struct MaterialRequest {
 struct TraceRequest {
   uint32_t flags = 0;  // RT_SUN_SHADOWS, RT_AMBIENT_OCCLUSION
   uint32_t kept_frames = 0;  // Shared::rt_kept_frames
+  uint32_t room_cut = 0;  // Shared::rt_room_cut
   float ambient_range = 2.f;
   uint32_t ambient_rays = 2;
   float sun_softness = 0.f;  // the sun's angular radius in degrees (0: hard shadows)
@@ -2097,6 +2098,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_request = 1;
     shared->rt_flags = request.flags;
     shared->rt_kept_frames = request.kept_frames;
+    shared->rt_room_cut = request.room_cut;
     shared->rt_ambient_range = request.ambient_range;
     shared->rt_ambient_rays = request.ambient_rays;
     shared->rt_sun_softness = request.sun_softness;

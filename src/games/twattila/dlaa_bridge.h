@@ -1272,7 +1272,7 @@ struct Shared {
   uint32_t rt_room_left[3] = {};    // free: still meshes' records, triangles, alpha-tested corners
   uint32_t rt_room_run[2] = {};     // the longest free run of the last two: a mesh above it finds no place
   uint32_t rt_room_coming[3] = {};  // the three of rt_room_left on their way back
-  uint32_t rt_room_unused = 0;
+  uint32_t rt_room_cut = 0;         // the addon's: a placed mesh not drawn for more frames than this goes with this trace (0: none); the others' kept instances stay
   RtRefused rt_refused[RT_REFUSED] = {};
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
@@ -1375,7 +1375,7 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(80) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v81 starts right after v77's block in both builds");
-static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_unused) + sizeof(uint32_t),
+static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_cut) + sizeof(uint32_t),
               "no padding before v81's entries in the 32- and 64-bit builds");
 static_assert(sizeof(Shared) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
               "the block ends at its last field in both builds");
