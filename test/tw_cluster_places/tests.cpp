@@ -582,7 +582,7 @@ class Model {
       if (question.asked <= rooms.room) break;
       if (question.asked > frame.room_most) {
         if (question.least <= rooms.room || question.asked == question.least || fault_ == Fault::ROOM_ASKED_ONCE) break;
-        ahead_retry_.Refused(frame_number);
+        ahead_retry_.Refused(frame_number, rooms.room, question.asked);
         ++coverage.rooms_asked_again;
         continue;
       }
@@ -1222,48 +1222,86 @@ void TestNumbers() {
               && none.known == none.needed && none.waiting == 50 * MOST_BYTES,
           "memory: none for plants whose room was refused");
   }
-  // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, or never forget a refusal.
+  // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, never forget a refusal, or
+  // ask for no smaller room meanwhile.
   {
     enum class Form : uint8_t { WAITS,
                                 EACH_FRAME,
-                                COUNT_KEPT };
-    struct Told {
-      std::vector<uint32_t> asked;  // the frames that asked for a room
-      uint32_t drawn = 0;           // the first frame with room for all
-      AllocationRetry retry;
+                                COUNT_KEPT,
+                                NOTHING_SMALLER };
+    struct Card {
+      uint32_t free_from = 0;  // the first frame with memory for a growth
+      uint32_t fits = CLUSTER_LIMIT;
+      uint32_t limit = CLUSTER_LIMIT;
     };
-    // `needed` of 100,000 wanted clusters have nothing to stand in for them. The first `refusals` tries for more than the room find no memory.
-    const auto told = [&](Form form, uint64_t needed, uint32_t refusals, uint32_t start, uint32_t frames) {
-      Told result = {.retry = {.frame = start}};
+    struct Told {
+      std::vector<uint32_t> asked;                       // the frames that asked for room for all
+      std::vector<std::pair<uint32_t, uint32_t>> rooms;  // the frame of each growth, its room
+      uint32_t drawn = 0;                                // the first frame with room for all
+      AllocationRetry needed;                            // cluster_needed_retry_, cluster_ahead_retry_
+      AllocationRetry ahead;
+    };
+    // The helper's request (grow_now, without the worker): `needed` of the `wanted` clusters have nothing to stand in for them.
+    const auto told = [&](Form form, uint64_t wanted, uint64_t needed, const Card& card, uint32_t start, uint32_t frames) {
+      Told result = {.needed = {.frame = start}, .ahead = {.frame = start}};
       uint32_t room = 32768;
       for (uint32_t frame = start; frame != start + frames; ++frame) {
-        const uint32_t limit = ((form != Form::EACH_FRAME && result.retry.Waits(frame)) ? room : CLUSTER_LIMIT);
-        const RoomQuestion question = AskForRoom(room, 100000, needed, limit, limit);
-        if (question.asked > room) {
-          result.asked.push_back(frame - start);
-          if (result.asked.size() <= refusals) {
-            result.retry.Refused(frame);
-          } else {
-            room = question.asked;
-            result.retry.failures = ((form == Form::COUNT_KEPT) ? result.retry.failures : 0);
+        const uint32_t now = frame - start;
+        for (bool again = true; again && room < wanted;) {
+          const RoomQuestion question = AskForRoom(room, wanted, needed, (result.needed.Waits(frame) ? std::max(room, result.needed.most) : card.limit),
+                                                   (result.ahead.Waits(frame) ? room : card.limit));
+          if (question.asked <= room) break;
+          const bool spare = question.asked > question.least;
+          if (question.asked >= wanted && (result.asked.empty() || result.asked.back() != now)) {
+            result.asked.push_back(now);
+          }
+          if (now < card.free_from || question.asked > card.fits) {
+            AllocationRetry& retry = (spare ? result.ahead : result.needed);
+            retry.Refused(frame, room, question.asked);
+            if (form == Form::NOTHING_SMALLER) {
+              retry.most = room;
+            }
+            if (form == Form::EACH_FRAME) {
+              retry.frame = frame + 1;
+            }
+            again = spare && question.least > room;
+            continue;
+          }
+          room = question.asked;
+          result.rooms.emplace_back(now, room);
+          if (form == Form::COUNT_KEPT) continue;
+          if (!result.needed.Waits(frame)) {
+            result.needed.failures = 0;
+          }
+          if (spare) {
+            result.ahead.failures = 0;
           }
         }
-        if (room >= 100000 && result.drawn == 0) {
-          result.drawn = frame - start;
+        if (room >= wanted && result.drawn == 0) {
+          result.drawn = now;
         }
       }
       return result;
     };
     const std::vector<uint32_t> twice = {0, 60, 180};
-    // Plants with a still copy, then soldiers, then over the frame number's end.
-    for (const auto [needed, start] : {std::pair{uint64_t{0}, 1u}, std::pair{uint64_t{100000}, 1u}, std::pair{uint64_t{0}, UINT32_MAX - 100}}) {
-      const Told waits = told(Form::WAITS, needed, 2, start, 400);
-      Check(waits.asked == twice && waits.drawn == 180 && waits.retry.failures == 0, "retry: refused twice, asked after 60 frames, then 120, then drawn");
+    // Memory from the 101st frame on. Plants with a still copy, then soldiers, then both over the frame number's end.
+    const Card later = {.free_from = 100};
+    for (const auto [needed, start] : {std::pair{uint64_t{0}, 1u}, std::pair{uint64_t{100000}, 1u}, std::pair{uint64_t{0}, UINT32_MAX - 100}, std::pair{uint64_t{100000}, UINT32_MAX - 100}}) {
+      const Told waits = told(Form::WAITS, 100000, needed, later, start, 400);
+      Check(waits.asked == twice && waits.drawn == 180 && waits.needed.failures == 0 && waits.ahead.failures == 0, "retry: refused twice, asked after 60 frames, then 120, then drawn");
+      Check(told(Form::EACH_FRAME, 100000, needed, later, start, 400).asked != twice, "retry: a question each frame isn't seen");
+      const Told kept = told(Form::COUNT_KEPT, 100000, needed, later, start, 400);
+      Check(kept.needed.failures + kept.ahead.failures != 0, "retry: a count that memory doesn't end isn't seen");
+      const Told never = told(Form::WAITS, 100000, needed, {.free_from = UINT32_MAX}, start, 12000);
+      Check(never.asked == std::vector<uint32_t>{0, 60, 180, 420, 900, 1860, 3780, 7620, 11460} && never.rooms.empty() && never.drawn == 0, "retry: 3,840 frames at most");
     }
-    Check(told(Form::EACH_FRAME, 0, 2, 1, 400).asked != twice, "retry: a question each frame isn't seen");
-    Check(told(Form::COUNT_KEPT, 0, 2, 1, 400).retry.failures != 0, "retry: a count that memory doesn't end isn't seen");
-    const Told never = told(Form::WAITS, 100000, UINT32_MAX, 1, 12000);
-    Check(never.asked == std::vector<uint32_t>{0, 60, 180, 420, 900, 1860, 3780, 7620, 11460} && never.drawn == 0, "retry: 3,840 frames at most");
+    // 200,000 soldiers' clusters, the card holds 150,000: 262,144 and 204,800 are refused, half of that growth comes a frame later; the
+    // same again after the wait.
+    const Card short_card = {.fits = 150000, .limit = 262144};
+    const std::vector<std::pair<uint32_t, uint32_t>> halves = {{1, 114688}, {62, 131072}};
+    Check(told(Form::WAITS, 200000, 200000, short_card, 1, 100).rooms == halves, "retry: a smaller room for soldiers meanwhile");
+    Check(told(Form::NOTHING_SMALLER, 200000, 200000, short_card, 1, 100).rooms != halves, "retry: no smaller room meanwhile isn't seen");
+    Check(told(Form::WAITS, 200000, 0, short_card, 1, 100).rooms.empty(), "retry: plants with a still copy wait with what they have");
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
     Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
           "retry: soldiers ask beside waiting plants");
