@@ -26,6 +26,8 @@
 //            have every byte after 400 frames and go once it stops, the one it does not name is let go of.
 //   route_off  route (a) refused after its pages passed, one wrong byte in route (b)'s RGBA8 probe: off, not route (a)'s old answer.
 //   masks    100 new masks of 1024 x 1024, one channel, in one frame: every byte right. Write's time and the pages' memory, printed.
+//   masks_memory  233 masks of a night battle's sizes and nothing else: every byte right, no chunk held that they do not fill, the process
+//            grown by what is held within 5 %. Faults: chunk320, ahead.
 //   cuts     64 textures of 2048 at mip 0 all lose it at once, each trace held until the next request is recorded: never more
 //            than 22 MiB above where it stood (16 smaller textures of 1.375 MiB beside the larger ones), all at mip 1 at the end.
 //   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
@@ -157,6 +159,7 @@ struct TestBlock {
   float unit_level = 0.f;
   uint64_t budget = 0;
   uint64_t card = 0;
+  uint64_t large_chunk = 0;     // 0: as shipped; from before Start on
   uint32_t targets_given = 0;
   uint32_t lists = 0;           // that read the textures, a request (Game sets 1: the mapping is zeroed memory)
   uint32_t worker = 0;          // 1: a request is answered at once and its lists are recorded only when the next one is there, as the helper's worker behind its queue
@@ -581,6 +584,7 @@ class Helper {
 
     {
       const twattila::dlaa_helper::HitTextureTimer timer([this](float ms) { test_->open_ms_most = std::max(test_->open_ms_most, ms); });
+      manager_->test_large_chunk_ = test_->large_chunk;
       test_->open = (manager_->Open(device_.Get(), adapter_.Get(), game_, heap_.Get(), 8) ? 1u : 0u);
     }
     manager_->test_budget_ = test_->budget;
@@ -1249,6 +1253,43 @@ void Masks(Game* game) {
   std::printf("  REPORT: route %u, pages %llu MiB; %u new masks of 1024 x 1024: Write %.2f ms in all over %u frames, the longest %.2f ms (beside other jobs)\n", game->writer.Route(), pages / MIB, COUNT,
               game->write_ms, game->writes, game->write_ms_most);
   game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == COUNT * 11);
+}
+
+// A night battle's masks (a recording of 12-24: 231, 65 MiB of them larger than 256 KiB) and more of the large ones, so that the last
+// chunk is less than half free.
+void MasksMemory(Game* game) {
+  constexpr std::array<std::tuple<uint32_t, uint32_t, uint32_t>, 9> SIZES = {{{2048, 2048, 20}, {1024, 1024, 56}, {512, 512, 39}, {512, 1024, 18}, {512, 256, 13}, {512, 128, 22}, {256, 256, 11}, {256, 64, 19}, {256, 32, 35}}};
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  uint64_t large_bytes = 0;
+  uint64_t small_bytes = 0;
+  uint32_t mips = 0;
+  for (const auto& [width, height, count] : SIZES) {
+    for (uint32_t number = 0; number < count; ++number) {
+      const Plan plan = {DXGI_FORMAT_BC1_UNORM, width, height, WholeChain(width, height)};
+      textures.push_back(game->Make(plan, static_cast<uint32_t>(textures.size())));
+      textures.back().flags = hit::DEFINE_KEEP_TOP;
+      uint64_t bytes = 0;
+      for (uint32_t mip = 0; mip < plan.mips; ++mip) {
+        const auto units = hit::MipUnits(width, height, mip, 4);
+        bytes += uint64_t{units.width} * units.height * 8;
+      }
+      (bytes > (256ull << 10) ? large_bytes : small_bytes) += bytes;
+      mips += plan.mips;
+    }
+  }
+  for (GameTexture& texture : textures) drawn.push_back(&texture);
+  Settle(game, drawn);
+  const auto chunks = [](uint64_t bytes, uint64_t chunk) { return (bytes + chunk - 1) / chunk; };
+  // A chunk's last piece is lost where the next texture is larger: 5 % is more than the largest one here (2.7 of 64 MiB).
+  const uint64_t most = (chunks(large_bytes + (large_bytes / 20), 64 * MIB) * 64) + (chunks(small_bytes + (small_bytes / 20), 16 * MIB) * 16);
+  std::printf("  %zu masks, %llu + %llu KiB: heaps for %llu MiB at most; held %llu MiB, used %llu, the process grew by %llu\n", textures.size(), large_bytes >> 10u, small_bytes >> 10u, most, test->held_bytes / MIB,
+              test->used / MIB, test->process_grown / MIB);
+  game->Bar("every byte", test->wrong_bytes == 0 && test->compared_mips == mips);
+  game->Bar("no chunk more than they fill", test->held_bytes <= (most * MIB) + (test->used - large_bytes - small_bytes));
+  game->Bar("the process grew by what is held", std::abs(static_cast<double>(test->process_grown) - static_cast<double>(test->held_bytes)) <= 0.05 * static_cast<double>(test->held_bytes));
 }
 
 // The game lets go of everything in the frame after raises were asked for.
@@ -1996,7 +2037,7 @@ void Emptied(Game* game) {
   Targets(game, textures, 120, [](uint32_t, uint32_t) { return uint8_t{6}; });
   std::printf("  all at 32 x 32: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
   game->Bar("all at mip 6", std::count(test->held.begin(), test->held.begin() + COUNT, 6) == COUNT);
-  game->Bar("one empty chunk of a kind at most", test->held_bytes - test->used <= (320 + 32) * MIB);
+  game->Bar("one empty chunk of a kind at most", test->held_bytes - test->used <= (64 + 32) * MIB);
   game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
   Targets(game, textures, 30, [](uint32_t, uint32_t) { return uint8_t{6}; });
   std::printf("  and memory short: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
@@ -2106,7 +2147,7 @@ void Random(Game* game, uint32_t seed, bool full) {
   writer.test_late_ = [&] { return chance(50); };
   const bool by_policy = seed % 2 == 1;
   const uint32_t fault = game->test->fault;
-  const uint64_t card = (seed % 3 == 0 ? 0 : (64ull << (seed % 5)) * MIB);  // chunks of 2.5 to 40 MiB, or this card's of 320
+  const uint64_t card = (seed % 3 == 0 ? 0 : (64ull << (seed % 5)) * MIB);  // chunks of 4 to 64 MiB, or this card's of 64
   auto manager = std::make_unique<Manager>();
   manager->fault_ = static_cast<Fault>(fault);
   std::vector<std::pair<uint64_t, std::pair<Manager::HeapOrder, ComPtr<ID3D12Heap>>>> later;  // chunks, and the list that finds them
@@ -2471,7 +2512,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "masks_memory", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2498,6 +2539,8 @@ int main(int count, char** arguments) {
     game->test->fault = static_cast<uint32_t>(Fault::PAGES_NOT_OPENED);
   }
   game->test->measured = (cell == "cuts" || cell == "memory") ? 1u : 0u;
+  // Their holes and fillers are laid out for one large chunk.
+  game->test->large_chunk = (cell.starts_with("holes") || cell.starts_with("tops")) ? 320 * MIB : 0;
   if (cell.starts_with("random_") || cell.starts_with("full_")) {
     Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(cell.find('_') + 1)).c_str(), nullptr, 10)), cell.starts_with("full_"));
   }
@@ -2534,6 +2577,8 @@ int main(int count, char** arguments) {
     RouteOff(game.get());
   } else if (cell == "masks") {
     Masks(game.get());
+  } else if (cell == "masks_memory") {
+    MasksMemory(game.get());
   } else if (cell == "release") {
     Release(game.get());
   } else if (cell == "short") {

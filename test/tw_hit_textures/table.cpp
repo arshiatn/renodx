@@ -163,6 +163,7 @@ struct World {
     block->version = hit::BLOCK_VERSION;
     block->bytes = sizeof(hit::Block);
     manager = std::make_unique<Manager>();
+    manager->test_large_chunk_ = 320 * MIB;  // the rows' textures are laid out for its eighths on a small card
     while (!manager->Open(device.Get(), adapter.Get(), process, heap.Get(), 0)) manager->TestWorkerIdle();
     manager->test_targets_ = true;
     session = block->to_addon.session;

@@ -16,9 +16,13 @@ $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 $Faults = @(
   # Formula: Remix's 8 textures that follow one.
-  @{ Name = 'eight'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
+  @{ Name = 'eight'; Cell = 'related'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
   # Wiring: a blend of textures is said to follow its colour map, which it has not.
-  @{ Name = 'colour_leads'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+  @{ Name = 'colour_leads'; Cell = 'related'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+  # Formula: Remix's chunk, which it shares with all of its memory.
+  @{ Name = 'chunk320'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'CHUNK_BYTES = {64ull << 20,'; To = 'CHUNK_BYTES = {320ull << 20,' }
+  # Wiring: a chunk ahead of its need for masks too.
+  @{ Name = 'ahead'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'if (!materials_ || !pool.ahead'; To = 'if (!pool.ahead' }
 )
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
@@ -63,7 +67,7 @@ $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
   Set-Location -LiteralPath $out
-  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "related@$($_.Name)" } })) {
+  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "$($_.Cell)@$($_.Name)" } })) {
     $asked, $planted = $cell -split '@'
     $process = Start-Process -FilePath $(if ($planted) { "$out\$planted\hit_textures.exe" } else { "$out\hit_textures.exe" }) -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle

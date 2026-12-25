@@ -154,12 +154,18 @@ class HitTextures {
       for (uint32_t kind = 0; kind < POOLS; ++kind) {
         uint64_t& bytes = pools_[kind].chunk_bytes;
         bytes = CHUNK_BYTES[kind];
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+        if (kind == POOL_LARGE && test_large_chunk_ != 0) {
+          bytes = test_large_chunk_;
+        }
+#endif
         while (bytes * CHUNKS_ON_A_CARD > desc.DedicatedVideoMemory && bytes > SMALL_POOL_BYTES) bytes /= 2;
         pools_[kind].spare_bytes = bytes / SPARE_PARTS[kind];
       }
-      // Everything the kernel gives memory for, on a thread of its own [OURS: Remix makes and frees its chunks on the thread that
-      // allocates, dxvk_memory.cpp:658-661, :833; here that thread answers the game's frame, and one chunk of 320 MiB takes 5 to
-      // 17 ms to make and up to 16 to let go of (test/tw_hit_textures, cell memory, beside other jobs)].
+      // Everything the kernel gives memory for, on a thread of its own [NV: RTXTS FeedbackManager.cpp:469 "should ideally be called
+      // asynchronously"; Remix makes and frees its chunks on the thread that allocates, dxvk_memory.cpp:658-661, :833]: here that
+      // thread answers the game's frame, and one chunk of 320 MiB took 5 to 17 ms to make and up to 16 to let go of
+      // (test/tw_hit_textures, cell memory, beside other jobs).
       worker_ = std::jthread([this](const std::stop_token& stop) {
         const auto open = [this] {
           while (readbacks_.size() < READBACKS) {
@@ -344,7 +350,7 @@ class HitTextures {
     for (const Pool& pool : pools_) ahead += (pool.asked ? pool.chunk_bytes : 0);
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
       const Pool& pool = pools_[kind];
-      if (!pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
+      if (!materials_ || !pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
       AskForHeap(kind, 0);
       ahead += pool.chunk_bytes;
     }
@@ -479,6 +485,7 @@ class HitTextures {
   HitTextureFault fault_ = HitTextureFault::NONE;
   uint64_t test_budget_ = 0;                // 0: the card's
   uint64_t test_card_ = 0;                  // 0: this one's
+  uint64_t test_large_chunk_ = 0;           // 0: CHUNK_BYTES'; before the first Open
   uint32_t test_failed_makes_ = 0;          // NO_MEMORY_AT_FIRST: so many so far
   uint32_t test_freed_in_flight_ = 0;       // frees before the fence passed the last list that may read them
   std::vector<float> test_make_ms_;         // each texture made and let go of, on the frame's path
@@ -576,15 +583,19 @@ class HitTextures {
   static constexpr uint32_t READBACKS = 6;  // made ahead; more if more lists than that are in flight
   // The textures' memory: Remix's chunks [RX dxvk_memory.cpp:617-684 tryAllocFromType], one kind for textures up to 256 KiB
   // [RX dxvk_memory.h:390; .cpp:449-455 DxvkMemoryFlag::Small] and one for the rest, a texture as large as a chunk in a heap of
-  // its own [RX :635-648].
+  // its own [RX :635-648]. The large ones are as large as RTXTS's, whose heaps hold streamed textures alone as these do [NV: RTXTS
+  // src/main.cpp:813, 1024 tiles; D3D12MA's own default for placed textures is the same, D3D12MemAlloc.cpp:147]: Remix's 320 MiB
+  // [RX dxvk_options.cpp:64] are shared with everything else it has on the card.
   enum PoolKind : uint32_t { POOL_LARGE, POOL_SMALL, POOLS };
-  static constexpr std::array<uint64_t, POOLS> CHUNK_BYTES = {320ull << 20, 16ull << 20};  // [RX dxvk_options.cpp:64; dxvk_memory.cpp:862-865]
+  static constexpr std::array<uint64_t, POOLS> CHUNK_BYTES = {64ull << 20, 16ull << 20};  // the small ones' [RX dxvk_memory.cpp:862-865]
   static constexpr uint64_t SMALL_POOL_BYTES = 256ull << 10;
   static constexpr uint64_t CHUNKS_ON_A_CARD = 15;  // smaller chunks on a card that holds fewer [RX dxvk_memory.cpp:877-880]
   static constexpr uint32_t CHUNK_TRIES = 6;        // half as large each time there is no memory [RX dxvk_memory.cpp:666]
-  // The next chunk is asked for when less than this is free, but none while memory is short [OURS: Remix makes it in the frame
-  // that finds no room; here another thread does (Open), so it has to be asked for before]: about what two lists can take, of
-  // the large ones twice 16 changes of 2048 x 2048 BC3 (5.4 MiB each), of the small ones twice 32 first textures of 256 KiB.
+  // While the hits' materials stream, the next chunk is asked for when less than this is free, but none while memory is short: more than
+  // the pages bring in a list. Another thread makes it (Open), so it has to be asked for before [NV: Advanced API Performance, Memory and
+  // Resources; RTXTS FeedbackManager.cpp:469 asks for that thread, but makes it in the frame that finds no room, as Remix does]. The
+  // cut-outs' masks alone come once, at a scene's start: theirs is asked for by the texture that finds no room (Make), so no chunk of
+  // them stands empty.
   static constexpr std::array<uint64_t, POOLS> SPARE_PARTS = {2, 1};  // of a chunk
   // [OURS OP-364: Remix has 8 for its own materials (RX rtx_texture_manager.cpp:56); the game's rigid ones read up to 13 others.]
   static constexpr uint32_t RELATED_PER_TEXTURE = 16;
@@ -1451,8 +1462,10 @@ class HitTextures {
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
     for (const Pool& pool : pools_) changes += (pool.waiting && !Changing(textures_[pool.waiting->id])) ? 1u : 0u;
     raises_.clear();
+    materials_ = false;
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
+      materials_ = materials_ || (texture.mips != 0 && !texture.keep_top);
       if (!texture.now.resource || std::ranges::binary_search(touched_, id)) continue;
       const uint32_t requested = policy_.m_texturesByStamp[id].requestedMips;
       uint32_t first = (requested != 0 ? std::min(texture.mips - requested, texture.minimum_first) : texture.minimum_first);  // 0: out of the budget
@@ -1838,6 +1851,7 @@ class HitTextures {
   uint64_t shared_bytes_ = 0;
   uint64_t card_used_ = 0;          // by all programs; where nobody says, by this process and the game
   uint64_t card_limit_ = UINT64_MAX;  // memory is short above it
+  bool materials_ = false;            // a texture that is no cut-out's mask is there (Change)
 
   // One list's.
   std::vector<hit_textures::Want> wants_;  // those a block had no room for go with the next one
