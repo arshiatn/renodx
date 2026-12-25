@@ -20,7 +20,7 @@ namespace twattila::dlaa_helper {
 // removes it (main.cpp makes a new one): RENODX_TW_TEST_DEVICE_REMOVAL, Ray Reconstruction's evaluations;
 // RENODX_TW_TEST_FG_DEVICE_REMOVAL, frame generation's presents (Streamline's or FSR's / XeSS's). A creation refused as for want of
 // video memory: RENODX_TW_TEST_DLSS_CREATE_FAILS, RENODX_TW_TEST_RR_CREATE_FAILS (RENODX_TW_TEST_DLSS_CREATE_FAILS_WIDTH=<w>: each one
-// at that input width).
+// at that input width). An evaluation of DLSS that fails: RENODX_TW_TEST_DLSS_EVALUATION_FAILS.
 inline long TestCallAt(const wchar_t* variable) {
   std::array<wchar_t, 16> value = {};
   if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return 0;

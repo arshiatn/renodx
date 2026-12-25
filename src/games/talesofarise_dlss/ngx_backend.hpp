@@ -846,8 +846,9 @@ class Backend {
           .MiscFlags = 0,
       };
       const D3D11_SUBRESOURCE_DATA exposure_data = {.pSysMem = &exposure_half, .SysMemPitch = sizeof(exposure_half), .SysMemSlicePitch = 0};
-      if (FAILED(device_->CreateTexture2D(&exposure_desc, &exposure_data, exposure_texture_.ReleaseAndGetAddressOf()))) {
-        return Fail("CreateTexture2D exposure", NVSDK_NGX_Result_FAIL_PlatformError, "DLAA/DLSS exposure texture failed; game TAA");
+      if (const HRESULT made = device_->CreateTexture2D(&exposure_desc, &exposure_data, exposure_texture_.ReleaseAndGetAddressOf()); FAILED(made)) {
+        return Refuse("CreateTexture2D exposure", (made == E_OUTOFMEMORY ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory : NVSDK_NGX_Result_FAIL_PlatformError),
+                      "DLSS's exposure texture could not be made");
       }
       exposure_value_ = evaluation.exposure;
     }
@@ -866,9 +867,14 @@ class Backend {
         .InPreExposure = evaluation.pre_exposure,
         .InExposureScale = 1.f,
     };
-    const auto result = timed("evaluation", [&] { return NGX_D3D11_EVALUATE_DLSS_EXT(context, feature_, parameters_, &parameters); });
+    static const long test_fails_at = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_DLSS_EVALUATION_FAILS");
+    static long test_evaluations = 0;
+    const auto result = (++test_evaluations == test_fails_at)
+                            ? NVSDK_NGX_Result_Fail
+                            : timed("evaluation", [&] { return NGX_D3D11_EVALUATE_DLSS_EXT(context, feature_, parameters_, &parameters); });
     if (NVSDK_NGX_FAILED(result)) {
-      return Fail("Evaluate DLAA/DLSS", result, "DLAA/DLSS evaluation failed; game TAA");
+      // As a refused creation, at once [NV: RTX Remix a437ee8 rtx_dlss.cpp:348-349].
+      return Refuse("Evaluate DLAA/DLSS", result, "DLSS's evaluation failed");
     }
     // Its evaluation's end, for the next reconfigure (main.cpp flushes the context after its own signal).
     idle_context_->Signal(idle_fence_.Get(), ++idle_value_);

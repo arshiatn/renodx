@@ -779,6 +779,34 @@ int RunCase(std::string_view name) {
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
     return end();
   }
+  if (name == "evaluation_fails") {
+    // Bars of 12-25 11:5x (DLSB's SHOULD 4), before any run: NVIDIA's 30th evaluation fails on a live device (the helper's test switch):
+    // DLSS counts as refused at once, FSR has every frame, and another preset has DLSS again.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_EVALUATION_FAILS", L"30");
+    DlssChoice choice = {.preset = PRESET_K, .quality = 0.5f};
+    menus.preset = PRESET_K;
+    Check(!DlssRefused(choice), "DLSS is asked for");
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    unsigned frames = 1;
+    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    std::printf("  refused after %u frames: %s\n", frames, bridge.dlss_refusal.text.c_str());
+    Check(DlssRefused(choice) && frames >= 30 && Lines("Evaluate DLAA/DLSS") == 1, "an evaluation that fails: DLSS counts as refused");
+    menus.upscaler = UPSCALER_FSR;
+    menus.EvaluateSoon(false, "FSR in its place");
+    bool all = true;
+    for (unsigned frame = 0; frame < 40; ++frame) all = DlssRefused(choice) && menus.Evaluate(false) && all;
+    Check(all, "every frame behind it has FSR");
+    choice.preset = 12;
+    menus.preset = 12;
+    Check(!DlssRefused(choice), "another preset: asked for again");
+    menus.upscaler = UPSCALER_DLSS;
+    menus.EvaluateSoon(false, "DLSS again");
+    for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && !DlssRefused(choice) && all;
+    Check(all && bridge.shared->dlss_refused == 0 && Lines("Evaluate DLAA/DLSS") == 1, "DLSS is back");
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    return end();
+  }
   if (name == "exchange_upscaler") {
     // R-2535 (bars of 12-25 04:3x, before any run), 3840 x 2160, 40 frames a size: FSR and XeSS keep their history over an exchange [AMD:
     // super-resolution-upscaler.md, "Camera jump cuts"; Intel: xess_sr_developer_guide_english.md:360-362], a new one only where XeSS itself
