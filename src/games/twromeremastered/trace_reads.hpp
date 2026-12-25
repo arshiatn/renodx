@@ -16,12 +16,14 @@
 #include <format>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
 
+#include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../twattila/frame_trace.hpp"
 
 // The data run's reads (frame_trace's draw_reads, ReShade.ini [renodx] FrameTraceReads=1;
@@ -225,13 +227,22 @@ inline std::string Read(const twattila::frame_trace::Draw& draw) {
   if (!is(UNIT_VERTEX_SHADERS)) return text;
 
   ComPtr<ID3D11Buffer> bases_buffer;
-  context->VSGetConstantBuffers(0, 1, bases_buffer.GetAddressOf());
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  context->VSGetConstantBuffers1(0, 1, bases_buffer.GetAddressOf(), &first_constant, &constant_count);
   if (!bases_buffer) return text;
-  const auto bases = ReadBuffer<uint32_t>(draw.context, bases_buffer.Get(), 0, 4);
+  const auto bases = ReadBuffer<uint32_t>(draw.context, bases_buffer.Get(), first_constant * 16, 4);
   if (bases.size() < 4) return text;
   float position_w = 0.f;
   std::memcpy(&position_w, bases.data(), 4);
   text += std::format(" | unit b0 {} {} {} {}", position_w, bases[1], bases[2], bases[3]);
+  // How the game writes it (unit_motion.hpp PrepareSoldiers takes the row from its upload), and whether that upload is this row.
+  D3D11_BUFFER_DESC bases_desc = {};
+  bases_buffer->GetDesc(&bases_desc);
+  std::array<uint32_t, 4> uploaded = {};
+  const bool known = talesofarise::dlss::constants::Read(bases_buffer.Get(), first_constant * 16u, std::as_writable_bytes(std::span(uploaded)));
+  text += std::format(" ({} bytes from {}, usage {}, its upload {})", bases_desc.ByteWidth, first_constant * 16u, static_cast<uint32_t>(bases_desc.Usage),
+                      (!known ? "not seen" : (std::ranges::equal(uploaded, bases) ? "the same" : "OTHER")));
   // The first soldier's row and first bone.
   std::array<uint32_t, 2> soldier = {bases[1], bases[2]};
   if (is(UNIT_TABLE_SHADERS)) {

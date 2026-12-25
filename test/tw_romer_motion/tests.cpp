@@ -3,10 +3,11 @@
 // add-on's order (dlaa.hpp OnMovingDraw between the shader mod's on_draw and on_drawn), and the motion target is compared with a
 // reference: the same game shaders streamed out twice, with this frame's inputs and with last frame's put in this frame's order,
 // rasterised on the processor in doubles.
-// 1 the game's pixels all have our texel; 2 / 3 every soldier's own last place, among shuffled, gone, new, changed and doubled
-// ones; 4 all still: 0; 5 still soldiers: aa_dlaa_prepare's camera motion; 6 a wall in front; 7 grass; 8 banners; 9 bindings, the
-// debug layer, the cost; 10 tables that shrink, grow and are written twice; the row off; the device gone.
-// argv[2]: a planted fault (Fault below); the run must then fail.
+// 1 the game's pixels all have our texel, and the soldiers' depth, which our shaders lay down, is the game's in every bit; 2 / 3
+// every soldier's own last place, among shuffled, gone, new, changed and doubled ones; 4 all still: 0; 5 still soldiers:
+// aa_dlaa_prepare's camera motion; 6 a wall in front; 7 grass; 8 banners; 9 bindings, the debug layer; 10 tables that shrink, grow
+// and are written twice; the row off; the device gone.
+// argv[3]: a planted fault (Fault below), the run must then fail; "cost": 9's times alone, without the debug layer.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -43,6 +44,7 @@ using Microsoft::WRL::ComPtr;
 namespace dlaa = twromeremastered::dlaa;
 namespace unit = twromeremastered::unit_motion;
 namespace action = renodx::utils::command_action;
+namespace uploads = talesofarise::dlss::constants;
 
 static int failures = 0;
 static void Check(bool good, const std::string& text) {
@@ -75,8 +77,8 @@ static ComPtr<ID3D11InfoQueue> messages;
 static std::string shader_folder;
 static mock::CommandList list;
 
-static std::vector<uint8_t> GameCode(uint32_t hash) {
-  std::ifstream file(shader_folder + std::format("\\0x{:08X}.vs_5_0.cso", hash), std::ios::binary);
+static std::vector<uint8_t> GameCode(uint32_t hash, const char* stage) {
+  std::ifstream file(shader_folder + std::format("\\0x{:08X}.{}_5_0.cso", hash, stage), std::ios::binary);
   std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), {});
   REQUIRE(!code.empty());
   return code;
@@ -94,6 +96,9 @@ constexpr Edit EDITS[] = {
     {"row_number", "motion_common.hlsli", "return uint4(record.scale, record.dirt);", "return uint4(row, 0u, 0u, 0u);"},
     {"mesh_not_asked", "motion_unit.hlsli", "if (entry.mesh == g_mesh) {", "if (true) {"},
     {"list_ignored", "motion_unit_entries.cs_5_0.hlsl", "  SoldierEntry entry;\n  entry.row = soldier.x + unit.first_row;", "  SoldierEntry entry;\n  entry.row = index;"},
+    {"upload_ignored", "motion_unit_entries.cs_5_0.hlsl", "(unit.known != 0u) ? unit.rows : t_draw_constants[draw]", "t_draw_constants[draw]"},
+    {"noise_left_out", "motion_unit_pixel.hlsli", "if (shown < sign(shown) * noise || shown == 0.f) discard;", ""},
+    {"cut_left_out", "motion_unit_pixel.hlsli", "      if (0.5f >= t_colour.Sample(s_colour, pixel.texcoord).w) discard;", ""},
     {"twins_kept", "motion_unit_entries.cs_5_0.hlsl", "if (twin) {", "if (false) {"},
     {"last_row_off", "motion_unit.hlsli", "t_last_matrices[entry.row]);", "t_last_matrices[entry.row + 1u]);"},
     {"depth_not_compared", "motion.hlsli", "return abs(abs(motion_depth) - depth) <= 3.999358e-6f;", "return true;"},
@@ -205,7 +210,8 @@ static ComPtr<ID3D11ShaderResourceView> depth_view;
 static ComPtr<ID3D11Buffer> camera_buffer;
 static ComPtr<ID3D11DepthStencilState> depth_write;
 static ComPtr<ID3D11RasterizerState> no_cull;
-static ComPtr<ID3D11PixelShader> game_pixel;  // the prepass's cut-out
+static ComPtr<ID3D11PixelShader> game_pixel;  // a cut-out for banners and grass
+static ComPtr<ID3D11BlendState> no_colour;     // the prepass writes none
 
 static void MakeTargets() {
   const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_TYPELESS, .SampleDesc = {.Count = 1},
@@ -285,6 +291,7 @@ static void BeginFrame(const View& view, const std::array<float, 2>& frame_jitte
   context->RSSetState(no_cull.Get());
   context->OMSetRenderTargets(0, nullptr, depth_target.Get());
   context->OMSetDepthStencilState(depth_write.Get(), 0);
+  context->OMSetBlendState(no_colour.Get(), nullptr, 0xFFFFFFFFu);
   context->PSSetShader(game_pixel.Get(), nullptr, 0);
   context->VSSetConstantBuffers(5, 1, camera_buffer.GetAddressOf());
 }
@@ -295,11 +302,20 @@ static void EndFrame() {
 
 // A game's draw as command_action runs it: the shader mod's on_draw, our callback, the draw, on_drawn, our finalize.
 static double render_thread_ms = 0;
+// The bound pixel shader as the shader mod's state tracking names it (utils/state.hpp).
+static renodx::utils::pipeline::PipelineInfo pixel_info;
+static renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d11> list_state;
+static void NamePixelShader(uint32_t hash) {
+  constexpr auto STAGE = reshade::api::pipeline_stage::pixel_shader;
+  pixel_info.shader_details.assign(1, {.shader_hash = hash, .stage = STAGE});
+  list_state.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(STAGE)] = &pixel_info;
+}
 template <typename Arguments>
 static void Command(uint32_t shader, const Arguments& arguments, const std::function<void()>& draw) {
   const bool own_camera = std::ranges::find(dlaa::UNJITTERED_VERTEX_SHADERS, shader) != dlaa::UNJITTERED_VERTEX_SHADERS.end();
   if (own_camera) dlaa::JitterViewport(&list);
   action::CommandContext<Arguments> command = {.cmd_list = &list, .arguments = arguments, .matched_shader_hash = shader};
+  command.bound_state_cache = &list_state.handle;
   const auto moved = dlaa::internal::game_viewport;
   if (Fault("corner_asked")) dlaa::internal::game_viewport.reset();
   const auto start = std::chrono::steady_clock::now();
@@ -327,7 +343,7 @@ static std::map<uint32_t, GameShader> game_shaders;
 static GameShader& Game(uint32_t hash, const std::vector<D3D11_INPUT_ELEMENT_DESC>& elements) {
   auto& made = game_shaders[hash];
   if (made.shader) return made;
-  made.code = GameCode(hash);
+  made.code = GameCode(hash, "vs");
   REQUIRE(SUCCEEDED(device->CreateVertexShader(made.code.data(), made.code.size(), nullptr, made.shader.GetAddressOf())));
   const D3D11_SO_DECLARATION_ENTRY entry = {.Stream = 0, .SemanticName = "SV_Position", .SemanticIndex = 0, .StartComponent = 0, .ComponentCount = 4, .OutputSlot = 0};
   const UINT stride = 16;
@@ -382,15 +398,17 @@ static void KeepTriangles(const std::vector<std::array<float, 4>>& now, const st
   }
 }
 
-// What the reference says of a pixel: of the triangles there the one at the card's depth; another one as near to that depth with
-// another motion: nobody can say which one the card drew (`clear` false).
+// What the reference says of a pixel: of the triangles there the one at the card's depth; another one that can have that depth too
+// and has another motion: nobody can say which one the card drew (Clear false). A corner is known to 1/256 of a pixel, so a
+// triangle's depth to its slope over that (`least`: what it is off by at least).
 struct ReferencePixel {
   double apart = 1;
+  double least = 1;
   double x = 0;
   double y = 0;
   uint8_t kind = 0;
-  double next_apart = 1;  // of the nearest one with another motion
-  bool Clear() const { return next_apart > apart + 3e-7; }
+  double next_least = 1;  // of the nearest one with another motion
+  bool Clear() const { return next_least > apart + 3e-7; }
 };
 static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_depth) {
   std::vector<ReferencePixel> pixels(card_depth.size());
@@ -404,6 +422,12 @@ static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_dept
     const auto edge = [](const auto& p, const auto& q, double x, double y) { return ((q[0] - p[0]) * (y - p[1])) - ((q[1] - p[1]) * (x - p[0])); };
     const double area = edge(screen[0], screen[1], screen[2][0], screen[2][1]);
     if (area == 0) continue;
+    const auto rise = [&](size_t axis) {
+      const double first = (triangle.now[1].z / triangle.now[1].w) - (triangle.now[0].z / triangle.now[0].w);
+      const double second = (triangle.now[2].z / triangle.now[2].w) - (triangle.now[0].z / triangle.now[0].w);
+      return std::abs(((first * (screen[2][axis] - screen[0][axis])) - (second * (screen[1][axis] - screen[0][axis]))) / area);
+    };
+    const double slope = (rise(0) + rise(1)) / 256.;
     const auto [left, right] = std::minmax({screen[0][0], screen[1][0], screen[2][0]});
     const auto [top, bottom] = std::minmax({screen[0][1], screen[1][1], screen[2][1]});
     for (int y = std::max(0, static_cast<int>(top) - 1); y <= std::min<int>(height - 1, static_cast<int>(bottom) + 1); ++y) {
@@ -420,7 +444,8 @@ static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_dept
           over_w += share[corner] / p.w;
         }
         const double apart = std::abs(depth - card_depth[index]);
-        if (card_depth[index] == 1.f || apart > 3e-6) continue;
+        if (card_depth[index] == 1.f || apart > std::max(3e-6, slope)) continue;
+        const double least = apart - slope;
         for (size_t corner = 0; corner < 3; ++corner) {
           const double part = share[corner] / triangle.now[corner].w / over_w;
           last.x += part * triangle.before[corner].x;
@@ -433,13 +458,14 @@ static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_dept
         auto& pixel = pixels[index];
         const bool other = std::hypot(motion_x - pixel.x, motion_y - pixel.y) > .01;
         if (apart < pixel.apart) {
-          if (other) pixel.next_apart = pixel.apart;
+          if (other) pixel.next_least = std::min(pixel.next_least, pixel.least);
           pixel.apart = apart;
+          pixel.least = least;
           pixel.x = motion_x;
           pixel.y = motion_y;
           pixel.kind = triangle.kind;
         } else if (other) {
-          pixel.next_apart = std::min(pixel.next_apart, apart);
+          pixel.next_least = std::min(pixel.next_least, least);
         }
       }
     }
@@ -476,7 +502,7 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
       continue;
     }
     const auto& expected = reference[index];
-    if (expected.apart > 3e-6) {
+    if (expected.apart == 1) {
       ++unknown;
       continue;
     }
@@ -540,11 +566,13 @@ struct Mesh {
   UINT first_index = 0;
   UINT indices = 0;
   INT base_vertex = 0;
+  size_t pixel_shader = 0;  // of unit::SOLDIER_PIXEL_SHADERS
 };
 struct Body {
   std::array<uint32_t, 4> numbers = {};
   size_t mesh = 0;
   uint32_t part = 0;
+  uint32_t shown = 0xFFFF;  // of its pixels: all; less: it fades
   Pose pose;
   uint8_t kind = 0;      // this frame's: 0 whole, 1 the matrix alone, 2 new, 3 a twin
   const Body* last = nullptr;
@@ -569,14 +597,16 @@ static GameShader& SoldierShader(const Mesh& mesh) {
 // Two meshes a shader, of loose triangles in a man's box; a part of them belong to one head or shield alone.
 static void MakeArmy(UINT triangles) {
   constexpr std::array<int, 12> BONES = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2};
+  constexpr std::array<size_t, 12> PIXEL_SHADERS = {0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1};  // with and without a choice of heads
   army = {};
   std::vector<SoldierVertex> vertices;
   std::vector<uint16_t> indices;
   for (size_t index = 0; index < 24; ++index) {
-    Mesh mesh = {.shader = &unit::SHADERS[index % 12], .bones = BONES[index % 12], .first_index = static_cast<UINT>(indices.size()), .indices = triangles * 3, .base_vertex = static_cast<INT>(vertices.size())};
+    Mesh mesh = {.shader = &unit::SHADERS[index % 12], .bones = BONES[index % 12], .first_index = static_cast<UINT>(indices.size()), .indices = triangles * 3, .base_vertex = static_cast<INT>(vertices.size()), .pixel_shader = PIXEL_SHADERS[index % 12]};
     for (UINT triangle = 0; triangle < triangles; ++triangle) {
       const std::array<float, 3> middle = {Random(-.4f, .4f), Random(0.f, 1.8f), Random(-.3f, .3f)};
-      const float kind = (triangle % 4 == 0) ? static_cast<float>(4 + (triangle / 4 % 3)) : 0.f;
+      // Heads and shields of a choice (4 to 6), a part without a cut-out (2), the rest with the mesh's own.
+      const float kind = (triangle % 4 == 0) ? static_cast<float>(4 + (triangle / 4 % 3)) : ((triangle % 8 == 1) ? 2.f : 0.f);
       const float variant = static_cast<float>(triangle / 12 % 3);
       const uint8_t first = static_cast<uint8_t>(random_engine() % 3);
       const uint8_t second = static_cast<uint8_t>(random_engine() % 3);
@@ -584,7 +614,7 @@ static void MakeArmy(UINT triangles) {
         vertices.push_back({.position = {middle[0] + Random(-.25f, .25f), middle[1] + Random(-.25f, .25f), middle[2] + Random(-.25f, .25f), 1.f},
                             .weight = (corner == 0 ? 1.f : Random(0.f, 1.f)),
                             .bones = {0, second, first, 0},
-                            .texcoord = {variant, 1.f - kind}});
+                            .texcoord = {variant + Random(0.f, .9f), 1.f - (kind + Random(0.f, .9f))}});
         indices.push_back(static_cast<uint16_t>((triangle * 3) + corner));
       }
     }
@@ -610,6 +640,7 @@ static Body MakeBody(size_t mesh) {
   Body body = {.mesh = mesh, .part = static_cast<uint32_t>(random_engine() % 3) | (static_cast<uint32_t>(random_engine() % 3) << 5)};
   body.numbers = {std::bit_cast<uint32_t>(Random(.75f, 1.25f)), std::bit_cast<uint32_t>(Random(.875f, 1.125f)), std::bit_cast<uint32_t>(Random(0.f, 1.f)), std::bit_cast<uint32_t>(Random(0.f, 1.f))};
   body.pose = MakePose(900.f + (Random(-.4f, .4f) * away), 700.f + away, Random(0.f, 6.28f));
+  if (random_engine() % 10 == 0) body.shown = static_cast<uint32_t>(random_engine() & 0xFFFFu);
   return body;
 }
 
@@ -633,6 +664,7 @@ static Tables MakeTables(const std::vector<const Body*>& bodies, const std::func
     matrices[row] = posed.matrix;
     std::ranges::copy(posed.bones, bones.begin() + static_cast<ptrdiff_t>(row * 3));
     auto& words = records[row].words;
+    words[0] = bodies[index]->shown;
     words[1] = bodies[index]->part;
     words[2] = bodies[index]->numbers[0];
     words[3] = bodies[index]->numbers[1];
@@ -653,6 +685,71 @@ static void BindTables(const Tables& tables) {
   const std::array<ID3D11ShaderResourceView*, 4> views = {tables.entries.view.Get(), tables.matrices.view.Get(), tables.bones.view.Get(), tables.records.view.Get()};
   context->VSSetShaderResources(8, 4, views.data());
   context->PSSetShaderResources(11, 1, tables.records.view.GetAddressOf());
+}
+
+// The game's two pixel shaders with the pictures they cut out by.
+static void BindPixelShader(const Mesh& mesh) {
+  static std::array<ComPtr<ID3D11PixelShader>, unit::SOLDIER_PIXEL_SHADERS.size()> shaders;
+  static std::array<ComPtr<ID3D11ShaderResourceView>, 3> pictures;  // t0, t6, t7
+  static ComPtr<ID3D11SamplerState> sampler;
+  if (!sampler) {
+    for (size_t index = 0; index < shaders.size(); ++index) {
+      const auto code = GameCode(unit::SOLDIER_PIXEL_SHADERS[index].hash, "ps");
+      REQUIRE(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shaders[index].GetAddressOf())));
+    }
+    for (size_t index = 0; index < pictures.size(); ++index) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = (index == 2 ? 1u : 0u), .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1},
+                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS};
+      std::vector<uint32_t> texels(size_t{64} * 64);
+      for (size_t texel = 0; texel < texels.size(); ++texel) {
+        // Holes in alpha, wider ones in the shields' picture; the noise in red.
+        const double wave = std::sin(static_cast<double>(texel % 64) * (index == 0 ? .8 : .4)) * std::cos(static_cast<double>(texel / 64) * .7);
+        texels[texel] = (index == 2) ? static_cast<uint32_t>(random_engine() & 0xFFu) : (static_cast<uint32_t>(160. + (90. * wave)) << 24);
+      }
+      ComPtr<ID3D11Texture2D> texture;
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf())));
+      context->UpdateSubresource(texture.Get(), 0, nullptr, texels.data(), 64 * 4, 0);
+      REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, pictures[index].GetAddressOf())));
+      if (index != 2) context->GenerateMips(pictures[index].Get());
+    }
+    const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_ANISOTROPIC, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxAnisotropy = 8, .MaxLOD = 32.f};
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, sampler.GetAddressOf())));
+  }
+  context->PSSetShader(shaders[mesh.pixel_shader].Get(), nullptr, 0);
+  context->PSSetShaderResources(0, 1, pictures[0].GetAddressOf());
+  context->PSSetShaderResources(6, 1, pictures[1].GetAddressOf());
+  context->PSSetShaderResources(7, 1, pictures[2].GetAddressOf());
+  context->PSSetSamplers(4, 1, sampler.GetAddressOf());
+  NamePixelShader(unit::SOLDIER_PIXEL_SHADERS[mesh.pixel_shader].hash);
+}
+
+// A draw's b0 as an engine uploads it: one small buffer, written before each draw; ReShade's two events around it.
+struct UnitRow {
+  float w = 1.f;
+  uint32_t row = 0;
+  uint32_t bone = 0;
+  uint32_t bones = 3;
+};
+static bool uploads_seen = true;  // false: as if another context had written them, so every row is copied on the card
+static ID3D11Buffer* UploadUnitRow(const UnitRow& row) {
+  static const ComPtr<ID3D11Buffer> buffer = MakeBuffer(nullptr, sizeof(UnitRow), D3D11_BIND_CONSTANT_BUFFER, 0, D3D11_USAGE_DYNAMIC);
+  const reshade::api::resource resource = {reinterpret_cast<uint64_t>(buffer.Get())};
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  REQUIRE(SUCCEEDED(context->Map(buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)));
+  auto start = std::chrono::steady_clock::now();
+  if (uploads_seen) uploads::internal::OnMapBufferRegion(nullptr, resource, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mapped.pData);
+  auto spent = std::chrono::steady_clock::now() - start;
+  std::memcpy(mapped.pData, &row, sizeof(row));
+  start = std::chrono::steady_clock::now();
+  if (uploads_seen) uploads::internal::OnUnmapBufferRegion(nullptr, resource);
+  spent += std::chrono::steady_clock::now() - start;
+  render_thread_ms += std::chrono::duration<double, std::milli>(spent).count();
+  context->Unmap(buffer.Get(), 0);
+  return buffer.Get();
+}
+static void SeeUploads(bool seen) {
+  uploads_seen = seen;
+  uploads::internal::buffers.clear();
 }
 
 static std::vector<Tables> kept_tables;  // the game's own buffers live on: their addresses don't come back
@@ -712,23 +809,19 @@ static void DrawArmy(const std::vector<Body>& bodies, bool compare, UINT largest
     const bool moved = (count >> 40) != 0;
     const size_t base = moved ? first - draws[draws.size() / 2][1] : first;
     const UINT instances = static_cast<UINT>(count & 0xFFFFFFFFu);
-    struct UnitRow {
-      float w;
-      uint32_t row, bone, bones;
-    };
-    const UnitRow row = {1.f, static_cast<uint32_t>(base), static_cast<uint32_t>(base * 3), 3};
-    const auto constants = MakeBuffer(&row, 16, D3D11_BIND_CONSTANT_BUFFER);
+    ID3D11Buffer* constants = UploadUnitRow({.row = static_cast<uint32_t>(base), .bone = static_cast<uint32_t>(base * 3)});
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetInputLayout(game.layout.Get());
     context->IASetVertexBuffers(0, 1, army.vertices.GetAddressOf(), &stride, &offset);
     context->IASetIndexBuffer(army.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     context->VSSetShader(game.shader.Get(), nullptr, 0);
-    context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    context->VSSetConstantBuffers(0, 1, &constants);
+    BindPixelShader(mesh);
     const auto draw = [&] { context->DrawIndexedInstanced(mesh.indices, instances, mesh.first_index, mesh.base_vertex, 0); };
     Command(mesh.shader->hash, action::DrawIndexedArguments{.index_count = mesh.indices, .instance_count = instances, .first_index = mesh.first_index, .vertex_offset = mesh.base_vertex}, draw);
     if (compare) {
       const auto now = StreamOut(game, size_t{mesh.indices} * instances, draw);
-      const UnitRow last_row = {1.f, static_cast<uint32_t>(first), static_cast<uint32_t>(first * 3), 3};
+      const UnitRow last_row = {.row = static_cast<uint32_t>(first), .bone = static_cast<uint32_t>(first * 3)};
       const auto last_constants = MakeBuffer(&last_row, 16, D3D11_BIND_CONSTANT_BUFFER);
       BindTables(last_tables);
       context->VSSetConstantBuffers(0, 1, last_constants.GetAddressOf());
@@ -739,6 +832,26 @@ static void DrawArmy(const std::vector<Body>& bodies, bool compare, UINT largest
       KeepTriangles(now, before, [&](size_t triangle) { return order[first + (triangle * 3 / mesh.indices)]->kind; }, false);
     }
   }
+}
+
+// T1b: the depth without ours, drawn again into the same buffer, is the one with ours in every bit.
+static void CompareDepth(const std::string& name, const std::vector<Body>& bodies) {
+  const auto with = ReadTexture<uint32_t>(depth_texture.Get());
+  context->ClearDepthStencilView(depth_target.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+  dlaa::sliders.object_motion = 0.f;
+  DrawArmy(bodies, false);
+  dlaa::sliders.object_motion = 1.f;
+  const auto without = ReadTexture<uint32_t>(depth_texture.Get());
+  size_t drawn = 0;
+  size_t other = 0;
+  for (size_t index = 0; index < with.size(); ++index) {
+    drawn += without[index] != std::bit_cast<uint32_t>(1.f) ? 1 : 0;
+    other += without[index] != with[index] ? 1 : 0;
+  }
+  Check(drawn > 5000 && other == 0, std::format("{} T1b: {} pixels drawn without ours, {} with another depth", name, drawn, other));
+}
+static size_t KnownRows() {
+  return static_cast<size_t>(std::ranges::count(unit::internal::state.drawn, 1u, &unit::internal::DrawnUnit::known));
 }
 
 // aa_dlaa_prepare over the frame: the motion the upscaler gets, with and without ours.
@@ -832,6 +945,8 @@ static void TestSoldiers() {
   DrawArmy(second, true);
   const auto kinds = Compare("soldiers", .02, 1. / 1024.);
   Check(std::ranges::all_of(kinds.begin(), kinds.begin() + 4, [](size_t pixels) { return pixels > 200; }), std::format("soldiers T3: pixels whole {}, matrix alone {}, new {}, twins {}", kinds[0], kinds[1], kinds[2], kinds[3]));
+  Check(KnownRows() == unit::internal::state.drawn.size(), std::format("soldiers: {} of {} draws have their row from its upload", KnownRows(), unit::internal::state.drawn.size()));
+  CompareDepth("soldiers", second);
   EndFrame();
 
   // Everything still, the camera too (another jitter): 0. Twins have the camera's motion: 0 as well.
@@ -892,7 +1007,9 @@ static void TestSoldiers() {
 }
 
 static void TestTables() {
-  // Tables that shrink from a battle's to a campaign's and grow again; one written twice within a prepass.
+  // Tables that shrink from a battle's to a campaign's and grow again; one written twice within a prepass. The draws' rows are
+  // copied on the card here.
+  SeeUploads(false);
   std::vector<Body> few;
   for (size_t index = 0; index < 24; ++index) few.push_back(MakeBody(index));
   for (auto& body : few) {
@@ -918,6 +1035,8 @@ static void TestTables() {
     EndFrame();
     ++step;
   }
+  Check(!unit::internal::state.drawn.empty() && KnownRows() == 0, std::format("T10: {} draws, {} have their row from its upload", unit::internal::state.drawn.size(), KnownRows()));
+  SeeUploads(true);
   // The row off: no call of ours. The device gone: all let go.
   dlaa::sliders.object_motion = 0.f;
   BeginFrame(Camera(0, 0), {});
@@ -936,7 +1055,8 @@ static void TestGrass(uint32_t hash, uint32_t colour_hash) {
   for (auto& blade : blades) blade = random_engine();
   for (auto& blade : blades) blade &= 0x01FFFFFFu;  // two kinds
   std::vector<uint32_t> heights(1024 * 1024);
-  for (auto& value : heights) value = 0x0000A0C0u + (random_engine() % 16);
+  // Eighths of the height in the low byte (.4 to 1.2 m by cb0[3].y); a 1 above it: grass grows there.
+  for (auto& value : heights) value = (8u + (random_engine() % 16)) | ((random_engine() % 4 != 0) ? 0x100u : 0u);
   std::vector<std::array<uint32_t, 8>> kinds(256);
   for (auto& kind : kinds) kind = {0, 0x40004000u, 0x7FFF0000u, 0x20003000u, std::bit_cast<uint32_t>(1.6f), std::bit_cast<uint32_t>(.09f), std::bit_cast<uint32_t>(.6f), 0};
   std::vector<std::array<uint32_t, 2>> patches;
@@ -1234,7 +1354,7 @@ static void TestBanners() {
 
 // ---- cost and bindings ---------------------------------------------------------------------------------------------------
 static void TestBindings() {
-  // Every slot the redraw uses holds something of the game's, the constants with an offset.
+  // Every slot ours take holds something of the game's, the constants with an offset.
   MakeArmy(12);
   std::vector<Body> bodies;
   for (size_t index = 0; index < 48; ++index) bodies.push_back(MakeBody(index % 24));
@@ -1244,7 +1364,8 @@ static void TestBindings() {
   const auto buffer = MakeBuffer(many.data(), 1024, D3D11_BIND_CONSTANT_BUFFER);
   size_t draws = 0;
   size_t changed = 0;
-  for (int frame = 0; frame < 3; ++frame) {
+  // The last frame's with a pixel shader nobody knows: the game's own draws.
+  for (int frame = 0; frame < 4; ++frame) {
     BeginFrame(Camera(.1 * frame, 0), {.2f, .1f});
     for (UINT slot = 20; slot < 29; ++slot) context->VSSetShaderResources(slot, 1, view.view.GetAddressOf());
     for (UINT slot = 0; slot < 5; ++slot) context->CSSetShaderResources(slot, 1, view.view.GetAddressOf());
@@ -1254,7 +1375,7 @@ static void TestBindings() {
     context1->PSSetConstantBuffers1(9, 1, buffer.GetAddressOf(), &first, &count);
     context1->CSSetConstantBuffers1(0, 1, buffer.GetAddressOf(), &first, &count);
     const std::array<float, 4> factor = {.1f, .2f, .3f, .4f};
-    context->OMSetBlendState(nullptr, factor.data(), 0x7FFFFFFFu);
+    context->OMSetBlendState(no_colour.Get(), factor.data(), 0x7FFFFFFFu);
     context->OMSetDepthStencilState(depth_write.Get(), 3);
     // Around our callback alone: the test's own draws bind other things.
     std::vector<Body> one = bodies;
@@ -1266,12 +1387,13 @@ static void TestBindings() {
     context->IASetVertexBuffers(0, 1, army.vertices.GetAddressOf(), &stride, &offset);
     context->IASetIndexBuffer(army.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     for (size_t mesh = 0; mesh < 12; ++mesh) {
-      const std::array<uint32_t, 4> row = {std::bit_cast<uint32_t>(1.f), 0, 0, 3};
-      const auto constants = MakeBuffer(row.data(), 16, D3D11_BIND_CONSTANT_BUFFER);
+      ID3D11Buffer* constants = UploadUnitRow({});
       auto& game = SoldierShader(army.meshes[mesh]);
       context->IASetInputLayout(game.layout.Get());
       context->VSSetShader(game.shader.Get(), nullptr, 0);
-      context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+      context->VSSetConstantBuffers(0, 1, &constants);
+      BindPixelShader(army.meshes[mesh]);
+      if (frame == 3) NamePixelShader(0x12345678);
       const auto before = Bound();
       const auto& part = army.meshes[mesh];
       Command(part.shader->hash, action::DrawIndexedArguments{.index_count = part.indices, .instance_count = 2, .first_index = part.first_index, .vertex_offset = part.base_vertex},
@@ -1283,9 +1405,10 @@ static void TestBindings() {
       ++draws;
       changed += Bound() != before ? 1 : 0;
     }
+    Check((unit::Target(dlaa::internal::state.frame) != nullptr) == (frame < 3) && unit::internal::state.drawn.size() == 12, std::format("T9: frame {}: {}, {} draws' soldiers kept", frame, (frame < 3 ? "motion written" : "no motion with an unknown pixel shader"), unit::internal::state.drawn.size()));
     EndFrame();
   }
-  Check(draws == 36 && changed == 0 && unit::Target(dlaa::internal::state.frame) != nullptr, std::format("T9: {} draws, {} left another binding behind", draws, changed));
+  Check(draws == 48 && changed == 0, std::format("T9: {} draws, {} left another binding behind", draws, changed));
 }
 static void TestCost() {
   width = 3840;
@@ -1296,11 +1419,12 @@ static void TestCost() {
   for (size_t index = 0; index < 5500; ++index) bodies.push_back(MakeBody(index % 24));
   const D3D11_QUERY_DESC stamp = {.Query = D3D11_QUERY_TIMESTAMP};
   const D3D11_QUERY_DESC disjoint = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
-  // Off, on, on with the same soldiers in 24 draws: what a draw costs beside what a soldier costs.
-  std::array<std::vector<double>, 3> card;
-  std::array<std::vector<double>, 3> thread;
-  for (int frame = 0; frame < 36; ++frame) {
-    const int on = frame / 12;
+  // Off, on, on with every draw's row copied on the card, on with the same soldiers in 24 draws.
+  std::array<std::vector<double>, 4> card;
+  std::array<std::vector<double>, 4> thread;
+  for (int frame = 0; frame < 96; ++frame) {
+    const int on = frame / 24;
+    if (frame % 24 == 0) SeeUploads(on != 2);
     dlaa::sliders.object_motion = (on != 0 ? 1.f : 0.f);
     BeginFrame(Camera(.05 * frame, 0), {.1f, .2f});
     std::array<ComPtr<ID3D11Query>, 3> queries;
@@ -1308,7 +1432,7 @@ static void TestCost() {
     context->Begin(queries[2].Get());
     context->End(queries[0].Get());
     render_thread_ms = 0;
-    DrawArmy(bodies, false, (on == 2 ? 1000 : 22));
+    DrawArmy(bodies, false, (on == 3 ? 1000 : 22));
     const auto start = std::chrono::steady_clock::now();
     EndFrame();
     render_thread_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -1320,7 +1444,7 @@ static void TestCost() {
     for (size_t index = 0; index < 2; ++index) {
       while (context->GetData(queries[index].Get(), &stamps[index], 8, 0) != S_OK) Sleep(0);
     }
-    if (frame % 12 < 3 || rate.Disjoint != FALSE) continue;
+    if (frame % 24 < 5 || rate.Disjoint != FALSE) continue;
     card[on].push_back(static_cast<double>(stamps[1] - stamps[0]) * 1000. / static_cast<double>(rate.Frequency));
     thread[on].push_back(render_thread_ms);
   }
@@ -1328,7 +1452,8 @@ static void TestCost() {
     std::ranges::sort(values);
     return values.empty() ? 0. : values[values.size() / 2];
   };
-  std::printf("REPORT T9 4K, 5,500 soldiers, 90 triangles each, about 250 draws: card %.3f -> %.3f ms, render thread %.3f -> %.3f ms (off -> on, with the debug layer); in 24 draws: card %.3f, render thread %.3f\n", middle(card[0]), middle(card[1]), middle(thread[0]), middle(thread[1]), middle(card[2]), middle(thread[2]));
+  std::printf("REPORT T9 4K, 5,500 soldiers, 90 triangles each, about 250 draws: card %.3f -> %.3f ms, render thread %.3f -> %.3f ms (off -> on); every row copied on the card: %.3f, %.3f; in 24 draws: %.3f, %.3f\n",
+              middle(card[0]), middle(card[1]), middle(thread[0]), middle(thread[1]), middle(card[2]), middle(thread[2]), middle(card[3]), middle(thread[3]));
   Check(unit::internal::state.soldier_count == 5500, std::format("T9: {} soldiers in {} draws took part", unit::internal::state.soldier_count, unit::internal::state.drawn.size()));
 }
 
@@ -1340,9 +1465,9 @@ int main(int argc, char** argv) {
   ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   REQUIRE(adapter);
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
-  UINT flags = D3D11_CREATE_DEVICE_DEBUG;
+  UINT flags = Fault("cost") ? 0u : UINT{D3D11_CREATE_DEVICE_DEBUG};
   HRESULT made = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf());
-  Check(SUCCEEDED(made), "the debug layer is there");
+  Check(SUCCEEDED(made), Fault("cost") ? "a device without the debug layer" : "the debug layer is there");
   if (FAILED(made)) REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   REQUIRE(SUCCEEDED(context.As(&context1)));
   if (SUCCEEDED(device.As(&messages))) messages->SetMessageCountLimit(100000);
@@ -1356,6 +1481,8 @@ int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(device->CreateDepthStencilState(&write, depth_write.GetAddressOf())));
   const D3D11_RASTERIZER_DESC raster = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   REQUIRE(SUCCEEDED(device->CreateRasterizerState(&raster, no_cull.GetAddressOf())));
+  const D3D11_BLEND_DESC blend = {.RenderTarget = {{.SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD}}};
+  REQUIRE(SUCCEEDED(device->CreateBlendState(&blend, no_colour.GetAddressOf())));
   // The cut-out: a third of the pixels, in a pattern that isn't the triangles'.
   const char* pixel = "void main(float4 at : SV_Position) { if ((uint(at.x) + uint(at.y)) % 3 == 0) discard; }";
   ComPtr<ID3DBlob> code;
@@ -1375,6 +1502,10 @@ int main(int argc, char** argv) {
       const auto blob = Compile(name, "vs_5_0");
       REQUIRE(SUCCEEDED(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, state.vertex_shaders[index].ReleaseAndGetAddressOf())));
     }
+    for (size_t index = 0; index < unit::SOLDIER_PIXEL_SHADERS.size(); ++index) {
+      const auto blob = Compile(std::format("motion_unit_{:08X}.ps_5_0.hlsl", unit::SOLDIER_PIXEL_SHADERS[index].hash), "ps_5_0");
+      REQUIRE(SUCCEEDED(device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, state.soldier_pixel_shaders[index].ReleaseAndGetAddressOf())));
+    }
     for (const auto& [name, shader] : {std::pair{"motion_unit_entries.cs_5_0.hlsl", std::addressof(state.entries_shader)}, std::pair{"motion_unit_twins.cs_5_0.hlsl", std::addressof(state.twins_shader)},
                                        std::pair{"motion_banner_match.cs_5_0.hlsl", std::addressof(state.match_shader)}}) {
       const auto blob = Compile(name, "cs_5_0");
@@ -1383,14 +1514,17 @@ int main(int argc, char** argv) {
   };
   plant();
   current_view = Camera(0, 0);
-  TestSoldiers();
-  TestBindings();
-  MakeArmy(40);
-  TestBanners();
-  TestGrass(0x1839A2B1u, 0x52F0A4C0u);
-  TestGrass(0x826801BFu, 0x4924C5B3u);
-  TestTables();
-  if (fault.empty()) TestCost();
+  if (Fault("cost")) {
+    TestCost();
+  } else {
+    TestSoldiers();
+    TestBindings();
+    MakeArmy(40);
+    TestBanners();
+    TestGrass(0x1839A2B1u, 0x52F0A4C0u);
+    TestGrass(0x826801BFu, 0x4924C5B3u);
+    TestTables();
+  }
   for (const auto& edit : EDITS) {
     if (Fault(edit.fault)) Check(edited, "the fault's text was found");
   }
@@ -1407,6 +1541,6 @@ int main(int argc, char** argv) {
     }
     Check(bad == 0, std::format("T9: the debug layer has {} errors or warnings", bad));
   }
-  std::printf("%s (%d failed)%s%s\n", (failures == 0 ? "PASS" : "FAIL"), failures, (fault.empty() ? "" : " with the fault "), fault.c_str());
+  std::printf("%s (%d failed)%s%s\n", (failures == 0 ? "PASS" : "FAIL"), failures, (fault.empty() ? "" : (Fault("cost") ? ": the " : " with the fault ")), fault.c_str());
   return failures == 0 ? 0 : 1;
 }

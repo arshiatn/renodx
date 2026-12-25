@@ -1,6 +1,8 @@
 # Rome Remastered's object motion on the GPU (tests.cpp) with the add-on's own shaders (build\twromeremastered.include: build
 # renodx-twromeremastered.addon64 first) and the game's (-Shaders: the folder with its 0x<hash>.vs_5_0.cso, not in the
 # repository). amd64 only. -Fault <name>: a planted fault (tests.cpp EDITS and Fault): the run must fail (exit 1).
+# -Fault cost: no fault, what 5,500 soldiers cost at 4K, on a device without the debug layer. position_sums.py: the shaders' sums
+# against the game's, on the processor.
 # -CompileOnly / -RunOnly: one half (the build under the build lock, the run under a shared ticket of the GPU lock).
 param([string]$Shaders = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\romeremastered\rr_dxbc'), [string]$Fault = '', [string]$Build = '',
       [switch]$CompileOnly, [switch]$RunOnly, [switch]$NoLock)

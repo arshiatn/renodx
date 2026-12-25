@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// A soldier drawn again for its motion (unit_motion.hpp), behind each depth draw of the prepass and on its depth (EQUAL): the
+// A soldier's depth and motion in one (unit_motion.hpp), in place of the game's vertex shader in its own draw of the prepass: the
 // game's twelve depth-only soldier shaders in one text. Before the include: MOTION_BONES 0 (rigid), 1 or 2 a vertex; MOTION_TABLE 1:
 // the draw's soldiers through t8 (else their rows follow each other); MOTION_VARIANTS 1: a soldier's head and shield are
 // chosen among the mesh's (t11). The place now is the game's to the last bit: its own steps, sum by sum, and `precise` as there.
@@ -127,7 +127,7 @@ float3 PlaceOf(Matrix rows)
   return float3(rows.rows[0].w, rows.rows[1].w, rows.rows[2].w);
 }
 
-MotionVertex main(SoldierVertex vertex)
+SoldierPixel main(SoldierVertex vertex)
 {
 #if MOTION_TABLE
   const uint2 soldier = t_soldiers[vertex.instance + g_unit_row];
@@ -143,7 +143,7 @@ MotionVertex main(SoldierVertex vertex)
   if (kind >= 4.f) {
     const uint choice = t_records[row].part.y;
     const uint chosen = (kind < 5.f) ? (choice & 31u) : ((kind < 6.f) ? ((choice >> 5u) & 15u) : choice);
-    if (chosen != uint(trunc(vertex.texcoord.x))) return (MotionVertex)0;
+    if (chosen != uint(trunc(vertex.texcoord.x))) return (SoldierPixel)0;
   }
 #endif
 
@@ -190,5 +190,9 @@ MotionVertex main(SoldierVertex vertex)
   } else if (other != 0u) {
     last_place = Placed(posed, t_last_matrices[t_entries[other - 1u].row]);
   }
-  return MotionOut(position, place, last_place);
+  SoldierPixel result;
+  result.moved = MotionOut(position, place, last_place);
+  result.row = row;
+  result.texcoord = vertex.texcoord;
+  return result;
 }

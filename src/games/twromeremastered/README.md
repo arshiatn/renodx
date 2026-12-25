@@ -298,8 +298,9 @@ game's shadows still there; with the Test row on the rays' alone; then Ray-Trace
   motion comes from the depth (Attila's `aa_dlaa_prepare` / `aa_dlaa_finish`), DLAA runs after ResolveMainColor and
   the game's SMAA finds no edges under it. 100% Resolution Scale only (below it the log says why it is off); the game's
   FXAA still runs on top; MSAA: off.
-  Soldiers, banners and grass write their own motion (row Object Motion Vectors, `unit_motion.hpp`): their prepass draws run
-  once more on the finished depth with last frame's tables, cloth and wind.
+  Soldiers, banners and grass write their own motion (row Object Motion Vectors, `unit_motion.hpp`): the soldiers' in the game's
+  own prepass draws with our two shaders in place of its two (`motion_unit*`: the same places and cut-out to the last bit),
+  banners and grass drawn once more on the finished depth, with last frame's tables, cloth and wind.
 - Log: `[Rome Remastered] DLAA: on, WxH.` once, or `DLAA: off: ...` with the reason; a traced frame marks `DLAA ...`.
 - Test: `test/tw_romer_dlaa` (WARP: the trace's cameras, the motion against a CPU reprojection, the colour round trip).
 

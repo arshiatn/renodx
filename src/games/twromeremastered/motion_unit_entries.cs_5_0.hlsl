@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Last frame's soldiers for the next frame's redraw (unit_motion.hpp, at the frame's end): every drawn soldier into a chain by his
+// Last frame's soldiers for the next frame's draws (unit_motion.hpp, at the frame's end): every drawn soldier into a chain by his
 // four numbers (motion_common.hlsli). TWINS 1 (motion_unit_twins): the second pass marks those that stand there twice in one mesh
 // with different rows; it reads `mesh` and writes only the mark, so the order of the threads changes nothing.
 #include "./motion_common.hlsli"
@@ -25,9 +25,11 @@ struct DrawnUnit {
   uint first_entry;  // where its tables start in ours: t8, the rows, the bones
   uint first_row;
   uint first_bone;
-  uint2 unused;
+  uint known;        // 1: `rows` is the game's b0 row of the draw; 0: t_draw_constants has it
+  uint unused;
+  uint4 rows;
 };
-StructuredBuffer<uint4> t_draw_constants : register(t0);  // the game's b0 row of each draw
+StructuredBuffer<uint4> t_draw_constants : register(t0);
 StructuredBuffer<DrawnUnit> t_draws : register(t1);
 StructuredBuffer<uint2> t_soldiers : register(t2);
 StructuredBuffer<LookRecord> t_records : register(t3);
@@ -67,7 +69,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     }
   }
   const DrawnUnit unit = t_draws[draw];
-  const uint4 constants = t_draw_constants[draw];
+  const uint4 constants = (unit.known != 0u) ? unit.rows : t_draw_constants[draw];
   const uint instance = index - unit.before;
   const uint2 soldier = (unit.table != 0u) ? t_soldiers[instance + constants.y + unit.first_entry]
                                            : uint2(instance + constants.y, instance * constants.w + constants.z);

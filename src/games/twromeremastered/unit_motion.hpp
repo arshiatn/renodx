@@ -25,16 +25,20 @@
 #include <include/reshade.hpp>
 
 #include "../../utils/log.hpp"
+#include "../talesofarise_dlss/constant_mirror.hpp"
 
 // The motion of what moves on its own: soldiers, banners, grass (dlaa.hpp calls it; row "Object Motion Vectors"). The game has no
-// motion vectors: behind each of their draws in the depth prepass the same draw runs once more, on the finished depth (EQUAL),
-// into a target of its own that aa_dlaa_prepare takes (motion.hlsli MotionTexel).
-// - Soldiers: the game skins them in the vertex shader from one set of tables a frame (t8 row and first bone, t9 matrices, t10 bones,
-//   t11 look records). Copies of them are last frame's [NV: Donut gbuffer_vs.hlsl:64-66 (the last instance matrix),
-//   skinning_cs.hlsl:94-99 (the last bones)], and at the frame's end a table of the drawn ones finds a soldier's row again
-//   (motion_unit_entries.cs, motion_common.hlsli SoldierNumbers).
-// - Banners: their matrices, cloth and colours copied at the draw; motion_banner_match.cs finds each one's last.
-// - Grass: its vertex shader once more with last frame's wind (motion_grass_*.vs).
+// motion vectors: their draws in the depth prepass write them into a target of its own that aa_dlaa_prepare takes (motion.hlsli
+// MotionTexel).
+// - Soldiers: the game's own draw writes the motion beside the depth [NV: Donut gbuffer_vs.hlsl, gbuffer_ps.hlsl: the motion in the
+//   draw that lays the depth down], with our vertex and pixel shader in place of its two: its places and its cut-out to the last bit
+//   (motion_unit.hlsli, motion_unit_pixel.hlsli), so its colour pass (EQUAL) meets the same depth. The game skins them in the vertex
+//   shader from one set of tables a frame (t8 row and first bone, t9 matrices, t10 bones, t11 look records). Copies of them are last
+//   frame's [NV: Donut gbuffer_vs.hlsl:64-66 (the last instance matrix), skinning_cs.hlsl:94-99 (the last bones)], and at the
+//   frame's end a table of the drawn ones finds a soldier's row again (motion_unit_entries.cs, motion_common.hlsli SoldierNumbers).
+// - Banners and grass, a handful of draws: the same draw once more behind the game's, on the finished depth (EQUAL). Banners: their
+//   matrices, cloth and colours copied at the draw; motion_banner_match.cs finds each one's last. Grass: its vertex shader with last
+//   frame's wind beside this frame's (motion_grass_*.vs).
 // The add-on's own calls go to the native context: neither the rays' captures nor the shader callbacks see them.
 namespace twromeremastered::unit_motion {
 
@@ -72,7 +76,8 @@ struct Shader {
   std::span<const uint8_t> code;
 };
 
-// The prepass's vertex shaders of the three kinds (B6E1E42E draws the colour pass too: IsPrepass tells them apart).
+// The prepass's vertex shaders of the three kinds (B6E1E42E draws the colour pass too: IsPrepass tells them apart). Ours give a
+// soldier's place in the game's own sums, step for step (test/tw_romer_motion/position_sums.py), the grass's too.
 static const std::array<Shader, 15> SHADERS = {{
     {.hash = 0x061E3461, .table = true, .code = __motion_unit_061E3461},
     {.hash = 0x9C4BF134, .table = true, .bones = true, .code = __motion_unit_9C4BF134},
@@ -91,6 +96,16 @@ static const std::array<Shader, 15> SHADERS = {{
     {.hash = 0x826801BF, .kind = Kind::GRASS, .code = __motion_grass_826801BF},
 }};
 
+// The pixel shaders of the soldiers' depth draws: of all the game's only these two take what those vertex shaders give.
+struct PixelShader {
+  uint32_t hash = 0;
+  std::span<const uint8_t> code;
+};
+static const std::array<PixelShader, 2> SOLDIER_PIXEL_SHADERS = {{
+    {.hash = 0xC5077EB9, .code = __motion_unit_C5077EB9},
+    {.hash = 0x82268DBE, .code = __motion_unit_82268DBE},
+}};
+
 namespace internal {
 
 // Rooms: a frame past one has no motion of its own there (said once in the log). The recorded battles: up to 245 soldier draws
@@ -103,8 +118,9 @@ constexpr UINT CLOTH_BYTES = 1u << 20u;
 constexpr UINT UPLOADS = 4;       // of one table within a prepass
 constexpr UINT GRASS_KINDS = 64;
 constexpr UINT GRASS_BYTES = 80;
-constexpr UINT FIRST_VIEW = 20;   // the redraws' own vertex shader resources: t20 to t28
+constexpr UINT FIRST_VIEW = 20;   // our vertex shaders' own resources: t20 to t28
 constexpr UINT VIEW_COUNT = 9;
+constexpr UINT SMALL_CONSTANTS = 256;  // bytes: a buffer this small whose uploads are kept (PrepareSoldiers)
 
 // motion_common.hlsli ObjectMotion.
 struct Constants {
@@ -125,7 +141,9 @@ struct DrawnUnit {
   uint32_t first_entry = 0;
   uint32_t first_row = 0;
   uint32_t first_bone = 0;
-  std::array<uint32_t, 2> unused = {};
+  uint32_t known = 0;  // `rows` is the game's b0 row of the draw; else draw_constants has it
+  uint32_t unused = 0;
+  std::array<uint32_t, 4> rows = {};
 };
 
 // motion_banner.hlsli BannerInfo.
@@ -163,6 +181,18 @@ struct TableCopy {
   UINT game_first = 0;
 };
 
+// The buffer behind a view, its description and the view's first element.
+struct GameBuffer {
+  ComPtr<ID3D11Buffer> buffer;
+  D3D11_BUFFER_DESC desc = {};
+  UINT first = 0;
+};
+// A table as the last draw had it. The view is held, so its address is nobody else's.
+struct SeenTable {
+  ComPtr<ID3D11ShaderResourceView> view;
+  GameBuffer game;
+};
+
 struct SoldierSet {
   std::array<TableCopy, TABLE_COUNT> tables;
 };
@@ -183,12 +213,27 @@ struct Grass {
   std::array<uint64_t, 2> frames = {};
 };
 
+// The game's bindings where ours go for one draw (Bind, Restore). The references are Restore's to give back.
+struct GameBindings {
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  ComPtr<ID3D11DepthStencilView> depth;
+  ComPtr<ID3D11BlendState> blend;
+  std::array<float, 4> blend_factor = {};
+  UINT sample_mask = 0;
+  std::array<ID3D11Buffer*, 2> constants = {};  // VS b9, b10
+  std::array<UINT, 2> first_constants = {};
+  std::array<UINT, 2> constant_counts = {};
+  std::array<ID3D11ShaderResourceView*, VIEW_COUNT> views = {};
+};
+
 // Only on the thread of the game's immediate context (the prepass's draws, RunUpscaler, the present, destroy_device).
 struct State {
   ComPtr<ID3D11Device> device;
   bool failed = false;  // an object couldn't be made: nothing more on this device
   std::array<ComPtr<ID3D11VertexShader>, SHADERS.size()> vertex_shaders;
-  ComPtr<ID3D11PixelShader> pixel_shader;
+  std::array<ComPtr<ID3D11PixelShader>, SOLDIER_PIXEL_SHADERS.size()> soldier_pixel_shaders;
+  ComPtr<ID3D11PixelShader> pixel_shader;  // banners, grass
   ComPtr<ID3D11ComputeShader> entries_shader;
   ComPtr<ID3D11ComputeShader> twins_shader;
   ComPtr<ID3D11ComputeShader> match_shader;
@@ -204,6 +249,12 @@ struct State {
   uint64_t target_frame = 0;  // the target holds this frame's motion
   uint32_t now = 0;
 
+  // The depth and its state IsPrepass last said yes to, held.
+  ComPtr<ID3D11DepthStencilView> prepass_depth;
+  ComPtr<ID3D11DepthStencilState> prepass_depth_state;
+
+  std::array<SeenTable, TABLE_COUNT> seen;
+  GameBindings soldier_bindings;  // from BeginSoldiers to EndSoldiers
   std::array<SoldierSet, 2> soldiers;
   Buffer draw_constants;
   Buffer draws;
@@ -285,12 +336,6 @@ inline void CopyBytes(ID3D11DeviceContext* context, ID3D11Buffer* target, UINT t
   context->CopySubresourceRegion(target, 0, target_offset, 0, 0, source, 0, &box);
 }
 
-// The buffer behind a view, its description and the view's first element.
-struct GameBuffer {
-  ComPtr<ID3D11Buffer> buffer;
-  D3D11_BUFFER_DESC desc = {};
-  UINT first = 0;
-};
 inline GameBuffer BufferOf(ID3D11ShaderResourceView* view) {
   GameBuffer result;
   if (view == nullptr) return result;
@@ -351,6 +396,10 @@ inline bool MakeObjects(ID3D11DeviceContext* context) {
   for (size_t index = 0; index < SHADERS.size(); ++index) {
     const auto& code = SHADERS[index].code;
     if (FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, state.vertex_shaders[index].GetAddressOf()))) return false;
+  }
+  for (size_t index = 0; index < SOLDIER_PIXEL_SHADERS.size(); ++index) {
+    const auto& code = SOLDIER_PIXEL_SHADERS[index].code;
+    if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, state.soldier_pixel_shaders[index].GetAddressOf()))) return false;
   }
   const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
     return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
@@ -444,52 +493,69 @@ inline Geometry BoundGeometry(ID3D11DeviceContext* context) {
 
 inline uint64_t Address(const void* object) { return reinterpret_cast<uint64_t>(object); }
 
-// A draw's soldiers into this frame's list, and what its redraw reads of last frame's; false: it has no motion of its own.
+// A draw's soldiers into this frame's list, and what it reads of last frame's; false: it has no motion of its own.
 inline bool PrepareSoldiers(ID3D11DeviceContext1* context, const Shader& shader, const DrawCall& draw, Constants* constants,
                             std::array<ID3D11ShaderResourceView*, VIEW_COUNT>* views) {
   if (state.drawn.size() == DRAWS || draw.instances > SOLDIERS - state.soldier_count) {
     Say("more soldiers on screen than it has room for; the rest has the camera's motion.");
     return false;
   }
-  std::array<ComPtr<ID3D11ShaderResourceView>, TABLE_COUNT> game_views;
-  if (shader.table) context->VSGetShaderResources(8, 1, game_views[TABLE_ENTRIES].GetAddressOf());
-  context->VSGetShaderResources(9, 1, game_views[TABLE_MATRICES].GetAddressOf());
-  if (shader.bones) context->VSGetShaderResources(10, 1, game_views[TABLE_BONES].GetAddressOf());
+  std::array<ID3D11ShaderResourceView*, TABLE_COUNT> game_views = {};
+  context->VSGetShaderResources(8, 3, game_views.data());
   // Every soldier's pixel shader reads the records, not every vertex shader.
-  context->PSGetShaderResources(11, 1, game_views[TABLE_RECORDS].GetAddressOf());
+  context->PSGetShaderResources(11, 1, &game_views[TABLE_RECORDS]);
+  for (size_t table = 0; table < TABLE_COUNT; ++table) {
+    auto& seen = state.seen[table];
+    if (seen.view.Get() != game_views[table]) {
+      seen = {.view = game_views[table], .game = BufferOf(game_views[table])};
+    }
+    if (game_views[table] != nullptr) game_views[table]->Release();
+  }
   auto& tables = state.soldiers[state.now].tables;
-  std::array<GameBuffer, TABLE_COUNT> games;
-  for (size_t table = 0; table < TABLE_COUNT; ++table) games[table] = BufferOf(game_views[table].Get());
+  const auto games = [](Table table) -> const GameBuffer& { return state.seen[table].game; };
   // A soldier's row is one number in both: their copies start at the same row.
-  if (Outdated(tables[TABLE_MATRICES], TABLE_MATRICES, games[TABLE_MATRICES]) || Outdated(tables[TABLE_RECORDS], TABLE_RECORDS, games[TABLE_RECORDS])) {
+  if (Outdated(tables[TABLE_MATRICES], TABLE_MATRICES, games(TABLE_MATRICES)) || Outdated(tables[TABLE_RECORDS], TABLE_RECORDS, games(TABLE_RECORDS))) {
     const UINT first = std::max(tables[TABLE_MATRICES].used, tables[TABLE_RECORDS].used);
     for (const Table table : {TABLE_MATRICES, TABLE_RECORDS}) {
-      if (!CopyTable(context, &tables[table], table, games[table], first)) return false;
+      if (!CopyTable(context, &tables[table], table, games(table), first)) return false;
     }
   }
   for (const auto& [table, read] : {std::pair{TABLE_ENTRIES, shader.table}, std::pair{TABLE_BONES, shader.bones}}) {
-    if (read && Outdated(tables[table], table, games[table]) && !CopyTable(context, &tables[table], table, games[table], tables[table].used)) return false;
+    if (read && Outdated(tables[table], table, games(table)) && !CopyTable(context, &tables[table], table, games(table), tables[table].used)) return false;
   }
   const Geometry geometry = BoundGeometry(context);
   constants->mesh = Hash(std::array{Address(geometry.vertices.Get()), uint64_t{geometry.offset}, Address(geometry.indices.Get()),
                                     uint64_t{geometry.index_offset}, uint64_t{draw.first}, uint64_t{draw.count},
                                     static_cast<uint64_t>(draw.base_vertex)});
   constants->first_row = tables[TABLE_RECORDS].first;
-  // The draw's row of b0: the game writes one for each draw, so its bytes are kept on the card.
-  ComPtr<ID3D11Buffer> game_constants;
-  UINT first_constant = 0;
-  UINT constant_count = 0;
-  context->VSGetConstantBuffers1(0, 1, game_constants.GetAddressOf(), &first_constant, &constant_count);
-  if (!game_constants) return false;
-  CopyBytes(context, state.draw_constants.buffer.Get(), static_cast<UINT>(state.drawn.size()) * 16u, game_constants.Get(), first_constant * 16u, 16u);
-  state.drawn.push_back({
+  DrawnUnit unit = {
       .before = state.soldier_count,
       .mesh = constants->mesh,
       .table = (shader.table ? 1u : 0u),
       .first_entry = tables[TABLE_ENTRIES].first,
       .first_row = tables[TABLE_MATRICES].first,
       .first_bone = tables[TABLE_BONES].first,
-  });
+  };
+  // The draw's row of b0: the game writes one for each draw. From its upload; not known yet: copied on the card, which costs the card
+  // more than the draw itself (a copy between two draws makes it finish the first: 6 to 10 us each, measured).
+  ComPtr<ID3D11Buffer> game_constants;
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  context->VSGetConstantBuffers1(0, 1, game_constants.GetAddressOf(), &first_constant, &constant_count);
+  if (!game_constants) return false;
+  if (talesofarise::dlss::constants::Read(game_constants.Get(), first_constant * 16u, std::as_writable_bytes(std::span(unit.rows)))) {
+    unit.known = 1;
+  } else {
+    CopyBytes(context, state.draw_constants.buffer.Get(), static_cast<UINT>(state.drawn.size()) * 16u, game_constants.Get(), first_constant * 16u, 16u);
+    D3D11_BUFFER_DESC desc = {};
+    game_constants->GetDesc(&desc);
+    if (desc.ByteWidth <= SMALL_CONSTANTS) {
+      talesofarise::dlss::constants::Watch(game_constants.Get(), desc.ByteWidth);
+    } else {
+      Say("the soldiers' rows come in a large buffer: each of their draws costs a copy on the card.");
+    }
+  }
+  state.drawn.push_back(unit);
   state.soldier_count += draw.instances;
   constants->has_last = (constants->has_last != 0 && state.entries_frame + 1 == state.frame) ? 1u : 0u;
   const auto& last = state.soldiers[state.now ^ 1u].tables;
@@ -622,6 +688,72 @@ inline bool PrepareGrass(ID3D11DeviceContext1* context, const Shader& shader, co
   return true;
 }
 
+// What our shaders of a draw are given; the first one of a frame clears the target. False: no room.
+inline bool Upload(ID3D11DeviceContext1* context, const Constants& constants) {
+  if (state.target_frame != state.frame) {
+    constexpr std::array<float, 4> NOT_WRITTEN = {};
+    context->ClearRenderTargetView(state.target_view.Get(), NOT_WRITTEN.data());
+    state.target_frame = state.frame;
+  }
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(state.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+  std::memcpy(mapped.pData, &constants, sizeof(constants));
+  context->Unmap(state.constants.Get(), 0);
+  return true;
+}
+
+// Ours in the game's places for one draw: the shaders, the constants (`wind`: b10), last frame's tables, the motion target beside the
+// game's depth. Everything else stays the game's.
+inline void Bind(ID3D11DeviceContext1* context, const Shader& shader, ID3D11PixelShader* pixel_shader, ID3D11Buffer* wind,
+                 const std::array<ID3D11ShaderResourceView*, VIEW_COUNT>& views, GameBindings* game) {
+  context->VSGetShader(game->vertex_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
+  context->PSGetShader(game->pixel_shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
+  context->OMGetRenderTargets(0, nullptr, game->depth.ReleaseAndGetAddressOf());
+  context->OMGetBlendState(game->blend.ReleaseAndGetAddressOf(), game->blend_factor.data(), &game->sample_mask);
+  context->VSGetConstantBuffers1(9, 2, game->constants.data(), game->first_constants.data(), game->constant_counts.data());
+  context->VSGetShaderResources(FIRST_VIEW, VIEW_COUNT, game->views.data());
+
+  const std::array<ID3D11Buffer*, 2> constants = {state.constants.Get(), wind};
+  context->VSSetShader(state.vertex_shaders[static_cast<size_t>(&shader - SHADERS.data())].Get(), nullptr, 0);
+  context->PSSetShader(pixel_shader, nullptr, 0);
+  context->VSSetConstantBuffers(9, 2, constants.data());
+  context->VSSetShaderResources(FIRST_VIEW, VIEW_COUNT, views.data());
+  context->OMSetRenderTargets(1, state.target_view.GetAddressOf(), game->depth.Get());
+  // The game's may write no colour: it has no target here.
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+}
+
+inline void Restore(ID3D11DeviceContext1* context, GameBindings* game) {
+  context->OMSetRenderTargets(0, nullptr, game->depth.Get());
+  context->OMSetBlendState(game->blend.Get(), game->blend_factor.data(), game->sample_mask);
+  context->VSSetShader(game->vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(game->pixel_shader.Get(), nullptr, 0);
+  context->VSSetShaderResources(FIRST_VIEW, VIEW_COUNT, game->views.data());
+  for (UINT slot = 0; slot < game->constants.size(); ++slot) {
+    ID3D11Buffer*& constants = game->constants[slot];
+    if (constants == nullptr) {
+      context->VSSetConstantBuffers(9 + slot, 1, &constants);
+      continue;
+    }
+    context->VSSetConstantBuffers1(9 + slot, 1, &constants, &game->first_constants[slot], &game->constant_counts[slot]);
+    constants->Release();
+    constants = nullptr;
+  }
+  for (auto*& view : game->views) {
+    if (view != nullptr) view->Release();
+    view = nullptr;
+  }
+}
+
+inline Constants ConstantsOf(const Frame& frame) {
+  return {
+      .now = frame.view_projection,
+      .last = frame.previous_view_projection,
+      .render_size = {static_cast<float>(frame.size[0]), static_cast<float>(frame.size[1])},
+      .has_last = (frame.continued ? 1u : 0u),
+  };
+}
+
 }  // namespace internal
 
 inline const Shader* Find(uint32_t hash) {
@@ -652,109 +784,68 @@ inline bool IsPrepass(ID3D11DeviceContext* context, const std::array<UINT, 2>& s
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT reference = 0;
   context->OMGetDepthStencilState(depth_state.GetAddressOf(), &reference);
-  if (depth_state) {
-    D3D11_DEPTH_STENCIL_DESC desc = {};
-    depth_state->GetDesc(&desc);
+  if (depth_state != internal::state.prepass_depth_state) {
+    // None bound: the default writes.
+    D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
+    if (depth_state) depth_state->GetDesc(&desc);
     if (desc.DepthEnable == FALSE || desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;
+    internal::state.prepass_depth_state = std::move(depth_state);
   }
-  ComPtr<ID3D11Resource> resource;
-  depth->GetResource(resource.GetAddressOf());
-  D3D11_TEXTURE2D_DESC desc = {};
-  if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
-  return desc.Width == size[0] && desc.Height == size[1] && desc.SampleDesc.Count == 1;
+  if (depth != internal::state.prepass_depth || internal::state.target_size != size) {
+    ComPtr<ID3D11Resource> resource;
+    depth->GetResource(resource.GetAddressOf());
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
+    if (desc.Width != size[0] || desc.Height != size[1] || desc.SampleDesc.Count != 1) return false;
+    internal::state.prepass_depth = std::move(depth);
+  }
+  return true;
 }
 
-// Behind a draw of the prepass (IsPrepass), the game's bindings still in place: once more, into the motion target.
+// A soldiers' draw of the prepass (IsPrepass) that is about to run, `pixel_shader` the game's: ours in place of its two shaders until
+// EndSoldiers. False: it runs as the game made it.
+inline bool BeginSoldiers(ID3D11DeviceContext1* context, const Frame& frame, const Shader& shader, uint32_t pixel_shader, const DrawCall& draw) {
+  using internal::state;
+  if (draw.instances == 0 || draw.count == 0 || !internal::BeginFrame(context, frame)) return false;
+  internal::Constants constants = internal::ConstantsOf(frame);
+  std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> views = {};
+  // Without a last frame the upscaler starts anew and takes no motion; the next frame needs this one's soldiers.
+  if (!internal::PrepareSoldiers(context, shader, draw, &constants, &views) || !frame.continued) return false;
+  const auto known = std::ranges::find(SOLDIER_PIXEL_SHADERS, pixel_shader, &PixelShader::hash);
+  if (known == SOLDIER_PIXEL_SHADERS.end()) {
+    internal::Say("soldiers drawn with a pixel shader that isn't known; their motion is the camera's.");
+    return false;
+  }
+  if (!internal::Upload(context, constants)) return false;
+  internal::Bind(context, shader, state.soldier_pixel_shaders[static_cast<size_t>(known - SOLDIER_PIXEL_SHADERS.begin())].Get(), nullptr, views,
+                 &state.soldier_bindings);
+  return true;
+}
+inline void EndSoldiers(ID3D11DeviceContext1* context) { internal::Restore(context, &internal::state.soldier_bindings); }
+
+// Behind a banners' or grass's draw of the prepass (IsPrepass), the game's bindings still in place: once more, into the motion target.
 inline void Redraw(ID3D11DeviceContext1* context, const Frame& frame, const Shader& shader, const DrawCall& draw) {
   using internal::state;
   if (draw.instances == 0 || draw.count == 0 || !internal::BeginFrame(context, frame)) return;
-  internal::Constants constants = {
-      .now = frame.view_projection,
-      .last = frame.previous_view_projection,
-      .render_size = {static_cast<float>(frame.size[0]), static_cast<float>(frame.size[1])},
-      .has_last = (frame.continued ? 1u : 0u),
-  };
+  internal::Constants constants = internal::ConstantsOf(frame);
   std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> views = {};
   ComPtr<ID3D11Buffer> wind;
-  bool prepared = false;
-  switch (shader.kind) {
-    case Kind::SOLDIER: prepared = internal::PrepareSoldiers(context, shader, draw, &constants, &views); break;
-    case Kind::BANNER:  prepared = internal::PrepareBanners(context, draw, &constants, &views); break;
-    case Kind::GRASS:   prepared = internal::PrepareGrass(context, shader, constants, &wind); break;
-  }
-  // Without a last frame the upscaler starts anew and takes no motion.
-  if (!prepared || !frame.continued) return;
-  if (state.target_frame != frame.index) {
-    constexpr std::array<float, 4> NOT_WRITTEN = {};
-    context->ClearRenderTargetView(state.target_view.Get(), NOT_WRITTEN.data());
-    state.target_frame = frame.index;
-  }
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(context->Map(state.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
-  std::memcpy(mapped.pData, &constants, sizeof(constants));
-  context->Unmap(state.constants.Get(), 0);
-
-  ComPtr<ID3D11VertexShader> game_vertex_shader;
-  ComPtr<ID3D11PixelShader> game_pixel_shader;
-  ComPtr<ID3D11DepthStencilView> game_depth;
+  const bool prepared = (shader.kind == Kind::BANNER) ? internal::PrepareBanners(context, draw, &constants, &views)
+                                                      : internal::PrepareGrass(context, shader, constants, &wind);
+  if (!prepared || !frame.continued || !internal::Upload(context, constants)) return;
+  internal::GameBindings game;
   ComPtr<ID3D11DepthStencilState> game_depth_state;
-  ComPtr<ID3D11BlendState> game_blend;
   UINT game_reference = 0;
-  UINT game_mask = 0;
-  std::array<float, 4> game_factor = {};
-  context->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
-  context->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
-  context->OMGetRenderTargets(0, nullptr, game_depth.GetAddressOf());
   context->OMGetDepthStencilState(game_depth_state.GetAddressOf(), &game_reference);
-  context->OMGetBlendState(game_blend.GetAddressOf(), game_factor.data(), &game_mask);
-  std::array<ID3D11Buffer*, 2> game_buffers = {};
-  std::array<UINT, 2> game_firsts = {};
-  std::array<UINT, 2> game_counts = {};
-  context->VSGetConstantBuffers1(9, 2, game_buffers.data(), game_firsts.data(), game_counts.data());
-  std::array<ID3D11ShaderResourceView*, internal::VIEW_COUNT> game_views = {};
-  context->VSGetShaderResources(internal::FIRST_VIEW, internal::VIEW_COUNT, game_views.data());
-
-  const std::array<ID3D11Buffer*, 2> buffers = {state.constants.Get(), wind.Get()};
-  context->VSSetShader(state.vertex_shaders[static_cast<size_t>(&shader - SHADERS.data())].Get(), nullptr, 0);
-  context->VSSetConstantBuffers(9, 2, buffers.data());
-  context->VSSetShaderResources(internal::FIRST_VIEW, internal::VIEW_COUNT, views.data());
-  context->PSSetShader(state.pixel_shader.Get(), nullptr, 0);
-  ComPtr<ID3D11Buffer> game_pixel_buffer;
-  UINT game_pixel_first = 0;
-  UINT game_pixel_count = 0;
-  context->PSGetConstantBuffers1(9, 1, game_pixel_buffer.GetAddressOf(), &game_pixel_first, &game_pixel_count);
-  context->PSSetConstantBuffers(9, 1, state.constants.GetAddressOf());
-  context->OMSetRenderTargets(1, state.target_view.GetAddressOf(), game_depth.Get());
+  internal::Bind(context, shader, state.pixel_shader.Get(), wind.Get(), views, &game);
   context->OMSetDepthStencilState(state.equal.Get(), 0);
-  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
   if (draw.indexed) {
     context->DrawIndexedInstanced(draw.count, draw.instances, draw.first, draw.base_vertex, draw.first_instance);
   } else {
     context->DrawInstanced(draw.count, draw.instances, draw.first, draw.first_instance);
   }
-
-  context->OMSetRenderTargets(0, nullptr, game_depth.Get());
+  internal::Restore(context, &game);
   context->OMSetDepthStencilState(game_depth_state.Get(), game_reference);
-  context->OMSetBlendState(game_blend.Get(), game_factor.data(), game_mask);
-  context->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
-  context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
-  context->VSSetShaderResources(internal::FIRST_VIEW, internal::VIEW_COUNT, game_views.data());
-  for (UINT slot = 0; slot < game_buffers.size(); ++slot) {
-    if (game_buffers[slot] != nullptr) {
-      context->VSSetConstantBuffers1(9 + slot, 1, &game_buffers[slot], &game_firsts[slot], &game_counts[slot]);
-      game_buffers[slot]->Release();
-    } else {
-      context->VSSetConstantBuffers(9 + slot, 1, &game_buffers[slot]);
-    }
-  }
-  if (game_pixel_buffer) {
-    context->PSSetConstantBuffers1(9, 1, game_pixel_buffer.GetAddressOf(), &game_pixel_first, &game_pixel_count);
-  } else {
-    context->PSSetConstantBuffers(9, 1, game_pixel_buffer.GetAddressOf());
-  }
-  for (auto* view : game_views) {
-    if (view != nullptr) view->Release();
-  }
 }
 
 // The motion target when `frame`'s draws are in it; null: none, everything's motion is the camera's.
@@ -799,6 +890,8 @@ inline void Release() {
 }
 
 inline void Install() {
+  talesofarise::dlss::constants::log_tag = "[Rome Remastered constants]";
+  talesofarise::dlss::constants::Use(DLL_PROCESS_ATTACH);
   reshade::register_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::register_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
@@ -806,6 +899,7 @@ inline void Install() {
 }
 
 inline void Uninstall() {
+  talesofarise::dlss::constants::Use(DLL_PROCESS_DETACH);
   reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapBufferRegion);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateBufferRegion);
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);

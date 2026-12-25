@@ -661,58 +661,72 @@ inline void RestoreViewport(reshade::api::command_list* cmd_list) {
 
 namespace internal {
 
-// The moving draws of the depth prepass (unit_motion.hpp), after the shader mod's own callbacks: a banner's viewport is still moved by
-// the jitter here (JitterViewport), put back when the draw is done, and moved again around ours.
+// The frame of a moving draw (unit_motion.hpp). None: the main camera isn't this frame's yet, or no upscaler ran in the last two
+// frames (without the helper).
+inline std::optional<unit_motion::Frame> MovingFrame() {
+  const std::shared_lock lock(state.mutex);
+  if (state.camera.frame != state.frame || state.evaluated_frame + 2 < state.frame) return std::nullopt;
+  return unit_motion::Frame{
+      .index = state.frame,
+      .size = state.display,
+      .view_projection = state.camera.view_projection,
+      .previous_view_projection = state.previous_view_projection,
+      .continued = state.evaluated_frame + 1 == state.frame,
+  };
+}
+
+template <typename Arguments>
+unit_motion::DrawCall MovingDrawCall(const Arguments& arguments) {
+  unit_motion::DrawCall draw = {.instances = arguments.instance_count, .first_instance = arguments.first_instance};
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    draw.indexed = true;
+    draw.count = arguments.index_count;
+    draw.first = arguments.first_index;
+    draw.base_vertex = arguments.vertex_offset;
+  } else {
+    draw.count = arguments.vertex_count;
+    draw.first = arguments.first_vertex;
+  }
+  return draw;
+}
+
+// Behind a banners' or grass's draw, after the shader mod's own callbacks: a banner's viewport was put back when the draw was done
+// (JitterViewport, RestoreViewport) and is moved by the jitter again around ours.
 template <typename Context>
 void RedrawMoving(Context& drawn, const void*) {
   const auto context = twattila::display_twins::ImmediateContext(drawn.cmd_list);
   const auto* shader = unit_motion::Find(drawn.matched_shader_hash);
-  if (!context || shader == nullptr) return;
-  unit_motion::Frame frame;
-  {
-    const std::shared_lock lock(state.mutex);
-    frame = {
-        .index = state.frame,
-        .size = state.display,
-        .view_projection = state.camera.view_projection,
-        .previous_view_projection = state.previous_view_projection,
-        .continued = state.evaluated_frame + 1 == state.frame,
-    };
-  }
-  unit_motion::DrawCall draw = {.instances = drawn.arguments.instance_count, .first_instance = drawn.arguments.first_instance};
-  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
-    draw.indexed = true;
-    draw.count = drawn.arguments.index_count;
-    draw.first = drawn.arguments.first_index;
-    draw.base_vertex = drawn.arguments.vertex_offset;
-  } else if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>) {
-    draw.count = drawn.arguments.vertex_count;
-    draw.first = drawn.arguments.first_vertex;
-  }
+  const auto frame = MovingFrame();
+  if (!context || shader == nullptr || !frame.has_value()) return;
   const bool own_camera = std::ranges::find(UNJITTERED_VERTEX_SHADERS, shader->hash) != UNJITTERED_VERTEX_SHADERS.end();
   if (own_camera) {
     JitterViewport(drawn.cmd_list);
   }
-  unit_motion::Redraw(context.Get(), frame, *shader, draw);
+  unit_motion::Redraw(context.Get(), *frame, *shader, MovingDrawCall(drawn.arguments));
   if (own_camera) {
     RestoreViewport(drawn.cmd_list);
   }
 }
 
+// The moving draws of the depth prepass (unit_motion.hpp): a soldiers' draw runs with our shaders, the others run once more behind it.
 constexpr auto OnMovingDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>
                 || std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
     if (sliders.method == 0.f || sliders.object_motion == 0.f) return {};
-    std::array<UINT, 2> size = {};
-    {
-      const std::shared_lock lock(state.mutex);
-      // The main camera is this frame's, and the upscaler ran in one of the last two (not without the helper).
-      if (state.camera.frame != state.frame || state.evaluated_frame + 2 < state.frame) return {};
-      size = state.display;
-    }
+    const auto frame = MovingFrame();
+    const auto* shader = unit_motion::Find(command.matched_shader_hash);
+    if (!frame.has_value() || shader == nullptr) return {};
     const auto context = twattila::display_twins::ImmediateContext(command.cmd_list);
-    if (!context || !unit_motion::IsPrepass(context.Get(), size, game_viewport.has_value())) return {};
-    return {.replay = true, .finalize_callback = RedrawMoving<Context>};
+    if (!context || !unit_motion::IsPrepass(context.Get(), frame->size, game_viewport.has_value())) return {};
+    if (shader->kind != unit_motion::Kind::SOLDIER) return {.replay = true, .finalize_callback = RedrawMoving<Context>};
+    const uint32_t pixel_shader =
+        renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
+    if (!unit_motion::BeginSoldiers(context.Get(), *frame, *shader, pixel_shader, MovingDrawCall(command.arguments))) return {};
+    return {.replay = true, .finalize_callback = [](Context& drawn, const void*) {
+              if (const auto drawn_context = twattila::display_twins::ImmediateContext(drawn.cmd_list)) {
+                unit_motion::EndSoldiers(drawn_context.Get());
+              }
+            }};
   } else {
     return {};
   }

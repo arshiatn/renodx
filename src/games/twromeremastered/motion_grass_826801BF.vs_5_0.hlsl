@@ -191,25 +191,14 @@ MotionVertex main(uint v0 : SV_VertexID, uint v1 : TEXCOORD0, uint v2 : TEXCOORD
       r1.y = asuint(min(asfloat(r1.y), 1.000000f));
       r1.y = asuint(-asfloat(r1.y) + 1.000000f);
       r4.y = asuint(sqrt(asfloat(r1.y)));
-      { const float angle = asfloat(r0.y); r5.x = asuint(sin(angle)); r6.x = asuint(cos(angle)); }
-      r6.y = r5.x;
-      r0.y = asuint(dot(asfloat(r6.xy), asfloat(r6.xy)));
-      r0.y = asuint(rsqrt(asfloat(r0.y)));
-      r6.y = asuint(asfloat(r0.y) * asfloat(r6.x));
-      r6.z = 0u;
-      r6.x = asuint(asfloat(r0.y) * asfloat(r5.x));
-      r5.xyz = asuint(asfloat(r4.xyz) * asfloat(r6.xyz));
-      r5.xyz = asuint(asfloat(r4.zxy) * asfloat(r6.yzx) + -asfloat(r5.xyz));
-      r0.y = asuint(dot(asfloat(r5.xyz), asfloat(r5.xyz)));
-      r0.y = asuint(rsqrt(asfloat(r0.y)));
-      r5.xyz = asuint(asfloat(r0.yyy) * asfloat(r5.xyz));
-      r6.xyz = asuint(asfloat(r4.zxy) * asfloat(r5.xyz));
-      r6.xyz = asuint(asfloat(r4.yzx) * asfloat(r5.yzx) + -asfloat(r6.xyz));
-      r0.y = asuint(dot(asfloat(r6.xyz), asfloat(r6.xyz)));
-      r0.y = asuint(rsqrt(asfloat(r0.y)));
-      r6.xyz = asuint(asfloat(r0.yyy) * asfloat(r6.xyz));
+      // The blade's axes as products, not step by step: so the compiler keeps the order of the lengths' sums, on which the depth's
+      // last bit hangs (the listing's position is the game's in every step: test/tw_romer_motion/position_sums.py).
+      float2 turn;
+      sincos(asfloat(r0.y), turn.x, turn.y);
+      const float3 across = normalize(cross(asfloat(r4.xyz), normalize(float3(turn.y, 0.f, turn.x))));
+      r6.xyz = asuint(normalize(cross(asfloat(r4.xyz), across)));
       r0.y = v0 % 3u;
-      r5.xyzw = asuint(asfloat(r3.yyzz) * asfloat(r5.zyzy));
+      r5.xyzw = asuint(asfloat(r3.yyzz) * across.xzxz);
       r3.zw = asuint(-asfloat(r5.xy) * asfloat(r1.xx) + asfloat(r1.zw));
       r1.y = (r0.y == 1u) ? 0xFFFFFFFFu : 0u;
       r1.zw = asuint(asfloat(r5.xy) * asfloat(r1.xx) + asfloat(r1.zw));

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The motion of what moves on its own (unit_motion.hpp): the constants of the redraws, last frame's soldiers and the steps
-// every redraw shares. The motion is NVIDIA's: last frame's place under last frame's camera less this frame's under this
+// The motion of what moves on its own (unit_motion.hpp): the constants of its draws, last frame's soldiers and the steps
+// every one shares. The motion is NVIDIA's: last frame's place under last frame's camera less this frame's under this
 // frame's, both without the jitter [NV: DLSS Programming Guide 310.9.16 3.6; Donut motion_vectors.hlsli:28-39].
 #ifndef SRC_GAMES_TWROMEREMASTERED_MOTION_COMMON_HLSLI_
 #define SRC_GAMES_TWROMEREMASTERED_MOTION_COMMON_HLSLI_
@@ -70,16 +70,27 @@ MOTION_PRECISE float4 Clip(float4 place, float4 row0, float4 row1, float4 row2, 
 
 struct MotionVertex {
   MOTION_PRECISE float4 position : SV_Position;  // the game's own, with its jitter
-  float4 now : TEXCOORD0;
-  float4 before : TEXCOORD1;
+  float3 now : TEXCOORD0;                        // without it: render pixels from the picture's middle (y down) times w, and w
+  float3 before : TEXCOORD1;                     // the same of last frame
 };
+// A soldier's: with what its cut-out reads (motion_unit_pixel.hlsli).
+struct SoldierPixel {
+  MotionVertex moved;
+  nointerpolation uint row : TEXCOORD2;
+  float2 texcoord : TEXCOORD3;
+};
+
+float3 OnScreen(float4 clip)
+{
+  return float3(clip.xy * float2(0.5f, -0.5f) * g_render_size, clip.w);
+}
 
 MotionVertex MotionOut(float4 position, float4 now, float4 before)
 {
   MotionVertex vertex;
   vertex.position = position;
-  vertex.now = Clip(now, g_now[0], g_now[1], g_now[2], g_now[3]);
-  vertex.before = Clip(before, g_last[0], g_last[1], g_last[2], g_last[3]);
+  vertex.now = OnScreen(Clip(now, g_now[0], g_now[1], g_now[2], g_now[3]));
+  vertex.before = OnScreen(Clip(before, g_last[0], g_last[1], g_last[2], g_last[3]));
   // What stands still under a still camera: 0 to the last bit, also where the sums aren't `precise`.
   if (all(now == before) && all(g_now[0] == g_last[0]) && all(g_now[1] == g_last[1]) && all(g_now[2] == g_last[2])
       && all(g_now[3] == g_last[3])) {
