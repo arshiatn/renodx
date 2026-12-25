@@ -1,10 +1,14 @@
 {
- "commit": "df83d5844935b662e3183c7c6c8fe26527091c55",
- "epoch": 1798157472,
- "asked": 1798157522,
+ "commit": "4991a16bf8f56584f138246179f577683b1bf71b",
+ "epoch": 1798157510,
+ "asked": 1798157530,
  "jobs": [
   {
-   "target": "divinity2originalsindefinitive",
+   "target": "talesofarise",
+   "arch": "x64"
+  },
+  {
+   "target": "expeditionsrome",
    "arch": "x64"
   }
  ],
