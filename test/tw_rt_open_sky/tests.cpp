@@ -14,6 +14,9 @@
 //    HARNESS_SKY's coloured cube and one brighter on +x (a sun side). Today: E_cos[cube] / Q16[cube], the cosine mean over
 //    SkyCalibration's 16 fixed directions; E_cos in closed form ((1 + n_a^2) / 8 +- n_a / 4 of each face, checked by a
 //    stratified integral). Exact: 1.
+//    3b. The same surfaces under the sky's map (rt_env.hlsli; fixed values in either mode): in the Game's Look OpenSky(n), in
+//    NVIDIA's form the map's own cosine mean by its scale, within 1%; form 0 with the map bound: today's picture to the bit.
+//    CONTROL: a fit without the map's linear part.
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
 //    glow. Exact: the wall's values (the same march), within the storage's rounding.
@@ -1676,25 +1679,47 @@ int main(int argc, char** argv) {
     const Scene scene = build_scene(quads);
     Pass paths;
     CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {}, &paths));
-    bind_pass(&paths, {{"scene", scene.tlas.Get()},
-                       {"position_pool", scene.vertices.Get()},
-                       {"positions", positions_texture.Get()},
-                       {"sun", sun_texture.Get()},
-                       {"guide_normals", normals_texture.Get()},
-                       {"bounce", bounce_texture.Get()}});
     constexpr uint32_t PATH_GUIDES = 64u;
     constexpr uint32_t PATH_AMBIENT = 262144u;
     constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
-    set_uint(&paths, "Settings", "width", WIDTH);
-    set_uint(&paths, "Settings", "height", HEIGHT);
-    set_uint(&paths, "Paths", "bounce_width", WIDTH);
-    set_uint(&paths, "Paths", "bounce_height", HEIGHT);
-    set_uint(&paths, "Paths", "bounce_scale", 1);
-    set_uint(&paths, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
-    set_uint(&paths, "Paths", "path_samples", SKY_SAMPLES);
-    set_uint(&paths, "Paths", "path_bounces", 1);
-    set_float(&paths, "Paths", "bounce_range", 10.f);
-    set_float(&paths, "Paths", "sky_range", 10.f);
+    const auto bind_paths = [&](std::map<std::string, ID3D12Resource*> bound) {
+      bound.insert({{"scene", scene.tlas.Get()},
+                    {"position_pool", scene.vertices.Get()},
+                    {"positions", positions_texture.Get()},
+                    {"sun", sun_texture.Get()},
+                    {"guide_normals", normals_texture.Get()},
+                    {"bounce", bounce_texture.Get()}});
+      bind_pass(&paths, bound);
+      set_uint(&paths, "Settings", "width", WIDTH);
+      set_uint(&paths, "Settings", "height", HEIGHT);
+      set_uint(&paths, "Paths", "bounce_width", WIDTH);
+      set_uint(&paths, "Paths", "bounce_height", HEIGHT);
+      set_uint(&paths, "Paths", "bounce_scale", 1);
+      set_uint(&paths, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
+      set_uint(&paths, "Paths", "path_samples", SKY_SAMPLES);
+      set_uint(&paths, "Paths", "path_bounces", 1);
+      set_float(&paths, "Paths", "bounce_range", 10.f);
+      set_float(&paths, "Paths", "sky_range", 10.f);
+    };
+    bind_paths({});
+    // The bounce over every patch's pixels but its edge's.
+    const auto measure = [&] {
+      std::vector<std::array<Stats, 3>> measured(surface_normals.size());
+      for (uint32_t frame = 1; frame <= SKY_FRAMES; ++frame) {
+        set_uint(&paths, "Settings", "frame", frame);
+        CHECK(dispatch(&paths, WIDTH, HEIGHT));
+        const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
+        for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
+          for (uint32_t y = 1; y + 1 < cell_height; ++y) {
+            for (uint32_t x = 1; x + 1 < cell_width; ++x) {
+              const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * WIDTH + (patch % COLUMNS) * cell_width + x;
+              for (int channel = 0; channel < 3; ++channel) measured[patch][channel].Add(half_at(bounce, index * 4 + channel));
+            }
+          }
+        }
+      }
+      return measured;
+    };
 
     // The cubes (+x, -x, +y, -y, +z, -z) a channel each, and their scale; Attila's y x 4 stretch on (texel 6's w 1).
     struct Cube {
@@ -1719,21 +1744,7 @@ int main(int argc, char** argv) {
       sun[4][3] = static_cast<float>(cube.scale);
       fill(sun_texture.Get(), sun.data(), 16);
       CHECK(execute());
-      std::vector<std::array<Stats, 3>> measured(surface_normals.size());
-      for (uint32_t frame = 1; frame <= SKY_FRAMES; ++frame) {
-        set_uint(&paths, "Settings", "frame", frame);
-        CHECK(dispatch(&paths, WIDTH, HEIGHT));
-        const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
-        for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
-          for (uint32_t y = 1; y + 1 < cell_height; ++y) {
-            for (uint32_t x = 1; x + 1 < cell_width; ++x) {
-              const size_t index =
-                  size_t{(patch / COLUMNS) * cell_height + y} * WIDTH + (patch % COLUMNS) * cell_width + x;
-              for (int channel = 0; channel < 3; ++channel) measured[patch][channel].Add(half_at(bounce, index * 4 + channel));
-            }
-          }
-        }
-      }
+      const std::vector<std::array<Stats, 3>> measured = measure();
       for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
         const Vec3 n = shown_normals[patch];
         // SkyCalibration's 16 directions (rt_scene.hlsli CosineDirection, in float as the shader).
@@ -1798,6 +1809,108 @@ int main(int argc, char** argv) {
     }
     std::printf("sky: E_cos closed form within 1e-4 of the stratified integral at the five axis normals\n");
     conclude("3 Path-Traced Ambient's sky on open surfaces", sky_verdict, true);
+
+    // Part 3b: the same surfaces under the sky's map (rt_env.hlsli), a cube drawn here from a fit's own terms: base + linear . w
+    // + quadratic . (w x w), the quadratic's sum 0, whose cosine mean is base + 2/3 linear . n + 1/4 quadratic . (n x n).
+    {
+      struct Fit {  // rt_env.hlsli's EnvFit
+        uint32_t changed[2] = {};
+        uint32_t form = 0;
+        float scale = 1.7f;  // no other scale here has this value
+        std::array<float, 4> base = {5.f, 6.f, 7.f, 0.f};
+        std::array<std::array<float, 4>, 3> linear_part = {{{1.f, 0.5f, -1.f, 0.f}, {2.f, 2.5f, 3.f, 0.f}, {-0.5f, 1.f, 0.25f, 0.f}}};
+        std::array<std::array<float, 4>, 3> quadratic = {{{0.5f, 0.25f, -0.25f, 0.f}, {-1.f, -0.75f, 0.5f, 0.f}, {0.5f, 0.5f, -0.25f, 0.f}}};
+        std::array<std::array<float, 4>, 6> cube = {};
+      };
+      static_assert(sizeof(Fit) == 224);
+      constexpr uint32_t CUBE = 64;
+      const Fit drawn;
+      const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                        .Width = CUBE,
+                                        .Height = CUBE,
+                                        .DepthOrArraySize = 6,
+                                        .MipLevels = 1,
+                                        .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                        .SampleDesc = {.Count = 1},
+                                        .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+      ComPtr<ID3D12Resource> map;
+      CHECK(SUCCEEDED(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&map))));
+      std::vector<std::array<float, 4>> texels(size_t{CUBE} * CUBE);
+      for (uint32_t face = 0; face < 6; ++face) {
+        for (uint32_t y = 0; y < CUBE; ++y) {
+          for (uint32_t x = 0; x < CUBE; ++x) {
+            const double u = (x + 0.5) * 2.0 / CUBE - 1.0;
+            const double v = (y + 0.5) * 2.0 / CUBE - 1.0;
+            // D3D's faces: +x, -x, +y, -y, +z, -z.
+            const std::array<Vec3, 6> directions = {{{1.0, -v, -u}, {-1.0, -v, u}, {u, 1.0, v}, {u, -1.0, -v}, {u, -v, 1.0}, {-u, -v, -1.0}}};
+            const Vec3 w = Normalize(directions[face]);
+            const std::array<double, 3> axes = {w.x, w.y, w.z};
+            for (int channel = 0; channel < 3; ++channel) {
+              double light = drawn.base[channel];
+              for (int axis = 0; axis < 3; ++axis) light += axes[axis] * (drawn.linear_part[axis][channel] + axes[axis] * drawn.quadratic[axis][channel]);
+              texels[size_t{y} * CUBE + x][channel] = static_cast<float>(light);
+            }
+          }
+        }
+        staging.push_back(upload(texels.data(), texels.size() * 16));  // 1024 bytes a row: a copy's alignment
+        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = map.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
+        const D3D12_TEXTURE_COPY_LOCATION from = {
+            .pResource = staging.back().Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = desc.Format, .Width = CUBE, .Height = CUBE, .Depth = 1, .RowPitch = CUBE * 16}}};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      }
+      CHECK(execute());
+      const auto one_frame = [&] {
+        set_uint(&paths, "Settings", "frame", 1);
+        CHECK(dispatch(&paths, WIDTH, HEIGHT));
+        return read(bounce_texture.Get(), 8);
+      };
+      const std::vector<uint8_t> without = one_frame();
+      const Cube& cube = cubes.back();  // the sun texture still holds it
+      struct Case {
+        const char* name;
+        uint32_t form;
+        bool flat;   // the record without its linear part: not the map's
+        bool holds;  // each surface's bounce within 1% of its form's
+      };
+      for (const Case& run : {Case{"no map (form 0)", 0, false, true}, Case{"Game's Look", 1, false, true}, Case{"NVIDIA's", 2, false, true},
+                              Case{"CONTROL Game's Look, a record that is not the map's", 1, true, false}}) {
+        Fit fit = drawn;
+        fit.form = run.form;
+        if (run.flat) fit.linear_part = {};
+        const ComPtr<ID3D12Resource> record = upload(&fit, sizeof(fit));
+        bind_paths({{"env_map", map.Get()}, {"env_fit", record.Get()}});
+        if (run.form == 0) {
+          const bool same = one_frame() == without;
+          std::printf("%s 3b the sky's map, %s: the picture %s\n", same ? "PASS" : "FAIL", run.name, same ? "is the one without its views" : "CHANGED");
+          if (!same) ++failures;
+          continue;
+        }
+        const std::vector<std::array<Stats, 3>> measured = measure();
+        double worst = 0.0;
+        for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
+          const Vec3 n = shown_normals[patch];
+          const std::array<double, 3> axes = {n.x, n.y, n.z};
+          for (int channel = 0; channel < 3; ++channel) {
+            double expected = CubeAt(cube.faces[channel], Normalize({n.x, 4.0 * n.y, n.z})) * cube.scale;
+            if (run.form == 2) {
+              expected = drawn.base[channel];
+              for (int axis = 0; axis < 3; ++axis) {
+                expected += axes[axis] * (drawn.linear_part[axis][channel] / 1.5 + axes[axis] * drawn.quadratic[axis][channel] / 4.0);
+              }
+              expected *= drawn.scale;
+            }
+            const double off = std::abs(measured[patch][channel].Mean() / expected - 1.0);
+            worst = std::isfinite(off) ? std::max(worst, off) : 1.0e9;
+          }
+        }
+        const bool passed = (worst <= 0.01) == run.holds;
+        std::printf("%s 3b the sky's map, %s: worst surface %.4f off its open sky (0.01)\n", passed ? "PASS" : "FAIL", run.name, worst);
+        if (!passed) ++failures;
+      }
+    }
   }
 
   // Part 4: the fog's sky texels (rt_fog.cs_6_5.hlsl: the sun's shafts and, with FOG_LIGHTS, the torches' light along each

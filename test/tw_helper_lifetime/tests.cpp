@@ -605,7 +605,8 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // end before v37's cube fields, v36's last page holds them), each with a trace, a Light Bounce and a reflections request:
 // the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags); then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
-// RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
+// RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19); then the sky's map in
+// the paths (Start::sky_map, R-2383).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
@@ -662,6 +663,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // requests with RT_REFLECTION_WHOLE and RT_REFLECTIONS_RAW, no cube: kept, the bit would run the whole form (Ray
     // Reconstruction the one denoiser), so the form that ran tells a refusal from its log line alone.
     bool r8_whole = false;
+    // R-2383 3A: after a trace, Light Bounces with Path-Traced Ambient and the sky's form 1, 1, 0, 1 (RT_RESTIR_SKY_FORM_SHIFT), the
+    // sun texture's cube another colour in the second: the map made once, each new form said, no pass refused.
+    bool sky_map = false;
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -881,6 +885,25 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after RT_REFLECTION_WHOLE on an R8_UNORM occlusion");
       }
+      if (start.sky_map) {
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
+        get_past();
+        uint32_t frame = 1;
+        for (const uint32_t form : {1u, 1u, 0u, 1u}) {
+          std::array<std::array<float, 4>, 6> colours;
+          colours.fill({0.5f, 0.75f, 1.f, 1.f});
+          colours[2] = {1.f, 1.5f, (frame == 1) ? 2.f : 3.f, 1.f};
+          const D3D11_BOX box = {.left = 3, .right = 9, .bottom = 1, .back = 1};
+          bridge_api::BeforeSharedWrites(game.context.Get());
+          game.context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &box, colours.data(), sizeof(colours), 0);
+          bridge_api::TraceBounce(game.context.Get(), {.frame = frame++, .width = width, .height = height, .bounce_width = width / 2,
+                                                       .bounce_height = height / 2, .scale = 2,
+                                                       .path_flags = bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_AMBIENT | bridge_api::RT_PATH_KEPT_CUBE,
+                                                       .restir_flags = form << bridge_api::RT_RESTIR_SKY_FORM_SHIFT});
+          get_past();
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the sky map's requests");
+      }
     } else if (!start.idle_release) {
       // The warm done before the unload ends the helper.
       Reached([&] { return read_log().find("Warmed ahead (the helper's start): ") != std::string::npos; }, bridge.process);
@@ -935,6 +958,19 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       Check(first != std::string::npos && said.find("(a cube of 1024 in 512 x 512 x 6, format 10") != std::string::npos
                 && log.find(refusal, first + 1) == std::string::npos,
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
+    }
+    if (start.sky_map) {
+      const auto count = [&](const char* text) {
+        size_t lines = 0;
+        for (size_t found = log.find(text); found != std::string::npos; found = log.find(text, found + 1)) ++lines;
+        return lines;
+      };
+      const size_t made = count("[TW ray tracing] The sky's map: made.");
+      const size_t on = count("[TW ray tracing] The paths' sky: form 1.");
+      const size_t without = count("[TW ray tracing] The paths' sky: form 0.");
+      const size_t refused = count("[TW ray tracing] The sky's map stays out of the rays (");
+      std::printf("  %s: made %zu, form 1 said %zu, form 0 said %zu, refused %zu (lines)\n", start.name, made, on, without, refused);
+      Check(made == 1 && on == 2 && without == 1 && refused == 0, "the sky's map made once, its form said at each change");
     }
     if (start.cube || start.r8_whole) {
       // R-2322 Y19 / Y24 / Y28 (the coordinator's ruling (a)): on an R8_UNORM specular occlusion RT_REFLECTION_WHOLE refused
@@ -1091,8 +1127,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     }
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
+    run({.name = "this addon's block with the sky's map", .sky_map = true});
     std::puts("PASS: real helper, older addons' blocks: their requests answered (rays from v74 on), nothing past a view but zeros; the cube's "
-              "size, count and refusal; RT_REFLECTION_WHOLE refused on R8_UNORM once, honoured on R16_FLOAT");
+              "size, count and refusal; RT_REFLECTION_WHOLE refused on R8_UNORM once, honoured on R16_FLOAT; the sky's map made once");
     return 0;
   }
   // Each alone once every 4 cold or warm starts (at least once; 10 at 20 + 20, GL-a's count: 5 gave an A/A spread of 5.6

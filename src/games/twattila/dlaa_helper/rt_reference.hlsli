@@ -703,6 +703,7 @@ float3 RefCubeCosineMean(float3 normal) {
 float3 RefSky(float3 direction, float3 normal) {
   if (sun[uint2(3, 0)].w == 0.f) return light_kept[0].rgb;
   if (RefBreak() == REF_BREAK_NOCAL) return AmbientCube(direction);
+  if (env_fit[0].form != 0u) return EnvEval(direction, 0.f) * EnvReceiver(normal, OpenSky(normal));
   return AmbientCube(direction) * OpenSky(normal) / max(RefCubeCosineMean(normal), 1e-6f);
 }
 
@@ -964,7 +965,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
         sky_seen = !blocked;
       }
       if (sky_seen) {
-        radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade()) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
+        radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
       }
       break;
     }
@@ -1041,9 +1042,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
                     solid_inside, overflow)) {
       if (vertex > 0u) {
-        radiance += throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);
+        radiance += throughput * SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal);
       } else if ((path_flags & PATH_AMBIENT) != 0u && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)) {
-        radiance += SkyLight(direction, shade) * SkyCalibration(origin_normal);
+        radiance += SkyLight(direction, shade, 0.f) * SkyCalibration(origin_normal);
       }
       break;
     }

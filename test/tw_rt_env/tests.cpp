@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     transition(sun.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
 
-    dispatch(with.bake[FIT].Get(), 0, 0, {}, {1, 1, 1});
+    dispatch(with.bake[FIT].Get(), 0, 0, {.count = 1}, {1, 1, 1});  // bake_form: Game's Look
     return upload;
   };
   // The host's order: the fit, then the rest under its predicate. Leaves the maps readable.
@@ -1219,7 +1219,7 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return result.corner_off > 0.002; }},
       {.name = "M18 the window's gap rounded to 0", .file = BAKE, .text = "max(quadratic[axis] - below, 0.5f * abs(linear_part[axis]))", .instead = "(quadratic[axis] - below)", .cube = CUBES.size() - 1,
        .caught = [](const Result& result) { return !Window(result); }},
-      {.name = "M19 the game's scale twice", .file = ENVIRONMENT, .text = "plane *= sun[uint2(4u, 0u)].w;", .instead = "", .cube = 7,
+      {.name = "M19 the game's scale twice", .file = ENVIRONMENT, .text = "plane *= env_fit[0].scale;", .instead = "", .cube = 7,
        .caught = [](const Result& result) { return result.look > 0.01; }},
       {.name = "M20 the factor's degree 1 whole", .file = ENVIRONMENT, .text = "env_fit[0].linear_part[axis].rgb / 1.5f", .instead = "env_fit[0].linear_part[axis].rgb", .cube = 7,
        .caught = [](const Result& result) { return result.look > 0.01; }},

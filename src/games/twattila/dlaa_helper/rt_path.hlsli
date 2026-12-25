@@ -24,6 +24,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 
 #include "./rt_scene.hlsli"
+#include "./rt_env.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_checkerboard.hlsli"
@@ -1485,8 +1486,7 @@ float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, 
 
 // The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl): its six
 // colours are the whole sky the game's lighting shader takes (lighting_VS_PS c2-c7) [OURS: the sky stays the game's own
-// (R-2337g:M8). NVIDIA's paths read an environment map per escaped ray and draw it by importance (NV: RTXPT
-// Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli, Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl)].
+// (R-2337g:M8), and without the sky's map (rt_env.hlsli) the paths read it as it is].
 float3 AmbientCube(float3 direction) {
   const float3 squared = direction * direction;
   return squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb
@@ -1505,7 +1505,9 @@ float3 OpenSky(float3 normal) {
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
 // sky then) the cube by the scale learned before it (light_kept[2]).
-float3 SkyLight(float3 direction, float3 shade) {
+// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
+float3 SkyLight(float3 direction, float3 shade, float mip) {
+  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
@@ -1519,14 +1521,17 @@ float3 SkyLight(float3 direction, float3 shade) {
 // squared components (every branch), whose cosine means over the hemisphere around `normal` are (1 + n_a^2) / 8 + n_a / 4
 // for face a+ and (1 + n_a^2) / 8 - n_a / 4 for a- (16 fixed directions left open walls 1.6% dark under the harness's
 // cube, colours shifted up to 1.7%: reference suite I4, test/tw_rt_open_sky).
+// With the sky's map EnvReceiver, for every request: the reflections' has no PATH_AMBIENT, and the wall it meets is the one the
+// Light Bounce meets.
 float3 SkyCalibration(float3 normal) {
+  if (env_fit[0].form != 0u) return EnvReceiver(normal, OpenSky(normal));
   if ((path_flags & PATH_AMBIENT) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
-  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade) * (base.x - side.x)
-                      + SkyLight(float3(0.f, 1.f, 0.f), shade) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade) * (base.y - side.y)
-                      + SkyLight(float3(0.f, 0.f, 1.f), shade) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade) * (base.z - side.z);
+  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade, 0.f) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade, 0.f) * (base.x - side.x)
+                      + SkyLight(float3(0.f, 1.f, 0.f), shade, 0.f) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade, 0.f) * (base.y - side.y)
+                      + SkyLight(float3(0.f, 0.f, 1.f), shade, 0.f) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade, 0.f) * (base.z - side.z);
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
@@ -1890,9 +1895,11 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
                 float3 leaving_normal, float3 shade, out float3 sky) {
   sky = 0.f;
   if (vertex > 0u) {
-    sky = throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);
+    // Every surface the path left sent it on diffusely but a reflection's first [NV: RTXPT PathTracer.hlsli:276-277].
+    const uint diffuse_bounces = vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u);
+    sky = throughput * SkyLight(direction, shade, EnvMip(diffuse_bounces)) * SkyCalibration(leaving_normal);
   } else if (FirstSkyOpen(origin, direction, range)) {
-    sky = SkyLight(direction, shade) * first_calibration;
+    sky = SkyLight(direction, shade, 0.f) * first_calibration;
   } else {
     return false;
   }

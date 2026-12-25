@@ -34,6 +34,11 @@ RWTexture2DArray<float4> cube_coarser : register(u2);
 RWTexture2D<float> importance_finer : register(u3);
 RWTexture2D<float> importance_coarser : register(u4);
 
+cbuffer Bake : register(b0) {
+  uint bake_form;   // the asked ENV_FORM_*
+  uint bake_fresh;  // 1: the maps were just made and hold nothing
+};
+
 // The lowest value on the unit sphere of base + linear . w + quadratic . (w x w), never above it. [OURS: a trust region's
 // dual: the largest u - sum(linear^2 / (4 (quadratic - u))) for u up to the least quadratic term, halved toward from below.
 // Exact for three separate axes; Sloan 2017 searches along directions. At that u every gap is at least half its axis's
@@ -83,8 +88,18 @@ float3 LowestLight(float3 base, float3 linear_part[3], float3 quadratic[3]) {
 // Written as differences from +y / -y's mean: a cube of one colour gives that colour to the bit.
 [numthreads(1, 1, 1)]
 void FitMain() {
+  // Without the game's cube there is no map either. Its first side's w, not 0 with one, then makes the next sky a change.
+  const uint form = (sun[uint2(3u, 0u)].w != 0.f) ? bake_form : 0u;
+  fit_out[0].form = form;
+  fit_out[0].scale = (form == ENV_FORM_GAME_LOOK) ? sun[uint2(4u, 0u)].w : 1.f;
+  if (form == 0u) {
+    fit_out[0].changed = 0u;
+    fit_out[0].cube[0] = 0.f;
+    return;
+  }
+
   float4 cube[6];
-  bool changed = false;
+  bool changed = bake_fresh != 0u;
   [unroll]
   for (uint side = 0u; side < 6u; ++side) {
     cube[side] = sun[uint2(3u + side, 0u)];

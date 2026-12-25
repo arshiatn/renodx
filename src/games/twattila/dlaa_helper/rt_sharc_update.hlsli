@@ -91,9 +91,8 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(SHARC_ROOM)
         const float3 sky = SharcInput(RoomSky());
 #else
-        // [OURS until R-2383 phase 2: the sky a path meets times the shades learned from the screen (light_kept). Remix reads the
-        // scene's own sky light; the helper is not given the game's before that phase.]
-        const float3 sky = SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal));
+        // The map's MIP 0 at every vertex [NV: RTXPT Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
+        const float3 sky = SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
 #endif
         arriving += throughput * sky;
         if (writes) {

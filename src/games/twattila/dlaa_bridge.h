@@ -259,6 +259,10 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The Light Bounce alone by NVIDIA's ReSTIR PT, everything else the hybrid's (R-2801); RT_RESTIR_UNIFIED_QUALITY / _RANGE count for it too.
 // A helper that does not know it runs the request's other bits: today's form.
 constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
+// With RT_PATH_AMBIENT, two bits: the sky the paths' rays bring, baked into a map (rt_env.hlsli). 0: no map, the game's ambient by direction
+// as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the map as it is. The frame's reflections
+// follow the Light Bounce's. Older helpers ignore them.
+constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

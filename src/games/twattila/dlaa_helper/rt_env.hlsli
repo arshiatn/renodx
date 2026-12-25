@@ -9,7 +9,8 @@
 // Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli:84-87 EvalLocal, :172-253 MIPDescentSample, :258-264 MIPDescentEvalPdf].
 // The including file has rt_scene.hlsli's `sun` and `alpha_sampler` (linear, wrapping, as RTXPT's environment sampler).
 //
-// Sky Light has two forms, the same one in the hybrid, the unified paths, SHaRC and the reference:
+// Sky Light has two forms, the same one in the hybrid, the unified paths, SHaRC and the reference (EnvFit::form; 0: no map, and a
+// null view reads 0: rt_path.hlsli's own sky):
 //   Game's Look  the map fitted to the game's six ambient colours (rt_env_bake.hlsl); a surface multiplies what its cosine rays
 //                bring by EnvReceiver, its own (default).
 //   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87], and RTXPT's map is the sky the
@@ -22,7 +23,9 @@
 // The map along w: base + linear_part . w + quadratic . (w x w), a row each per colour.
 struct EnvFit {
   uint2 changed;  // the bake's predicate, 64 bits: 0: the map stands
-  uint2 unused;
+  // Written every frame, also when the map stands. [OURS OP-449: they live beside the map, the shaders' constants have no room]
+  uint form;    // ENV_FORM_*; 0: no map
+  float scale;  // what every read of the map is multiplied by, as RTXPT's ColorMultiplier
   float4 base;
   float4 linear_part[3];
   float4 quadratic[3];
@@ -32,6 +35,9 @@ struct EnvFit {
 TextureCube<float4> env_map : register(t21);      // BC6U, as RTXPT's [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.h:201]
 Texture2D<float> env_importance : register(t22);  // equal-area octahedral, every MIP down to 1 x 1
 StructuredBuffer<EnvFit> env_fit : register(t24);  // t23: the local lights' powers
+
+static const uint ENV_FORM_GAME_LOOK = 1u;
+static const uint ENV_FORM_NVIDIA = 2u;
 
 // [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl:15 EMISB_IMPORTANCE_MAP_DIM]. rt_d3d12.hpp makes it.
 static const uint ENV_IMPORTANCE_MIPS = 10u;  // below MIP 0
@@ -43,10 +49,10 @@ float EnvMip(uint diffuse_bounces) {
   return (diffuse_bounces > 1u) ? 2.f : 0.f;
 }
 
-// The sky's radiance along `direction`. The game's own scale (rt_sun.cs_5_0.hlsl: texel 4's w, 1.44 with c11.x) stays out
-// of the map, as RTXPT's ColorMultiplier.
+// The sky's radiance along `direction`. In the Game's Look the scale is the game's own (rt_sun.cs_5_0.hlsl: texel 4's w, 1.44
+// with c11.x): it stays out of the map, as RTXPT's ColorMultiplier.
 float3 EnvEval(float3 direction, float mip) {
-  return env_map.SampleLevel(alpha_sampler, direction, mip).rgb * sun[uint2(4u, 0u)].w;
+  return env_map.SampleLevel(alpha_sampler, direction, mip).rgb * env_fit[0].scale;
 }
 
 // Game's Look: what a surface facing `normal` multiplies its cosine rays' sky by, so that with all of it open it gets the
@@ -54,14 +60,15 @@ float3 EnvEval(float3 direction, float mip) {
 // game's scale. A cosine lobe keeps 1, 2/3 and 1/4 of the map's degrees (rt_env_bake.hlsl). `normal` is the one the rays
 // were drawn around. Never stored with a sample's light: another surface that takes the sample over has its own.
 // [OURS: RTXPT has no such factor. No map alone gives the game's ambient (its squared blend has odd degrees, which a cosine
-// lobe leaves nothing of), and ATN wants the look kept.]
+// lobe leaves nothing of), and ATN wants the look kept.] NVIDIA's form has none: 1.
 float3 EnvReceiver(float3 normal, float3 open_sky) {
+  if (env_fit[0].form == ENV_FORM_NVIDIA) return 1.f;
   float3 plane = env_fit[0].base.rgb;
   [unroll]
   for (uint axis = 0u; axis < 3u; ++axis) {
     plane += (env_fit[0].linear_part[axis].rgb / 1.5f + env_fit[0].quadratic[axis].rgb * (0.25f * normal[axis])) * normal[axis];
   }
-  plane *= sun[uint2(4u, 0u)].w;
+  plane *= env_fit[0].scale;
   return select(plane > 0.f, open_sky / plane, 1.f);
 }
 

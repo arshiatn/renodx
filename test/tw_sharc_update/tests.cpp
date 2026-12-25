@@ -1297,6 +1297,7 @@ int main(int argc, char** argv) {
          "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
          "                                    .depth_3 = sharc_depth_3,\n"
          "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
+         "                                    .sky_form = sky_form_,\n"
          "                                    .size = {width, height}};\n"
          "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},

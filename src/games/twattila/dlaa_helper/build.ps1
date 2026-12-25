@@ -510,6 +510,13 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_filter_whole.h" -Vn RT_REFLECT_FILTER_WHOLE "$PSScriptRoot\rt_reflect_filter.cs_6_5.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_normal.h" -Vn RT_REFLECT_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
+# The sky's map (rt_env.hlsli, R-2383): its bake's passes and RTXPT's BC6U encoder at its default, "Fast".
+Dxc -nologo -T cs_6_5 -E FitMain -O3 -Fh "$out\rt_env_fit.h" -Vn RT_ENV_FIT "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E BaseMain -O3 -Fh "$out\rt_env_base.h" -Vn RT_ENV_BASE "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E MipMain -O3 -Fh "$out\rt_env_mip.h" -Vn RT_ENV_MIP "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E ImportanceMain -O3 -Fh "$out\rt_env_importance.h" -Vn RT_ENV_IMPORTANCE "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E ImportanceMipMain -O3 -Fh "$out\rt_env_importance_mip.h" -Vn RT_ENV_IMPORTANCE_MIP "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E CSMain -O3 -D QUALITY=0 -Fh "$out\rt_env_blocks.h" -Vn RT_ENV_BLOCKS "$PSScriptRoot\bc6u_compress.hlsl"
 # rt_cache_fill's ray queries (SeenDiffuseLight's rays) meet the micromapped TLAS: its DXR 1.2 twin (without
 # RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS a query that meets an OMM is undefined, D3D12 Raytracing spec "Opacity micromaps and
 # TraceRayInline"). rt_cache_resolve and rt_reflect_filter trace nothing (no ray query in their DXIL): no twin.

@@ -6945,7 +6945,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              | ((runtime.unified_ask_frame == runtime.frame)
                                     ? (dlaa_bridge::RT_RESTIR_UNIFIED | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
-                                    : 0u))
+                                    : 0u)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                             // The sky as NVIDIA's map, the game's look kept (R-2383). Not for a game whose six colours follow the camera
+                             // (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
+                             | (runtime.path_ambient_on ? (1u << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
+#endif
+                                 )
                           : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
