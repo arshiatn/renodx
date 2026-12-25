@@ -24,7 +24,8 @@
 // L6  the game's own torches, no rays: each ray's glow = a processor sum over the whole list, without a grid (what lies in no cell left out
 //     there too), within 1 / 1024 + 1e-5; a ray left out as in F1.
 // L6b one of them 1.8 m beside a ray of 3 km, a wall that leaves the first quarter of its stretch lit: = the sum in pieces of 0.1 m within
-//     3 standard errors + 1 % of the torch's whole light.
+//     3 standard errors + 1 % of the torch's whole light; with the history too, half of it lit. Its light without shadows is kept beside it
+//     within 1 %; when it falls to a fifth, the next frame has 0.32 to 0.45 of the old glow (0.92 x 0.4 + 0.08 x 0.2 = 0.38).
 // L8  one lamp 3 m beside a ray, all but the nearest 12 m of it dark: = the sum in pieces of 0.5 m within 5 %.
 // L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1.
 // L10 the one-frame noise while the camera turns 1 degree a frame at most 1.5 x a still camera's.
@@ -330,6 +331,8 @@ class Card {
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     march_ = gpu_->Texture(texels_[0], texels_[1], format_);
     last_ = gpu_->Texture(texels_[0], texels_[1], format_);
+    whole_ = gpu_->Texture(texels_[0], texels_[1], WholeFormat());
+    whole_last_ = gpu_->Texture(texels_[0], texels_[1], WholeFormat());
     for (int set = 0; set < 2; ++set) {
       picks_[set] = gpu_->Buffer(uint64_t{CellCount()} * 16);
       keys_[set] = gpu_->Buffer(uint64_t{CellCount()} * 4);
@@ -497,10 +500,18 @@ class Card {
     gpu_->Dispatch(march, (texels_[0] + 7) / 8, (texels_[1] + 7) / 8, 1);
     gpu_->Execute();
   }
-  // This frame's march is the next one's last.
-  void Keep() {
+  // This frame's march is the next one's last. `whole`: with its torches' light without shadows (false: a planted fault).
+  void Keep(bool whole = true) {
     gpu_->list->CopyResource(last_.Get(), march_.Get());
+    if (whole) {
+      gpu_->list->CopyResource(whole_last_.Get(), whole_.Get());
+    }
     gpu_->Execute();
+  }
+  // The game's own torches' mean brightness without their shadows, over a picture of 32-bit texels.
+  double MeanWhole() {
+    const std::vector<float> texels = gpu_->ReadTexture<float>(whole_.Get());
+    return std::accumulate(texels.begin(), texels.end(), 0.) / static_cast<double>(texels.size());
   }
 
   void ClearSums(uint32_t blocks) {
@@ -596,11 +607,14 @@ class Card {
   }
 
  private:
+  DXGI_FORMAT WholeFormat() const { return (format_ == DXGI_FORMAT_R32G32B32A32_FLOAT) ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16_FLOAT; }
   void Bind(gpu::Pass* pass) {
     gpu_->Bind(pass, {{"positions", {positions_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                       {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                       {"march_last", {last_.Get(), format_}},
                       {"march", {march_.Get(), format_}},
+                      {"march_whole", {whole_.Get(), WholeFormat()}},
+                      {"march_whole_last", {whole_last_.Get(), WholeFormat()}},
                       {"fog_picks[0]", {picks_[0].Get(), DXGI_FORMAT_R32G32B32A32_UINT, CellCount()}},
                       {"fog_picks[1]", {picks_[1].Get(), DXGI_FORMAT_R32G32B32A32_UINT, CellCount()}},
                       {"fog_keys[0]", {keys_[0].Get(), DXGI_FORMAT_R32_UINT, CellCount()}},
@@ -658,6 +672,8 @@ class Card {
   gpu::ComPtr<ID3D12Resource> sun_;
   gpu::ComPtr<ID3D12Resource> march_;
   gpu::ComPtr<ID3D12Resource> last_;
+  gpu::ComPtr<ID3D12Resource> whole_;
+  gpu::ComPtr<ID3D12Resource> whole_last_;
   std::array<gpu::ComPtr<ID3D12Resource>, 2> picks_;
   std::array<gpu::ComPtr<ID3D12Resource>, 2> keys_;
   gpu::ComPtr<ID3D12Resource> early_;
@@ -1046,6 +1062,7 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   struct Got {
     size_t outside = 0;
     size_t held = 0;
+    size_t older = 0;  // rays without fog that took an older frame's value
     double bias = 0.;
   };
   const auto judge = [&](Card* card, const Build& build, bool halves) {
@@ -1063,7 +1080,11 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
       shot.plane = {static_cast<float>(scene.along[0]), 0.f, static_cast<float>(scene.along[2]), static_cast<float>(scene.period)};
       scene.eye_height = camera.eye[1];
       const double ground = 25.;
-      card->SetPositions(camera, [&](uint32_t, uint32_t, const Vector& direction) { return (direction[1] < -1e-3) ? std::min((camera.eye[1] - ground) / -direction[1], 3000.) : 0.; });
+      // Near posts, one and a half texels wide: 4 m of this weather hold no fog, so rays without any stand beside rays with it.
+      card->SetPositions(camera, [&](uint32_t x, uint32_t, const Vector& direction) {
+        if (x % 16 < 3) return 4.;
+        return (direction[1] < -1e-3) ? std::min((camera.eye[1] - ground) / -direction[1], 3000.) : 0.;
+      });
       card->SetSun(scene.toward_sun, true, scene.fog);
       card->SetTorches(torches, camera.eye);
       card->Run(&kernels, shot);
@@ -1121,7 +1142,11 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
                 const double weight = 0.92 * (1. - (0.75 * std::clamp(std::hypot(moved_x, moved_y) * 0.5 / 8., 0., 1.)));
                 for (size_t channel = 0; channel < 4; ++channel) right[channel] += (last[channel] - right[channel]) * weight;
               }
-              ++result.held;
+              if (older) {
+                ++result.older;
+              } else {
+                ++result.held;
+              }
               if (right[3] > 0.01 && !older) steps_off += (got[index][3] - right[3]) / std::ldexp(1., std::ilogb(right[3]) - 10);
             }
           }
@@ -1136,23 +1161,23 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
       card->Keep();
     }
     result.bias = steps_off / static_cast<double>(std::max<size_t>(result.held, 1));
-    std::printf("INFO F5 %s%s: %zu texels with a history, %zu outside, at most %.3f bars off\n", build.name.c_str(), halves ? ", half floats" : "", result.held, result.outside, worst);
+    std::printf("INFO F5 %s%s: %zu texels with a history, %zu with an older frame's value, %zu outside, at most %.3f bars off\n", build.name.c_str(), halves ? ", half floats" : "", result.held, result.older, result.outside, worst);
     return result;
   };
   Card whole(device, paths, SIZE, CELLS);
   const Got shipped = judge(&whole, {}, false);
-  Report(shipped.outside == 0 && shipped.held > 5000, "F5 the history is the processor's step, L14 with the march's own last camera (the trace's is another)");
+  Report(shipped.outside == 0 && shipped.held + shipped.older > 5000 && shipped.older > 500, "F5 the history is the processor's step, L14 with the march's own last camera (the trace's is another)");
   const Change sun_bound = {"last.a = max((shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f, 0.f);", "last.a *= KeptShare(last.a, now.a);"};
   const Change last_rows = {"{march_last_rows[0], march_last_rows[1], (float4)0.f, march_last_rows[2]};", "{previous_view_projection[0], previous_view_projection[1], (float4)0.f, previous_view_projection[3]};"};
   Caught(judge(&whole, {.name = "sun_bound_on_plain_share", .march = {sun_bound}}, false).outside > 16, "F5 the bound on the plain share");
-  Caught(judge(&whole, {.name = "bound_on_real_torches", .march = {{"if ((march_bits & 4u) == 0u) last.rgb", "last.rgb"}}}, false).outside > 16, "F5 the bound on real torches");
+  Caught(judge(&whole, {.name = "bound_on_real_torches", .march = {{"if ((march_bits & 4u) == 0u) {\n              const bool lit_before", "{\n              const bool lit_before"}}}, false).outside > 16, "F5 the bound on real torches");
   Caught(judge(&whole, {.name = "older_values_unmarked", .march = {{"    now.a = OldFogShare(now.a);\n", ""}}}, false).outside > 16, "F5 an older frame's value without its mark");
   Caught(judge(&whole, {.name = "traces_last_camera", .march = {last_rows}}, false).outside > 16, "L14 the trace's last camera for the march's");
 
   // Stored in half floats a running mean must not sink: half a step a frame lost is up to 12 steps in the end.
   Card half(device, paths, SIZE, CELLS, 128, DXGI_FORMAT_R16G16B16A16_FLOAT);
   const Got stored = judge(&half, {}, true);
-  Report(stored.outside == 0 && stored.held > 5000 && std::abs(stored.bias) <= 0.1, std::format("F5 the same in half floats: {:+.3f} of a step on average", stored.bias));
+  Report(stored.outside == 0 && stored.held + stored.older > 5000 && stored.older > 500 && std::abs(stored.bias) <= 0.1, std::format("F5 the same in half floats: {:+.3f} of a step on average", stored.bias));
   const double sinks = judge(&half, {.name = "plain_half_store", .raw_store = true}, true).bias;
   Caught(std::abs(sinks) > 0.1, std::format("F5 the plain half store: {:+.3f} of a step on average", sinks));
 
@@ -1347,7 +1372,7 @@ void BehindAPost(gpu::Device* device, const Paths& paths) {
     return (before > 0.) ? glow[0] / before : 1.;
   };
   // Without the bound that ends the game's own torches at once, so that what the history hands on shows.
-  const Change no_bound = {"if ((march_bits & 4u) == 0u) last.rgb *= KeptShare(dot(last.rgb, MARCH_LUMINANCE), dot(now.rgb, MARCH_LUMINANCE));", ""};
+  const Change no_bound = {"const float bound = KeptShare(last_whole, torch_whole);", "const float bound = 1.f;"};
   const double kept = left({.name = "no_bound", .march = {no_bound}});
   Report(kept <= 0.02, std::format("F10 a torch out since a post stands: {:.2f} % of its glow beside the post", kept * 100.));
   const double unmarked = left({.name = "no_bound_unmarked", .march = {no_bound, {"    now.a = OldFogShare(now.a);\n", ""}}});
@@ -1859,7 +1884,7 @@ void GameTorches(gpu::Device* device, const Paths& paths, const std::vector<Fog>
   const size_t wrong = outside({});
   Report(wrong == 0 && left_out * 5 <= rays && lit > 200, std::format("L6 the game's own torches, all of a town: {} of {} rays outside, {} left out, {} lit", wrong, rays, left_out, lit));
   const std::vector<Build> faults = {
-      {.name = "first_32_of_a_cell", .march = {{"entry < last; ++entry", "entry < min(last, torch_grid_starts[cell] + 32u); ++entry"}}},
+      {.name = "first_8_of_a_cell", .march = {{"entry < last; ++entry", "entry < min(last, torch_grid_starts[cell] + 8u); ++entry"}}},  // our own town has at most 26 in one
       {.name = "grid_without_the_eye", .march = {{"(camera.xz + torch_grid_eye) / TORCH_GRID_CELL", "camera.xz / TORCH_GRID_CELL"}}},
       {.name = "both_sides_at_once", .march = {{"    } else {\n      walk.cell.y += walk.turn.y;", "    }\n    {\n      walk.cell.y += walk.turn.y;"}}},
       {.name = "piece_to_the_steps_end", .march = {{"min(end, middle + sqrt(half_squared))", "min(to, middle + sqrt(half_squared))"}}},
@@ -1882,6 +1907,7 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
   Shot shot = {.camera = camera, .last = camera, .traced = camera, .torches = true, .game = true, .lights = 1, .lights_last = 1, .wall = WALL_NEAREST,
                .plane = {0.f, 0.f, 1.f, static_cast<float>(MIDDLE - (0.75 * half))}, .dark = static_cast<float>(0.25 * half)};
   double right = 0.;
+  double half_lit = 0.;
   double whole = 0.;
   constexpr double PIECE = 0.1;
   for (double at = -half; at < half; at += PIECE) {
@@ -1890,8 +1916,9 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
     const double light = left * left * 574. * PIECE / WAY;
     whole += light;
     if (along < -0.5 * half) right += light;
+    if (along < 0.) half_lit += light;
   }
-  const auto judge = [&](const std::string& name, const Changes& changes) {
+  const auto judge = [&](const std::string& name, const Changes& changes, bool history = false) {
     Build build = {.name = name, .march = changes, .slices = 16};
     build.march.push_back({"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"});
     Card::Kernels kernels = card.Make(build);
@@ -1899,8 +1926,10 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
     card.ClearSums(BLOCKS);
     for (uint32_t frame = 0; frame < 4096; ++frame) {
       shot.frame = FIRST_FRAME + frame;
+      shot.history = history && frame != 0;
       card.Run(&kernels, shot);
       card.AddTo(frame / BLOCK_FRAMES);
+      if (history) card.Keep();
     }
     double sum = 0.;
     double squares = 0.;
@@ -1910,8 +1939,9 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
       squares += light * light / BLOCKS;
     }
     const double error = std::sqrt(std::max(squares - (sum * sum), 0.) / (BLOCKS - 1.));
-    const std::string words = std::format("{:.2f} % of the torch's light, right {:.2f} %, standard error {:.2f} %", 100. * sum / whole, 100. * right / whole, 100. * error / whole);
-    return std::pair{std::abs(sum - right) <= (3. * error) + (0.01 * whole), words};
+    const double wanted = history ? half_lit : right;
+    const std::string words = std::format("{:.2f} % of the torch's light, right {:.2f} %, standard error {:.2f} %", 100. * sum / whole, 100. * wanted / whole, 100. * error / whole);
+    return std::pair{std::abs(sum - wanted) <= (3. * error) + (0.01 * whole), words};
   };
   const auto [passed, words] = judge("no_skip", {});
   Report(passed, "L6b one torch, a quarter of its stretch lit: " + words);
@@ -1920,6 +1950,56 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
   Caught(!even_passed, "L6b the start even over the piece: " + even_words);
   const auto [step_passed, step_words] = judge("over_the_whole_step", {{"taken.piece = piece;\n            u /= keep;", "taken.piece = step_piece;\n            u /= keep;"}});
   Caught(!step_passed, "L6b the start over the whole step: " + step_words);
+  // Half of the stretch lit, with the history: a frame's one ray sees the torch or not, the mean of the frames is the light that arrives.
+  shot.plane[3] = static_cast<float>(MIDDLE - (0.5 * half));
+  shot.dark = static_cast<float>(0.5 * half);
+  const auto [kept_passed, kept_words] = judge("half_lit_with_the_history", {}, true);
+  Report(kept_passed, "L6b half of the stretch lit, with the history: " + kept_words);
+  const Change by_the_coin = {"KeptShare(last_whole, torch_whole);", "KeptShare(dot(last.rgb, MARCH_LUMINANCE), dot(now.rgb, MARCH_LUMINANCE));"};
+  const auto [coin_passed, coin_words] = judge("bound_by_what_the_ray_let_through", {by_the_coin}, true);
+  Caught(!coin_passed, "L6b the history bound by the light behind this frame's one ray: " + coin_words);
+
+  // A quarter of the stretch lit again, 1,024 texels of one ray: after 100 frames the torch falls to a fifth.
+  Card wide(device, paths, {64, 64}, {8, 8}, 16);
+  wide.SetPositions(camera, [&](uint32_t, uint32_t, const Vector&) { return WAY; });
+  wide.SetSun({0., 1., 0.}, false, {}, false);
+  shot.plane[3] = static_cast<float>(MIDDLE - (0.75 * half));
+  shot.dark = static_cast<float>(0.25 * half);
+  const auto falls = [&](const std::string& name, const Changes& changes, bool keep_whole = true) {
+    Build build = {.name = name, .march = changes, .slices = 16};
+    build.march.push_back({"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"});
+    Card::Kernels kernels = wide.Make(build);
+    constexpr uint32_t ROUNDS = 4;
+    constexpr uint32_t FRAMES = 101;
+    std::array<double, 2> glow = {};
+    double kept_whole = 0.;
+    for (uint32_t frame = 0; frame < ROUNDS * FRAMES; ++frame) {
+      const uint32_t step = frame % FRAMES;
+      if (step == 0 || step == FRAMES - 1) {
+        const float bright = (step == 0) ? 574.f : 574.f / 5.f;
+        wide.SetGameTorches({{.place = camera.eye + Vector{OFF, 0., MIDDLE}, .reach = REACH, .colour = {bright, bright, bright}}}, camera.eye);
+      }
+      shot.frame = FIRST_FRAME + frame;
+      shot.history = step != 0;
+      wide.Run(&kernels, shot);
+      if (step >= FRAMES - 2) {
+        for (const Float4& texel : wide.ReadMarch()) glow[step - (FRAMES - 2)] += Luminance(texel);
+      }
+      if (step == FRAMES - 2) kept_whole += wide.MeanWhole() / ROUNDS;
+      wide.Keep(keep_whole);
+    }
+    const double left = glow[1] / glow[0];
+    const std::string words = std::format("{:.3f} of the old glow in the next frame, {:.2f} % of its light without shadows kept beside it", left, 100. * kept_whole / whole);
+    return std::array{std::pair{left >= 0.32 && left <= 0.45, words}, std::pair{std::abs(kept_whole - whole) <= 0.01 * whole, words}};
+  };
+  const auto fifth = falls("falls_to_a_fifth", {});
+  Report(fifth[0].first && fifth[1].first, "L6b the torch falls to a fifth: " + fifth[0].second);
+  const auto upper_end = falls("only_the_bands_upper_end", {{"const float bound = KeptShare(last_whole, torch_whole);", "const float bound = min(1.f, 2.f * torch_whole / max(dot(last.rgb, MARCH_LUMINANCE), 1e-12f));"}});
+  Caught(!upper_end[0].first, "L6b the shadowed light held under twice the whole one: " + upper_end[0].second);
+  const auto not_copied = falls("falls_to_a_fifth", {}, false);
+  Caught(!not_copied[0].first, "L6b the light without shadows not handed on to the next frame: " + not_copied[0].second);
+  const auto unweighed = falls("whole_without_its_weights", {{"torch_whole = clamp(torch_whole / weights, 0.f, MARCH_HIGHEST);", "torch_whole = clamp(torch_whole, 0.f, MARCH_HIGHEST);"}});
+  Caught(!unweighed[1].first, "L6b the light without shadows summed without the steps' weights: " + unweighed[1].second);
 }
 
 // L9.

@@ -35,7 +35,9 @@
 #include "./rt_fog_cells.hlsli"
 
 Texture2D<float4> march_last : register(t8, space4);  // last frame's march
+Texture2D<float> march_whole_last : register(t9, space4);
 RWTexture2D<float4> march : register(u6, space4);     // rgb the torches' mean light in the fog, a the sun's share of it (../rt_battle_fog.hlsli FogShareOf)
+RWTexture2D<float> march_whole : register(u11, space4);  // the brightness of the game's own torches' light in the fog without their shadows
 
 static const float MARCH_SKIP = 2.f;           // metres a shadow ray leaves out at its start [NV: fog_raymarch.comp.hlsl:103]
 static const float MARCH_SUN_RANGE = 10000.f;  // metres toward the sun [NV: fog_common.h:335]
@@ -146,6 +148,19 @@ float GameFalloffSum(float along, float beside, float reach, bool linear_falloff
   return linear_falloff ? (along - ways / reach) : (along - 2.f * ways / reach + (along * along * along / 3.f + beside * beside * along) / (reach * reach));
 }
 
+// The same on `piece` of the ray (units from the torch's nearest point). Shorter than half its way to the torch: by three points
+// (Gauss-Legendre), for the closed form's two ends cancel there to their last digits [NV: froxel_sampling.h:134-135, a short step by the light
+// at its middle].
+float GameFalloffOn(float2 piece, float beside, float reach, bool linear_falloff) {
+  const float stretch = piece.y - piece.x;
+  if (stretch < 0.5f * length(float2(beside, clamp(0.f, piece.x, piece.y)))) {
+    const float3 along = 0.5f * (piece.x + piece.y) + 0.5f * stretch * float3(-0.7745966692f, 0.f, 0.7745966692f);
+    const float3 left = max(1.f - sqrt(along * along + beside * beside) / reach, 0.f);
+    return dot(linear_falloff ? left : left * left, float3(5.f, 8.f, 5.f) / 18.f) * stretch;
+  }
+  return max(GameFalloffSum(piece.y, beside, reach, linear_falloff) - GameFalloffSum(piece.x, beside, reach, linear_falloff), 0.f);
+}
+
 // Where the ray stands in the torches' ground grid; made once a ray, moved on by each step.
 struct GroundWalk {
   int2 cell;
@@ -194,8 +209,7 @@ TorchStep GameTorchesOnStep(inout GroundWalk walk, float3 camera, float3 directi
           if (piece.y <= piece.x) continue;
           const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
           const float off = sqrt(off_squared);
-          const float3 light = torch.colour * max(GameFalloffSum(piece.y - middle, off, torch.place.w, linear_falloff)
-                                                  - GameFalloffSum(piece.x - middle, off, torch.place.w, linear_falloff), 0.f);
+          const float3 light = torch.colour * GameFalloffOn(piece - middle, off, torch.place.w, linear_falloff);
           const float bright = dot(light, MARCH_LUMINANCE);
           if (bright <= 0.f) continue;
           sum += light;
@@ -313,6 +327,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float4 now = float4(0.f, 0.f, 0.f, FOG_MARCH_NO_DATA);
   bool old = false;  // an older frame's value
   float half_way = no_fog ? way : 0.5f * way;  // where the history is looked up
+  float torch_whole = 0.f;  // march_whole's
   if (!no_fog && (sun_there || torches)) {
     const float from = stretch.x;
     const float to = stretch.y;
@@ -388,6 +403,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           taken = GameTorchesOnStep(walk, camera, direction, float2(start, end), weight, Random(uint4(pixel, frame, lane)));
         }
         if (taken.share > 0.f) {
+          torch_whole += taken.share;
           group += taken.share;
           group_light += taken.light;
           if (group * Random(uint4(pixel, frame, lane + 4u)) < taken.share) {
@@ -400,8 +416,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     torch_sum += GroupLight(kept, group, group_light, camera, direction, pixel, kept_lane);
     if (weights > 0.f) {
       now = float4(clamp(torch_sum / weights, 0.f, MARCH_HIGHEST), sun_there ? saturate(sun_sum / weights) : 1.f);
+      torch_whole = clamp(torch_whole / weights, 0.f, MARCH_HIGHEST);
     }
-    if (any(isnan(now)) || any(isinf(now))) now = float4(0.f, 0.f, 0.f, FOG_MARCH_NO_DATA);
+    if (any(isnan(now)) || any(isinf(now))) {
+      now = float4(0.f, 0.f, 0.f, FOG_MARCH_NO_DATA);
+      torch_whole = 0.f;
+    }
   }
 
   if ((march_bits & 1u) != 0u) {
@@ -414,47 +434,70 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float2 texel = there * 0.5f - 0.5f;
         const int2 base = int2(floor(texel));
         const float2 blend = texel - float2(base);
-        // Of this frame's kind first: what an older frame saw behind a near thing must not come back beside it.
+        // Of this frame's kind first: what an older frame saw behind a near thing must not come back beside it [NV: a sample without data has
+        // no weight, REBLUR_HitDistReconstruction.cs.hlsl:129-133; here as in the tent, for with the tent alone a dead torch beside a post keeps
+        // 17 to 27 % of its glow after 64 frames, with both 0.6 %].
         float4 last = 0.f;
+        float last_whole = 0.f;
         float held = 0.f;
         float4 older = 0.f;
+        float older_whole = 0.f;
         float older_held = 0.f;
         [unroll]
         for (uint corner = 0u; corner < 4u; ++corner) {
           const int2 side = int2(corner & 1u, corner >> 1u);
-          const float4 tap = march_last[clamp(base + side, 0, int2(march_size) - 1)];
+          const int2 tapped = clamp(base + side, 0, int2(march_size) - 1);
+          const float4 tap = march_last[tapped];
           if (any(isnan(tap)) || any(isinf(tap)) || tap.a <= FOG_MARCH_NO_DATA) continue;
           const float2 blends = lerp(1.f - blend, blend, float2(side));
           const float share = blends.x * blends.y;
           const float4 light = float4(tap.rgb, FogShareOf(tap.a)) * share;
+          const float whole = march_whole_last[tapped] * share;
           if (tap.a >= 0.f) {
             last += light;
+            last_whole += whole;
             held += share;
           } else {
             older += light;
+            older_whole += whole;
             older_held += share;
           }
         }
         if (held <= 1e-4f) {
           last = older;
+          last_whole = older_whole;
           held = older_held;
         }
         if (held > 1e-4f) {
           last /= held;
+          last_whole /= held;
           if (now.a < 0.f) {
             // A mean over the fog gets nothing from a frame that has none on the ray: the value stays [NV: SHaRC SharcCommon.h:849-868, an
-            // entry without a sample this frame]. The forest sample's fog has no near end, so the case never comes there: this texel
+            // entry without a sample this frame; her end after 8 to 1,024 such frames is left out: once the ray has fog again the old value
+            // fades as every other does]. The forest sample's fog has no near end, so the case never comes there: this texel
             // marches a near edge in one frame, the hill behind it in the next.
             now = last;
+            torch_whole = last_whole;
             old = true;
           } else {
-            // The bound, where this frame has little noise: the sun on what the fog shows of it, which never falls under 0.2, and the
-            // game's own torches, a sum without chance; real ones are picked by chance (no bound) [NV: RTX Remix averages its picks without one].
+            // The bound, where this frame has little noise: the sun on what the fog shows of it, which never falls under 0.2.
             const float shown_now = 0.2f + 0.8f * now.a;
             const float shown_last = 0.2f + 0.8f * last.a;
             last.a = max((shown_last * KeptShare(shown_last, shown_now) - 0.2f) / 0.8f, 0.f);  // her floor [NV: fog_raymarch.comp.hlsl:375]; under 0 is "no value" here
-            if ((march_bits & 4u) == 0u) last.rgb *= KeptShare(dot(last.rgb, MARCH_LUMINANCE), dot(now.rgb, MARCH_LUMINANCE));
-            now = lerp(now, last, MARCH_KEEPS * (1.f - 0.75f * saturate(length(moved) * 0.5f / 8.f)));
+            // The game's own torches: their light and the same light without its shadows, both averaged with one weight [Heitz, Hill, McGuire
+            // 2018, "Combining Analytic Direct Illumination and Stochastic Shadows"; so has rt_smoke_light.hlsl]. The band is measured on the
+            // one without chance, where NVIDIA's condition for it holds ("the march noise stays well inside that band",
+            // fog_raymarch.comp.hlsl:363), and its factor goes on both [OURS OP-466: one shadow ray a group is a coin: by what it lets through a
+            // blocked frame would end the history]. Real ones are picked by chance: no bound [NV: RTX Remix averages its picks without one].
+            if ((march_bits & 4u) == 0u) {
+              const bool lit_before = last_whole > 0.f;  // else, as behind real torches, this frame's light counts whole
+              const float bound = KeptShare(last_whole, torch_whole);
+              last.rgb = lit_before ? last.rgb * bound : now.rgb;
+              last_whole = lit_before ? last_whole * bound : torch_whole;
+            }
+            const float keeps = MARCH_KEEPS * (1.f - 0.75f * saturate(length(moved) * 0.5f / 8.f));
+            now = lerp(now, last, keeps);
+            torch_whole = lerp(torch_whole, last_whole, keeps);
           }
         }
       }
@@ -469,4 +512,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     now.a = OldFogShare(now.a);
   }
   march[id.xy] = StoredHalf(now);
+  march_whole[id.xy] = game_torches ? StoredHalf(torch_whole.xxxx).x : 0.f;
 }

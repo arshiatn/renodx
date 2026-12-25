@@ -420,7 +420,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   finely; Auto picks by graphics card. Ultra needs up to 1 GB of graphics memory. With real torches on, smoke stays at Simple.
 - New (64-bit, off by default): **Fog Light**, under Ray-Traced Fog Shadows: at Fog the light shafts come from NVIDIA's fog march (its
   RTX Forest sample): half the picture's size a side instead of a quarter, all the way to the horizon, steadier.
-  Every torch lights the fog, the game's own or real ones, and none shines through a wall. (Not run in game.)
+  Every torch near you lights the fog, the game's own or real ones, and walls shade that light. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
