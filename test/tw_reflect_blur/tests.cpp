@@ -580,8 +580,9 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
     if (marks == 0) without = normals;
     for (size_t pixel = 0; pixel < normals.size(); ++pixel) {
       const uint32_t stencil = scene.stencil[pixel][1];
-      const bool skin = (stencil & 3u) == 3u;
-      const bool water = scene.ground[pixel].water && !skin;
+      const uint32_t model = stencil & 15u;  // aa_rr_guides.cs_5_0.hlsl `model`: the G-buffer's surface kinds
+      const bool skin = model == 3u;
+      const bool water = scene.ground[pixel].water && model <= 1u;
       const uint32_t colour = scene.speculars[pixel] & 0xFFFFFFu;
       const bool dark = scene.reflectances[pixel] == 0 || (!skin && colour == 0u);
       const bool game_dark = factor[pixel][0] == 0.f && factor[pixel][1] == 0.f && factor[pixel][2] == 0.f;

@@ -312,7 +312,7 @@ double AngleOf(const Float4& a, const Vec3& b) {
 }
 
 void TestBindings(Suite& suite) {
-  std::set<std::string> promised = {"b0", "b7", "t1", "t2"};
+  std::set<std::string> promised = {"b0", "b7", "t1", "t2", "t48"};
   for (int index = 0; index < 8; ++index) {
     promised.insert("t" + std::to_string(40 + index));
     promised.insert("u" + std::to_string(index));

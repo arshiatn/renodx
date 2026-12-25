@@ -82,7 +82,11 @@ size_t NotFinite(const std::vector<Float4>& picture) {
 
 void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
   const std::string path = twattila + "\\aa_taa_resolve.cs_5_0.hlsl";
-  const std::string tree = tw_d3d11::Source(path);
+  // The shader rounds what it stores to its 16-bit target (stored_float.hlsli NearestHalf): five of those steps stay apart. This
+  // test's targets have 32 bits, so that only the broken pixels count.
+  const std::string shipped = tw_d3d11::Source(path);
+  const std::string tree = tw_d3d11::Changed(shipped, "NearestHalf(float4(all(isfinite(result)) ? result : own, current.a))",
+                                             "float4(all(isfinite(result)) ? result : own, current.a)");
   constexpr int FRAMES = 131;
   constexpr int BROKEN_FRAME = 10;
   const std::vector<Half4> clean = Halves(Noise(3));
@@ -135,16 +139,20 @@ void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
     }
     return most;
   };
+  // The controls go without the last line's guard too: it catches what each guard before it lets through.
+  const std::string open = tw_d3d11::Changed(tree, "all(isfinite(result)) ? result : own", "result");
   const auto judge = [&](Where where, const std::string& name, const std::string& unguarded) {
     const Outcome guarded = run(tree, where);
     const float off = apart(guarded.last);
     Check(reference.not_finite == 0 && guarded.not_finite == 0 && off <= 1e-3f,
           std::format("1 TAA, {}: {} pixels not finite in {} frames, at the end {:.6f} from the picture without the broken pixels", name, guarded.not_finite, FRAMES, off));
+    const size_t shipped_not_finite = run(shipped, where).not_finite;
+    Check(shipped_not_finite == 0, std::format("1 TAA as it ships, {}: {} pixels not finite in {} frames", name, shipped_not_finite, FRAMES));
     const Outcome control = run(unguarded, where);
     Check(control.not_finite > 0, std::format("1 CONTROL without the guard, {}: {} pixels not finite in {} frames, {} at the end", name, control.not_finite, FRAMES, NotFinite(control.last)));
   };
-  judge(Where::FRAME, "a broken frame", tw_d3d11::Changed(tree, "      if (!all(isfinite(rgb))) rgb = 0.f;\n", ""));
-  judge(Where::HISTORY, "a broken history", tw_d3d11::Changed(tree, "min(high, max(low, (largest > 1.f) ? centre + offset / largest : history))", "(largest > 1.f) ? centre + offset / largest : history"));
+  judge(Where::FRAME, "a broken frame", tw_d3d11::Changed(open, "      if (!all(isfinite(rgb))) rgb = 0.f;\n", ""));
+  judge(Where::HISTORY, "a broken history", tw_d3d11::Changed(open, "min(high, max(low, (largest > 1.f) ? centre + offset / largest : history))", "(largest > 1.f) ? centre + offset / largest : history"));
 }
 
 void TestPrepare(tw_d3d11::Device* device, const std::string& twattila) {
@@ -185,7 +193,8 @@ void TestPrepare(tw_d3d11::Device* device, const std::string& twattila) {
     Check(lit && NotFinite(guarded.light) == 0 && guarded == black, std::format("2 the bounce's light at 1/{}: {} texels not finite, the bits of black pixels {}", scale,
                                                                                NotFinite(guarded.light), (guarded == black) ? "yes" : "NO"));
     const Outcome control = run(tw_d3d11::Changed(tree, "      if (!all(isfinite(pixel_light))) pixel_light = 0.f;\n", ""), Broken(Noise(5)), scale);
-    Check(NotFinite(control.light) > 0, std::format("2 CONTROL without the guard at 1/{}: {} texels not finite", scale, NotFinite(control.light)));
+    // NearestR11G11B10 ends an infinite light at the format's largest: finite, but not the black pixels' picture.
+    Check(!(control == black), std::format("2 CONTROL without the guard at 1/{}: {} the black pixels' picture", scale, (control == black) ? "STILL" : "not"));
   }
 }
 

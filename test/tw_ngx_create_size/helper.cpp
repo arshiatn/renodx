@@ -7,6 +7,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <format>
@@ -70,6 +71,17 @@ int main() {
   };
   constexpr std::array<std::array<uint32_t, 2>, 6> SIZES = {{{2561, 1441}, {2560, 1440}, {2496, 1404}, {2624, 1476}, {2432, 1368}, {2560, 1440}}};
   constexpr uint32_t FRAMES = 36;
+  // As the add-on: no request before the helper has warmed up (dlaa_bridge.hpp Request says no until its first look).
+  if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT)) {
+    std::puts("FAIL: no bridge");
+    return 1;
+  }
+  for (const ULONGLONG until = GetTickCount64() + bridge_api::first_answer_ms; std::atomic_ref(bridge_api::bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+    if (GetTickCount64() > until || WaitForSingleObject(bridge_api::bridge.process, 0) != WAIT_TIMEOUT) {
+      std::puts("FAIL: the helper was not ready");
+      return 1;
+    }
+  }
   uint32_t answered = 0;
   for (uint32_t index = 0; index < FRAMES; ++index) answered += frame(SIZES[(index / 3) % SIZES.size()], PRESET_K, index == 0) ? 1 : 0;
   expect("the size changed every third frame", answered, FRAMES, 1, 0);

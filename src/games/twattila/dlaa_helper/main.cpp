@@ -2000,7 +2000,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // DLSS is no longer asked for). Not beside Streamline, as Ray Reconstruction's below.
     if (told() && !settings_ask(twattila::dlaa_bridge::WARM_DLSS) && !super_resolution_ran && backend.Settled() && !backend.Failed()
         && !streamline_used) {
-      release_super_resolution("no longer asked for by the settings", true);
+      release_super_resolution("DLSS let go: no longer asked for by the settings", true);
     }
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     // Asked for, its runtime stays, and its feature until another upscaler's next request (R-2431; made again: 1.5 s, the feature alone

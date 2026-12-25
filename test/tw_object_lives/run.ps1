@@ -84,3 +84,5 @@ if ($Faults) {
   }
   if ($bad) { throw 'Object lives test: a planted fault was not caught, or another row failed' }
 }
+# The last planted run's own exit code is no failure of this test.
+$global:LASTEXITCODE = 0

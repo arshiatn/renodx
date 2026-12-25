@@ -767,8 +767,8 @@ int main(int argc, char** argv) {
     };
     constexpr std::array<float, 3> WHITE = {1.f, 1.f, 1.f};
     constexpr std::array<Pair, 9> PAIRS = {{
-        {"green, red", {0.f, 1.f, 0.f}, 10.f, {1.f, 0.f, 0.f}, 10.f, 0.7152f / 0.2126f},
-        {"green, blue", {0.f, 1.f, 0.f}, 10.f, {0.f, 0.f, 1.f}, 10.f, 0.7152f / 0.0722f},
+        {"green, red", {0.f, 1.f, 0.f}, 10.f, {1.f, 0.f, 0.f}, 20.f, 4.f * 0.7152f / 0.2126f},
+        {"green, blue", {0.f, 1.f, 0.f}, 10.f, {0.f, 0.f, 1.f}, 20.f, 4.f * 0.7152f / 0.0722f},
         {"0.3 m, 0.9 m", WHITE, 0.3f, WHITE, 0.9f, 9.f},
         {"0.05 m, 0.1 m", WHITE, 0.05f, WHITE, 0.1f, 1.f},
         {"5 m behind, 5 m ahead", WHITE, -5.f, WHITE, 5.f, 0.7625f},
