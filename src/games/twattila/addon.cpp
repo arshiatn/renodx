@@ -2576,15 +2576,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
        .units_per_metre = shader_injection.units_per_metre});
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
-  // The rays' whole reflections: NVIDIA's lobe, the roughness squared [NV: RTXPT BxDF.hlsli:739], from the frame after the first on
-  // that had them (its guides and its request then hold the same lobe).
-  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain
-                                        || (rt_settings.reflections_whole && twattila::rt_scene::ReflectionsWhole());
+  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
-  const bool reflections_occluded = rt_settings.path_ambient && !rt_settings.specular_occlusion && path_reflection_occlusion > 0.f;
+  // Not under whole reflections, whose rays bring what it stands for.
+  const bool reflections_occluded = rt_settings.path_ambient && !rt_settings.specular_occlusion && path_reflection_occlusion > 0.f
+                                    && !(rt_settings.reflections && rt_settings.reflection_squared_lobe);
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
   if constexpr (ATTILA64) {
@@ -3423,7 +3422,7 @@ void ConfigureAddon() {
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "Ray-traced reflections without the game's blur on top of them: sharper.\n"
                  "Off: the game's look.",
-      .is_visible = [] { return rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
+      .is_visible = [] { return !ATTILA64 && rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
   });
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
@@ -3439,7 +3438,7 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return rt_sliders.light_bounce == 2.f && rt_sliders.path_ambient != 0.f && rt_sliders.specular_occlusion == 0.f
+        return !(ATTILA64 && rt_sliders.reflections != 0.f) && rt_sliders.light_bounce == 2.f && rt_sliders.path_ambient != 0.f && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });
@@ -5313,7 +5312,7 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). A later port default change takes the next number, its line after the last one's: a lower number
+  // and 16 were never used). 18, Ray-Traced Specular Occlusion off, which the whole reflections replace. A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
   // and Faster Soldier Part Copy on.
@@ -5409,6 +5408,11 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(17, {"RayTracedPathTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
+    });
+    // On in every ray-traced preset until the rays reflected whole: nobody's own choice can be told from it.
+    twattila::graphics_page::ClearSavedRows(18, {"RayTracedSpecularOcclusion"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpecularOcclusion", saved) && saved != 1.f;
     });
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
@@ -5572,11 +5576,13 @@ bool AttachAddon() {
   };
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
+  // Rays reflect on every surface that shines: the reflection pass's cube goes with them, and our builds of its blurs know their marks.
+  host.environment_copy = __rt_environment_copy;
+  host.whole_blurs = twattila::ssr_nvidia::PrepareBlurs;
 #endif
   if constexpr (ATTILA64) {
     host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
     host.fog_strength = &shader_injection.fog_strength;
-    host.environment_copy = __rt_environment_copy;  // the sky cube for whole reflections
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;

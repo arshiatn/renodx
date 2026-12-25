@@ -42,6 +42,10 @@
 //    draws' torches read back where the add-on reads them. In Attila 64 Shadows off + the row + path-traced: the helper gets the
 //    whole list and the row's bit, all other words as without the cure; every other cell, and the other games: every word as without
 //    it.
+// T18 (Attila 64) The whole reflections from frame to frame (R-2757), by the reflection pass's own call: the first cube gives the split
+//    once more, the next frame's lobe, marks and request are whole; a frame without a cube sends the split, the one after it has
+//    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
+//    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -92,6 +96,7 @@ static constexpr bool ATTILA64 = false;
 
 static std::map<std::pair<std::string, std::string>, std::string> config;  // ReShade.ini: section and key
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
+static std::atomic_int split_lines = 0;  // the log's lines that the reflections stay on smooth surfaces
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
@@ -99,6 +104,7 @@ __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; 
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
+  split_lines += (std::string_view(text).find("on smooth surfaces alone") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
@@ -142,6 +148,7 @@ struct Words {
   uint32_t light_count = 0;  // the nearest ones, with their shadows
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
+  uint32_t cube = 0;         // the sky's cube, texels across
   bool operator==(const Words&) const = default;
 };
 static std::mutex words_mutex;
@@ -367,8 +374,13 @@ static bool Rows(Scene* /*scene*/) {
     want.reflection_own = sliders.reflection_reuse != 0.f;
     EXPECT(map() == want);
   }
-  // Far Water From Waves: every reflection whole and neither reuse asked; in ReSTIR PT, or without water reflections, the row changes nothing.
-  for (const float reuse : {0.f, 1.f, 2.f}) {
+  // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT, or without water reflections, the row
+  // changes nothing. Whole, neither reuse is asked, whatever the row says.
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  auto& copy = core::internal::host.environment_copy;
+  const auto host_copy = copy;
+  const auto row_right = [&](float reuse, bool whole) -> bool {
+    copy = (whole ? std::span<const uint8_t>(ANY_COPY) : std::span<const uint8_t>());
     core::Sliders sliders;
     sliders.light_bounce = 2.f;
     sliders.path_ambient = 1.f;
@@ -380,18 +392,22 @@ static bool Rows(Scene* /*scene*/) {
       return core::SettingsOf(sliders, aa_sliders, 1.f);
     };
     core::Settings want = with(0.f);
-    EXPECT(!want.reflections_whole && !want.far_water && want.reflection_reuse == (reuse == 1.f) && want.reflection_own == (reuse == 2.f));
-    want.far_water = true;
-    want.reflections_whole = true;
-    want.reflection_reuse = false;
-    want.reflection_own = false;
+    EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
+    want.far_water = whole;
     EXPECT(with(1.f) == want);
     sliders.unified = 1.f;
-    EXPECT(with(1.f) == with(0.f) && with(1.f).reflection_own == (reuse != 0.f));
+    EXPECT(with(1.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
     sliders.unified = 0.f;
     sliders.water_reflections = 0.f;
     EXPECT(with(1.f) == with(0.f));
+    return true;
+  };
+  bool rows_right = true;
+  for (const float reuse : {0.f, 1.f, 2.f}) {
+    for (const bool whole : {false, true}) rows_right &= row_right(reuse, whole);
   }
+  copy = host_copy;
+  EXPECT(rows_right);
   return true;
 }
 
@@ -768,10 +784,11 @@ static bool SharingRows() {
   rows.rays.reflection_reuse = 1.f;
   const auto reuse_row = std::ranges::find(rows.settings, std::string("RayTracedReflectionReuse"), &renodx::utils::settings::Setting::key);
   const bool read_by_reflections = all(true) && (*reuse_row)->is_enabled();
-  // Whole reflections read no shared samples: the bounce keeps its own paths, and the Reuse row rests.
-  rows.rays.far_water = 1.f;
-  const bool whole_reflections = all(false) && !(*reuse_row)->is_enabled();
-  rows.rays.far_water = 0.f;
+  // Whole reflections read no shared samples: the bounce keeps its own paths, and the Reuse row is not shown.
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  const bool whole_reflections = all(false) && !(*reuse_row)->is_visible();
+  core::internal::host.environment_copy = copy;
   rows.rays.reflection_reuse = 2.f;
   const bool own_reflections = all(false);
   rows.rays.reflection_reuse = 0.f;
@@ -1001,7 +1018,7 @@ static bool NvidiaDefaults(Scene* scene) {
   const bool reset = as_wanted("Reset", own);
   press("RT/PT");
   const bool preset = as_wanted("RT/PT", own)
-                      && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 2.f}, {"RayTracedSpecularOcclusion", 1.f}, {"RayTracedTorchDi", 0.f}});
+                      && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
   // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
   scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
   std::optional<Words> bounce;
@@ -1031,7 +1048,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::string global = renodx::utils::settings::global_name;
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
-  constexpr const char* LAST = "17";
+  constexpr const char* LAST = "18";
   constexpr const char* BATTLE_REVISION = "BattleRowsRevision";  // the battle rows' own
   constexpr const char* BATTLE_LAST = "2";
   constexpr const char* REFLECTION_RAYS_REVISION = "ReflectionRaysRevision";  // Reflection Rays' own
@@ -1071,7 +1088,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   bool ok = true;
   const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
                      {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
-                     {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
+                     {"RayTracedSpecularOcclusion", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
                      {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
   const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
   // From every revision that was ever on a player's PC, and the one just before this block's.
@@ -1100,6 +1117,7 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
            Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
+           Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
            Case{"Reflection Rays at every pixel, the old default", {{"ssr_rays", "0"}}, {}},
@@ -1246,12 +1264,130 @@ static bool PathTorches(Scene* scene) {
   return right;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+static bool WholeReflections(Scene* scene) {
+  auto* device = scene->device.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& host = core::internal::host;
+  constexpr UINT SIDE = 64;
+  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto faces = [&](UINT side, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+  const ComPtr<ID3D11Texture2D> cube_texture = faces(SIDE, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11ShaderResourceView> cube;
+  // The pass's depth as the game has it (a view can read it), and one in a format the water's rays do not take.
+  const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> depth_texture;
+  ComPtr<ID3D11ShaderResourceView> depth;
+  EXPECT(bridge.rt_reflection.srv && bridge.specular_f0.srv && bridge.rt_environment.texture && cube_texture);
+  EXPECT(SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav)));
+  EXPECT(SUCCEEDED(device->CreateShaderResourceView(cube_texture.Get(), nullptr, &cube)));
+  EXPECT(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture)) && SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_view, &depth)));
+
+  const auto host_before = host;
+  host.environment_copy = __rt_environment_copy;
+  host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+  host.guides_written = [] { return true; };
+  host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  sliders.reflections = 1.f;
+  sliders.water_reflections = 1.f;
+
+  struct FrameOut {
+    uint32_t marks = 0;  // aa::Settings::shine_marks of the frame's guides
+    std::optional<Words> asked;
+    uint32_t form = 0;  // the picture's b10.y
+    bool bent = false;
+  };
+  const auto frame = [&](bool with_cube, ID3D11ShaderResourceView* pass_depth) {
+    // As addon.cpp at the present: the sliders' settings, the guides', then Update (Present).
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings guides;
+    guides.ray_reconstruction = true;
+    core::Configure(scene->settings, &guides);
+    Present(scene);
+    bridge.reconstructing = true;
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    core::Reflections(scene->context.Get(), pass_depth, nullptr, with_cube ? cube.Get() : nullptr);
+    const FrameOut out = {.marks = guides.shine_marks, .asked = Asked(3), .form = core::ReflectionForm(), .bent = bridge.normals_bent};
+    bridge.normals_bent = false;  // Evaluate's
+    return out;
+  };
+  constexpr uint32_t WHOLE = bridge_api::RT_REFLECTION_WHOLE | bridge_api::RT_REFLECTION_MATERIAL;
+  const auto is_whole = [&](const FrameOut& out, bool bent) {
+    return out.marks == aa::SHINE_MARKS_NVIDIA && out.asked && (out.asked->reflections & WHOLE) == WHOLE && out.asked->cube == SIDE
+           && (out.asked->paths & bridge_api::RT_REFLECTIONS_SQUARED_LOBE) != 0u && out.form == 3u && out.bent == bent;
+  };
+  // The split, its lobe the frame's guides': `squared` behind a frame that had a cube.
+  const auto is_split = [&](const FrameOut& out, bool squared) {
+    return out.marks == (squared ? aa::SHINE_MARKS_NVIDIA : aa::SHINE_MARKS_NONE) && out.asked && (out.asked->reflections & WHOLE) == 0u && out.asked->cube == 0u
+           && ((out.asked->paths & bridge_api::RT_REFLECTIONS_SQUARED_LOBE) != 0u) == squared && out.form == (squared ? 2u : 0u) && !out.bent;
+  };
+  const auto passes = [&]() -> bool {
+    core::internal::whole_ready.store(false);
+    split_lines.store(0);
+    EXPECT(is_split(frame(true, depth.Get()), false));  // the first cube
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    EXPECT(split_lines.load() == 0);
+    EXPECT(is_split(frame(false, depth.Get()), true));  // no cube: its guides were made for one
+    EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The water keeps the game's own reflection: the ground's normal in the guides is the late pass's to write over.
+    sliders.water_reflections = 0.f;
+    EXPECT(is_whole(frame(true, depth.Get()), false));
+    sliders.water_reflections = 1.f;
+    EXPECT(is_whole(frame(true, scene->depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // A trace refused: no rays' picture, no bent normals.
+    refused_kind.store(3);
+    const FrameOut refused = frame(true, depth.Get());
+    refused_kind.store(0);
+    EXPECT(refused.asked && refused.form == 0u && !refused.bent);
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The helper can not take the cube: said once, the split from the next frame on.
+    split_lines.store(0);
+    bridge.shared->rt_nrd_off |= bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+    EXPECT(is_split(frame(true, depth.Get()), true));
+    for (int again = 0; again < 3; ++again) EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(split_lines.load() == 1);
+    bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+    EXPECT(is_split(frame(true, depth.Get()), false));
+    EXPECT(is_whole(frame(true, depth.Get()), true));
+    return true;
+  };
+  const bool passed = passes();
+  refused_kind.store(0);
+  bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+  core::internal::whole_ready.store(false);
+  bridge.rt_reflection = {};
+  bridge.specular_f0 = {};
+  bridge.rt_environment = {};
+  host = host_before;
+  return passed;
+}
+#else
+static bool WholeReflections(Scene* /*scene*/) { return true; }
+#endif
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 21> GATES = {{
+static constexpr std::array<Gate, 22> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1273,6 +1409,7 @@ static constexpr std::array<Gate, 21> GATES = {{
     {"T16 AMD FSR Ray Regeneration's words", RayRegeneration},
     {"T17 the torches for the paths alone", PathTorches, ATTILA64},
     {"T17 the other games' words of them", PathTorches, !ATTILA64},
+    {"T18 the whole reflections from frame to frame", WholeReflections, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1353,7 +1490,7 @@ int main(int count, char** /*arguments*/) {
         const std::unique_lock lock(words_mutex);
         asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
-                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags});
+                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

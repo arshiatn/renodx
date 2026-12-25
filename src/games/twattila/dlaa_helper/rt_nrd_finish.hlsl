@@ -13,7 +13,7 @@
 // its w (the texel's distance from the camera, 0 the sky) kept; the positions' where the paths ran on a checkerboard (light_packed).
 // NRD_FINISH_REFLECT (REBLUR, on the light x the share that
 // met) back to the light of what met into the reflection's rgb (0 where nothing met), its a (the share, the helper's
-// filter's) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
+// filter's; 2: a light with its material, which its front divided out and this multiplies in again) kept. NRD_FINISH_REFLECT_OCCLUSION (REBLUR's specular occlusion) into the specular occlusion, 1 where its front
 // left the pixel out (the rays' own light stands there). NRD_FINISH_PAIR (REBLUR_DIFFUSE_SPECULAR, R-2412): the matte light
 // into the bounce, whose composite puts the pixel's colour and the Strength on, the shine with its colour back into the
 // addon's torch light; a frame without paths: both there, finished [NV: RTXDI FullSample CompositingPass.hlsl:98-106].
@@ -87,6 +87,18 @@ RWTexture2D<float> written : register(u0);  // R16_FLOAT (rt_path.hlsli specular
 #else
 RWTexture2D<float4> written : register(u0);
 #endif
+#if defined(NRD_FINISH_REFLECT)
+#include "./rt_nrd_normal.hlsli"
+#include "./rt_lobe_material.hlsli"
+Texture2D<float4> positions : register(t2);
+Texture2D<float4> guide_normals : register(t3);  // as the front read them, behind rt_reflect_normal.cs
+Texture2D<float> guide_roughness : register(t4);
+Texture2D<unorm float4> specular_f0_guide : register(t5);
+cbuffer FinishReflect : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
+  float3 camera;
+  uint lobe;  // 1: the roughness guide holds the lobe's (LIGHTS_LOBE_GUIDE); 2: Squared Lobe (PATH_SQUARED_LOBE)
+};
+#endif
 #if defined(NRD_FINISH_BOUNCE)
 cbuffer Finish : register(b0, space1) {  // NRD's root signature, as rt_nrd_finish_sh.hlsl's
   // 1: the paths ran on a checkerboard (at one texel a render pixel alone: rt_d3d12.hpp bounce_field), so their light and distances lie at
@@ -142,8 +154,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // Every composite weights the rgb by the share (rt_reflection.hlsli RtReflection), so 0 is what it adds there. NRD's own
   // remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
   const float share = written[id.xy].a;
-  const float3 light =
-      (share > 0.f) ? (REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb / max(share, 1e-3f)) : 0.f;
+  float3 light = (share > 0.f) ? (REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb / max(min(share, 1.f), 1e-3f)) : 0.f;
+  if (share > 1.75f) {  // 2: with its material (the split's share reads up to 1.63)
+    const bool squared_lobe = (lobe & 2u) != 0u;
+    const float alpha = ReflectAlphaOf(ReflectRoughnessOf(saturate(guide_roughness[id.xy]), (lobe & 1u) != 0u, squared_lobe), squared_lobe);
+    light *= NrdReflectionFactor(guide_normals[id.xy].xyz, camera - positions[id.xy].xyz, LobeF0(specular_f0_guide[id.xy].rgb), alpha);
+  }
   written[id.xy] = float4(light, share);
 #endif
 #endif

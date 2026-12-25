@@ -10,6 +10,8 @@
 // guides: roughness (G-buffer's and lobes'), albedos. signals: distances, light, occlusion. extremes: bad values in each input.
 // scene: depth, motion, AMD's position from the host's matrices, last frame's depth, the jitter; the host's own faults must
 // fail there (CONTROL lines); AMD's view along -z; small: its short form, the mutants'. campaign: the same picture in units of 25 m. smoke, reflect, finish, check: their rows' names.
+// material (R-2757): a reflections' light with its material: divided in the pack by the stored specular albedo, at least 0.01, multiplied
+// by the same in the finish (its alpha 2), so what went in comes out; water (the F0's alpha 1), a mark of 1 and no flag: untouched.
 // mutants: planted faults in the shaders, each caught by the row it names. recording <file>: scene's rows on a recorded frame (recording.py writes the file).
 // usage: tests.exe <repository> <dxc folder> <AMD's shader folder> [groups, comma separated | all] [recording file]...
 // Exit code 1: a row failed ("FAIL <row>: ...").
@@ -101,6 +103,7 @@ struct Inputs {
   std::vector<Float4> motion;
   std::vector<Float4> first;
   std::vector<Float4> second;
+  std::vector<Float4> f0;  // at render pixels; empty: not bound
 
   uint32_t GridWidth() const { return (width + scale - 1) / scale; }
   uint32_t GridHeight() const { return (height + scale - 1) / scale; }
@@ -229,6 +232,7 @@ class Suite {
     const Texture motion = plane(inputs.motion, inputs.width, inputs.height);
     const Texture first = plane(inputs.first, out.width, out.height);
     const Texture second = plane(inputs.second, out.width, out.height);
+    const Texture f0 = inputs.f0.empty() ? Texture{} : plane(inputs.f0, inputs.width, inputs.height);
     // The formats the host gives (denoiserconfig.json's).
     const std::array<DXGI_FORMAT, 7> formats = {DXGI_FORMAT_R32_FLOAT,
                                                 DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -238,6 +242,7 @@ class Suite {
                                                 (place == TRACE) ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                 (place == TORCHES) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8_UNORM};
     Bindings bindings = {{"t1", &positions}, {"t2", &sun_texture}, {"t40", &normals}, {"t41", &roughness}, {"t42", &diffuse}, {"t43", &specular}, {"t44", &motion}, {"t45", &first}, {"t46", &second}};
+    if (!inputs.f0.empty()) bindings["t47"] = &f0;
     for (size_t index = 0; index < out.textures.size(); ++index) {
       out.textures[index] = card.Make(out.width, out.height, formats[index]);
       if (index == 6 && place == BOUNCE) continue;
@@ -437,11 +442,19 @@ void TestGuides(Suite& suite) {
       size_t diffuse = 0;
       size_t rough = 0;
       for (size_t index = 0; index < inputs.Pixels(); ++index) {
-        specular += (ours.specular[index] != amds.specular[index]) ? 1 : 0;
+        if (place == REFLECT) {
+          // Rounded by the pass, as its light is divided by it: the nearest of the 10 bits' steps, where the card may take the one beside it.
+          for (size_t k = 0; k < 3; ++k) {
+            const double steps = std::sqrt(static_cast<double>(inputs.specular[index][k])) * 1023.0;
+            specular += (std::abs(static_cast<double>((ours.specular[index] >> (10 * k)) & 1023u) - steps) > 0.501) ? 1 : 0;
+          }
+        } else {
+          specular += (ours.specular[index] != amds.specular[index]) ? 1 : 0;
+        }
         diffuse += (ours.diffuse[index] != amds.diffuse[index]) ? 1 : 0;
         rough += (inputs.roughness[index][0] >= 0.081f && ours.normals[index] != amds.normals[index]) ? 1 : 0;  // the lobes' least: 0.08
       }
-      Row(specular == 0, "specular albedo", "%s: %zu texels differ from the sample's", PLACES[place], specular);
+      Row(specular == 0, "specular albedo", (place == REFLECT) ? "%s: %zu channels not the nearest step" : "%s: %zu texels differ from the sample's", PLACES[place], specular);
       Row(diffuse == 0, "diffuse albedo", "%s: %zu texels differ from the sample's", PLACES[place], diffuse);
       if (place == TRACE || place == BOUNCE) Row(rough == 0, "roughness", "%s: %zu texels differ from the sample's", PLACES[place], rough);
       const Suite::Decoded decoded = suite.Decode(ours);
@@ -1084,7 +1097,7 @@ std::array<std::vector<Float4>, 2> Finish(Suite& suite, size_t place, const Pack
   const auto plane = [&](const std::vector<Float4>& texels) { return suite.card.Make(packed.width, packed.height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data()); };
   const std::array<Texture, 4> textures = {plane(denoised[0]), plane(denoised[1]), plane(held[0]), plane(held[1])};
   suite.card.Run(suite.finish[place], Settings{}, constants,
-                 {{"t40", textures.data()}, {"t41", textures.data() + 1}, {"t42", packed.textures.data() + 5}, {"t43", packed.textures.data() + 6}, {"t44", packed.textures.data()}, {"t46", packed.textures.data() + 2}, {"u0", textures.data() + 2}, {"u1", textures.data() + 3}},
+                 {{"t40", textures.data()}, {"t41", textures.data() + 1}, {"t42", packed.textures.data() + 5}, {"t43", packed.textures.data() + 6}, {"t44", packed.textures.data()}, {"t45", packed.textures.data() + 3}, {"t46", packed.textures.data() + 2}, {"u0", textures.data() + 2}, {"u1", textures.data() + 3}},
                  (packed.width + 7) / 8, (packed.height + 7) / 8);
   return {suite.card.Read<Float4>(textures[2]), suite.card.Read<Float4>(textures[3])};
 }
@@ -1221,7 +1234,7 @@ void TestFinish(Suite& suite) {
       denoised[1][index][1] += (place == TORCHES && index % 13 == 0) ? ENDLESS : 0.f;
       if (index % 17 == 0) denoised[0][index] = {-0.5f, 2.f, 1e6f, 0.f};
       const bool sky = !(view.positions[index][3] > 0.f);
-      held[0][index] = {9.f, 9.f, 9.f, (place == REFLECT) ? ((index % 4 == 0) ? 0.f : (0.2f + 0.8f * uniform(random))) : (sky ? 0.f : 7.f)};
+      held[0][index] = {9.f, 9.f, 9.f, (place == REFLECT) ? ((index % 4 == 0) ? ((index % 8 == 0) ? 1.f : 0.f) : (0.2f + 0.8f * uniform(random))) : (sky ? 0.f : 7.f)};
       held[1][index] = {9.f, 9.f, 9.f, 6.f};
     }
     RrgConstants constants = ConstantsOf(view, inputs, place);
@@ -1261,7 +1274,7 @@ void TestFinish(Suite& suite) {
       const bool finite = std::isfinite(first[0]) && std::isfinite(first[1]) && std::isfinite(first[2]);
       for (size_t k = 0; k < 3; ++k) {
         double wanted = finite ? std::clamp(first[k], 0.f, 65504.f) : FromHalf(packed.light[index][k]);
-        if (place == REFLECT) wanted = (held[0][index][3] > 0.f) ? std::min(wanted / held[0][index][3], 65504.0) : 0.0;
+        if (place == REFLECT) wanted = (index % 4 != 0 && held[0][index][3] > 0.f) ? std::min(wanted / held[0][index][3], 65504.0) : 0.0;
         (finite ? wrong : noisy_wrong) += off(shown[0][index][k], wanted) ? 1 : 0;
       }
       if (place == REFLECT) {
@@ -1278,6 +1291,70 @@ void TestFinish(Suite& suite) {
     Row(sky_wrong == 0, "finish sky", "%s: %zu sky texels wrong", PLACES[place], sky_wrong);
     Row(sky_in == 0, "sky signals", "%s: %zu sky texels hold more than a ray that met nothing", PLACES[place], sky_in);
     Row(alpha_wrong == 0, "finish alpha", "%s: %zu alphas not kept", PLACES[place], alpha_wrong);
+  }
+}
+
+void TestMaterial(Suite& suite) {
+  std::mt19937 random(12);
+  std::uniform_real_distribution<float> uniform(0.f, 1.f);
+  Inputs inputs = Flat(320, 180);
+  inputs.f0.resize(inputs.Pixels());
+  std::array<std::vector<Float4>, 2> held;
+  held[0].resize(inputs.Texels());
+  held[1].assign(inputs.Texels(), Float4{});
+  std::vector<uint8_t> kind(inputs.Texels());  // 0, 1: with its material; 2: water; 3: without it (the game's look)
+  for (size_t index = 0; index < inputs.Texels(); ++index) {
+    kind[index] = static_cast<uint8_t>(index % 4);
+    for (size_t k = 0; k < 3; ++k) {
+      // A channel in four without any albedo, a few between it and the floor.
+      const float albedo = uniform(random);
+      inputs.specular[index][k] = (index / 4 % 4 == k) ? 0.f : ((index % 7 == 0) ? (albedo * 0.02f) : albedo);
+      inputs.first[index][k] = std::exp2(uniform(random) * 12.f - 6.f);
+    }
+    inputs.first[index][3] = 5.f;
+    inputs.f0[index] = {0.2f, 0.2f, 0.2f, (kind[index] == 2) ? 1.f : 0.f};
+    held[0][index] = {9.f, 9.f, 9.f, (kind[index] < 2) ? 2.f : 1.f};
+  }
+  RrgConstants constants = FlatConstants(inputs, REFLECT);
+  const Packed without = suite.Pack(suite.pack[REFLECT], REFLECT, inputs, constants);
+  size_t untouched = 0;
+  for (size_t index = 0; index < inputs.Texels(); ++index) {
+    for (size_t k = 0; k < 3; ++k) untouched += (std::abs(FromHalf(without.light[index][k]) - inputs.first[index][k]) > HalfStep(inputs.first[index][k])) ? 1 : 0;
+  }
+  Row(untouched == 0, "material flag", "without the flag %zu values are not the rays'", untouched);
+  constants.flags |= RRG_REFLECT_MATERIAL;
+  const Packed packed = suite.Pack(suite.pack[REFLECT], REFLECT, inputs, constants);
+  const auto root = [&](size_t index, size_t k) { return static_cast<double>((packed.specular[index] >> (10 * k)) & 1023u) / 1023.0; };
+  const auto divided = [&](size_t index, size_t k) { return (kind[index] == 2) ? 1.0 : std::max(root(index, k) * root(index, k), 0.01); };
+  size_t pack_wrong = 0;
+  size_t albedo_wrong = 0;
+  for (size_t index = 0; index < inputs.Texels(); ++index) {
+    for (size_t k = 0; k < 3; ++k) {
+      albedo_wrong += (std::abs(root(index, k) - std::sqrt(inputs.specular[index][k])) > 0.6 / 1023.0) ? 1 : 0;
+      const double wanted = inputs.first[index][k] / divided(index, k);
+      pack_wrong += (std::abs(FromHalf(packed.light[index][k]) - wanted) > (HalfStep(wanted) + wanted * 1e-5)) ? 1 : 0;
+    }
+  }
+  Row(albedo_wrong == 0, "material pack", "%zu stored albedos off", albedo_wrong);
+  Row(pack_wrong == 0, "material pack", "%zu values are not the light over the stored albedo", pack_wrong);
+  std::array<std::vector<Float4>, 2> denoised = {std::vector<Float4>(inputs.Texels()), std::vector<Float4>(inputs.Texels())};
+  for (const bool ones : {false, true}) {
+    for (size_t index = 0; index < inputs.Texels(); ++index) {
+      for (size_t k = 0; k < 3; ++k) denoised[0][index][k] = ones ? 1.f : FromHalf(packed.light[index][k]);
+    }
+    const auto shown = Finish(suite, REFLECT, packed, constants, denoised, held);
+    size_t wrong = 0;
+    size_t alpha_wrong = 0;
+    for (size_t index = 0; index < inputs.Texels(); ++index) {
+      alpha_wrong += (shown[0][index][3] != held[0][index][3]) ? 1 : 0;
+      // Without the material the finish hands the denoiser's light on: the pack divided the game's look here all the same.
+      for (size_t k = 0; k < 3; ++k) {
+        double wanted = denoised[0][index][k];
+        if (kind[index] < 2) wanted = ones ? divided(index, k) : inputs.first[index][k];
+        wrong += (std::abs(shown[0][index][k] - wanted) > (wanted * (ones ? 1e-5 : 1.0 / 1000.0))) ? 1 : 0;
+      }
+    }
+    Row(wrong == 0 && alpha_wrong == 0, ones ? "material finish" : "material round trip", "%s: %zu values off, %zu marks not kept", ones ? "a light of 1" : "nothing between pack and finish", wrong, alpha_wrong);
   }
 }
 
@@ -1588,7 +1665,7 @@ void TestCheckerboard(Suite& suite) {
   }
 }
 
-constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 13> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"check", TestCheck}, {"checkerboard", TestCheckerboard}, {"small", TestSmall}}};
+constexpr std::array<std::pair<const char*, void (*)(Suite&)>, 14> GROUPS = {{{"bindings", TestBindings}, {"normals", TestNormals}, {"guides", TestGuides}, {"signals", TestSignals}, {"extremes", TestExtremes}, {"scene", TestScene}, {"campaign", TestCampaign}, {"smoke", TestSmoke}, {"reflect", TestReflect}, {"finish", TestFinish}, {"material", TestMaterial}, {"check", TestCheck}, {"checkerboard", TestCheckerboard}, {"small", TestSmall}}};
 
 // Planted faults: a changed shader, and the row of a group that must fail with it. `places`: the builds the group runs.
 struct Mutant {
@@ -1661,8 +1738,19 @@ const std::vector<Mutant> MUTANTS = {
     {"finish", "finish", "rt_rrg_finish.hlsl", {BOUNCE}, "Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb), camera_distance", "Shown(denoised_light[id.xy].aaa, packed_light[id.xy].rgb), camera_distance"},
     {"finish alpha", "finish", "rt_rrg_finish.hlsl", {BOUNCE}, "packed_light[id.xy].rgb), camera_distance)", "packed_light[id.xy].rgb), 0.f)"},
     {"finish alpha", "finish", "rt_rrg_finish.hlsl", {REFLECT}, ": 0.f, share);", ": 0.f, 1.f);"},
-    {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "min(light / max(share, 1e-3f), RRG_FAR)", "light"},
+    {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "min(light / max(min(share, 1.f), 1e-3f), RRG_FAR)", "light"},
+    // The light with its material: each end alone, the stored root for the albedo, the floor on one side only, the mark as a share, water.
+    {"material pack", "material", "rt_rrg_pack.hlsl", {REFLECT}, "if (with_material) light /= RrgMaterial(albedo_root);", ""},
+    {"material round trip", "material", "rt_rrg_pack.hlsl", {REFLECT}, "if (with_material) light /= RrgMaterial(albedo_root);", ""},
+    {"material pack", "material", "rt_rrg_pack.hlsl", {REFLECT}, " && specular_f0_guide[pixel].a < 0.5f", ""},
+    {"material flag", "material", "rt_rrg_pack.hlsl", {REFLECT}, "(rrg.flags & RRG_REFLECT_MATERIAL) != 0u && ", ""},
+    {"material round trip", "material", "rt_rrg_pack.hlsl", {REFLECT}, "RrgMaterial(albedo_root)", "max(albedo_root * albedo_root, 1e-6f)"},
+    {"material round trip", "material", "rt_rrg_finish.hlsl", {REFLECT}, "  if (share > 1.75f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);\n", ""},
+    {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "RrgMaterial(packed_specular_albedo[id.xy].rgb)", "packed_specular_albedo[id.xy].rgb"},
+    {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "RrgMaterial(packed_specular_albedo[id.xy].rgb)", "(packed_specular_albedo[id.xy].rgb * packed_specular_albedo[id.xy].rgb)"},
+    {"material finish", "material", "rt_rrg_finish.hlsl", {REFLECT}, "max(min(share, 1.f), 1e-3f)", "max(share, 1e-3f)"},
     {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "holds_light ? 1.f : ", ""},
+    {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "holds_light && share > 0.f", "share > 0.f"},  // a pixel left out with share 1 keeps an older frame's light
     {"finish not finite", "finish", "rt_rrg_finish.hlsl", {TRACE, BOUNCE}, "all(isfinite(denoised)) ? HeldLight(denoised) : noisy", "HeldLight(denoised)"},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {TRACE}, "    visibility[id.xy] = 1.f;\n", ""},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {BOUNCE}, "if (!(camera_distance > 0.f)) return;", ""},

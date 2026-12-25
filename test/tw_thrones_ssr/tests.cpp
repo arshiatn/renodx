@@ -71,10 +71,16 @@
 //    R5 t47, t48 and b10 not bound (the rays off): the pass bit for bit the code without RENODX_ATTILA_REFLECT and the game's
 //       (o1.x within 1e-6), the blurs the game's bytes.
 //    R6 the view in the top left quarter of the same textures (a render scale of 50%), the water's rays on: R1 and R2.
+//    R7 (R-2757) the mark 2, the light with its material in it: the reflection pass as with a mark of 1, bit for bit, but no light
+//       at the marked pixels (the second blur takes it from t47). With the water's own rays off, the marks over the ground under
+//       it too: through the pass and both blurs the water has the same bits whatever light stands at the marks.
+//    R8 b10.y 2, the split behind Squared Lobe: o1.y has the white AO exactly where the helper traces, for each of the 256 bytes of
+//       the G-buffer's gloss: its roughness guide's byte (aa_rr_guides.cs_5_0.hlsl) at most ROUGH_LIMIT (rt_path.hlsli).
 //    R1 to R3 and R5 also for the Shader Model 4.1 and 4.0 builds (ssr02 to ssr05).
 //    CONTROLS, each must fail: the 0.75 test left in the reflection pass (o1.y, at full size the picture too, half as bright); the game's
 //    own blurs behind it (9 taps); the mark ignored; g_flags ignored; b10.y ignored (R4); the occlusion left on the rays'
-//    light (half size); the cut pixels left in the water's taps; t47 read at twice the place (R6).
+//    light (half size); the cut pixels left in the water's taps; t47 read at twice the place (R6); the mark 2 taken for a share,
+//    the marked light left in the first blur's picture, the mark taken on the water (R7); the game's own roughness against the limit (R8).
 // The march's share of the picture: pixels whose result changes at 100% with the light buffer black (it reflects there).
 #include <windows.h>
 #include <d3d11.h>
@@ -614,6 +620,23 @@ int main(int argc, char** argv) {
     const auto dull_stencil = Texture(WIDTH, HEIGHT, UINTS, drawn.data());
     const auto half_ssao = Texture(WIDTH / 2, HEIGHT / 2, FLOATS, grey.data());
     const auto whole_reflection = Texture(WIDTH, HEIGHT, FLOATS, marked.data());
+    // R7's: the same with the mark 2 off the water, and on it too, as it is and black at the marks; R8's: a gloss byte every 15 pixels,
+    // and rays' light everywhere.
+    std::vector<float> with_material = marked;
+    std::vector<float> over_ground = marked;
+    std::vector<float> black_ground = marked;
+    std::vector<float> glosses = normals;
+    for (size_t at = 0; at < with_material.size(); at += 4) {
+      if (marked[at + 3] > 0.5f && colours[at + 3] == 0.f) with_material[at + 3] = 2.f;
+      glosses[at + 3] = static_cast<float>((at / 4 % WIDTH) / 15) / 255.f;
+      if (marked[at + 3] <= 0.5f) continue;
+      over_ground[at + 3] = black_ground[at + 3] = 2.f;
+      std::fill_n(&black_ground[at], 3, 0.f);
+    }
+    const auto over_ground_reflection = Texture(WIDTH, HEIGHT, FLOATS, over_ground.data());
+    const auto black_ground_reflection = Texture(WIDTH, HEIGHT, FLOATS, black_ground.data());
+    const auto material_reflection = Texture(WIDTH, HEIGHT, FLOATS, with_material.data());
+    const auto gloss_normals = Texture(WIDTH, HEIGHT, FLOATS, glosses.data());
     const std::vector<float> flat(4, 1.f);
     const auto flat_reflection = Texture(1, 1, FLOATS, flat.data());
     const auto dull_bindings = [&](ID3D11ShaderResourceView* ao) {
@@ -658,10 +681,12 @@ int main(int argc, char** argv) {
       const auto game = shader_at(game_folder + size.game);
       const auto game_y = shader_at(game_folder + size.game_y);
       const auto ours_y = shader_at(whole_folder + size.ours_y + ".cso");
-      const auto pass = [&](ID3D11PixelShader* shader, ID3D11ShaderResourceView* ao, float samples, int flags, ID3D11Buffer* rays) {
+      const auto pass = [&](ID3D11PixelShader* shader, ID3D11ShaderResourceView* ao, float samples, int flags, ID3D11Buffer* rays,
+                            ID3D11ShaderResourceView* reflection = nullptr) {
         const auto parameters = parameters_for(scale, samples, flags);
+        if (reflection == nullptr && rays != nullptr) reflection = whole_reflection.Get();
         return Draw(shader, width, height, view_width, view_height, dull_bindings(ao), {camera, lighting_buffer.Get(), parameters.Get()},
-                    (size.view == 1u) ? nullptr : render_scale.Get(), settings.Get(), nullptr, (rays != nullptr) ? whole_reflection.Get() : nullptr, rays);
+                    (size.view == 1u) ? nullptr : render_scale.Get(), settings.Get(), nullptr, reflection, rays);
       };
       const std::array<float, 4> blur_words = {0.f, 0.9f, 0.f, scale};
       const auto blur_buffer = Constants(blur_words.data(), 16);
@@ -673,20 +698,21 @@ int main(int argc, char** argv) {
         return Texture(width, height, FLOATS, texels.data());
       };
       // The two blurs: X over a reflection and its steps at the pass's size, Y over X's picture at full size.
-      const auto first_blur = [&](ID3D11PixelShader* shader, const Targets& reflection, ID3D11Buffer* rays) {
+      const auto first_blur = [&](ID3D11PixelShader* shader, const Targets& reflection, ID3D11Buffer* rays, ID3D11ShaderResourceView* traced = nullptr) {
+        if (traced == nullptr && rays != nullptr) traced = whole_reflection.Get();
         const auto light = on_texture(reflection.o0);
         const auto steps = on_texture(reflection.o1);
         return Draw(shader, width, height, view_width, view_height, {dull_normals.Get(), light.Get(), steps.Get()}, {camera, blur_buffer.Get(), nullptr},
-                    nullptr, settings.Get(), nullptr, (rays != nullptr) ? whole_reflection.Get() : nullptr, rays,
-                    (rays != nullptr) ? dull_colours.Get() : nullptr);
+                    nullptr, settings.Get(), nullptr, traced, rays, (rays != nullptr) ? dull_colours.Get() : nullptr);
       };
       const auto second_blur = [&](ID3D11PixelShader* shader, ID3D11ShaderResourceView* light, const Targets& reflection, ID3D11Buffer* rays,
-                                   float steps_rest = 0.f) {
+                                   float steps_rest = 0.f, ID3D11ShaderResourceView* traced = nullptr) {
+        if (traced == nullptr && rays != nullptr) traced = whole_reflection.Get();
         const auto steps = on_texture(reflection.o1, steps_rest);
         std::array<ID3D11ShaderResourceView*, 10> textures = {dull_normals.Get(), dull_colours.Get(), light, steps.Get()};
         if (size.step == 2u) textures = {dull_normals.Get(), at_100[1].Get(), dull_colours.Get(), at_100[3].Get(), light, steps.Get()};
         return Draw(shader, WIDTH, HEIGHT, WIDTH / size.view, HEIGHT / size.view, textures, {camera, blur_buffer.Get(), nullptr}, nullptr,
-                    settings.Get(), nullptr, (rays != nullptr) ? whole_reflection.Get() : nullptr, rays);
+                    settings.Get(), nullptr, traced, rays);
       };
       // The render pixel behind a pixel.
       const auto behind = [&](size_t pixel, UINT step) {
@@ -916,6 +942,87 @@ int main(int argc, char** argv) {
         CHECK(today_errors + game_errors + first_errors + second_errors == 0, "%s: the rays off are not the game's picture", size.name);
       }
       if (!size.all) continue;
+
+      // R7.
+      {
+        const auto flags = rays_flags(1u, 3u);
+        Targets right = pass(ours_pass.Get(), half_ssao.Get(), 24.f, 0, flags.Get());
+        for (size_t pixel = 0; pixel < right.o0.size() / 4; ++pixel) {
+          if (with_material[behind(pixel, size.step) + 3] == 2.f) std::fill_n(&right.o0[pixel * 4], 3, 0.f);
+        }
+        const UINT errors = Differ(pass(ours_pass.Get(), half_ssao.Get(), 24.f, 0, flags.Get(), material_reflection.Get()), right);
+        const auto share = shader_at(whole_folder + size.pass + ".material.cso");
+        const UINT caught = Differ(pass(share.Get(), half_ssao.Get(), 24.f, 0, flags.Get(), material_reflection.Get()), right);
+        std::printf("R %s, the mark 2: R7 %u pixels off the mark 1's without the marked light; CONTROL, taken for a share: %u\n", size.name, errors, caught);
+        CHECK(errors == 0, "%s: the mark 2 changes the reflection pass", size.name);
+        CHECK(caught > 0, "%s: the mark 2 taken for a share is not caught", size.name);
+
+        const auto water_off = rays_flags(0u, 3u);
+        const auto water_changed = [&](ID3D11PixelShader* pass_shader, ID3D11PixelShader* x, ID3D11PixelShader* y) {
+          const auto picture = [&](ID3D11ShaderResourceView* traced) {
+            const Targets reflection = pass(pass_shader, half_ssao.Get(), 24.f, 0, water_off.Get(), traced);
+            const Targets first = first_blur(x, reflection, water_off.Get(), traced);
+            return second_blur(y, on_texture(first.o0).Get(), reflection, water_off.Get(), 0.f, traced);
+          };
+          const Targets lit = picture(over_ground_reflection.Get());
+          const Targets black = picture(black_ground_reflection.Get());
+          UINT changed = 0;
+          for (size_t at = 0; at < lit.o0.size(); at += 4) {
+            changed += (colours[at + 3] != 0.f && !same(&lit.o0[at], &black.o0[at], 12)) ? 1u : 0u;
+          }
+          return changed;
+        };
+        const auto ground_y = shader_at(whole_folder + size.ours_y + ".ground.cso");
+        const UINT reached = water_changed(ours_pass.Get(), ours_x.Get(), ours_y.Get());
+        const UINT from_pass = water_changed(share.Get(), ours_x.Get(), ours_y.Get());
+        const UINT from_blur = water_changed(ours_pass.Get(), shader_at(whole_folder + "\\x.material.cso").Get(), ours_y.Get());
+        const UINT from_mark = water_changed(ours_pass.Get(), ours_x.Get(), ground_y.Get());
+        std::printf("R %s, the water's own reflection beside and over the mark 2: R7 %u pixels changed by the marked light; CONTROL, it left in the pass %u, in the "
+                    "first blur %u, the mark taken on the water by the second blur %u\n",
+                    size.name, reached, from_pass, from_blur, from_mark);
+        CHECK(reached == 0, "%s: the marked light reaches the water's own reflection", size.name);
+        CHECK(from_pass > 0 && from_blur > 0 && from_mark > 0, "%s: marked light in the water's own reflection is not caught", size.name);
+      }
+
+      // R8.
+      {
+        const auto parameters = parameters_for(scale);
+        const auto factors = [&](const char* variant, ID3D11ShaderResourceView* ao, ID3D11Buffer* flags) {
+          auto textures = dull_bindings(ao);
+          textures[0] = gloss_normals.Get();
+          return Draw(shader_at(whole_folder + size.pass + variant).Get(), width, height, width, height, textures,
+                      {camera_100.Get(), lighting_buffer.Get(), parameters.Get()}, nullptr, settings.Get(), nullptr,
+                      (flags != nullptr) ? whole_reflection.Get() : nullptr, flags);
+        };
+        const auto flags = rays_flags(0u, 2u);
+        const Targets grey_ao = factors(".today.cso", half_ssao.Get(), nullptr);
+        const Targets white_ao = factors(".today.cso", white_ssao.Get(), nullptr);
+        const auto wrong_bytes = [&](const char* variant, std::array<UINT, 2>* seen) {
+          const Targets split = factors(variant, half_ssao.Get(), flags.Get());
+          std::array<bool, 256> wrong = {};
+          for (size_t pixel = 0; pixel < split.o1.size() / 4; ++pixel) {
+            const size_t at = pixel * 4 + 1;
+            const size_t render = behind(pixel, size.step);
+            if (colours[render + 3] != 0.f || !(white_ao.o1[at] > grey_ao.o1[at])) continue;
+            const size_t byte = render / 4 % WIDTH / 15;
+            const double gloss = static_cast<double>(byte) / 255.0;
+            const double roughness = 1.0 - ((gloss <= 0.0031308) ? (12.92 * gloss) : (1.055 * std::pow(gloss, 1.0 / 2.4) - 0.055));
+            const double lobe = (roughness < 0.05) ? 0.0 : std::max(roughness, 0.08);  // the guide's, the narrowest lobe 0.0064
+            const bool traced = std::round(lobe * 255.0) / 255.0 <= 0.75;
+            wrong[byte] = wrong[byte] || split.o1[at] != (traced ? white_ao : grey_ao).o1[at];
+            ++(*seen)[traced ? 1 : 0];
+          }
+          return static_cast<UINT>(std::ranges::count(wrong, true));
+        };
+        std::array<UINT, 2> seen = {};
+        const UINT errors = wrong_bytes(".cso", &seen);
+        std::array<UINT, 2> control_seen = {};
+        const UINT caught = wrong_bytes(".gloss.cso", &control_seen);
+        std::printf("R %s, the split behind Squared Lobe: R8 %u of 256 gloss bytes off the helper's choice (%u pixels traced, %u not); CONTROL, the "
+                    "game's own roughness: %u\n", size.name, errors, seen[1], seen[0], caught);
+        CHECK(errors == 0 && seen[0] >= 10000 && seen[1] >= 10000, "%s: the picture and the helper split at another gloss", size.name);
+        CHECK(caught == 51, "%s: the game's own roughness against the limit: %u bytes, not the 51 from 13 to 63", size.name, caught);
+      }
 
       // R4.
       const auto unwhole = shader_at(whole_folder + size.pass + ".unwhole.cso");

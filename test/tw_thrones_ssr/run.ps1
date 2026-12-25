@@ -44,7 +44,7 @@ $twattila = Join-Path $repairRoot 'src\games\twattila'
 $stamp = Join-Path $testBuild $(if ($Whole) { 'sources_whole.txt' } else { 'sources.txt' })
 $sources = @($PSCommandPath, (Join-Path $testRoot 'tests.cpp'))
 if ($Whole) {
-  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName + (Join-Path $twattila 'reflection_pixel.hlsli')
+  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName + ('reflection_pixel.hlsli', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli', 'rr_specular.hlsli' | ForEach-Object { Join-Path $twattila $_ })
 }
 if ($RunOnly) { Assert-SourceStamp $stamp $sources } else { Remove-Item -LiteralPath $stamp -ErrorAction SilentlyContinue }
 if ($Whole -and -not $RunOnly) {
@@ -61,12 +61,18 @@ if ($Whole -and -not $RunOnly) {
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw "Compile failed: $Name`n$($log -join "`n")" }
   }
+  $reflectionInclude = [System.IO.File]::ReadAllText((Join-Path $twattila 'rt_reflection.hlsli')).Replace("`r`n", "`n")
+  foreach ($part in 'if (traced.a > RT_MATERIAL_MARK) return 0.f;', '(rt_reflection_flags.y & 2u) != 0u') {
+    if ($reflectionInclude.Split([string[]]@($part), 'None').Count -ne 2) { throw "Not there exactly once in rt_reflection.hlsli: $part" }
+  }
   # Each: the text that must be there exactly once, and what the variant has in its place.
   $variants = [ordered]@{
     limit = @('RtTracedHere(rt_pixel, r0.y)', 'r0.y <= RT_REFLECTION_ROUGH_LIMIT')
     mark = @('RtTracedHere(rt_pixel, r0.y)', 'true')
     unwhole = @('RtTracedHere(rt_pixel, r0.y)', 't_rt_reflection.Load(int3(rt_pixel, 0)).a > 0.5f')
     flags = @(' && !RtWholeBarred(g_flags)', '')
+    material = @('#include "../rt_reflection.hlsli"', $reflectionInclude.Replace('if (traced.a > RT_MATERIAL_MARK) return 0.f;', ''))
+    gloss = @('#include "../rt_reflection.hlsli"', $reflectionInclude.Replace('(rt_reflection_flags.y & 2u) != 0u', 'false'))
     today = @('#include "../shared.h"', "#include `"../shared.h`"`n#undef RENODX_ATTILA_REFLECT")
   }
   foreach ($file in @('ssr00_0x66006BEA', 'ssr01_0x47D75349')) {
@@ -97,9 +103,11 @@ if ($Whole -and -not $RunOnly) {
     $faults = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
                 @('share', 'rt_reflection.Load(int3(', 'rt_reflection.Load(int3(2.f * '))
     if ($blur[0] -eq 'y_half') { $faults += , @('occlusion', "    r3.y = 1.f;`n", '') }
+    if ($blur[0] -eq 'x') { $faults += , @('material', 'o0.xyz = 0.f;', 'o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;') }
+    if ($blur[0] -ne 'x') { $faults += , @('ground', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace(' && !games_water', '')) }
     foreach ($fault in $faults) {
       $faulty = $text.Replace($fault[1], $fault[2])
-      if ($faulty -eq $text -or ($fault[0] -eq 'empty' -and $fault[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($fault[0])" }
+      if ($faulty -eq $text -or ($fault[0] -in 'empty', 'ground' -and $fault[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($fault[0])" }
       Build-Shader "$($blur[0]).$($fault[0])" 'ps_4_0' $faulty
     }
   }

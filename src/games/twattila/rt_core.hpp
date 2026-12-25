@@ -187,9 +187,6 @@ struct Settings {
   bool water_soft = false;
   // Far Water From Waves (Experimental): a river's rays and guides by the mean and the spread of its waves in the pixel (water_builds.hpp).
   bool far_water = false;
-  // The rays' whole reflections (RT_REFLECTION_WHOLE): the sky from the game's cube along each ray, no blur behind them. Their host has
-  // `environment_copy` and draws the pass's blurs itself (ssr_nvidia.hpp).
-  bool reflections_whole = false;
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
@@ -197,6 +194,7 @@ struct Settings {
   bool screen_chain = false;
   bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
+  bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
@@ -695,6 +693,11 @@ struct Host {
   // Whether the reflections' occlusion is NVIDIA's rays round the normal, 50 m far (RT_REFLECTION_OCCLUSION_NORMAL; Attila). False:
   // along the reflection, 10 m, as this game has had it until its own port.
   bool occlusion_round_normal = false;
+  // The whole reflections (dlaa_bridge.h RT_REFLECTION_WHOLE), for a game whose reflection pass reads one sky cube and whose blurs
+  // after it know the rays' marks: rt_environment_copy's code, the cube into the helper's faces (empty: the split), and whether
+  // those blurs' shaders are made on the game's device.
+  std::span<const uint8_t> environment_copy;
+  bool (*whole_blurs)(ID3D11DeviceContext* native) = nullptr;
   // Settings::ambient_half's G-buffer normal: the guides written at the trace point, from the G-buffer the trace's `depth`
   // belongs to, before the request (null: none; the helper then takes its depth normal, OURS-5: Rome Remastered, whose forward
   // passes make no normal, unless guides_before_trace).
@@ -705,8 +708,6 @@ struct Host {
   // rt_light_copy's code: Reflections' `light_buffer` as R16G16B16A16F into the helper's R11G11B10F light (Warhammer III,
   // Pharaoh). Empty: only an R11G11B10F light buffer is read (copied as it is).
   std::span<const uint8_t> light_copy;
-  // rt_environment_copy's code: Reflections' `environment` into the helper's (Settings::reflections_whole). Empty: never whole.
-  std::span<const uint8_t> environment_copy;
   // rt_fog_numbers' code and the add-on's Fog Strength: the game's battle fog for the helper (rt_battle_fog.hlsli; Attila).
   // Empty: OnFogDraw writes nothing.
   std::span<const uint8_t> fog_numbers;
@@ -1094,19 +1095,17 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> light_table_buffer;
   ComPtr<ID3D11ShaderResourceView> light_table_srv;
   light_table::LightTable light_table;
-  ComPtr<ID3D11Buffer> water_flags;  // rt_reflection.hlsli's rt_reflection_flags: the water traced
-  ComPtr<ID3D11Buffer> whole_flags;  // the same, and the reflections whole
+  ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
   ComPtr<ID3D11Buffer> no_ambient;  // the ambient cube's 96 bytes of zeros
   ComPtr<ID3D11ShaderResourceView> ambient_off;  // Path-Traced Ambient: a texel of 1 (the patched sun shaders' t51)
   ComPtr<ID3D11ShaderResourceView> surface_depth;  // the reflection pass's depth (the water's in it) as depth
   ID3D11Resource* surface_depth_resource = nullptr;  // held by `surface_depth` (null without it)
+  ComPtr<ID3D11ComputeShader> environment_copy_shader;  // Host::environment_copy's, made at its first cube
+  ComPtr<ID3D11ShaderResourceView> environment_faces;    // the reflection pass's cube as six slices
+  ID3D11Resource* environment_resource = nullptr;        // held by `environment_faces` (null without it)
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
-  ComPtr<ID3D11ComputeShader> environment_copy_shader;  // Host::environment_copy's, made at the first whole reflections
-  ComPtr<ID3D11ShaderResourceView> environment_faces;   // the reflection pass's sky cube as six slices, `environment_side` texels across
-  ID3D11Resource* environment_resource = nullptr;       // held by `environment_faces` (null without it)
-  UINT environment_side = 0;
   ComPtr<ID3D11ComputeShader> fog_numbers_shader;  // Host::fog_numbers', made at its first fog draw
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
@@ -1849,11 +1848,10 @@ struct Runtime {
   bool reflected = false;                 // and whether they were traced
   bool water_traced = false;              // the water's from its own depth and normal (the guides and positions again)
   bool water_traced_logged = false;       // water_traced as last logged (with `reflected`)
-  bool reflected_whole = false;           // the reflections asked for were whole (Settings::reflections_whole) and not refused
-  bool reflected_whole_logged = false;
-  uint32_t environment_copies = 0;        // of the sky cube into the bridge's rt_environment
-  bool environment_unread_logged = false;
-  ComPtr<ID3D11Texture2D> whole_refused;  // the rt_environment of the set whose whole reflections the helper refused
+  bool reflect_whole = false;             // whether they were asked for whole (Host::environment_copy)
+  bool reflect_whole_logged = false;      // as last logged (with `reflected`)
+  uint32_t environment_count = 0;         // the cube's copies (Shared::rt_environment_count)
+  std::string_view whole_missing;         // what the last frame's whole reflections lacked, as logged
   bool light_copy_logged = false;
   bool light_missing_logged = false;
   // Path-Traced Ambient: on once the paths ran PATH_AMBIENT_FRAMES in a row with the game's ambient (the helper learns
@@ -1948,6 +1946,9 @@ inline UINT MaxUnitVertices() { return (world_captures ? WORLD_BASE : MAX_DYNAMI
 static bool cascade_captures = false;  // some capture the cascades' draws, with the camera of the last main-view draw before them
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
+// This frame's reflection pass had all the whole reflections need: the next frame's lobe and marks are theirs (rt_scene.hpp SettingsOf
+// reads it before Update clears it).
+static std::atomic_bool whole_ready = false;
 // Torch and Fire Lights "All" is on: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
 static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
@@ -2481,11 +2482,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                                  .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   const D3D11_SUBRESOURCE_DATA no_lit_bits_data = {.pSysMem = &NO_LIT_BITS, .SysMemPitch = sizeof(NO_LIT_BITS)};
   ComPtr<ID3D11Texture2D> no_lit_bits;
-  const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
-  const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
-  constexpr std::array<uint32_t, 4> WHOLE_FLAGS = {1u, 1u, 0u, 0u};
-  const D3D11_SUBRESOURCE_DATA whole_flags_data = {.pSysMem = WHOLE_FLAGS.data()};
+  const D3D11_BUFFER_DESC reflection_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   D3D11_BLEND_DESC red_only_desc = {};
   red_only_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
                                    .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO,
@@ -2580,8 +2577,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.real_light_constants.GetAddressOf()), "the real lights' constants")
          && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
          && created(device->CreateShaderResourceView(no_lit_bits.Get(), nullptr, objects.no_lit_bits.GetAddressOf()), "the kept lights' view")
-         && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
-         && created(device->CreateBuffer(&water_flags_desc, &whole_flags_data, objects.whole_flags.GetAddressOf()), "the whole reflections' flags")
+         && created(device->CreateBuffer(&reflection_flags_desc, nullptr, objects.reflection_flags.GetAddressOf()), "the reflections' flags")
          && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                                objects.fullscreen_shader.GetAddressOf()),
                     "light_bounce_vs")
@@ -7422,7 +7418,7 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
 // `surface_depth` (with the water's reflections on): the pass's depth, the water's in it: the positions and the guides
 // again first (the water drawn since: its rays left from the riverbed with its normal, ATN's debug28). `light_buffer`:
 // the pass's, for the rays' hits to read this frame's light as the game's own march does, in every Light Bounce mode.
-// `environment`: the pass's sky cube, for whole reflections (Settings::reflections_whole; null: they stay split).
+// `environment`: the pass's sky cube, for the whole reflections of a host that has them (Host::environment_copy).
 inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext* native, ID3D11ShaderResourceView* surface_depth = nullptr,
                                                             ID3D11ShaderResourceView* light_buffer = nullptr,
                                                             ID3D11ShaderResourceView* environment = nullptr) {
@@ -7517,62 +7513,69 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
     if (light_missing && !std::exchange(runtime.light_missing_logged, true)) {
       renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; the hits read the radiance cache, without path tracing last frame's picture.");
     }
-    // Whole reflections: the pass's cube to the helper, mip 0 as the pass reads it, in every frame: nothing tells when the game wrote
-    // it [NV: RTXPT EnvMapBaker.cpp:505-508 bakes again when its number says so]. Only where the water's rays left from the water:
-    // else the screen-space march is left on it, whose passes know no whole reflections beside it.
-    bool whole = false;
-    if (!runtime.settings.reflections_whole) {
-      runtime.objects.environment_faces.Reset();
-      runtime.objects.environment_resource = nullptr;
-      runtime.whole_refused.Reset();
-    } else if (environment != nullptr && !internal::host.environment_copy.empty() && runtime.water_traced && bridge.rt_environment.uav
-               && runtime.whole_refused != bridge.rt_environment.texture) {
-      auto& objects = runtime.objects;
-      ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
-      ComPtr<ID3D11Resource> resource;
-      environment->GetResource(resource.GetAddressOf());
-      if (objects.environment_resource != resource.Get()) {
-        objects.environment_faces.Reset();
-        D3D11_SHADER_RESOURCE_VIEW_DESC cube = {};
-        environment->GetDesc(&cube);
+    // The whole reflections: the cube this very draw would read, copied with every request, as the game does not tell when it writes it.
+    uint32_t environment_side = 0;
+    if (runtime.settings.reflections && !internal::host.environment_copy.empty()) {
+      std::string_view missing;
+      if ((bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0) {
+        missing = "the helper could not take the sky's picture or the surfaces' colours";
+      } else if (!internal::host.whole_blurs(native)) {
+        missing = "the game's reflection blurs could not be replaced";
+      } else {
+        auto& objects = runtime.objects;
+        ComPtr<ID3D11Resource> cube;
         ComPtr<ID3D11Texture2D> texture;
         D3D11_TEXTURE2D_DESC desc = {};
-        if (cube.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(resource.As(&texture))) {
-          texture->GetDesc(&desc);
+        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+        if (environment != nullptr) {
+          environment->GetResource(cube.GetAddressOf());
+          environment->GetDesc(&view);
+          if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(cube.As(&texture))) texture->GetDesc(&desc);
         }
-        objects.environment_side = desc.Width >> cube.TextureCube.MostDetailedMip;
-        if (objects.environment_side != 0 && objects.environment_side <= dlaa_bridge::RT_ENVIRONMENT_SIZE) {
-          D3D11_SHADER_RESOURCE_VIEW_DESC faces = {.Format = cube.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
-          faces.Texture2DArray = {.MostDetailedMip = cube.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6};
-          device->CreateShaderResourceView(resource.Get(), &faces, objects.environment_faces.GetAddressOf());
+        const uint32_t side = (texture ? (desc.Width >> view.TextureCube.MostDetailedMip) : 0u);
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        if (objects.environment_resource != cube.Get()) {
+          objects.environment_faces.Reset();
+          const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {
+              .Format = view.Format,
+              .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+              .Texture2DArray = {.MostDetailedMip = view.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6},
+          };
+          if (texture) device->CreateShaderResourceView(cube.Get(), &faces, objects.environment_faces.GetAddressOf());
+          // Kept only with its view, as `surface_depth_resource`.
+          objects.environment_resource = (objects.environment_faces ? cube.Get() : nullptr);
         }
-        objects.environment_resource = (objects.environment_faces ? resource.Get() : nullptr);
-        if (!objects.environment_faces && !std::exchange(runtime.environment_unread_logged, true)) {
-          renodx::utils::log::w(std::format("[Total War] Ray-traced reflections: the pass's sky cube ({} texels, format {}) can not be read: the sky stays the game's.",
-                                            objects.environment_side, static_cast<uint32_t>(cube.Format)));
+        if (!objects.environment_copy_shader) {
+          device->CreateComputeShader(internal::host.environment_copy.data(), internal::host.environment_copy.size(), nullptr,
+                                      objects.environment_copy_shader.GetAddressOf());
+        }
+        if (side != 0 && side <= dlaa_bridge::RT_ENVIRONMENT_SIZE && objects.environment_faces && objects.environment_copy_shader
+            && bridge.rt_environment.texture) {
+          const internal::ComputeState kept(native);
+          const std::array<uint32_t, 4> constants = {side, 0, 0, 0};
+          internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get()}, {bridge.rt_environment.uav.Get()},
+                             constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
+          environment_side = side;
+          ++runtime.environment_count;
+        } else {
+          missing = "the sky's picture could not be copied";
         }
       }
-      if (!objects.environment_copy_shader) {
-        device->CreateComputeShader(internal::host.environment_copy.data(), internal::host.environment_copy.size(), nullptr,
-                                    objects.environment_copy_shader.GetAddressOf());
+      if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {
+        renodx::utils::log::w(std::format("[Total War] Ray-traced reflections: on smooth surfaces alone: {}.", missing));
       }
-      if (objects.environment_faces && objects.environment_copy_shader) {
-        const internal::ComputeState kept(native);
-        const UINT groups = (objects.environment_side + 7) / 8;
-        internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get()}, {bridge.rt_environment.uav.Get()},
-                           &objects.environment_side, sizeof(objects.environment_side), groups, groups);
-        ++runtime.environment_copies;
-        whole = true;
-      }
+      internal::whole_ready.store(environment_side != 0, std::memory_order_relaxed);
     }
+    // Only behind guides with their lobe and marks: the frame after the first cube on.
+    const bool whole = environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();
     const bool shares_cache = runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing;
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),
         .width = runtime.traced_size[0],
         .height = runtime.traced_size[1],
         .flags = (runtime.settings.reflections ? dlaa_bridge::RT_REFLECTIONS : 0u)
-                 | (runtime.settings.specular_occlusion ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
+                 | ((runtime.settings.specular_occlusion && !whole) ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
                  | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_REFLECTIONS_RAW : 0u)
                  | (dlaa_bridge::bridge.nrd_ask_reflections ? dlaa_bridge::RT_PATH_NRD : 0u)
                  // Whole: one fresh ray at a pixel, no reuse [NV: RTXPT IntroSample/RTReflections.hlsl:10-16]; the helper keeps the sky out of
@@ -7595,6 +7598,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                             | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u)
                             | (whole ? dlaa_bridge::RT_REFLECTION_WHOLE : 0u)
+                            | ((whole && runtime.settings.reflection_material && bridge.specular_f0.texture) ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)
                             | ((runtime.settings.far_water && runtime.water_traced && internal::water_lobe_written != nullptr && internal::water_lobe_written(runtime.frame))
                                    ? dlaa_bridge::RT_REFLECTION_WATER_LOBE
                                    : 0u),
@@ -7609,23 +7613,22 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .eye = runtime.eye,
         .drawn_jitter = runtime.drawn_jitter,
         .guides = internal::host.guides_written(),
-        .environment_size = whole ? runtime.objects.environment_side : 0u,
-        .environment_count = whole ? runtime.environment_copies : 0u,
+        .environment_size = (whole ? environment_side : 0u),
+        .environment_count = (whole ? runtime.environment_count : 0u),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);
-    // Refused: this answer is the split's, and so is every next request until the set is made again.
-    if (whole && reflected && bridge.shared != nullptr && (bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0) {
-      runtime.whole_refused = bridge.rt_environment.texture;
-      whole = false;
-    }
-    runtime.reflected_whole = reflected && whole;
+    // Refused: this answer is the split's, and no frame asks again while the helper says so (`missing`).
+    const bool refused = whole && bridge.shared != nullptr && (dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE & bridge.shared->rt_nrd_off) != 0;
+    // Water that was not traced has the ground's normal in the guides: the late pass writes its own over it (LATE_BENT).
+    bridge.normals_bent = bridge.normals_bent && runtime.water_traced;
+    runtime.reflect_whole = reflected && whole && !refused;
     if (reflected != runtime.reflected
-        || (reflected && (runtime.water_traced != runtime.water_traced_logged || runtime.reflected_whole != runtime.reflected_whole_logged))) {
+        || (reflected && (runtime.water_traced != runtime.water_traced_logged || runtime.reflect_whole != runtime.reflect_whole_logged))) {
       renodx::utils::log::i("[Total War] Ray-traced reflections: ", (reflected ? "tracing" : "not traced (the game's)"),
-                            ((reflected && runtime.water_traced) ? ", the water from its own surface" : ""),
-                            (runtime.reflected_whole ? ", the sky along the rays" : ""), ".");
+                            (runtime.reflect_whole ? " at every roughness" : ""),
+                            ((reflected && runtime.water_traced) ? ", the water from its own surface" : ""), ".");
+      runtime.reflect_whole_logged = runtime.reflect_whole;
       runtime.water_traced_logged = reflected && runtime.water_traced;
-      runtime.reflected_whole_logged = runtime.reflected_whole;
     }
     runtime.reflected = reflected;
   }
@@ -7633,17 +7636,18 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
   return {bridge.rt_reflection.srv.Get(), bridge.rt_specular.srv.Get()};
 }
 
-// Whether this frame's reflections are whole (Settings::reflections_whole), as the pass and its blurs must take them.
-inline bool ReflectionsWhole() {
-  const auto& runtime = internal::runtime;
+// rt_reflection.hlsli's rt_reflection_flags.y for this frame's reflections.
+inline uint32_t ReflectionForm() {
   const std::shared_lock lock(internal::runtime.mutex);
-  return runtime.reflected && runtime.reflected_whole && runtime.reflected_frame == runtime.frame;
+  const auto& runtime = internal::runtime;
+  if (internal::host.environment_copy.empty() || !runtime.reflected || runtime.reflected_frame != runtime.frame) return 0u;
+  return (runtime.reflect_whole ? 1u : 0u) | (runtime.settings.reflection_squared_lobe ? 2u : 0u);
 }
 
 // Binds the ray-traced reflections (t47, with the reflections on) and the specular occlusion (t46, with it on) for the game's
 // reflection pass's draw or dispatch (`compute`), or unbinds them (`bind` false); a draw's b10 says whether the water
-// was traced from its own surfaces (`surface_depth`: Reflections) and whether the reflections are whole (`environment`: ibid.). True:
-// the reflections are bound (the pass leaves out its screen-space march; rt_reflection.hlsli).
+// was traced from its own surfaces (`surface_depth`, `environment`: Reflections) and the reflections' form (ReflectionForm). True: the
+// reflections are bound (the pass leaves out its screen-space march; rt_reflection.hlsli).
 inline bool BindReflections(reshade::api::command_list* cmd_list, bool compute, bool bind, ID3D11ShaderResourceView* surface_depth = nullptr,
                             ID3D11ShaderResourceView* light_buffer = nullptr, ID3D11ShaderResourceView* environment = nullptr) {
   ID3D11DeviceContext* native = internal::NativeContext(cmd_list);
@@ -7652,15 +7656,15 @@ inline bool BindReflections(reshade::api::command_list* cmd_list, bool compute, 
                                                                                  : std::array<ID3D11ShaderResourceView*, 2>{};
   bool reflected = false;
   bool occluded = false;
-  ID3D11Buffer* water = nullptr;
+  ID3D11Buffer* flags = nullptr;
+  const uint32_t form = (views[0] != nullptr ? ReflectionForm() : 0u);
   {
     const std::shared_lock lock(internal::runtime.mutex);
     reflected = views[0] != nullptr && internal::runtime.settings.reflections;
-    occluded = views[1] != nullptr && internal::runtime.settings.specular_occlusion;
-    if (reflected && internal::runtime.water_traced) {
-      const auto& objects = internal::runtime.objects;
-      const auto& flags = internal::runtime.reflected_whole ? objects.whole_flags : objects.water_flags;
-      water = flags.Get();
+    occluded = views[1] != nullptr && internal::runtime.settings.specular_occlusion && (form & 1u) == 0u;
+    if (const std::array<uint32_t, 4> values = {internal::runtime.water_traced ? 1u : 0u, form, 0u, 0u}; reflected && !compute && (values[0] | values[1]) != 0u) {
+      flags = internal::runtime.objects.reflection_flags.Get();
+      native->UpdateSubresource(flags, 0, nullptr, values.data(), 0, 0);
     }
   }
   const std::array<ID3D11ShaderResourceView*, 2> bound = {occluded ? views[1] : nullptr, reflected ? views[0] : nullptr};
@@ -7668,7 +7672,7 @@ inline bool BindReflections(reshade::api::command_list* cmd_list, bool compute, 
     native->CSSetShaderResources(46, static_cast<UINT>(bound.size()), bound.data());
   } else {
     native->PSSetShaderResources(46, static_cast<UINT>(bound.size()), bound.data());
-    native->PSSetConstantBuffers(10, 1, &water);
+    native->PSSetConstantBuffers(10, 1, &flags);
   }
   return reflected;
 }
@@ -7930,6 +7934,7 @@ inline void Update(const Settings& settings) {
     camera_cut::untold_cut.store(true, std::memory_order_relaxed);
   }
   runtime.settings = settings;
+  internal::whole_ready.store(false, std::memory_order_relaxed);
   internal::torch_real_wanted.store(settings.torch_real && settings.local_lights, std::memory_order_relaxed);
   const bool nrd = internal::NrdAsked(settings);
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;

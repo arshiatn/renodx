@@ -215,6 +215,7 @@ struct Sliders {
   float water_soft = 1.f;    // Softer Water Reflections
   float far_water = 0.f;     // Far Water From Waves (Experimental)
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
+  float reflection_material = 0.f;  // Shine on Rough Surfaces: 0 NVIDIA's, 1 the game's look (WholeReflections' hosts)
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
 };
@@ -228,6 +229,8 @@ static UINT ambient_cube = 0;
 static bool fog_shadows_installed = false;
 static bool smoke_light_installed = false;
 static bool smoke_shadows_installed = false;
+// The host's rays reflect on every surface that shines (Host::environment_copy).
+inline bool WholeReflections() { return !host.environment_copy.empty(); }
 static bool unified_installed = false;  // the host has ReSTIR PT's place and its helper runs it (dlaa_bridge.h RT_UNIFIED_PATHS)
 
 // Cloth, sails or banners among the captures (thin): what Coloured Shadows colours. Without them it has nothing to do.
@@ -281,9 +284,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       smoke_light = dlaa_bridge::bridge.shared->rt_volume_auto;
     }
   }
-  // Far Water From Waves needs the sky along its rays: every reflection is whole then, one fresh ray and no reuse
-  // [NV: RTXPT IntroSample/RTReflections.hlsl:54-102].
-  const bool whole = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
+  // The split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
+  const bool far_water = internal::WholeReflections() && sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
@@ -318,15 +320,16 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections),
-      .reflection_reuse = !whole && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
+      .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
-      .reflection_own = !whole && (sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f)),
+      .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f)),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
-      .far_water = whole,
-      // The split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
-      .reflections_whole = whole,
+      .far_water = far_water,
+      // The lobe follows the sky's cube, not the host: a frame without it is the split's on today's lobe.
+      .reflection_squared_lobe = internal::whole_ready.load(std::memory_order_relaxed),
       .reflection_graze = sliders.reflection_graze != 0.f,
+      .reflection_material = sliders.reflection_material == 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
       // its paths know no other torch light [NV: RTXDI FullSample App/SceneRenderer.cpp:1476: every light, every frame].
@@ -421,6 +424,11 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
+  aa->whole_reflections = settings.reflections && internal::WholeReflections();
+  aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
+  if (aa->whole_reflections && settings.reflection_squared_lobe) {
+    aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
+  }
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
   // None at Rays: Maximum, whose fog takes the rays too.
@@ -447,7 +455,6 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;
-  aa->reflection_environment = settings.reflections_whole;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
@@ -515,26 +522,11 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
     ComPtr<ID3D11ShaderResourceView> depth;
     native->PSGetShaderResources(ssr_hiz::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     anti_aliasing::KeepReflectionDepth(depth.Get());
+    native->PSGetShaderResources(4, 1, environment.GetAddressOf());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
-#if defined(RENODX_TW_TRACED_GI_FORM)
-    // Whole reflections only where the pass's blurs can leave them alone: the Shader Model 5 passes, our builds of the blurs made.
-    bool whole = false;
-    {
-      const std::shared_lock lock(internal::runtime.mutex);
-      whole = screen_chain && internal::runtime.settings.reflections_whole;
-    }
-    if (whole && ssr_nvidia::BlursReady(native)) {
-      native->PSGetShaderResources(4, 1, environment.GetAddressOf());
-    }
-#endif
   }
   const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  if (reflected && ReflectionsWhole()) {
-    ssr_nvidia::OnWholeReflections(cmd_list, (anti_aliasing::internal::water_lobe != nullptr ? anti_aliasing::internal::water_lobe() : nullptr));
-  }
-#endif
   bool water_traced = false;
   {
     const std::unique_lock lock(internal::runtime.mutex);
@@ -568,8 +560,12 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
   const auto& bridge = dlaa_bridge::bridge;
   internal::hit_distance_target = ((bridge.reconstructing && !ssr_hiz::hit_distance_shader.empty()) ? bridge.rr_hit_distance.uav : nullptr);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  const uint32_t form = ReflectionForm();
+  if ((form & 1u) != 0u) {
+    ssr_nvidia::HoldRays(cmd_list, (anti_aliasing::internal::water_lobe != nullptr ? anti_aliasing::internal::water_lobe() : nullptr));
+  }
   if (screen_chain && !(reflected && water_traced)
-      && ssr_nvidia::OnReflectionDraw(cmd_list, internal::hit_distance_target != nullptr)) {
+      && ssr_nvidia::OnReflectionDraw(cmd_list, internal::hit_distance_target != nullptr, form)) {
     return true;
   }
 #endif
@@ -2951,6 +2947,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
   });
+  // 4: Reflection Reuse at Own ReSTIR, the RT/PT preset's and most games' default until R-2651, is cleared; Off and From ReSTIR GI kept.
+  graphics_page::ClearSavedRows(4, {"RayTracedReflectionReuse"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReflectionReuse", value) && value != 2.f;
+  });
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
   // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
@@ -3810,10 +3811,28 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Ray-Traced Reflections (Experimental)",
             .section = section,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+            .tooltip = "Reflections from rays on every surface that reflects: what is off screen or hidden shows too.\n"
+                       "Heavier in wet or night scenes.",
+#else
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
+#endif
             .labels = {"Off", "On"},
             .is_enabled = dlaa_on,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionMaterial",
+            .binding = &sliders->reflection_material,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Shine on Rough Surfaces",
+            .section = section,
+            .tooltip = "NVIDIA: dull things shine as real materials do, darker than in the game.\n"
+                       "Game's Look: the game's own brightness.",
+            .labels = {"NVIDIA", "Game's Look"},
+            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = internal::WholeReflections,
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedReflectionSamples",
@@ -3839,9 +3858,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
                        "Own ReSTIR: their own samples, reused over frames and between neighbours.",
             .labels = {"Off", "From ReSTIR GI", "Own ReSTIR"},
-            .is_enabled = [sliders, aa] {
-              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && !SettingsOf(*sliders, *aa, 1.f).reflections_whole;
-            },
+            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = [] { return !internal::WholeReflections(); },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedWaterReflections",
@@ -3891,8 +3909,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Far Water From Waves (Experimental)",
             .section = section,
-            .tooltip = "Far rivers reflect as rough water, without specks: all their waves count.\n"
-                       "All reflections then follow NVIDIA's form (their own sky, wider on rough things), and Reuse rests.\nHeavier.",
+            .tooltip = "Far rivers reflect as rough water, without specks: all their waves count.\nHeavier.",
             .labels = {"Off", "On"},
             .is_enabled = [sliders, aa] {
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
@@ -3911,6 +3928,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "Try it if far water looks dark or sparkly.",
             .labels = {"Off", "On"},
             .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_visible = [] { return !internal::WholeReflections(); },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedSpecularOcclusion",
@@ -3928,6 +3946,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
               return RaysBesideSpecularOcclusion(
                   SettingsOf(*sliders, *aa, (light_bounce_strength != nullptr) ? *light_bounce_strength : 1.f));
             },
+            // The whole reflections' rays bring what the occlusion stands for.
+            .is_visible = [sliders] { return !internal::WholeReflections() || sliders->reflections == 0.f; },
         },
     });
   }

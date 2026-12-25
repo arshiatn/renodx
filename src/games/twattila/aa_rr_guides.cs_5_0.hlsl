@@ -70,11 +70,15 @@ static const float WATER_F0 = 0.02f;
 static const float WATER_CONSTANT = 5.f / 255.f;
 static const uint WATER_GUIDE_CONSTANT = 1u;  // anti_aliasing.hpp WATER_GUIDE_*
 static const uint WATER_GUIDE_FADED = 2u;
+#if defined(TW_RR_MODELS)
+static const uint SHINE_MARKS_NVIDIA = 1u;  // anti_aliasing.hpp SHINE_MARKS_*
+#endif
 #ifdef TW_RR_LATE
 static const uint LATE_BED = 1u;         // anti_aliasing.hpp LATE_*
 static const uint LATE_SEA = 2u;
 static const uint LATE_PASS_DEPTH = 4u;
 static const uint LATE_FILLED = 8u;
+static const uint LATE_BENT = 16u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
 static const uint WATER_ALONE = 32u;  // anti_aliasing.hpp WATER_ALONE
@@ -110,6 +114,8 @@ RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a tr
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
 #include "./water_lobe.hlsli"
+// dlaa_bridge.h Shared::specular_f0: the F0 of the specular albedo above, ^(1 / 2.2); a 1 on water. Unbound: nobody asks.
+RWTexture2D<unorm float4> specular_f0 : register(u6);
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave, one less on what stands inside
 // a ship's body once the sea is drawn (material_id.hlsli). Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
@@ -134,6 +140,9 @@ cbuffer guides_camera : register(b0) {
   uint g_water_census;             // GuidesCamera::water_census (1: u4 bound)
 #ifdef TW_RR_MODELS
   uint g_late_layers;              // GuidesCamera::late_layers
+#endif
+#if defined(TW_RR_MODELS)
+  uint g_shine_marks;              // GuidesCamera::shine_marks
 #endif
 };
 
@@ -213,6 +222,7 @@ void main(uint3 id : SV_DispatchThreadID)
     normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
     roughness[id.xy] = 1.f;
     specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(1.f);
+    specular_f0[id.xy] = 0.f;
     return;
   }
 #endif
@@ -297,9 +307,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 specular = lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight);
   diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular), 1.f);
   specular_albedo[id.xy] = float4(specular, 1.f);
-  normals[id.xy] = float4(guide_normal, 0.f);
+  // The -1 the main build left on water under whole reflections stays with it.
+  if ((g_late_layers & LATE_BENT) == 0u) normals[id.xy] = float4(guide_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(max(0.0300061f, g_water_roughness));
+  specular_f0[id.xy] = float4(pow(max(colour.a * material.rgb, 0.f), 1.f / 2.2f), 1.f);
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   const float3 specular = sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v));
@@ -311,7 +323,13 @@ void main(uint3 id : SV_DispatchThreadID)
   // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].
   const TwPointLightSurface skin_surface = {normal, colour, material, on_ray.xyz / on_ray.w, TW_POINT_LIGHT_SKIN};
   const bool sun_lit_skin = skin && SunLightWeight(skin_surface, -rt_sun[uint2(0, 0)].xyz, 1.f, g_camera_position, 1.f) > 0.f;
-  normals[id.xy] = float4(guide_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f));
+  // For the whole reflections: water, whose rays keep its own normal, and what does not shine, in any channel: without F0 for NVIDIA's
+  // material, without the factor of the game's second blur for its look. That factor (reflectance + a share of at least 0 of the way up
+  // to saturate(60 x reflectance), x the specular colour, on skin too) is 0 only where one of the two is.
+  const bool shines = colour.a > 0.f && ((skin && g_shine_marks == SHINE_MARKS_NVIDIA) || any(material.rgb > 0.f));
+  const float marks = MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f)
+                      + ((g_shine_marks != 0u && !sky && !shines) ? NO_SHINE_MARK : 0.f);
+  normals[id.xy] = float4(guide_normal, (g_shine_marks != 0u && water) ? -1.f : marks);
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif
@@ -320,6 +338,10 @@ void main(uint3 id : SV_DispatchThreadID)
 #if defined(TW_RR_MODELS)
   // Today's for such water: from 0.25 on 0 would stand for the sky.
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(far_water ? max(0.0300061f, g_water_roughness) : given_roughness);
+  // Not from f0 (nor `shines` above): with a second reader of that product the driver rounds the specular albedo otherwise, 16 of 8,294,400
+  // random texels by one step of 8 bits (test/tw_trace_guides T5).
+  const float3 coded_f0 = pow(max(colour.a, 0.f), 1.f / 2.2f) * pow(max(skin ? (float3)1.f : material.rgb, 0.f), 1.f / 2.2f);
+  specular_f0[id.xy] = float4(sky ? (float3)0.f : coded_f0, water ? 1.f : 0.f);
 #endif
 #endif
 }

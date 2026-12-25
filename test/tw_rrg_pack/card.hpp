@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * tests.cpp's card: a D3D12 device on the GPU, dxc from its folder, and passes on the root signature that
- * dlaa_helper/rt_rrg_constants.h describes: b0, b7, one table of t1, t2, t40-t47 and u0-u7, a null view where nothing is bound.
+ * dlaa_helper/rt_rrg_constants.h describes: b0, b7, one table of t1, t2, t40-t48 and u0-u7, a null view where nothing is bound.
  */
 
 #pragma once
@@ -78,8 +78,8 @@ class Card {
     }
     const std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 8, .BaseShaderRegister = 40, .OffsetInDescriptorsFromTableStart = 2},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 8, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 10},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 9, .BaseShaderRegister = 40, .OffsetInDescriptorsFromTableStart = 2},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 8, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 11},
     }};
     // AMD's DenoisingPrepare.cs.hlsl alone reads t0.
     const D3D12_DESCRIPTOR_RANGE depth_range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 0};
@@ -249,8 +249,8 @@ class Card {
     const D3D12_SHADER_RESOURCE_VIEW_DESC no_input = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
     const D3D12_UNORDERED_ACCESS_VIEW_DESC no_output = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (uint32_t index = 0; index <= TABLE; ++index) {
-      const bool input = index < 10 || index == TABLE;
-      const std::string name = (index == TABLE) ? "t0" : (index < 2) ? ("t" + std::to_string(index + 1)) : (index < 10) ? ("t" + std::to_string(index + 38)) : ("u" + std::to_string(index - 10));
+      const bool input = index < 11 || index == TABLE;
+      const std::string name = (index == TABLE) ? "t0" : (index < 2) ? ("t" + std::to_string(index + 1)) : (index < 11) ? ("t" + std::to_string(index + 38)) : ("u" + std::to_string(index - 11));
       const auto found = bindings.find(name);
       ID3D12Resource* const resource = (found != bindings.end()) ? found->second->resource.Get() : nullptr;
       if (input) {
@@ -294,7 +294,7 @@ class Card {
   bool HasLayer() const { return messages_ != nullptr; }
 
  private:
-  static constexpr uint32_t TABLE = 18;
+  static constexpr uint32_t TABLE = 19;
   static constexpr uint32_t CONSTANTS = 256;
 
   static D3D12_RESOURCE_DESC BufferDesc(uint64_t size) {

@@ -44,6 +44,10 @@
 //    sun rows' own bars, with Coloured Shadows' filter too; none behind the far plane, as none in the add-on's own draw. Then
 //    NRD_FINISH_SUN, rows SUN_FINISH.*: the visibility x (1 - the filter) is SIGMA's colour squared within 1.5 of 255, the filter's
 //    alpha 255 on a surface (late_combine.ps_5_0.hlsl asks it), the sky lit and its filter untouched.
+// 10. The reflections' light with its material (R-2757, PATH_REFLECT_MATERIAL), rows REFLECT_MATERIAL.*: the front divides it by NRD's own
+//    specular factor, worked out here from the guides' normal (the way to the camera where there is none), the lobe's roughness and F0,
+//    water (the F0's alpha 1) not; the finish over the front's own output (no denoiser between) gives the light back within 0.1 %, its
+//    mark of 2 kept; a mark of 1: what the denoiser gave. With the default lobe behind the G-buffer's roughness and Squared Lobe behind its guide.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
@@ -90,6 +94,9 @@ constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's
 constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
+constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;  // rt_camera.hlsli
+constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;      // rt_camera.hlsli
+constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384u;          // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
 constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;          // rt_trace.cs_6_5.hlsl
@@ -172,7 +179,7 @@ int main(int argc, char** argv) {
     const std::string runs = (argc > 5) ? argv[5] : "";
     if (runs != "pair") {
       asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_SUN"}}, {FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_BOUNCE"}},
-                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}},
+                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}}, {FINISH, {L"NRD_FINISH_REFLECT"}},
                                  {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE"}}, {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE", L"LATE_SOLID_VIEWS"}},
                                  {FINISH, {L"NRD_FINISH_SUN", L"NRD_FINISH_VIEW_Z"}}});
     }
@@ -341,6 +348,8 @@ int main(int argc, char** argv) {
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
   uint32_t light_packed = 0;  // part 8's
+  uint32_t lobe = 0;          // part 9's: the finish's, and the front's lights_in_bounce
+  uint32_t lights_in_bounce = 0;
   uint32_t trace_flags = 0;  // `flags`
   uint32_t late_layer = 0;   // part 9's
   std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
@@ -384,6 +393,7 @@ int main(int argc, char** argv) {
       const char* const finish = (std::wstring_view(file) == L"rt_nrd_finish_sh.hlsl") ? "SH_FINISH"
                                  : defined(L"NRD_FINISH_PAIR")                         ? "PAIR_FINISH"
                                  : defined(L"NRD_FINISH_BOUNCE")                       ? "BOUNCE_FINISH"
+                                 : defined(L"NRD_FINISH_REFLECT")                      ? "REFLECT_MATERIAL"
                                                                                        : nullptr;
       if (finish != nullptr && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
         std::printf("FAIL %s.layout: %s is not where NRD's root signature has it\n", finish, bind.Name);
@@ -467,6 +477,8 @@ int main(int argc, char** argv) {
         set("one_over_strength", &one_over_strength, 4);
         set("pair_flags", &pair_flags, 4);
         set("light_packed", &light_packed, 4);
+        set("lobe", &lobe, 4);
+        set("lights_in_bounce", &lights_in_bounce, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -477,6 +489,13 @@ int main(int argc, char** argv) {
       const bool lobe = std::string_view(bind.Name) == "water_lobe";
       if ((lobe || std::string_view(bind.Name) == "geo_normals") && !all.contains(bind.Name)) {
         const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = lobe ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+        device->CreateShaderResourceView(nullptr, &none, handle);
+        continue;
+      }
+      // A request without the surfaces' F0: 0.
+      if (std::string_view(bind.Name) == "specular_f0_guide" && !all.contains("specular_f0_guide")) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
         device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
@@ -565,7 +584,7 @@ int main(int argc, char** argv) {
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
       // The material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId); past them the same with the light's two marks and what does not shine (material_id.hlsli).
-      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_LIT_BEHIND, GUIDE_LIT_BEHIND + 2.f, GUIDE_LIT_BEHIND + 3.f, GUIDE_GLINT, GUIDE_GLINT + 3.f, GUIDE_GLINT + NO_SHINE_MARK}[(index / 5) % 9];
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_LIT_BEHIND, GUIDE_LIT_BEHIND + 2.f, GUIDE_LIT_BEHIND + 3.f, GUIDE_GLINT, GUIDE_GLINT + 3.f, GUIDE_GLINT + NO_SHINE_MARK, GUIDE_LIT_BEHIND + NO_SHINE_MARK}[(index / 5) % 10];
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
@@ -658,7 +677,7 @@ int main(int argc, char** argv) {
       if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, own) < -0.5f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
-    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3], without the light's bits; the sky's 0.
+    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3], without the light's bits and the no-shine mark; the sky's 0.
     expect(row + "_id", [&](size_t index) {
       return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? std::fmod(lane_normal[index][3], GUIDE_LIT_BEHIND) : 0.f);
     });
@@ -1417,6 +1436,88 @@ int main(int argc, char** argv) {
         return !light_is(shown[index], (whole[index][3] > 0.f) ? expected : std::array<float, 4>{});
       });
     }
+  }
+  // 9.
+  if (!pair_alone) {
+    std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
+    for (size_t index = 0; index < f0.size(); ++index) {
+      const auto random = static_cast<uint32_t>(index * 2654435761u);
+      f0[index] = {static_cast<uint8_t>(random >> 24), static_cast<uint8_t>(random >> 16), static_cast<uint8_t>(random >> 8), static_cast<uint8_t>((index / 3) % 4 == 0 ? 255 : 0)};
+      if ((index / 7) % 5 == 0) f0[index] = {0, 0, 255, f0[index][3]};  // no F0 in two channels
+      light[index] = {lane_light[index][0] + 0.25f, lane_light[index][1] + 0.5f, lane_light[index][2] + 0.75f, lane_hit[index]};
+    }
+    const ComPtr<ID3D12Resource> f0_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, f0.data(), 4);
+    // NRD's specular factor [NV: NRD 8f54396 NRD.hlsli:728-739 and its _NRD_EnvironmentTerm_Rtg], in doubles.
+    const auto factor = [&](size_t index, bool squared) {
+      const Vec3 view = Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]}));
+      const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
+      const double across = (Dot(guide, guide) > 0.f) ? std::abs(static_cast<double>(Dot(Normalize(guide), view))) : 1.0;
+      const double rough = squared ? std::max(static_cast<double>(lane_rough[index]), 0.08) : static_cast<double>(lobe_roughness(lane_rough[index]));
+      const double m = std::min(rough * rough, 1.0);
+      const auto row = [](double a, double b, double c, const std::array<double, 3>& by) { return (a * by[0]) + (b * by[1]) + (c * by[2]); };
+      const std::array<double, 3> cubed = {1.0, across, across * across * across};
+      const std::array<double, 3> squares = {1.0, across * across, across * across * across};
+      const double bias = ((0.99044 - (1.28514 * across)) + ((1.29678 - (0.755907 * across)) * m))
+                          / (row(1.0, 2.92338, 59.4188, cubed) + (row(20.3225, -27.0302, 222.592, cubed) * m) + (row(121.563, 626.13, 316.627, cubed) * m * m * m));
+      const double scale = ((0.0365463 + (3.32707 * across)) + ((9.0632 - (9.04756 * across)) * m))
+                           / (row(1.0, 3.59685, -1.36772, squares) + (row(9.04401, -16.3174, 9.22949, squares) * m) + (row(5.56589, 19.7886, -20.2123, squares) * m * m * m));
+      std::array<double, 3> out = {};
+      for (size_t k = 0; k < 3; ++k) {
+        const double shine = std::clamp((std::pow(f0[index][k] / 255.0, 2.2) * scale) + bias, 0.0, 1.0) * (0.1 + (0.9 * rough));
+        out[k] = 0.02 + (0.98 * shine);
+      }
+      return out;
+    };
+    for (const bool squared : {false, true}) {
+      const std::string row = std::string("REFLECT_MATERIAL.") + (squared ? "squared" : "default");
+      const uint32_t path_flags = PATH_GUIDES | PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL | (squared ? PATH_SQUARED_LOBE : 0u);
+      lights_in_bounce = squared ? LIGHTS_LOBE_GUIDE : 0u;
+      lobe = squared ? 3u : 0u;
+      const ComPtr<ID3D12Resource> signal_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, light.data(), 16);
+      CHECK(execute());
+      std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+      inputs["signal"] = signal_texture.Get();
+      inputs["specular_f0_guide"] = f0_texture.Get();
+      CHECK(run({L"NRD_FRONT_REFLECT"}, inputs, Signal::OCCLUSION, true, path_flags).ran);
+      std::vector<std::array<float, 4>> packed(WIDTH * HEIGHT);
+      CHECK(copy(signal_texture.Get(), packed.data(), 16, false));
+      const auto seen = [&](size_t index) { return positions[index][3] > 0.f && view_z[index] <= far_z; };
+      const auto unpacked = [&](size_t index) {  // Y, Co, Cg [NV: NRD.hlsli _NRD_YCoCgToLinear]
+        const auto& value = packed[index];
+        const double t = static_cast<double>(value[0]) - value[2];
+        return std::array<double, 3>{t + value[1], static_cast<double>(value[0]) + value[2], t - value[1]};
+      };
+      expect(row + ".front", [&](size_t index) {
+        if (!seen(index)) return false;
+        const auto wanted = factor(index, squared);
+        const auto found = unpacked(index);
+        double most = 0.0;
+        for (size_t k = 0; k < 3; ++k) most = std::max(most, light[index][k] / ((f0[index][3] == 255) ? 1.0 : wanted[k]));
+        bool same = true;
+        for (size_t k = 0; k < 3; ++k) same = same && std::abs(found[k] - (light[index][k] / ((f0[index][3] == 255) ? 1.0 : wanted[k]))) <= 1e-3 * most;
+        return !same;
+      });
+      std::vector<std::array<float, 4>> shown(WIDTH * HEIGHT);
+      for (size_t index = 0; index < shown.size(); ++index) shown[index] = {9.f, 9.f, 9.f, (f0[index][3] == 255) ? 1.f : 2.f};
+      const ComPtr<ID3D12Resource> shown_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, shown.data(), 16);
+      CHECK(execute());
+      std::map<std::string, ID3D12Resource*> outputs = lane_inputs;
+      outputs["denoised"] = signal_texture.Get();
+      outputs["written"] = shown_texture.Get();
+      outputs["specular_f0_guide"] = f0_texture.Get();
+      CHECK(run({L"NRD_FINISH_REFLECT"}, outputs, Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl").ran);
+      CHECK(copy(shown_texture.Get(), shown.data(), 16, false));
+      expect(row + ".round_trip", [&](size_t index) {
+        if (!seen(index)) return false;
+        bool same = shown[index][3] == ((f0[index][3] == 255) ? 1.f : 2.f);
+        for (size_t k = 0; k < 3; ++k) same = same && std::abs(shown[index][k] - light[index][k]) <= 1e-3f * light[index][k];
+        return !same;
+      });
+      staging.clear();
+    }
+    lights_in_bounce = 0u;
+    lobe = 0u;
   }
   if (argc > 4) {
     std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);

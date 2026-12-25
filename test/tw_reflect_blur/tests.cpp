@@ -2,13 +2,15 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * R-2538 H1: Attila's three reflection blur shaders against the game's bytecode, and the sky cube's copy, on the GPU. The
+ * R-2538 H1: Attila's three reflection blur shaders against the game's bytecode, the sky cube's copy, and the guides' marks and F0
+ * for the whole reflections (B7), on the GPU. The
  * bars and the controls are run.ps1's header (written before any data).
  * The scene: a G-buffer of 16 x 16 tiles with random reflectance, colour, gloss and material flags, a random normal a pixel
  * around its 2 x 2 tiles', random depths under a perspective camera, random light in the reflection buffer and in t47; of the
  * tiles, a quarter are cut (t47 0, 0, 0, 1), a quarter have no mark, the rest are traced; a quarter are water. The pass's
  * occlusion is as it writes it at half size: 1 where the mark or water is, anything elsewhere. B5's reflection is 1 with holes
- * (0) in half of the other tiles.
+ * (0) in half of the other tiles. B6's t47 is the same with the mark at 2 in half of the traced tiles, cut ones among them; on
+ * water only while its own reflections are off (the ground's under it, then).
  * Arguments: the game's csos' folder, ours. Exit 0 only when every bar holds and every control fails.
  */
 
@@ -132,6 +134,12 @@ Ground GroundAt(UINT x, UINT y) {
   return ground;
 }
 
+// B6: whether the rays' light there holds its material (a mark of 2). Never on water that was traced itself (rt_path.hlsli: its F0's
+// alpha is 1); on water that was not, the guides and so the mark are the ground's under it.
+bool HoldsMaterial(const Ground& ground, UINT x, UINT y, bool water_traced) {
+  return XMConvertHalfToFloat(ground.traced[3]) > 0.5f && !(ground.water && water_traced) && Hash(x / TILE, y / TILE, 50) % 2 == 0;
+}
+
 struct Cell {
   std::string name;
   std::string game;
@@ -145,7 +153,9 @@ struct Pass {
   int flags = 0;
   bool bound = true;   // t47, t48 and b10
   UINT water = 0;      // b10.x: the water's own reflections are traced
-  UINT whole = 0;      // b10.y
+  UINT form = 0;       // b10.y: bit 1 whole reflections, bit 2 their lobe is Squared Lobe's
+  UINT chain = 0;      // b10.z
+  bool material = false;  // t47 with B6's marks
   bool flat = false;   // a reflection of 1 everywhere: the output is the game's factor
   bool shore = false;  // a reflection of 1 with holes beside the water (B5)
   bool open = false;   // the pass's occlusion 1 everywhere
@@ -159,7 +169,12 @@ struct Scene {
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> open_steps;
   ComPtr<ID3D11ShaderResourceView> flat;
   ComPtr<ID3D11ShaderResourceView> traced;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> traced_material;  // water not traced, traced
   std::vector<Ground> ground;
+  std::vector<uint8_t> reflectances;  // the G-buffer's bytes B7 judges by
+  std::vector<uint32_t> speculars;
+  std::vector<std::array<uint8_t, 2>> stencil;
+  ComPtr<ID3D11ShaderResourceView> game_stencil;
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11SamplerState> point;
   ComPtr<ID3D11SamplerState> linear;
@@ -175,6 +190,9 @@ struct Scene {
     std::vector<uint32_t> third(pixels);
     std::vector<float> depth(pixels);
     std::vector<Half4> rays(pixels);
+    reflectances.resize(pixels);
+    speculars.resize(pixels);
+    stencil.resize(pixels);
     ground.resize(pixels);
     const auto pack = [](float r, float g, float b, float a) {
       const auto byte = [](float value) { return uint32_t(std::clamp(value, 0.f, 1.f) * 255.f + 0.5f); };
@@ -201,8 +219,14 @@ struct Scene {
         second[pixel] = pack(0.5f, 0.5f, 0.5f, reflectance);
         ground[pixel] = GroundAt(x, y);
         const uint32_t material = (Hash(tile_x, tile_y, 16) & ~WATER & 0xFFu) | (ground[pixel].water ? WATER : 0u);
-        third[pixel] = pack(Unit(tile_x, tile_y, 17), Unit(tile_x, tile_y, 18), Unit(tile_x, tile_y, 19), 0.f)
-                       | (material << 24);
+        // In one tile of three any of its channels 0.
+        const uint32_t black = (Hash(tile_x, tile_y, 21) % 3 == 0) ? Hash(tile_x, tile_y, 22) : 0u;
+        const auto specular = [&](uint32_t channel) { return ((black >> channel) & 1u) != 0u ? 0.f : Unit(tile_x, tile_y, 17 + channel); };
+        third[pixel] = pack(specular(0), specular(1), specular(2), 0.f) | (material << 24);
+        reflectances[pixel] = uint8_t(second[pixel] >> 24);
+        speculars[pixel] = third[pixel];
+        // Skin in half of the tiles, with and without the add-on's marks of its draws, the game's bits beside them.
+        stencil[pixel] = {0, uint8_t((Hash(tile_x, tile_y, 23) & 0xF0u) | (Hash(tile_x, tile_y, 24) % 2 == 0 ? 3u : (Hash(tile_x, tile_y, 25) % 3u)))};
         depth[pixel] = 0.9f + 0.0999f * Unit(tile_x, tile_y, 20);
         rays[pixel] = ground[pixel].traced;
       }
@@ -212,6 +236,16 @@ struct Scene {
                MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, third),
                MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth)};
     traced = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
+    game_stencil = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R8G8_UINT, stencil);
+    for (const bool water_traced : {false, true}) {
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = size_t(y) * WIDTH + x;
+          rays[pixel][3] = HoldsMaterial(ground[pixel], x, y, water_traced) ? XMConvertFloatToHalf(2.f) : ground[pixel].traced[3];
+        }
+      }
+      traced_material[water_traced ? 1 : 0] = MakeInput(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, rays);
+    }
     for (UINT half = 0; half < 2; ++half) {
       const UINT width = WIDTH >> half;
       const UINT height = HEIGHT >> half;
@@ -320,10 +354,10 @@ struct Scene {
     context->PSSetConstantBuffers(0, 2, buffers.data());
     ComPtr<ID3D11Buffer> flags;
     if (pass.bound) {
-      const std::array<UINT, 4> words = {pass.water, pass.whole, 0, 0};
+      const std::array<UINT, 4> words = {pass.water, pass.form, pass.chain, 0};
       flags = MakeConstants(words.data(), sizeof(words));
       context->PSSetConstantBuffers(10, 1, flags.GetAddressOf());
-      const std::array<ID3D11ShaderResourceView*, 2> rays = {traced.Get(), gbuffer[2].Get()};
+      const std::array<ID3D11ShaderResourceView*, 2> rays = {(pass.material ? traced_material[pass.water] : traced).Get(), gbuffer[2].Get()};
       context->PSSetShaderResources(47, 2, rays.data());
     }
     context->Draw(3, 0);
@@ -347,7 +381,8 @@ struct Verdict {
   size_t others = 0;   // B2: values of the other pixels that are not the game's bytes
   size_t flags = 0;    // B3
   size_t holes = 0;    // B5
-  [[nodiscard]] size_t Total() const { return unbound + light + others + flags + holes; }
+  size_t material = 0;  // B6
+  [[nodiscard]] size_t Total() const { return unbound + light + others + flags + holes + material; }
 };
 
 bool SameBytes(const Float4& left, const Float4& right) {
@@ -356,7 +391,7 @@ bool SameBytes(const Float4& left, const Float4& right) {
 
 // Every bar on one of our shaders over the top left `width` x `height`; `largest`: B2's largest relative gap.
 Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3D11PixelShader* ours, UINT width, UINT height,
-              double* largest, std::array<size_t, 4>* counts) {
+              double* largest, std::array<size_t, 6>* counts) {
   Verdict verdict;
   const Pass plain;
   const Picture reference = scene.Draw(game, cell, plain, width, height);
@@ -370,6 +405,7 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
   }
   verdict.unbound += unlike(reference, scene.Draw(ours, cell, {.bound = false}, width, height));
   verdict.unbound += unlike(reference, scene.Draw(ours, cell, {.water = 1}, width, height));
+  verdict.unbound += unlike(reference, scene.Draw(ours, cell, {.water = 1, .form = 2, .material = true}, width, height));
 
   // Full size: the second pass reads a pixel's own o1.y, which holds the factor.
   const Picture factor = cell.first_pass ? Picture{} : scene.Draw(game, cell, {.flat = true, .open = cell.half}, width, height);
@@ -377,7 +413,7 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
     const auto [render_x, render_y] = RenderPixel(x, y, cell.first_pass && cell.half);  // the first pass runs at the reflections' size
     return scene.ground[size_t(render_y) * WIDTH + render_x];
   };
-  for (const Pass& pass : {Pass{.whole = 1}, Pass{.water = 1, .whole = 1}, Pass{.flags = 2, .water = 1, .whole = 1}}) {
+  for (const Pass& pass : {Pass{.form = 1}, Pass{.water = 1, .form = 3}, Pass{.flags = 2, .water = 1, .form = 1}}) {
     const Picture picture = scene.Draw(ours, cell, pass, width, height);
     for (UINT y = 0; y < height; ++y) {
       for (UINT x = 0; x < width; ++x) {
@@ -401,7 +437,7 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
       }
     }
   }
-  const Picture shore = scene.Draw(ours, cell, {.whole = 1, .shore = true}, width, height);
+  const Picture shore = scene.Draw(ours, cell, {.form = 1, .shore = true}, width, height);
   const Picture games_shore = scene.Draw(game, cell, {.shore = true}, width, height);
   const Picture full = scene.Draw(game, cell, {.flat = true}, width, height);
   for (UINT y = 0; y < height; ++y) {
@@ -422,9 +458,157 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
       }
     }
   }
+  // B6: beside the marks of 2, and on water that keeps the game's own reflection, every pixel is as with a mark of 1, whatever the
+  // screen-space chain (b10.z) asks for. The first blur leaves the marked light out: the second takes it from t47.
+  for (UINT form = 0; form < 6; ++form) {
+    const Pass pass = {.water = form % 2, .form = 3, .chain = form / 2};
+    Pass marked = pass;
+    marked.material = true;
+    const Picture without = scene.Draw(ours, cell, pass, width, height);
+    const Picture picture = scene.Draw(ours, cell, marked, width, height);
+    for (UINT y = 0; y < height; ++y) {
+      for (UINT x = 0; x < width; ++x) {
+        const size_t pixel = size_t(y) * width + x;
+        const auto [render_x, render_y] = RenderPixel(x, y, cell.first_pass && cell.half);
+        const Ground& ground = ground_at(x, y);
+        const bool marked_here = HoldsMaterial(ground, render_x, render_y, pass.water != 0);
+        if (marked_here && !ground.water) {
+          Float4 light = {};
+          for (size_t channel = 0; !cell.first_pass && channel < 3; ++channel) light[channel] = XMConvertHalfToFloat(ground.traced[channel]);
+          verdict.material += SameBytes(picture[pixel], light) ? 0 : 1;
+          ++(*counts)[4];
+        } else {
+          (*counts)[5] += marked_here ? 1 : 0;
+          verdict.material += SameBytes(picture[pixel], without[pixel]) ? 0 : 1;
+        }
+      }
+    }
+  }
+  // The centre alone (b10.z 2) on a flat reflection of 1: the game's factor; the rays' light nowhere.
+  const Picture centre = scene.Draw(ours, cell, {.chain = 2, .flat = true}, width, height);
+  for (size_t pixel = 0; pixel < centre.size(); ++pixel) {
+    for (size_t channel = 0; channel < 3; ++channel) {
+      verdict.material += (std::abs(double(centre[pixel][channel]) - full[pixel][channel]) <= full[pixel][channel] * TOLERANCE) ? 0 : 1;
+    }
+  }
   for (const int flags : {4, 8, 16}) {
     verdict.flags += unlike(scene.Draw(game, cell, {.flags = flags}, width, height),
-                            scene.Draw(ours, cell, {.flags = flags, .water = 1, .whole = 1}, width, height));
+                            scene.Draw(ours, cell, {.flags = flags, .water = 1, .form = 1, .material = true}, width, height));
+  }
+  return verdict;
+}
+
+// B7: the guides (aa_rr_guides_models) with g_shine_marks 0, 1 and 2; `factor`: the game's own second blur (half size) on a flat
+// reflection of 1 without occlusion.
+struct GuidesVerdict {
+  size_t marks = 0;  // normals' fourth channel off
+  size_t f0 = 0;     // the F0 texture off
+  std::array<size_t, 5> seen = {};  // water, no shine for NVIDIA and for the game's look, for the game's look alone (skin), shining
+  [[nodiscard]] size_t Total() const { return marks + f0; }
+};
+
+GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const Picture& factor) {
+  const auto storage = [](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    Must(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()), "CreateTexture2D guide");
+    ComPtr<ID3D11UnorderedAccessView> view;
+    Must(device->CreateUnorderedAccessView(texture->Get(), nullptr, view.GetAddressOf()), "CreateUnorderedAccessView guide");
+    return view;
+  };
+  const auto read = [](ID3D11Texture2D* texture, auto* texels) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "CreateTexture2D guide staging");
+    context->CopyResource(staging.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Map guide");
+    texels->resize(size_t(WIDTH) * HEIGHT);
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      std::memcpy(texels->data() + size_t(y) * WIDTH, static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, WIDTH * sizeof((*texels)[0]));
+    }
+    context->Unmap(staging.Get(), 0);
+  };
+  std::array<ComPtr<ID3D11Texture2D>, 7> textures;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 7> outputs;
+  constexpr std::array<DXGI_FORMAT, 7> FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM,
+                                                  DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+  std::array<ID3D11UnorderedAccessView*, 7> bound = {};
+  for (size_t slot = 0; slot < FORMATS.size(); ++slot) {
+    if (FORMATS[slot] == DXGI_FORMAT_UNKNOWN) continue;
+    outputs[slot] = storage(FORMATS[slot], &textures[slot]);
+    bound[slot] = outputs[slot].Get();
+  }
+  const auto sun = MakeInput(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<Float4>{{0.3f, 0.8f, -0.52f, 0.f}});
+  GuidesVerdict verdict;
+  std::vector<Half4> without;
+  for (const uint32_t marks : {0u, 1u, 2u}) {
+    context->ClearState();
+    constexpr Float4 UNTOUCHED = {0.5f, 0.5f, 0.5f, 0.5f};
+    for (auto* view : bound) {
+      if (view != nullptr) context->ClearUnorderedAccessViewFloat(view, UNTOUCHED.data());
+    }
+    // anti_aliasing.hpp GuidesCamera.
+    struct {
+      std::array<Float4, 4> inverse = {Float4{1.f, 0.f, 0.f, 0.f}, Float4{0.f, 1.f, 0.f, 0.f}, Float4{0.f, 0.f, 1.f, 0.f}, Float4{0.f, 0.f, 0.f, 1.f}};
+      Float4 eye = {0.f, 0.f, -3.f, 0.f};
+      std::array<float, 2> inverse_size = {1.f / WIDTH, 1.f / HEIGHT};
+      float water_roughness = 0.f;
+      uint32_t squared_lobe = 1;
+      std::array<uint32_t, 4> water = {};  // the guide, its motion, the census, the late layers
+      std::array<uint32_t, 4> marks = {};
+    } values;
+    values.marks[0] = marks;
+    static_assert(sizeof(values) == 128);
+    const ComPtr<ID3D11Buffer> constants = MakeConstants(&values, sizeof(values));
+    const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].Get(), scene.gbuffer[1].Get(), scene.gbuffer[2].Get()};
+    const std::array<ID3D11ShaderResourceView*, 2> own = {scene.game_stencil.Get(), sun.Get()};
+    context->CSSetShader(shader, nullptr, 0);
+    context->CSSetShaderResources(0, 3, inputs.data());
+    context->CSSetShaderResources(11, 2, own.data());
+    context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, UINT(bound.size()), bound.data(), nullptr);
+    context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+    std::vector<Half4> normals;
+    std::vector<std::array<uint8_t, 4>> f0;
+    read(textures[2].Get(), &normals);
+    read(textures[6].Get(), &f0);
+    if (marks == 0) without = normals;
+    for (size_t pixel = 0; pixel < normals.size(); ++pixel) {
+      const uint32_t stencil = scene.stencil[pixel][1];
+      const bool skin = (stencil & 3u) == 3u;
+      const bool water = scene.ground[pixel].water && !skin;
+      const uint32_t colour = scene.speculars[pixel] & 0xFFFFFFu;
+      const bool dark = scene.reflectances[pixel] == 0 || (!skin && colour == 0u);
+      const bool game_dark = factor[pixel][0] == 0.f && factor[pixel][1] == 0.f && factor[pixel][2] == 0.f;
+      const float today = XMConvertHalfToFloat(without[pixel][3]);
+      float expected = 0.f;
+      if (marks == 0) {
+        const float id = ((stencil & 0x10u) != 0u) ? 2.f : (((stencil & 0x20u) != 0u) ? 3.f : 0.f);
+        expected = (skin && today == id + 4.f) ? today : id;
+      } else if (water) {
+        expected = -1.f;
+      } else {
+        expected = today + (((marks == 1u) ? dark : game_dark) ? 8.f : 0.f);
+      }
+      verdict.marks += (XMConvertHalfToFloat(normals[pixel][3]) == expected && normals[pixel][0] == without[pixel][0]
+                        && normals[pixel][1] == without[pixel][1] && normals[pixel][2] == without[pixel][2]) ? 0 : 1;
+      bool right = f0[pixel][3] == (water ? 255 : 0);
+      for (int channel = 0; channel < 3; ++channel) {
+        const double specular = skin ? 1.0 : double((colour >> (8 * channel)) & 255u) / 255.0;
+        right = right && std::abs(f0[pixel][channel] / 255.0 - std::pow(scene.reflectances[pixel] / 255.0 * specular, 1.0 / 2.2)) <= 1.0 / 255.0;
+      }
+      verdict.f0 += right ? 0 : 1;
+      if (marks == 0) {
+        ++verdict.seen[water ? 0 : (dark ? 1 : 4)];
+        verdict.seen[2] += (!water && game_dark) ? 1 : 0;
+        verdict.seen[3] += (!water && game_dark && !dark) ? 1 : 0;
+      }
+    }
   }
   return verdict;
 }
@@ -536,7 +720,8 @@ int main(int argc, char** argv) {
     const std::string our_folder = std::string(argv[2]) + "\\";
     Scene scene;
     scene.Make();
-    const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark", "empty"};
+    const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark", "empty",
+                                             "material_late", "material_centre", "material_split", "material_factor", "material_water"};
     std::vector<Cell> cells = {
         {.name = "X, full size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = false, .faults = shared},
         {.name = "X, half size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = true, .faults = {"corner"}},
@@ -549,21 +734,37 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cell.game + ".ps_4_0.cso");
       const bool small_target = cell.first_pass && cell.half;
       double largest = 0.0;
-      std::array<size_t, 4> counts = {};
+      std::array<size_t, 6> counts = {};
       const Verdict verdict = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + ".cso").Get(),
                                     small_target ? WIDTH / 2 : WIDTH, small_target ? HEIGHT / 2 : HEIGHT, &largest, &counts);
       const bool enough = *std::ranges::min_element(counts) >= 100000;
       std::printf("%s %s: B1 %zu pixels off; B2 %zu values off (largest gap %.6f; bar 0.000977), other pixels %zu off; B3 %zu off; "
-                  "B5 %zu off (traced %zu, cut %zu, others %zu, water whose taps meet a hole %zu)\n",
+                  "B5 %zu off; B6 %zu off (traced %zu, cut %zu, others %zu, water whose taps meet a hole %zu, with the material %zu, water over it %zu)\n",
                   (verdict.Total() == 0 && enough) ? "PASS" : "FAIL", cell.name.c_str(), verdict.unbound, verdict.light, largest,
-                  verdict.others, verdict.flags, verdict.holes, counts[0], counts[1], counts[2], counts[3]);
+                  verdict.others, verdict.flags, verdict.holes, verdict.material, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
       failures += (verdict.Total() == 0 && enough) ? 0 : 1;
       for (const std::string& fault : cell.faults) {
         const Verdict planted = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + "." + fault + ".cso").Get(),
                                       960, 540, &largest, &counts);
-        std::printf("  %s control %s: B1 %zu, B2 %zu + %zu, B3 %zu, B5 %zu\n", (planted.Total() != 0) ? "FAILS as it must," : "NOT CAUGHT:",
-                    fault.c_str(), planted.unbound, planted.light, planted.others, planted.flags, planted.holes);
+        std::printf("  %s control %s: B1 %zu, B2 %zu + %zu, B3 %zu, B5 %zu, B6 %zu\n", (planted.Total() != 0) ? "FAILS as it must," : "NOT CAUGHT:",
+                    fault.c_str(), planted.unbound, planted.light, planted.others, planted.flags, planted.holes, planted.material);
         failures += (planted.Total() != 0) ? 0 : 1;
+      }
+    }
+    {
+      const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cells[3].game + ".ps_4_0.cso");
+      const Picture factor = scene.Draw(game.Get(), cells[3], {.flat = true, .open = true}, WIDTH, HEIGHT);
+      for (const std::string name : {"guides", "guides.red", "guides.f0", "guides.gamma", "guides.water"}) {
+        const std::vector<char> code = ReadFile(our_folder + name + ".cso");
+        ComPtr<ID3D11ComputeShader> shader;
+        Must(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()), name);
+        const GuidesVerdict verdict = JudgeGuides(scene, shader.Get(), factor);
+        const bool clean = verdict.Total() == 0 && *std::ranges::min_element(verdict.seen) >= 100000;
+        const bool right = (name == "guides") ? clean : (verdict.Total() != 0);
+        std::printf("%s B7 %s: marks %zu off, F0 %zu off (water %zu, no shine %zu, in the game's look %zu, there alone %zu, shining %zu)%s\n",
+                    right ? "PASS" : "FAIL", name.c_str(), verdict.marks, verdict.f0, verdict.seen[0], verdict.seen[1], verdict.seen[2], verdict.seen[3],
+                    verdict.seen[4], (name == "guides") ? "" : " (a control)");
+        failures += right ? 0 : 1;
       }
     }
     for (const std::string& name : {"copy", "copy.face", "copy.side"}) {

@@ -11,6 +11,7 @@
 #include "./rt_path.hlsli"
 
 RWTexture2D<float4> guide_normals_written : register(u174);
+RWTexture2D<unorm float4> specular_albedo_written : register(u180);  // null without the surfaces' F0
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID) {
@@ -22,11 +23,16 @@ void main(uint2 id : SV_DispatchThreadID) {
   if (FollowsWaves(id, normalize(Camera() - position.xyz))) return;  // its rays leave about the waves' mean, which the guide holds
 #endif
 #if defined(CONTROL_REFLECT_NORMAL_SHINING)
-  if (guide.a == 1.f) return;
+  if (GuideHas(guide.a, NO_SHINE_MARK)) return;
 #endif
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  guide_normals_written[id] = float4(LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f,
-                                                normalize(Camera() - position.xyz)),
-                                     guide.a);
+  const float3 view = normalize(Camera() - position.xyz);
+  const float3 normal = LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f, view);
+  guide_normals_written[id] = float4(normal, guide.a);
+  // Ray Reconstruction's specular albedo by the same normal [NV: dxvk-remix gbuffer_guides_output.slangh:143-144, :170-173], where it
+  // is another than the guide's; water's own stays.
+  if (guide.a >= 0.f && any(normal != normalize(guide.xyz))) {
+    specular_albedo_written[id] = float4(RrSpecularAlbedo(LobeF0(specular_f0_guide[id].rgb), guide_roughness[id], dot(normal, view)), 1.f);
+  }
 }

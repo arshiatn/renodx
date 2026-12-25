@@ -769,9 +769,11 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   auto& runtime = rt::internal::runtime;
   rt::internal::active = true;
   constexpr std::array<uint32_t, 4> WHOLE = {1u, 1u, 0u, 0u};
-  runtime.objects.whole_flags = Constants(WHOLE.data(), sizeof(WHOLE));
+  runtime.objects.reflection_flags = Constants(WHOLE.data(), sizeof(WHOLE));
   nv::blur_codes = {__0xAEA114D4, __0xEAF8F13B, __0x81D33CEF};
-  Bar(nv::BlursReady(context.Get()), "B14 the blurs' builds are made");
+  Bar(nv::PrepareBlurs(context.Get()), "B14 the blurs' builds are made");
+  rt::internal::host.whole_blurs = nv::PrepareBlurs;
+  runtime.settings.reflection_squared_lobe = true;
 
   scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
   ComPtr<ID3D11Buffer> camera_constants;
@@ -849,7 +851,6 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     context_1->ClearView(lobe_writes.Get(), NONE.data(), &WITHOUT, 1);
     runtime.frame = runtime.traced_frame = frame.number;
     runtime.settings.far_water = true;
-    runtime.settings.reflections_whole = true;
     bind({light.writes.Get(), parameters.writes.Get()},
          {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), sky, scene.white.Get(), nullptr, scene.white.Get(), stencil_view.Get(), scene.white.Get()},
          {camera_constants.Get(), scene.shadow_constants.Get(), pass_constants.Get()});
@@ -860,7 +861,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   };
   const auto draw = [&] {
     pass();
-    Amounts amounts = {.whole = rt::ReflectionsWhole()};
+    Amounts amounts = {.whole = (rt::ReflectionForm() & 1u) != 0u};
     ComPtr<ID3D11ShaderResourceView> left;
     context->PSGetShaderResources(nv::internal::WATER_LOBE_SLOT, 1, left.GetAddressOf());
     amounts.unbound = left == nullptr;
@@ -1251,7 +1252,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   const auto [bare_occluded, bare_occluded_text] = judge_occlusion();
   Bar(!bare_occluded, "B15 planted fault P24 the pass's occlusion on the rays' light too, must be red: " + bare_occluded_text);
   our_blurs = right_blurs;
-  for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "& 4u) != 0u) return RT_BLUR_LIT;", "& 4u) == 8u) return RT_BLUR_LIT;");
+  for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "if (water) return RT_BLUR_LIT;", "if (false) return RT_BLUR_LIT;");
   wrong(1, true, "P22 no blur on water (the add-on before)");
   const auto [bare_few, bare_text] = count_rims(1);
   Bar(!bare_few, "B15 planted fault P22 no blur on water (the add-on before), must be red: " + bare_text);
@@ -1276,10 +1277,12 @@ void RequestTests() {
   bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   Must(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf())), "the fence");
   std::atomic<bool> stop = false;
+  std::atomic<uint32_t> refuses = 0;  // Shared::rt_nrd_off's bits the helper's answers raise
   std::thread helper([&] {
     while (!stop.load()) {
       if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
       shared.evaluated = 1;
+      shared.rt_nrd_off |= refuses.load();
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -1359,27 +1362,28 @@ void RequestTests() {
     Must(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, bridge.rt_environment.uav.GetAddressOf()), "the slices' view for writing");
   };
   make_slices();
-  rt::internal::host.environment_copy = __rt_environment_copy;
+  rt::internal::host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+  runtime.settings.reflection_squared_lobe = true;
   struct Asked {
     bool whole, own, lobe, taken;
     uint32_t size, count;
     std::string text;
   };
-  // `refused`: the helper's answer (Shared::rt_nrd_off).
-  const auto ask_whole = [&](bool on, ID3D11ShaderResourceView* cube, bool with_depth = true, uint32_t refused = 0) {
+  // `on`: a host that sends the cube. `off`: what stands in Shared::rt_nrd_off from the frames before.
+  const auto ask_whole = [&](bool on, ID3D11ShaderResourceView* cube, bool with_depth = true, uint32_t off = 0) {
     NextFrame();
     ClearTargets();
     DrawRiver(PLANE);
     context->ClearState();
     runtime.frame = runtime.traced_frame = frame.number;
     runtime.settings.far_water = true;
-    runtime.settings.reflections_whole = on;
+    rt::internal::host.environment_copy = (on ? std::span<const uint8_t>(__rt_environment_copy) : std::span<const uint8_t>());
     runtime.settings.reflection_own = true;
     shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_environment_size = shared.rt_environment_count = 0;
-    shared.rt_nrd_off = refused;
+    shared.rt_nrd_off = off;
     rt::Reflections(context.Get(), with_depth ? scene.bed_depth.Get() : nullptr, nullptr, cube);
     Asked asked = {.whole = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WHOLE) != 0, .own = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_OWN) != 0,
-                   .lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0, .taken = rt::ReflectionsWhole(), .size = shared.rt_environment_size,
+                   .lobe = (shared.rt_reflection_flags & bridge_ns::RT_REFLECTION_WATER_LOBE) != 0, .taken = (rt::ReflectionForm() & 1u) != 0u, .size = shared.rt_environment_size,
                    .count = shared.rt_environment_count};
     asked.text = std::format("whole {}, Own ReSTIR {}, a cube of {}, count {}, the passes take them as {}", asked.whole ? "asked" : "not asked", asked.own ? "asked" : "not asked",
                              asked.size, asked.count, asked.taken ? "whole" : "split");
@@ -1420,18 +1424,21 @@ void RequestTests() {
     Bar(!face_right, "B13 planted fault P16 one face in all six slices, must be red: " + face_text);
     runtime.objects.environment_copy_shader = kept_copy;
   }
-  const Asked refused = ask_whole(true, sky.Get(), true, bridge_ns::RT_NRD_OFF_REFLECT_WHOLE);
-  const Asked after = ask_whole(true, sky.Get());
+  refuses = bridge_ns::RT_NRD_OFF_REFLECT_WHOLE;
+  const Asked refused = ask_whole(true, sky.Get());
+  refuses = 0;
+  const Asked after = ask_whole(true, sky.Get(), true, bridge_ns::RT_NRD_OFF_REFLECT_WHOLE);
   make_slices();
   const Asked made_again = ask_whole(true, sky.Get());
   Bar(refused.whole && !refused.taken && split(after) && made_again.whole && !made_again.own && made_again.taken,
-      std::format("B13 refused: {} | the next frame: {} | the textures made again: {}", refused.text, after.text, made_again.text));
+      std::format("B13 refused: {} | the next frame: {} | the helper takes it again: {}", refused.text, after.text, made_again.text));
   const Asked large = ask_whole(true, large_sky.Get());
   Bar(split(large) && large.lobe, "B13 a cube of 1024: " + large.text);
   const Asked dry = ask_whole(true, sky.Get(), false);
-  Bar(split(dry) && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
+  Bar(dry.whole && !dry.own && dry.taken && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
   const Asked off = ask_whole(false, sky.Get());
-  Bar(split(off) && off.lobe, "B13 the sky along the rays off: " + off.text);
+  Bar(split(off) && off.lobe, "B13 a host without the cube: " + off.text);
+  rt::internal::host.environment_copy = __rt_environment_copy;
   AmountTests(sky.Get());
   stop = true;
   helper.join();

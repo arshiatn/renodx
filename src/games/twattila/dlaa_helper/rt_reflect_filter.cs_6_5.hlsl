@@ -54,6 +54,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     float3 texel_normal = 0.f;
     if (texel_position.w > 0.f && (path_flags & PATH_GUIDES) != 0u) {
       texel_normal = PixelNormal(pixel, texel_position);
+#if defined(REFLECT_WHOLE_FORM)
+      // Whole, a pixel whose material does not shine holds no light and no share (ReflectPixel): it weighs nothing for its
+      // neighbours, or their share fell under 1 and the game's environment came in beside it.
+      if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && GuideHas(guide_normals[pixel].a, NO_SHINE_MARK)) texel_normal = 0.f;
+#endif
     }
     tile_normal[texel] = texel_normal;
     tile_accumulated[texel] = specular_accumulated[pixel];
@@ -75,6 +80,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     StoreOpen(id.xy, 1.f);
     return;
   }
+#if defined(REFLECT_WHOLE_FORM)
+  // Such a pixel's own values, as the denoisers leave them: no light, share 1.
+  if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && GuideHas(guide_normals[id.xy].a, NO_SHINE_MARK)) {
+    reflection[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
+    StoreOpen(id.xy, 1.f);
+    return;
+  }
+#endif
   const float3 normal = tile_normal[center_texel];
   const float guide = saturate(guide_roughness[id.xy]);
   const float roughness = GuideRoughness(guide);
@@ -139,6 +152,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
       filtered.rgb = clamp(filtered.rgb, low - margin, high + margin);
     }
   }
+#if defined(REFLECT_WHOLE_FORM)
+  // The material ReflectPixel divided out, by the same normal, roughness and view; the centre's own mark, never a mean of marks.
+  const float4 f0_texel = specular_f0_guide[id.xy];
+  if ((path_flags & (PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL)) == (PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL) && f0_texel.a < 0.5f) {
+    filtered.rgb *= FilterFactor(LobeF0(f0_texel.rgb), ReflectAlpha(GuideRoughness(saturate(guide_roughness[id.xy]))), normal, normalize(Camera() - position.xyz));
+    if (filtered.a > 0.f) filtered.a = 2.f;
+  }
+#endif
   reflection[id.xy] = filtered;
   StoreOpen(id.xy, (weights > 0.f) ? open / weights : center_meta.x);
 }

@@ -21,6 +21,7 @@ if (-not $NoCompile) {
   $face = 'HitSurfacePoint(own_record, own_query.CommittedPrimitiveIndex(), own_query.CommittedTriangleBarycentrics(), own_query.CommittedObjectToWorld3x4(), own.Direction).face_normal'
   $away = "dot($face, toward_sun.xyz) <= -sun_cone"
   foreach ($fault in @(@('skin', 'rt_sun_pixel.hlsli', '!GuideHas(guide.a, GUIDE_LIT_BEHIND)', 'guide.a < 3.f'),
+                       @('mark', 'rt_sun_pixel.hlsli', '!GuideHas(guide.a, GUIDE_LIT_BEHIND)', 'guide.a < GUIDE_LIT_BEHIND'),
                        @('skin', 'rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),
                        @('no_face', 'rt_sun_pixel.hlsli', $away, 'true'),
                        @('always_lit', 'rt_sun_pixel.hlsli', $away, 'false'),
@@ -44,6 +45,7 @@ if (-not $NoCompile) {
     @('trace_depth_normal', "$planted\depth_normal\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_no_disk', "$planted\no_disk\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_glint_8', "$planted\glint_8\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_mark_fault', "$planted\mark\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
     @('front_skin_fault', "$planted\skin\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-I', $helper)),
     @('finish', "$helper\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z')))

@@ -9,7 +9,8 @@
 // float's largest.
 // RRG_TRACE: the sun's visibility and the ambient; the sky 1.
 // RRG_BOUNCE: the bounce's rgb, its w (the texel's distance from the camera, 0 the sky) kept. RRG_REFLECT: the light x the
-// share that met back to the light of what met, 0 where nothing met, its a (the share) kept; the specular occlusion, 1 at the
+// share that met back to the light of what met, 0 where nothing met, its a (the share; 2: a light with its material, which the
+// pack divided out and this multiplies in again) kept; the specular occlusion, 1 at the
 // pixels that hold light instead and in the sky. RRG_TORCHES: both lights' rgb, their a kept.
 // Build (build.ps1): dxc -T cs_6_5 -E main -O3 -D RRG_<place> -Vn RT_RRG_FINISH_<place>.
 #include "./rt_rrg.hlsli"
@@ -34,6 +35,7 @@ Texture2D<float> denoised_occlusion : register(t41);
 Texture2D<float4> packed_light : register(t42);
 Texture2D<float> packed_occlusion : register(t43);
 Texture2D<float> packed_depth : register(t44);
+Texture2D<unorm float4> packed_specular_albedo : register(t45);
 Texture2D<float4> packed_normals : register(t46);
 RWTexture2D<float4> reflection : register(u0);
 RWTexture2D<float> specular_open : register(u1);
@@ -74,11 +76,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     specular_open[id.xy] = 1.f;
     return;
   }
-  const float share = reflection[id.xy].a;
-  const float3 light = Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb);
-  reflection[id.xy] = float4((share > 0.f) ? min(light / max(share, 1e-3f), RRG_FAR) : 0.f, share);
   const bool holds_light = (rrg.signals & RRG_SIGNAL_INDIRECT_SPECULAR) != 0u
                            && round(packed_normals[id.xy].a * 3.f) != float(RRG_MATERIAL_LIGHT_LEFT_OUT);
+  // A pixel left out keeps no light, share 1 or 0 (rt_path.hlsli ReflectPixel: a material that does not shine has 1): AMD's
+  // history or blur may still hold some there, as NRD's did (rt_nrd_finish.hlsl).
+  const float share = reflection[id.xy].a;
+  float3 light = Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb);
+  if (share > 1.75f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);
+  reflection[id.xy] = float4((holds_light && share > 0.f) ? min(light / max(min(share, 1.f), 1e-3f), RRG_FAR) : 0.f, share);
   specular_open[id.xy] = holds_light ? 1.f : saturate(Shown(denoised_occlusion[id.xy].xxx, packed_occlusion[id.xy].xxx).x);
 #else
   if (abs(packed_depth[id.xy]) >= RRG_FAR) return;

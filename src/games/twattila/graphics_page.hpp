@@ -1806,6 +1806,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = rays, .label = "Samples"});
+      page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
                  .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});

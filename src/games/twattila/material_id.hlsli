@@ -25,15 +25,18 @@ float MaterialId(uint stencil) {
 // Shared.hlsli:150 FLAG_SKIN] where tw_sun_light.hlsli's SunLightWeight is above 0 (aa_rr_guides.cs).
 static const float GUIDE_LIT_BEHIND = 4.f;
 // The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the sun's whole disk is under the surface's own triangle too
-// [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK (reflections_round_1225).
+// [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK.
 static const float GUIDE_GLINT = 16.f;
+
+// And this where the material does not shine, whose reflections send no ray (dlaa_helper/rt_path.hlsli ReflectPixel).
+static const float NO_SHINE_MARK = 8.f;
 
 // Whether the guides' fourth channel carries `mark` (4, 8 or 16); water's -1: none.
 bool GuideHas(float guide_material, float mark) {
   return fmod(guide_material, 2.f * mark) >= mark;
 }
 
-// NRD's id out of that channel.
+// NRD's id out of that channel (-1 on water stays). NRD keeps two bits of it: with a mark left on, such a pixel would read 3.
 float NrdMaterialId(float guide_material) {
   return fmod(guide_material, GUIDE_LIT_BEHIND);
 }

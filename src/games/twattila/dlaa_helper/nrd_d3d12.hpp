@@ -230,6 +230,9 @@ class Nrd12 {
     if (!keeps_history) {
       common.accumulationMode = nrd::AccumulationMode::CONTINUE;  // NRD's own first use clears all the same [NV: InstanceImpl.cpp:258-259]
     }
+#if __has_include("rt_recorder_build.h")
+    if (passthrough) common.splitScreen = 1.f;
+#endif
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -380,19 +383,50 @@ class Nrd12 {
       uint32_t scale;
       std::array<uint32_t, 2> grid;
       std::array<uint32_t, 2> pixels;
-    } resolve = {.scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
-    // World to view is a rotation and a translation (Run): the camera is the translation taken back through the rotation.
+    } resolve = {.camera = LastCamera(), .scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
     const std::array<float, 16>& view = last_view_.world_to_view;
     resolve.depth_row = {view[2], view[6], view[10], view[14]};
-    for (size_t axis = 0; axis < resolve.camera.size(); ++axis) {
-      resolve.camera[axis] = -((view[axis * 4] * view[12]) + (view[(axis * 4) + 1] * view[13]) + (view[(axis * 4) + 2] * view[14]));
-    }
     const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
     std::memcpy(constants_data_ + offset, &resolve, sizeof(resolve));
     list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // The finishing pass of the reflections (rt_nrd_finish.hlsl NRD_FINISH_REFLECT): t0 this object's output, t1 its IN_VIEWZ, u0
+  // `written` (R16G16B16A16_FLOAT, a UAV now), over the last rect. For the light that holds its material, all readable now: t2 `positions`
+  // (as `positions_view` says), t3 `normals`, t4 `roughness` (as the front read them), t5 `specular_f0` (null without one).
+  // `lobe`: the shader's. By the last Run's camera, as FinishSh.
+  void FinishReflection(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
+                        ID3D12Resource* roughness, ID3D12Resource* specular_f0, ID3D12Resource* written, uint32_t lobe) {
+    assert(srv_count_ >= 6);
+    const UINT table = TableStart();
+    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    Shown(&own_[nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST], table, 0, &barriers);
+    Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 1, &barriers);
+    if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 2));
+    device_->CreateShaderResourceView(normals, nullptr, Cpu(table + 3));
+    D3D12_SHADER_RESOURCE_VIEW_DESC f0_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                     .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(specular_f0, &f0_view, Cpu(table + 5));
+    f0_view.Format = DXGI_FORMAT_R8_UNORM;
+    device_->CreateShaderResourceView(roughness, &f0_view, Cpu(table + 4));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
+    struct {  // rt_nrd_finish.hlsl Finish
+      std::array<float, 3> camera;
+      uint32_t lobe;
+    } finish = {.camera = LastCamera(), .lobe = lobe};
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &finish, sizeof(finish));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
+    list->SetComputeRootDescriptorTable(1, Gpu(table));
+    list->SetPipelineState(finish_.Get());
+    list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
   }
@@ -474,6 +508,10 @@ class Nrd12 {
   bool keeps_history = true;
 
 #if __has_include("rt_recorder_build.h")
+  // RENODX_TW_PLAY_NRD_PASSTHROUGH (tests): NRD gives its input back [NV: Reblur.cpp "SPLIT_SCREEN (passthrough)"; NRD-Sample
+  // NRDSample.cpp:3478 runs it so for its reference]: what our passes before and after it do to the light, without its filter.
+  bool passthrough = false;
+
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
   // fields; a play-back's denoiser takes them again with NRD's first use spent (a first use clears the history).
   static constexpr uint32_t LIBRARY = 0x8f54396;  // the NRD whose history it is, its commit
@@ -561,6 +599,16 @@ class Nrd12 {
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_.Get());
+  }
+  // The last Run's camera, where the positions are: world to view is a rotation and a translation (Run), and the camera is the
+  // translation taken back through the rotation.
+  std::array<float, 3> LastCamera() const {
+    const std::array<float, 16>& view = last_view_.world_to_view;
+    std::array<float, 3> camera = {};
+    for (size_t axis = 0; axis < camera.size(); ++axis) {
+      camera[axis] = -((view[axis * 4] * view[12]) + (view[(axis * 4) + 1] * view[13]) + (view[(axis * 4) + 2] * view[14]));
+    }
+    return camera;
   }
   UINT TableStart() { return ((slot_ * MAX_TABLES) + next_table_++) * (srv_count_ + uav_count_); }
   D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT index) const { return {heap_->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{index} * descriptor_size_)}; }

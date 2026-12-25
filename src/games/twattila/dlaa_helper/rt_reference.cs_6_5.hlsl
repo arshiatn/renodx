@@ -73,9 +73,12 @@ void main(uint3 id : SV_DispatchThreadID) {
       value = bounce[id.xy];
       break;
     case REF_SOURCE_REFLECTION: {
-      // The light the game composes from it, rgb x a (rt_reflection.hlsli: rgb x a + its environment x (1 - a)): REF_REFLECT_LIGHT's candidate.
+      // The light the game composes from it, rgb x a (rt_reflection.hlsli: rgb x a + its environment x (1 - a); a 2, the light with
+      // its material, counts as 1; the split's share of one frame reads up to 1.63 and is not cut, or its mean would be dark):
+      // REF_REFLECT_LIGHT's candidate.
       const float4 reflected = reflection[id.xy];
-      value = float4(reflected.rgb * reflected.a, reflected.a);
+      const float reflected_share = (reflected.a > 1.75f) ? 1.f : reflected.a;
+      value = float4(reflected.rgb * reflected_share, reflected_share);
       break;
     }
     case REF_SOURCE_SPECULAR_OCCLUSION:
@@ -404,6 +407,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     RefBasis(normal, tangent, bitangent);
     const float3 view = normalize(Camera() - surface);
     const float3 view_local = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
+    // NVIDIA's material, as ReflectPixel: the Fresnel, the many bounces, over the samples and not their weights.
+    const float4 f0_texel = specular_f0_guide[pixel];
+    const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
+    const float3 f0 = LobeF0(f0_texel.rgb);
+    const float3 many_bounces = ((material && !mirror) ? ManyBounces(f0, LobeMeanWeight(max(view_local.z, 0.f), alpha)) : 1.f);
 #endif
     // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
     // input only for dimension 0xFFFFFFFF, which none uses.
@@ -489,7 +497,11 @@ void main(uint3 id : SV_DispatchThreadID) {
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
         if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = EnvironmentLight(direction);
-        sum += float4(weight * met_light, weight);
+        if (material) {
+          sum += float4(weight * MaterialShineFresnel(f0, dot(view, normalize(view + direction))) * many_bounces * met_light, 1.f);
+        } else {
+          sum += float4(weight * met_light, weight);
+        }
       } else {
         sum += float4(counted ? weight : 0.f, weight, counted ? 1.f : 0.f, 1.f);
         above_count += above ? 1u : 0u;

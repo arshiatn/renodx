@@ -65,7 +65,7 @@ $mutants = @(
   @('open share SUN.normal', "#if defined(NRD_FRONT_SUN)`nbool GuidesHeld()", "#if 0`nbool GuidesHeld()"),  # the sun's hangs on the AO's route
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, 0.f)'),  # no pixel says what it is
-  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit left in
+  @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit and the mark of no shine left in
   @('PAIR.both.normal_id', 'SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a))', 'SurfaceNormal(pixel, position), roughness, guide_texel.a)'),
   @('BOUNCE.normal', '    normal = normalize(guide);', '    normal = NrdNormal(guide, -guide, sun[uint2(1, 0)].xyz - position.xyz);'),  # turned to the camera
   # The drawn triangle's own normal (rt_scene.hlsli FaceNormal): each fault in what the pass makes of it, planted in the pass itself.
@@ -79,6 +79,20 @@ $mutants = @(
   @('REFLECT.river.roughness', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))))'),  # a river taken for the opaque lobe
   @('REFLECT.river.hit_distance', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))))'),
   @('REFLECT.river.roughness', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'saturate(guide_roughness[pixel])'),  # everything taken for a river
+  # The light with its material: each end alone, the way to the camera turned round, the guides' normal on one side only, F0 without its power, the
+  # mark taken for a share, the lobe's roughness of the other form.
+  @('REFLECT_MATERIAL.default.front', 'if ((path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f) {', 'if (false) {'),
+  @('REFLECT_MATERIAL.default.round_trip', 'if ((path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f) {', 'if (false) {'),
+  @('REFLECT_MATERIAL.squared.front', '!= 0u && f0_texel.a < 0.5f) {', '!= 0u) {'),
+  @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'f0_texel.rgb, roughness * roughness)'),
+  @('REFLECT_MATERIAL.squared.front', 'LobeF0(f0_texel.rgb), roughness * roughness)', 'LobeF0(f0_texel.rgb), roughness)'),
+  @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_texel.xyz, sun', 'NrdReflectionFactor(0.f, sun'),
+  @('REFLECT_MATERIAL.default.round_trip', 'if (share > 1.75f) {', 'if (false) {', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'NrdReflectionFactor(guide_normals[id.xy].xyz,', 'NrdReflectionFactor(0.f,', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'camera - positions[id.xy].xyz, LobeF0', 'camera + positions[id.xy].xyz, LobeF0', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.default.round_trip', 'max(min(share, 1.f), 1e-3f)', 'max(share, 1e-3f)', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.squared.round_trip', '(lobe & 2u) != 0u', 'false', 'rt_nrd_finish.hlsl'),
+  @('REFLECT_MATERIAL.layout', 'cbuffer FinishReflect : register(b0, space1)', 'cbuffer FinishReflect : register(b0)', 'rt_nrd_finish.hlsl'),
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
   @('SH_FINISH.scale1', 'NRD_SG_ResolveDiffuse(sg, here.xyz, view, 1.f)', 'NRD_SG_ExtractColor(sg)', 'rt_nrd_finish_sh.hlsl'),

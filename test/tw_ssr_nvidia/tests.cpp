@@ -28,9 +28,14 @@
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
-// P10 the rays' whole reflections with no chain (OnWholeReflections): the first blur gives the rays' own light, every bit, where their mark is 1 and no water is,
+// P10 the rays' whole reflections with no chain (HoldRays): the first blur gives the rays' own light, every bit, where their mark is 1 and no water is,
 //    and the game's blur elsewhere (water keeps it: ruled 12-25); full and half size.
-// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
+// P11 what the three blur draws have bound with whole ray-traced reflections (rt_scene.hpp's calls: HoldRays, then the chain's draw):
+//    the rays alone, over NVIDIA's chain and over AMD's picture: our shader, t47 the rays' light, t48 the material, b10's four words
+//    {the water's rays, the rays' form, the chain's kind, its last level}; without either: the draw untouched; after each draw and
+//    a frame later the game's own bindings, and none of the rays' views held.
+// Must fail, each printed as "arm": P11 the rays not held (the early return without a chain), their form left 0 with a chain;
+// P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
 // gloss as the G-buffer holds it for the stored one (roughness 1 - w);
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
 // P9 the specular colour left out; P10 the game's blur alone.
@@ -39,10 +44,6 @@
 #include "./pass.hpp"
 
 namespace {
-
-// A gloss as its map stores it, of what the map's sRGB view reads there (the G-buffer's), and the way back.
-double StoredGloss(double gloss) { return (gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1. / 2.4)) - 0.055); }
-double ReadGloss(double stored) { return (stored <= 0.04045) ? (stored / 12.92) : std::pow((stored + 0.055) / 1.055, 2.4); }
 
 // What the march adds the environment at a hit from: the pass's reflectance (in w), cube, map and stencil, its b1 and b2. Null: none
 // added (no stencil), as the cells that read the hit's pixel out of the light need it.
@@ -604,10 +605,12 @@ void TestBlurs() {
         whole[index] = {(next() % 32u) / 4.f, (next() % 32u) / 4.f, (next() % 32u) / 4.f, ((index / 16) % 3 == 0) ? 0.f : 1.f};
       }
       const Surface rays = MakeSurface(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, whole.data(), 16);
-      const bool ready = nv::BlursReady(context.Get());
+      const bool ready = nv::PrepareBlurs(context.Get());
       context->PSSetShaderResources(2, 1, gbuffer_material.srv.GetAddressOf());
       context->PSSetShaderResources(47, 1, rays.srv.GetAddressOf());
-      nv::OnWholeReflections(&commands, nullptr);
+      const ComPtr<ID3D11Buffer> whole_flags = Constants(std::array<uint32_t, 4>{1u, 1u, 0u, 0u});
+      context->PSSetConstantBuffers(10, 1, whole_flags.GetAddressOf());
+      nv::HoldRays(&commands);
       Unbind();
       draw(0, false, small_b, pass.view);
       const auto blurred = Read<uint32_t>(small_b.srv.Get());
@@ -740,6 +743,118 @@ void TestLife() {
   VirtualProtect(&table[CREATE_TEXTURE_2D], sizeof(void*), protection, &protection);
   Bar(!any && tries == 1 && log_lines == lines + 1 && stays && again, false,
       std::format("P5 a chain that can not be made: ours never drawn {}, {} try, {} log line, stays off {}, back after the row's switch {}", !any, tries, log_lines - lines, stays, again));
+}
+
+// P11: one frame's reflection pass and its two blurs; true: everything bound as `words` and the scene say, and back.
+bool RaysBound(const Scene& scene, const Pass& pass, bool half_size, nv::Method drawn, bool rays, bool hold, uint32_t form, const std::array<uint32_t, 4>& words) {
+  nv::Update(drawn, 1.f);
+  const Surface light = MakeSurface(8, 8, DXGI_FORMAT_R16G16B16A16_FLOAT, 0);
+  const ComPtr<ID3D11Buffer> rays_flags = Constants(std::array<uint32_t, 4>{words[0], 3u, 0u, 0u});
+  const ULONG held_before = References(light.srv.Get());
+  bool right = nv::PrepareBlurs(context.Get());
+  SetRenderSize(scene.shot);
+  BindReflectionPass(scene, pass);
+  if (rays) {
+    context->PSSetShaderResources(47, 1, light.srv.GetAddressOf());
+    context->PSSetConstantBuffers(10, 1, rays_flags.GetAddressOf());
+    if (hold) nv::HoldRays(&commands);
+  }
+  if (drawn != nv::Method::GAME) {
+    right = nv::OnReflectionDraw(&commands, false, form) && right;
+    nv::OnReflectionDrawn(&commands, nullptr, nullptr, false);
+  }
+  Unbind();
+  // The game's own things in our slots.
+  const Surface other = MakeSurface(8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+  const ComPtr<ID3D11Buffer> games = Constants(std::array<uint32_t, 4>{});
+  const std::array<ID3D11ShaderResourceView*, 4> own = {other.srv.Get(), other.srv.Get(), other.srv.Get(), other.srv.Get()};
+  const auto bound = [&] {
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    for (UINT slot = 0; slot < 4; ++slot) context->PSGetShaderResources(47 + slot, 1, views[slot].GetAddressOf());
+    return views;
+  };
+  const auto flags_bound = [&] {
+    ComPtr<ID3D11Buffer> buffer;
+    context->PSGetConstantBuffers(10, 1, buffer.GetAddressOf());
+    return buffer;
+  };
+  const auto shader_bound = [&] {
+    ComPtr<ID3D11PixelShader> shader;
+    context->PSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+    return shader;
+  };
+  const auto sampler_bound = [&] {
+    ComPtr<ID3D11SamplerState> sampler;
+    context->PSGetSamplers(8, 1, sampler.GetAddressOf());
+    return sampler;
+  };
+  const auto& objects = nv::internal::runtime.objects;
+  const ComPtr<ID3D11PixelShader> game_shader = Pixel(__0x47D75349.data(), __0x47D75349.size());  // any shader but ours
+  const auto blurs = [&](bool taken) {
+    bool as_said = true;
+    for (const size_t index : {size_t{0}, half_size ? size_t{2} : size_t{1}}) {
+      context->PSSetShader(game_shader.Get(), nullptr, 0);
+      context->PSSetShaderResources(47, 4, own.data());
+      context->PSSetSamplers(8, 1, point_clamp.GetAddressOf());
+      context->PSSetConstantBuffers(10, 1, games.GetAddressOf());
+      BlurContext command = {.cmd_list = &commands, .matched_shader_hash = nv::BLUR_SHADERS[index]};
+      const auto result = nv::internal::OnBlurDraw(command);
+      as_said = as_said && (result.finalize_callback != nullptr) == taken;
+      if (result.finalize_callback != nullptr) {
+        const auto views = bound();
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+        ComPtr<ID3D11Buffer> staging;
+        Must(device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()), "a staging buffer");
+        context->CopyResource(staging.Get(), flags_bound().Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the flags' map");
+        as_said = as_said && std::memcmp(mapped.pData, words.data(), sizeof(words)) == 0;
+        context->Unmap(staging.Get(), 0);
+        as_said = as_said && shader_bound() == objects.game_blurs[index] && sampler_bound() == objects.trilinear_clamp
+                  && views[0].Get() == (rays ? light.srv.Get() : nullptr) && views[1] == scene.material.srv
+                  && (views[2] != nullptr) == (drawn != nv::Method::GAME);
+        result.finalize_callback(command, nullptr);
+      }
+      const auto left = bound();
+      as_said = as_said && std::ranges::all_of(left, [&](const auto& view) { return view == other.srv; }) && flags_bound() == games
+                && shader_bound() == game_shader && sampler_bound() == point_clamp;
+    }
+    return as_said;
+  };
+  right = blurs(rays || drawn != nv::Method::GAME) && right;
+  nv::Update(drawn, 1.f);  // the next frame, without a reflection pass
+  right = blurs(false) && right;
+  context->ClearState();
+  context->Flush();
+  return References(light.srv.Get()) == held_before && right;
+}
+
+void TestBound() {
+  for (const bool half_size : {false, true}) {
+    const Scene scene = MakeScene({.name = "bound", .roughness = 0.4f});
+    const Pass pass = MakePass(scene, half_size);
+    const std::string size = half_size ? "half size" : "full size";
+    constexpr uint32_t LAST = 11;  // of 3840 x 2160
+    const auto method_name = [](nv::Method drawn) {
+      switch (drawn) {
+        case nv::Method::NVIDIA: return "NVIDIA's chain";
+        case nv::Method::AMD: return "AMD's picture";
+        default: return "no chain";
+      }
+    };
+    for (const auto drawn : {nv::Method::GAME, nv::Method::NVIDIA, nv::Method::AMD}) {
+      const bool chain = drawn != nv::Method::GAME;
+      const std::array<uint32_t, 4> words = {chain ? 0u : 1u, 3u, chain ? 1u : 0u, (drawn == nv::Method::NVIDIA) ? LAST : 0u};
+      Bar(RaysBound(scene, pass, half_size, drawn, true, true, 3, words), false, std::format("P11 {}, whole rays, {}: the blurs' bindings", size, method_name(drawn)));
+      std::array<uint32_t, 4> without = words;
+      without[0] = 0;
+      without[1] = 0;
+      Bar(RaysBound(scene, pass, half_size, drawn, false, false, 0, without), false, std::format("P11 {}, no rays, {}: the blurs' bindings", size, method_name(drawn)));
+      Bar(RaysBound(scene, pass, half_size, drawn, true, chain, chain ? 0 : 3, words), true,
+          std::format("P11 {}, {}: {}", size, method_name(drawn), chain ? "the rays' form left 0" : "the rays not held"));
+    }
+  }
+  Off();
 }
 
 void TestDistance(bool water) {
@@ -1019,6 +1134,7 @@ int main(int argc, char** argv) {
   TestChain();
   TestBlurs();
   TestLife();
+  TestBound();
   TestNearHits();
   TestShine();
   TestDistance(false);

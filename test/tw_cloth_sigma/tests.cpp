@@ -23,7 +23,7 @@
 // S1 skin on open ground: the ray's (1, 0) and the finished visibility 1 at every pixel; the guides without the skin bit
 //    (aa_rr_guides.cs before 12-24, a fault in the wiring) must fail it.
 // S2 the armour and the solid: no ray, (0, 0), and the finished visibility 0 at every pixel; the trace with 3 for GUIDE_LIT_BEHIND must fail it. The
-//    armour also has NO_SHINE_MARK: the trace that takes that for GUIDE_GLINT (both were 8 until 12-25) must fail it too.
+//    armour also has NO_SHINE_MARK: the trace that takes that for GUIDE_GLINT (both were 8 until 12-25) must fail it too, and the one that takes it for skin's.
 // S3 skin at the shadow's edge: the rays to the bit those of ground turned to the sun, blocked ones and free ones among them.
 // S4 SIGMA's normals and materials to the bit those without the skin bit; the front that leaves the bit in must fail it on plain skin.
 // S5 all other pixels: the rays to the bit as without the skin bit.
@@ -622,7 +622,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
     };
-    std::array<Arm, 14> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 15> arms = {{{"now", "trace", "front", true, true},
                                  {"no_bit", "trace", "front", true, false},
                                  {"to_the_sun", "trace", "front", false, true},
                                  {"trace_fault", "trace_skin_fault", "front", true, true},
@@ -635,7 +635,8 @@ int main(int argc, char** argv) {
                                  {"depth_face", "trace_depth_normal", "front", true, true, false, OVER_GROUND},
                                  {"glint_8", "trace_glint_8", "front", true, true},
                                  {"touching", "trace", "front", true, true, false, TOUCHING_GROUND},
-                                 {"no_disk", "trace_no_disk", "front", true, true, false, TOUCHING_GROUND}}};
+                                 {"no_disk", "trace_no_disk", "front", true, true, false, TOUCHING_GROUND},
+                                 {"mark_fault", "trace_mark_fault", "front", true, true}}};
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
@@ -672,7 +673,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -689,6 +690,7 @@ int main(int argc, char** argv) {
     say(all(2, is_dark(now)) && all(3, is_dark(now)), "S2 armour and a solid turned from the sun get none");
     say(none(2, is_dark(trace_fault)), "S2 PLANTED FAULT the trace takes a soldier's armour for skin: seen");
     say(none(2, is_dark(glint_8)), "S2 PLANTED FAULT the trace takes what does not shine for a highlight without an end: seen");
+    say(none(2, is_dark(mark_fault)), "S2 PLANTED FAULT the trace takes the mark of no shine for skin's: seen");
     const std::array<size_t, 2> edge_free = count(EDGE, [&](size_t texel) { return ray_of(arms[0], texel) == FREE; });
     std::printf("at the shadow's edge %zu of %zu rays free\n", edge_free[1], edge_free[0]);
     say(all(EDGE, same(now.rays, to_the_sun.rays)) && edge_free[1] > 10000 && edge_free[0] - edge_free[1] > 10000, "S3 skin at the shadow's edge has the rays of ground that faces the sun");

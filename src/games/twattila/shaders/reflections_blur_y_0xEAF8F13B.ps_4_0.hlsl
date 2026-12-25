@@ -80,6 +80,11 @@ void main(
   r3.xy = s_blur_parameters_buffer.SampleLevel(s_blur_parameters_buffer_s, r0.xy, 0).xy;
 #ifdef RENODX_ATTILA_REFLECT
   [branch]
+  if (rt_blur == RT_BLUR_MATERIAL) {
+    o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
+    return;
+  }
+  [branch]
   if (rt_blur == RT_BLUR_NONE) {
     o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb * (r3.yyy * r2.xyz);
     return;

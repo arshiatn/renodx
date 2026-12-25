@@ -144,10 +144,10 @@ $mutants = @(
   @{ N = 70; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame under Ray Reconstruction makes a denoiser for the sun'; Anchor = '((reconstructed && !dlaa_bridge::bridge.reconstructing) ? 0.f : runtime.settings.sun_softness)'
      Edit = '((reconstructed && !dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 70) ? 0.f : runtime.settings.sun_softness)' },
   # Gates 13, 14 and 16: Attila 64's program alone; 15: the other games'.
-  @{ N = 55; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
-     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 55);' },
-  @{ N = 56; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
-     Edit = '.default_value = (tw_unified_mutant == 56 ? 0.f : SHARC_DEFAULT),' },
+  @{ N = 112; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
+     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 112);' },
+  @{ N = 113; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
+     Edit = '.default_value = (tw_unified_mutant == 113 ? 0.f : SHARC_DEFAULT),' },
   @{ N = 57; Gate = 13; File = 'rt_scene.hpp'; What = 'the ambient rays'' row at the other games'' default'; Anchor = '.default_value = AMBIENT_RAYS_DEFAULT,'
      Edit = '.default_value = (tw_unified_mutant == 57 ? 2.f : AMBIENT_RAYS_DEFAULT),' },
   @{ N = 58; Gate = 13; File = 'rt_scene.hpp'; What = 'the slider starts with the cache off'; Anchor = 'float sharc = SHARC_DEFAULT;'
@@ -171,14 +171,14 @@ $mutants = @(
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
      Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
-  @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !whole && '
-     Edit = '.reflection_reuse = (!whole || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
-  @{ N = 82; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask their own ReSTIR'; Anchor = '.reflection_own = !whole && ('
-     Edit = '.reflection_own = (!whole || tw_unified_mutant == 82) && (' },
-  @{ N = 83; Gate = 9; File = 'rt_scene.hpp'; What = 'the Reuse row clickable while the reflections are whole'; Anchor = '!SettingsOf(*sliders, *aa, 1.f).reflections_whole'
-     Edit = '(tw_unified_mutant == 83 || !SettingsOf(*sliders, *aa, 1.f).reflections_whole)' },
+  @{ N = 81; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask ReSTIR GI''s samples'; Anchor = '.reflection_reuse = !internal::WholeReflections() && '
+     Edit = '.reflection_reuse = (!internal::WholeReflections() || tw_unified_mutant == 81 || tw_unified_mutant == 84) && ' },
+  @{ N = 82; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask their own ReSTIR'; Anchor = '.reflection_own = !internal::WholeReflections() && ('
+     Edit = '.reflection_own = (!internal::WholeReflections() || tw_unified_mutant == 82) && (' },
+  @{ N = 83; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water From Waves without whole reflections'; Anchor = 'const bool far_water = internal::WholeReflections() && '
+     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && ' },
   # 84's edit is mutant 81's line.
-  @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.reflections_whole = whole,'; Edit = '.reflections_whole = whole,' },
+  @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.far_water = far_water,'; Edit = '.far_water = far_water,' },
   @{ N = 90; Gate = 11; File = 'graphics_page.hpp'; What = 'Faster AO there at Half Resolution'; Anchor = 'b.rt->ambient_quarter != 2.f && '
      Edit = '(b.rt->ambient_quarter != 2.f || tw_unified_mutant == 90) && ' },
   @{ N = 91; Gate = 7; File = 'graphics_page.hpp'; What = 'the torches'' look hidden in the mode without ray-traced shadows'
@@ -212,7 +212,19 @@ $mutants = @(
   @{ N = 104; Gate = 19; File = 'rt_scene.hpp'; What = 'the torches only with Ray-Traced Shadows'; Anchor = '(PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)'
      Edit = '(tw_unified_mutant != 104 && PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)' },
   @{ N = 105; Gate = 19; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
-     Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' }
+     Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 105));' },
+  @{ N = 106; Gate = 14; File = 'addon.cpp'; What = 'Specular Occlusion''s old On left'; Anchor = '"RayTracedSpecularOcclusion", saved) && saved != 1.f;'
+     Edit = '"RayTracedSpecularOcclusion", saved) && (saved != 1.f || tw_unified_mutant == 106);' },
+  @{ N = 107; Gate = 21; File = 'rt_core.hpp'; What = 'the ground''s normals kept on water that was not traced'; Anchor = 'bridge.normals_bent && runtime.water_traced;'
+     Edit = 'bridge.normals_bent && (runtime.water_traced || tw_unified_mutant == 107);' },
+  @{ N = 108; Gate = 21; File = 'rt_core.hpp'; What = 'whole behind guides without their lobe and marks'; Anchor = 'environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();'
+     Edit = 'environment_side != 0 && (runtime.settings.reflection_squared_lobe || tw_unified_mutant == 108) && internal::host.guides_written();' },
+  @{ N = 109; Gate = 21; File = 'rt_core.hpp'; What = 'the marks kept after a frame without a cube'; Anchor = 'internal::whole_ready.store(environment_side != 0, std::memory_order_relaxed);'
+     Edit = 'internal::whole_ready.store(environment_side != 0 || tw_unified_mutant == 109, std::memory_order_relaxed);' },
+  @{ N = 110; Gate = 21; File = 'rt_core.hpp'; What = 'the helper''s refusal not read'; Anchor = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0'
+     Edit = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0 && tw_unified_mutant != 110' },
+  @{ N = 111; Gate = 21; File = 'rt_core.hpp'; What = 'the refusal said in every frame'; Anchor = 'if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {'
+     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

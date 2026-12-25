@@ -75,6 +75,11 @@ void main(
   r3.xyzw = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w).xyzw;
 #ifdef RENODX_ATTILA_REFLECT
   const uint rt_blur = RtBlur(v0.xy, r3.w, g_flags);
+  [branch]
+  if (rt_blur == RT_BLUR_MATERIAL) {
+    o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
+    return;
+  }
 #endif
   r4.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, r0.zw, r0.w).x;
   r1.xyz = r1.xyz * float3(2,2,2) + float3(-1,-1,-1);

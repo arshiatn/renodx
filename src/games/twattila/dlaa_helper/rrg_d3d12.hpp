@@ -840,10 +840,10 @@ struct RrgRequest {
   std::array<float, 3> toward_sun = {};  // unit length
   std::array<float, 3> sun_light = {1.f, 1.f, 1.f};
   float sun_cone = 0.f;            // the tangent of the sun's angular radius, the rays' own
-  uint32_t flags = 0;              // RRG_GAME_MOTION, _GUIDES, _LOBE_GUIDE, _SQUARED_LOBE
+  uint32_t flags = 0;              // RRG_GAME_MOTION, _GUIDES, _LOBE_GUIDE, _SQUARED_LOBE, _REFLECT_MATERIAL
   RrgView positions;               // t1
   RrgView sun;                     // t2
-  std::array<RrgView, 8> inputs;   // the pack's t40-t47
+  std::array<RrgView, 9> inputs;   // the pack's t40-t48
   std::array<RrgView, 2> written;  // the finish's u0 / u1
 };
 
@@ -869,7 +869,7 @@ class RrgContext {
     kind_ = kind;
     const std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 8, .BaseShaderRegister = 40, .OffsetInDescriptorsFromTableStart = T40},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 9, .BaseShaderRegister = 40, .OffsetInDescriptorsFromTableStart = T40},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 8, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = U0},
     }};
     const std::array<D3D12_ROOT_PARAMETER, 3> parameters = {{
@@ -1262,6 +1262,7 @@ class RrgContext {
         show_read(packed_signals_[part].resource.Get(), packed_signals_[part].format, t40 + 2 + part);
       }
       show_read(set_->textures[RrgSet::DEPTH].resource.Get(), RrgSet::FORMATS[RrgSet::DEPTH], t40 + 4);
+      show_read(set_->textures[RrgSet::SPECULAR_ALBEDO].resource.Get(), RrgSet::FORMATS[RrgSet::SPECULAR_ALBEDO], t40 + 5);
       show_read(set_->textures[RrgSet::NORMALS].resource.Get(), RrgSet::FORMATS[RrgSet::NORMALS], t40 + 6);
     };
     if (decision_.check) {
@@ -1414,10 +1415,10 @@ class RrgContext {
   static constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   // FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, as the sample declares its inputs (S:1454).
   static constexpr D3D12_RESOURCE_STATES SHOWN_TO_AMD = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  // A pass's table: t1, t2, t40-t47, u0-u7. A slot's: the three passes', then AMD's outputs for their clears.
+  // A pass's table: t1, t2, t40-t48, u0-u7. A slot's: the three passes', then AMD's outputs for their clears.
   static constexpr size_t T40 = 2;
-  static constexpr size_t U0 = 10;
-  static constexpr size_t TABLE = 18;
+  static constexpr size_t U0 = 11;
+  static constexpr size_t TABLE = 19;
   static constexpr size_t PACK = 0;
   static constexpr size_t CHECK = 1;
   static constexpr size_t FINISH = 2;
