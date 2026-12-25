@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -332,7 +333,7 @@ static int Run(const std::string& mode) {
     ComPtr<IDirect3DDevice9Ex> device9;
     CHECK(SUCCEEDED(direct3d9->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
                                               D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE, &parameters, nullptr, &device9)));
-    for (auto* texture : {&clone9, &host_shared9}) {
+    for (auto* texture : {std::addressof(clone9), std::addressof(host_shared9)}) {  // ComPtr's own & releases
       CHECK(SUCCEEDED(device9->CreateTexture(mock::SIZE, mock::SIZE, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT,
                                              texture->GetAddressOf(), nullptr)));
     }
